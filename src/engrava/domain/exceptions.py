@@ -615,7 +615,7 @@ class SchemaVersionError(EngravaError):
         """Build the refusal for a sub-floor database bootstrapped over an older shape.
 
         The message states only what the branch that raises this actually
-        established: :meth:`SqliteEngravaCore._has_any_core_table` already
+        established: :meth:`CoreSchemaMigrator._has_any_core_table` already
         found zero rows in every core table. It does not follow that the
         file is otherwise empty or safe to discard — a sub-floor database
         can still carry data in a non-core (e.g. extension) table that this

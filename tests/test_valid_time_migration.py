@@ -179,7 +179,7 @@ async def test_migrate_v12_to_v13_adds_columns_to_both_tables(
     assert "valid_from" not in await _table_columns(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     thought_cols = await _table_columns(fresh_db, "thought")
     edge_cols = await _table_columns(fresh_db, "edge")
@@ -193,7 +193,7 @@ async def test_migrate_v12_to_v13_creates_all_six_indexes(
     """Three partial indexes per table are created (six total)."""
     await _bootstrap_core_at_v12(fresh_db)
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     for index_name in _ALL_VALID_INDEXES:
         assert await _index_exists(fresh_db, index_name), index_name
@@ -207,7 +207,7 @@ async def test_migrate_v12_to_v13_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v12_to_v13()
+        await store._migrator._migrate_core_v12_to_v13()
 
     # Exactly one occurrence of each valid-time column per table.
     for table in ("thought", "edge"):
@@ -236,7 +236,7 @@ async def test_migrate_v12_to_v13_backfills_thought_from_created_at(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT created_at, valid_from, valid_until FROM thought WHERE thought_id = ?",
@@ -265,7 +265,7 @@ async def test_migrate_v12_to_v13_does_not_fabricate_for_null_created_at(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT created_at, valid_from FROM thought WHERE thought_id = ?",
@@ -299,7 +299,7 @@ async def test_migrate_v12_to_v13_leaves_all_edges_null(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT valid_from, valid_until FROM edge WHERE edge_id = ?",
@@ -343,7 +343,7 @@ async def test_migrate_v12_to_v13_tolerates_absent_edge_table(
     }
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()  # must not raise
+    await store._migrator._migrate_core_v12_to_v13()  # must not raise
 
     thought_cols = await _table_columns(fresh_db, "thought")
     assert {"valid_from", "valid_until"} <= thought_cols
@@ -378,7 +378,7 @@ async def test_migrate_v12_to_v13_preserves_row_counts(
     edges_before = await _row_count(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     assert await _row_count(fresh_db, "thought") == thoughts_before == 3
     assert await _row_count(fresh_db, "edge") == edges_before == 2

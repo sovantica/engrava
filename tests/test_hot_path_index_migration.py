@@ -203,7 +203,7 @@ async def test_migrate_v13_to_v14_creates_all_four_indexes(
     """The migration creates all four hot-path indexes."""
     await _bootstrap_core_at_v13(fresh_db)
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v13_to_v14()
+    await store._migrator._migrate_core_v13_to_v14()
 
     for index_name in _ALL_NEW_INDEXES:
         assert await _index_exists(fresh_db, index_name), index_name
@@ -215,7 +215,7 @@ async def test_migrate_v13_to_v14_idempotent(fresh_db: aiosqlite.Connection) -> 
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v13_to_v14()
+        await store._migrator._migrate_core_v13_to_v14()
 
     for index_name in _ALL_NEW_INDEXES:
         assert await _index_exists(fresh_db, index_name), index_name
@@ -251,7 +251,7 @@ async def test_migrate_v13_to_v14_tolerates_absent_edge_and_embedding(
     assert "embedding" not in tables
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v13_to_v14()  # must not raise
+    await store._migrator._migrate_core_v13_to_v14()  # must not raise
 
     for index_name in _NEW_THOUGHT_INDEXES:
         assert await _index_exists(fresh_db, index_name), index_name
@@ -284,7 +284,7 @@ async def test_migrate_v13_to_v14_tolerates_absent_indexed_column(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v13_to_v14()  # must not raise
+    await store._migrator._migrate_core_v13_to_v14()  # must not raise
 
     # thought_type is present, so its index is created.
     assert await _index_exists(fresh_db, "idx_thought_type")

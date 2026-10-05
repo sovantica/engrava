@@ -289,7 +289,7 @@ async def test_migrate_v18_to_v19_adds_column(fresh_db: aiosqlite.Connection) ->
     assert "metadata_json" not in await _table_columns(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     assert "metadata_json" in await _table_columns(fresh_db, "edge")
 
@@ -298,7 +298,7 @@ async def test_migrate_v18_to_v19_appends_column_last(fresh_db: aiosqlite.Connec
     """The new column is appended last (ALTER can only append)."""
     await _bootstrap_core_at_v18(fresh_db)
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     names = [name for name, _ in await _table_info(fresh_db, "edge")]
     assert names[-1] == "metadata_json"
@@ -310,7 +310,7 @@ async def test_migrate_v18_to_v19_idempotent(fresh_db: aiosqlite.Connection) -> 
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v18_to_v19()
+        await store._migrator._migrate_core_v18_to_v19()
 
     names = [name for name, _ in await _table_info(fresh_db, "edge")]
     assert names.count("metadata_json") == 1
@@ -332,7 +332,7 @@ async def test_migrate_v18_to_v19_preserves_existing_rows_with_default(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     cursor = await fresh_db.execute(
         "SELECT metadata_json FROM edge WHERE edge_id = 'e-old'",
@@ -475,7 +475,7 @@ async def test_ensure_schema_interrupt_reentry_converges(
     store = SqliteEngravaCore(fresh_db)
 
     # Column added, but user_version deliberately left at 18 (the interrupt).
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
     assert "metadata_json" in await _table_columns(fresh_db, "edge")
     assert await _user_version(fresh_db) == 18
 

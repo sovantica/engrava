@@ -66,6 +66,7 @@ from engrava import (
     ThoughtType,
 )
 from engrava.domain.exceptions import CoreMigrationError, SchemaVersionError
+from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -878,15 +879,15 @@ async def test_parity_check_detects_default_drift(
     unaffected by the patch and keeps the correct ``'{}'`` default.
     """
 
-    async def _broken_v18_to_v19(self: SqliteEngravaCore) -> None:
+    async def _broken_v18_to_v19(self: CoreSchemaMigrator) -> None:
         if not await self._table_exists("edge"):
             return
         if not await self._column_exists("edge", "metadata_json"):
-            await self._db.execute(
+            await self._core._db.execute(
                 "ALTER TABLE edge ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{\"drift\": 1}'"
             )
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v18_to_v19", _broken_v18_to_v19)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v18_to_v19", _broken_v18_to_v19)
 
     await _bootstrap_core_at_version(fresh_db, 18)
     await SqliteEngravaCore(fresh_db).ensure_schema()
@@ -921,7 +922,7 @@ async def test_migration_registry_is_contiguous_and_ordered(
     starting version and a future migration is one appended entry.
     """
     store = SqliteEngravaCore(fresh_db)
-    targets = [target for target, _ in store._core_migration_steps()]
+    targets = [target for target, _ in store._migrator._core_migration_steps()]
 
     assert targets == list(range(3, _HEAD_VERSION + 1))
     assert targets == sorted(targets)
@@ -940,11 +941,11 @@ async def test_loop_runs_only_pending_steps(
     every step whose target does not exceed the current version.
     """
 
-    async def _must_not_run(self: SqliteEngravaCore) -> None:
+    async def _must_not_run(self: CoreSchemaMigrator) -> None:
         message = "already-applied step re-run"
         raise AssertionError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v18_to_v19", _must_not_run)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v18_to_v19", _must_not_run)
 
     await _bootstrap_core_at_version(fresh_db, 19)
     await _seed_legacy_rows(fresh_db)
@@ -969,12 +970,12 @@ async def test_double_run_after_head_is_a_noop(
     await store.ensure_schema()
     assert await _user_version(fresh_db) == _HEAD_VERSION
 
-    async def _must_not_run(self: SqliteEngravaCore) -> None:
+    async def _must_not_run(self: CoreSchemaMigrator) -> None:
         message = "no step may run at head"
         raise AssertionError(message)
 
-    for _target, step in store._core_migration_steps():
-        monkeypatch.setattr(SqliteEngravaCore, step.__name__, _must_not_run)
+    for _target, step in store._migrator._core_migration_steps():
+        monkeypatch.setattr(CoreSchemaMigrator, step.__name__, _must_not_run)
 
     await store.ensure_schema()
     assert await _user_version(fresh_db) == _HEAD_VERSION
@@ -1034,11 +1035,11 @@ async def test_failed_step_stops_at_last_successful_version(
     await _seed_legacy_rows(fresh_db)
     store = SqliteEngravaCore(fresh_db)
 
-    async def _boom(self: SqliteEngravaCore) -> None:
+    async def _boom(self: CoreSchemaMigrator) -> None:
         message = "injected v19->v20 failure"
         raise RuntimeError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v19_to_v20", _boom)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v19_to_v20", _boom)
     with pytest.raises(RuntimeError, match="injected"):
         await store.ensure_schema()
     assert await _user_version(fresh_db) == 19
@@ -1091,10 +1092,10 @@ async def test_postcondition_failure_raises_and_leaves_version_retryable(
         await _seed_legacy_rows(conn)
         store = SqliteEngravaCore(conn)
 
-        async def _index_never_present(self: SqliteEngravaCore, index: str) -> bool:
+        async def _index_never_present(self: CoreSchemaMigrator, index: str) -> bool:
             return False
 
-        monkeypatch.setattr(SqliteEngravaCore, "_index_exists", _index_never_present)
+        monkeypatch.setattr(CoreSchemaMigrator, "_index_exists", _index_never_present)
         with pytest.raises(CoreMigrationError, match="idx_edge_type_from"):
             await store.ensure_schema()
         assert await _user_version(conn) == 7
@@ -1117,7 +1118,7 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
     ``_migrate_core_v20_to_v21`` adds ``revision`` to ``thought``, then
     ``edge``, then ``action``, each via ``_add_column_if_absent``, all inside
     the one explicit transaction that wraps every step except the FK-recreate
-    step (see :meth:`SqliteEngravaCore._run_pending_core_migrations`).
+    step (see :meth:`CoreSchemaMigrator._run_pending_core_migrations`).
     Injecting a failure right after the ``thought`` column lands (but before
     ``edge`` or ``action`` are touched) simulates a real interrupt mid-step.
     Because the whole step runs as a single transaction, the ``ALTER TABLE``
@@ -1132,11 +1133,11 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
     await _seed_legacy_rows(fresh_db)
     store = SqliteEngravaCore(fresh_db)
 
-    original_add_column = SqliteEngravaCore._add_column_if_absent
+    original_add_column = CoreSchemaMigrator._add_column_if_absent
     calls: list[str] = []
 
     async def _boom_after_thought(
-        self: SqliteEngravaCore, table: str, column: str, column_type: str
+        self: CoreSchemaMigrator, table: str, column: str, column_type: str
     ) -> None:
         await original_add_column(self, table, column, column_type)
         calls.append(table)
@@ -1144,7 +1145,7 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
             message = "injected mid-migration failure after the thought column"
             raise RuntimeError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_add_column_if_absent", _boom_after_thought)
+    monkeypatch.setattr(CoreSchemaMigrator, "_add_column_if_absent", _boom_after_thought)
     with pytest.raises(RuntimeError, match="injected mid-migration failure"):
         await store.ensure_schema()
 
@@ -1223,10 +1224,10 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
         store = SqliteEngravaCore(conn)
 
         added: list[str] = []
-        real_add_column = SqliteEngravaCore._add_column_if_absent
+        real_add_column = CoreSchemaMigrator._add_column_if_absent
 
         async def _flaky_add_column(
-            self: SqliteEngravaCore, table: str, column: str, column_type: str
+            self: CoreSchemaMigrator, table: str, column: str, column_type: str
         ) -> None:
             if column == "updated_at":
                 message = f"injected failure adding {column}"
@@ -1234,7 +1235,7 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
             added.append(column)
             await real_add_column(self, table, column, column_type)
 
-        monkeypatch.setattr(SqliteEngravaCore, "_add_column_if_absent", _flaky_add_column)
+        monkeypatch.setattr(CoreSchemaMigrator, "_add_column_if_absent", _flaky_add_column)
 
         with pytest.raises(RuntimeError, match="injected failure adding updated_at"):
             await store.ensure_schema()
@@ -1253,7 +1254,7 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
         assert columns_after == columns_before
         assert rows_after == rows_before
         for column in ("access_count", "last_accessed_at", "created_at", "updated_at"):
-            assert not await store._column_exists("thought", column), (
+            assert not await store._migrator._column_exists("thought", column), (
                 f"{column} survived the rollback — the step was not atomic"
             )
 
@@ -1340,7 +1341,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
             # would have left visible on this same connection.
             assert await _user_version(conn) == 19
             # Nothing from the failed step's DDL survived either.
-            assert not await store._column_exists("thought", "archived_at")
+            assert not await store._migrator._column_exists("thought", "archived_at")
 
             # No migration change became durable: whatever rollback-journal
             # I/O the failed COMMIT triggered underneath (a rollback journal
@@ -1365,7 +1366,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
 
             await store.ensure_schema()
             assert await _user_version(conn) == _HEAD_VERSION
-            assert await store._column_exists("thought", "archived_at")
+            assert await store._migrator._column_exists("thought", "archived_at")
             await _assert_legacy_rows_survive(store)
             await _assert_api_roundtrip(store)
         finally:
@@ -1402,8 +1403,8 @@ async def test_atomic_step_ddl_only_failure_rolls_back_earlier_indexes() -> None
         assert await _user_version(conn) == 13
         # The two indexes created before the conflicting one must have been
         # rolled back along with it — not left behind as partial progress.
-        assert not await store._index_exists("idx_edge_to_thought")
-        assert not await store._index_exists("idx_embedding_owner")
+        assert not await store._migrator._index_exists("idx_edge_to_thought")
+        assert not await store._migrator._index_exists("idx_embedding_owner")
 
         await conn.execute("DROP TABLE idx_thought_updated_cycle")
         await conn.commit()
@@ -1478,9 +1479,9 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
         await conn.commit()
 
         store = SqliteEngravaCore(conn)
-        assert await store._fk_present("edge", "from_thought_id")
-        assert not await store._fk_present("embedding", "owner_id")
-        assert not await store._fk_present("action", "source_thought_id")
+        assert await store._migrator._fk_present("edge", "from_thought_id")
+        assert not await store._migrator._fk_present("embedding", "owner_id")
+        assert not await store._migrator._fk_present("action", "source_thought_id")
 
         with pytest.raises(aiosqlite.OperationalError, match="idx_edge_type_from"):
             await store.ensure_schema()
@@ -1490,8 +1491,8 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
         # But part of its work is durably applied — the honestly-documented
         # residual: embedding and action already carry their FK even though
         # the step that was supposed to add them never "completed".
-        assert await store._fk_present("embedding", "owner_id")
-        assert await store._fk_present("action", "source_thought_id")
+        assert await store._migrator._fk_present("embedding", "owner_id")
+        assert await store._migrator._fk_present("action", "source_thought_id")
         # Foreign-key enforcement itself was correctly restored despite the
         # failure — the connection is not left with enforcement silently off.
         fk_pragma = await (await conn.execute("PRAGMA foreign_keys")).fetchone()
@@ -2037,17 +2038,17 @@ async def test_has_any_core_table_distinguishes_empty_tables_from_real_rows(
     alongside a genuine legacy database.
     """
     store = SqliteEngravaCore(fresh_db)
-    assert await store._has_any_core_table() is False
+    assert await store._migrator._has_any_core_table() is False
 
     await fresh_db.execute("CREATE TABLE thought (thought_id TEXT PRIMARY KEY)")
     await fresh_db.commit()
-    assert await store._has_any_core_table() is False, (
+    assert await store._migrator._has_any_core_table() is False, (
         "an empty table (e.g. left by an interrupted bootstrap) must not count as populated"
     )
 
     await fresh_db.execute("INSERT INTO thought (thought_id) VALUES ('legacy-1')")
     await fresh_db.commit()
-    assert await store._has_any_core_table() is True
+    assert await store._migrator._has_any_core_table() is True
 
 
 async def test_populated_sub_floor_database_under_a_different_case_still_refuses(
@@ -2071,7 +2072,7 @@ async def test_populated_sub_floor_database_under_a_different_case_still_refuses
     assert await _user_version(fresh_db) == 0
 
     store = SqliteEngravaCore(fresh_db)
-    assert await store._has_any_core_table() is True
+    assert await store._migrator._has_any_core_table() is True
 
     with pytest.raises(SchemaVersionError) as exc_info:
         await store.ensure_schema()

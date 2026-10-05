@@ -66,6 +66,31 @@ own arguments; nothing here is specific to any one collaborator. A move that
 splits one function into several, or reshapes its signature, is out of this
 script's scope by design -- it verifies "moved, not rewritten", not an
 arbitrary diff.
+
+**Slice mode** (``--move-slice``) covers the one case that *is* a split: a
+hand-written edit divides one function's body between a new collaborator
+method and a one-line delegating call left behind (``ensure_schema`` calling
+``self._migrator.ensure_core()`` is the first example). ``--move-slice``
+takes the same ``OLD=NEW`` qualified-name pair as ``--move``, but either side
+may carry a ``[START:END]`` suffix selecting a Python-style slice of that
+function's ``body`` statement list (``body[0]`` is the docstring, when there
+is one; omitting the brackets, or leaving a bound empty as in ``[1:]`` or
+``[:4]``, means exactly what the equivalent Python slice means). The two
+selected statement lists -- not two whole functions, and with no name-blanking
+step, since there is no enclosing function name to normalise -- are rewritten
+and compared exactly like whole-function mode. ``--move`` and ``--move-slice``
+may appear in the same invocation and share the one ``--rewrite`` list, so
+run the two checks that need *different* rewrites (or none) as two separate
+invocations::
+
+    python scripts/check_moved_functions_unchanged.py \
+        --old-ref HEAD~1 \
+        --move-slice "pkg.store:Foo.ensure_schema[1:5]=pkg.bar:Bar.ensure_core[1:5]" \
+        --rewrite "self._db=>self._core._db"
+
+    python scripts/check_moved_functions_unchanged.py \
+        --old-ref HEAD~1 \
+        --move-slice "pkg.store:SqliteFoo.ensure_schema[5:8]=pkg.store:SqliteFoo.ensure_schema[2:5]"
 """
 
 from __future__ import annotations
@@ -108,6 +133,54 @@ class QualifiedName:
     def __str__(self) -> str:
         """Return the original ``<module>:<in_module_path>`` spelling."""
         return f"{self.module}:{self.in_module_path}"
+
+
+@dataclass(frozen=True)
+class SlicedQualifiedName:
+    """A :class:`QualifiedName` plus an optional ``[START:END]`` body slice.
+
+    No brackets means the whole body (equivalent to Python's own ``[:]``);
+    either bound may be left empty the same way a Python slice allows.
+    """
+
+    name: QualifiedName
+    start: int | None
+    end: int | None
+
+    @classmethod
+    def parse(cls, text: str) -> SlicedQualifiedName:
+        """Parse ``<qualified name>`` or ``<qualified name>[START:END]``.
+
+        Splits on the *last* ``[`` rather than with a regex, so the slice's
+        own ``:`` is never confused with the one :meth:`QualifiedName.parse`
+        itself splits on (``module:in_module_path``) -- a plain ``rpartition``
+        cannot backtrack into the wrong field the way an overeager regex
+        alternation could.
+        """
+        if text.endswith("]") and "[" in text:
+            path_text, _, bracket = text.rpartition("[")
+            bracket = bracket[:-1]  # drop the trailing "]"
+            start_text, sep, end_text = bracket.partition(":")
+            if not sep:
+                msg = f"slice {text!r} is missing the ':' inside '[START:END]'"
+                raise ValueError(msg)
+            start = int(start_text) if start_text else None
+            end = int(end_text) if end_text else None
+        else:
+            path_text, start, end = text, None, None
+        return cls(name=QualifiedName.parse(path_text), start=start, end=end)
+
+    def as_slice(self) -> slice:
+        """Return this slice as a plain Python ``slice`` object."""
+        return slice(self.start, self.end)
+
+    def __str__(self) -> str:
+        """Return the original ``<name>`` or ``<name>[START:END]`` spelling."""
+        if self.start is None and self.end is None:
+            return str(self.name)
+        start_text = "" if self.start is None else str(self.start)
+        end_text = "" if self.end is None else str(self.end)
+        return f"{self.name}[{start_text}:{end_text}]"
 
 
 def _read_source_at_ref(ref: str, path: Path) -> str:
@@ -216,6 +289,22 @@ def _apply_rewrites(node: FunctionNode, rewrites: list[tuple[ast.expr, ast.expr]
     return working_copy
 
 
+def _apply_rewrites_to_stmts(
+    stmts: list[ast.stmt], rewrites: list[tuple[ast.expr, ast.expr]]
+) -> list[ast.stmt]:
+    """Return a deep copy of a statement list with every declared rewrite applied.
+
+    ``_RewriteApplier`` is an ``ast.NodeTransformer``; visiting a lone
+    statement list has nothing to call ``.visit`` on directly, so the copy is
+    wrapped in a throwaway ``ast.Module`` first -- ``generic_visit`` walks
+    into its ``body`` list field exactly like any other, visiting (and
+    possibly replacing) each statement and everything nested inside it.
+    """
+    container = ast.Module(body=copy.deepcopy(stmts), type_ignores=[])
+    _RewriteApplier(rewrites).generic_visit(container)
+    return container.body
+
+
 def _normalised(node: FunctionNode) -> FunctionNode:
     """Return a deep copy of *node* with its own name blanked out.
 
@@ -279,6 +368,52 @@ def _compare_function_sources(
     )
 
 
+def _compare_function_slice_sources(
+    old_full_source: str,
+    old_in_module_path: str,
+    new_full_source: str,
+    new_in_module_path: str,
+    rewrites: list[tuple[ast.expr, ast.expr]],
+    *,
+    old_slice: slice,
+    new_slice: slice,
+    old_label: str = "old",
+    new_label: str = "new",
+) -> str | None:
+    """Compare a slice of one function's body statements against another's.
+
+    Unlike :func:`_compare_function_sources`, which proves two whole
+    functions are the same modulo a rename, this proves one function's body
+    is exactly a prefix, a suffix, or some other contiguous section of
+    another's -- what a hand-written split needs, when one function's body
+    is divided between a new collaborator method and a short delegating call
+    left behind. There is no enclosing function name to blank out here (a
+    statement list has no name of its own), so unlike the whole-function
+    comparison this skips that step entirely and rewrites/compares the
+    statement lists as they are.
+    """
+    old_node = _find_function(ast.parse(old_full_source), old_in_module_path)
+    new_node = _find_function(ast.parse(new_full_source), new_in_module_path)
+
+    rewritten_old_stmts = _apply_rewrites_to_stmts(old_node.body[old_slice], rewrites)
+    new_stmts = copy.deepcopy(new_node.body[new_slice])
+
+    old_dump = _dump_ignoring_ctx(rewritten_old_stmts)
+    new_dump = _dump_ignoring_ctx(new_stmts)
+    if old_dump == new_dump:
+        return None
+
+    return "\n".join(
+        difflib.unified_diff(
+            old_dump.splitlines(),
+            new_dump.splitlines(),
+            fromfile=old_label,
+            tofile=new_label,
+            lineterm="",
+        )
+    )
+
+
 def _parse_rewrite(text: str) -> tuple[ast.expr, ast.expr]:
     """Parse ``<old expr>=><new expr>`` into an ``(old, new)`` pair of parsed expressions."""
     old_text, sep, new_text = text.partition("=>")
@@ -297,6 +432,15 @@ def _parse_move(text: str) -> tuple[QualifiedName, QualifiedName]:
         msg = f"move {text!r} is missing the '=' separating old from new qualified name"
         raise ValueError(msg)
     return QualifiedName.parse(old), QualifiedName.parse(new)
+
+
+def _parse_move_slice(text: str) -> tuple[SlicedQualifiedName, SlicedQualifiedName]:
+    """Parse ``<old sliced qualname>=<new sliced qualname>`` into a pair."""
+    old, sep, new = text.partition("=")
+    if not sep:
+        msg = f"move-slice {text!r} is missing the '=' separating old from new qualified name"
+        raise ValueError(msg)
+    return SlicedQualifiedName.parse(old), SlicedQualifiedName.parse(new)
 
 
 def _check_one_move(
@@ -319,6 +463,28 @@ def _check_one_move(
     )
 
 
+def _check_one_slice_move(
+    old_ref: str,
+    old: SlicedQualifiedName,
+    new: SlicedQualifiedName,
+    rewrites: list[tuple[ast.expr, ast.expr]],
+) -> str | None:
+    """Return ``None`` on a match, or a human-readable diff on a mismatch."""
+    old_full_source = _read_source_at_ref(old_ref, old.name.file_path())
+    new_full_source = new.name.file_path().read_text(encoding="utf-8")
+    return _compare_function_slice_sources(
+        old_full_source,
+        old.name.in_module_path,
+        new_full_source,
+        new.name.in_module_path,
+        rewrites,
+        old_slice=old.as_slice(),
+        new_slice=new.as_slice(),
+        old_label=f"{old} (rewritten, at {old_ref})",
+        new_label=str(new),
+    )
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -326,10 +492,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--move",
         action="append",
-        required=True,
+        default=[],
         dest="moves",
         metavar="OLD_QUALNAME=NEW_QUALNAME",
         help="A moved function, repeatable.",
+    )
+    parser.add_argument(
+        "--move-slice",
+        action="append",
+        default=[],
+        dest="move_slices",
+        metavar="OLD_QUALNAME[START:END]=NEW_QUALNAME[START:END]",
+        help="A statement-slice comparison, repeatable. See the module docstring.",
     )
     parser.add_argument(
         "--rewrite",
@@ -339,7 +513,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="OLD=>NEW",
         help="A subtree rewrite applied to the old source, repeatable.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not args.moves and not args.move_slices:
+        parser.error("at least one --move or --move-slice is required")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -347,23 +524,37 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     rewrites = [_parse_rewrite(text) for text in args.rewrites]
     moves = [_parse_move(text) for text in args.moves]
+    move_slices = [_parse_move_slice(text) for text in args.move_slices]
 
-    failures: list[tuple[QualifiedName, QualifiedName, str]] = []
+    failures: list[tuple[object, object, str]] = []
     for old_name, new_name in moves:
         diff = _check_one_move(args.old_ref, old_name, new_name, rewrites)
         if diff is not None:
             failures.append((old_name, new_name, diff))
+
+    slice_failures: list[tuple[object, object, str]] = []
+    for old_sliced, new_sliced in move_slices:
+        diff = _check_one_slice_move(args.old_ref, old_sliced, new_sliced, rewrites)
+        if diff is not None:
+            slice_failures.append((old_sliced, new_sliced, diff))
 
     for old_name, new_name, diff in failures:
         print(f"CHANGED: {old_name} -> {new_name}")
         print(diff)
         print()
 
-    if failures:
-        print(f"{len(failures)} of {len(moves)} moved function(s) changed beyond the rewrite map.")
+    for old_sliced, new_sliced, diff in slice_failures:
+        print(f"CHANGED (slice): {old_sliced} -> {new_sliced}")
+        print(diff)
+        print()
+
+    total = len(moves) + len(move_slices)
+    total_failures = len(failures) + len(slice_failures)
+    if total_failures:
+        print(f"{total_failures} of {total} move/slice comparisons changed beyond the rewrite map.")
         return 1
 
-    print(f"All {len(moves)} moved function(s) unchanged modulo the declared rewrite map.")
+    print(f"All {total} move/slice comparisons unchanged modulo the declared rewrite map.")
     return 0
 
 

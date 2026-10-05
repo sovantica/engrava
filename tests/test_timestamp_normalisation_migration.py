@@ -42,6 +42,7 @@ from engrava import SqliteEngravaCore
 from engrava.domain.exceptions import CoreMigrationError
 from engrava.domain.models import EdgeRecord, ThoughtRecord
 from engrava.infrastructure.sqlite import engrava_core as _core
+from engrava.infrastructure.sqlite.core import migrator as _migrator_module
 from tests.test_migration_upgrade_chains import (
     _bootstrap_core_at_version,
     _capture_schema_shape,
@@ -526,7 +527,7 @@ async def test_paging_continues_past_a_page_of_values_it_cannot_rewrite(
     v20_db: aiosqlite.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A full page of untouched values must not end the scan early."""
-    monkeypatch.setattr(_core, "_TIMESTAMP_NORMALISATION_BATCH_SIZE", 3)
+    monkeypatch.setattr(_migrator_module, "_TIMESTAMP_NORMALISATION_BATCH_SIZE", 3)
     planted = [
         "bad-1", "bad-2", "bad-3", "2026-01-02 03:04:05", "bad-4",
         "20260102T030405", "2026-01-02T03:04:05+00:00", "2026-01-02", "bad-5",
@@ -555,7 +556,7 @@ async def test_a_rewrite_that_leaves_a_value_non_canonical_fails_the_step(
     def _broken_formatter(value: object) -> str | None:
         return value if isinstance(value, str) else None
 
-    monkeypatch.setattr(_core, "canonical_timestamp_or_none", _broken_formatter)
+    monkeypatch.setattr(_migrator_module, "canonical_timestamp_or_none", _broken_formatter)
     with pytest.raises(CoreMigrationError, match=r"thought\.created_at still holds"):
         await SqliteEngravaCore(v20_db).ensure_schema()
 

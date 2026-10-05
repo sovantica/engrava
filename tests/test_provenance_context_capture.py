@@ -662,7 +662,7 @@ class TestMigration:
         """The v16 -> v17 helper adds the column and both identity indexes."""
         await _bootstrap_core_at_v16(fresh_db)
         store = SqliteEngravaCore(fresh_db)
-        await store._migrate_core_v16_to_v17()
+        await store._migrator._migrate_core_v16_to_v17()
 
         assert "provenance" in await _column_names(fresh_db, "thought")
         for index_name in PROV_IDENTITY_INDEXES:
@@ -674,7 +674,7 @@ class TestMigration:
         store = SqliteEngravaCore(fresh_db)
 
         for _ in range(3):
-            await store._migrate_core_v16_to_v17()
+            await store._migrator._migrate_core_v16_to_v17()
 
         assert (await _column_names(fresh_db, "thought")).count("provenance") == 1
         for index_name in PROV_IDENTITY_INDEXES:
@@ -790,7 +790,7 @@ class TestMigration:
         assert "edge" not in tables
 
         store = SqliteEngravaCore(fresh_db)
-        await store._migrate_core_v16_to_v17()  # must not raise
+        await store._migrator._migrate_core_v16_to_v17()  # must not raise
 
         assert "provenance" in await _column_names(fresh_db, "thought")
         for index_name in PROV_IDENTITY_INDEXES:

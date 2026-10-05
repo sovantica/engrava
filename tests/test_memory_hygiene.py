@@ -554,7 +554,7 @@ class TestCore18Migration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             for _ in range(3):
-                await s._migrate_core_v17_to_v18()
+                await s._migrator._migrate_core_v17_to_v18()
             cursor = await conn.execute("PRAGMA table_info(thought)")
             names = [row["name"] for row in await cursor.fetchall()]
             assert names.count("pinned") == 1
@@ -674,7 +674,7 @@ class TestArchivedAtColumnMigration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             for _ in range(3):
-                await s._migrate_core_v19_to_v20()
+                await s._migrator._migrate_core_v19_to_v20()
             cursor = await conn.execute("PRAGMA table_info(thought)")
             names = [row["name"] for row in await cursor.fetchall()]
             assert names.count("archived_at") == 1

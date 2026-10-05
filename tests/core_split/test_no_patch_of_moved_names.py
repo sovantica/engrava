@@ -42,7 +42,22 @@ from pathlib import Path
 #: Names a collaborator extraction has moved out of ``engrava_core.py``'s own
 #: namespace. Grows by one extraction's worth each time a later step moves
 #: something tests patch directly.
-MOVED_NAMES = frozenset({"_LatencyRingBuffer", "_SUPPRESS_SEARCH_METRICS"})
+MOVED_NAMES = frozenset(
+    {
+        "_LatencyRingBuffer",
+        "_SUPPRESS_SEARCH_METRICS",
+        "_run_cleanup_step_quietly",
+        "CORE_SCHEMA_HEAD_VERSION",
+        "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
+        "_FK_RECREATE_TARGET_VERSION",
+        "_CORE_TABLE_NAMES",
+        "_CANONICAL_TIMESTAMP_COLUMNS",
+        "_CANONICAL_WHOLE_SECOND_GLOB",
+        "_CANONICAL_FRACTION_GLOB",
+        "_ZERO_FRACTION_GLOB",
+        "_TIMESTAMP_NORMALISATION_BATCH_SIZE",
+    }
+)
 
 _ENGRAVA_CORE_MODULE = "engrava.infrastructure.sqlite.engrava_core"
 _TESTS_ROOT = Path(__file__).parent.parent

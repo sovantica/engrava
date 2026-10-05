@@ -2323,11 +2323,15 @@ class TestBootstrapShapeCheckIsSelfUpdating:
             # check compares them instead of short-circuiting on "nothing
             # exists yet". Against the schema it was actually bootstrapped
             # from, the check passes.
-            assert await store._existing_core_tables_match_bootstrap_shape(real_schema_sql) is True
+            assert (
+                await store._migrator._existing_core_tables_match_bootstrap_shape(real_schema_sql)
+                is True
+            )
             # Against a schema one column further, it correctly reports the
             # gap -- no change to this method itself is needed to catch it.
             assert (
-                await store._existing_core_tables_match_bootstrap_shape(future_schema_sql) is False
+                await store._migrator._existing_core_tables_match_bootstrap_shape(future_schema_sql)
+                is False
             )
 
 
@@ -2370,7 +2374,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
                 await db.execute("DROP TABLE embedding")
 
             monkeypatch.setattr(
-                core,
+                core._migrator,
                 "_recreate_embedding_with_fk",
                 _drop_embedding_without_recreate,
             )
@@ -2426,7 +2430,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
 
             # First attempt: the recreate fails mid-swap.
             with (
-                patch.object(core, "_recreate_embedding_with_fk", _drop_then_fail),
+                patch.object(core._migrator, "_recreate_embedding_with_fk", _drop_then_fail),
                 pytest.raises(RuntimeError, match="injected mid-recreate"),
             ):
                 await core.ensure_schema()
@@ -2536,7 +2540,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
                     msg = "injected body failure"
                     raise RuntimeError(msg)
 
-                monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+                monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             if failing_statement is not None:
                 real_execute = db.execute
@@ -2637,7 +2641,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             async def _failing_rollback() -> None:
                 msg = "injected rollback failure"
@@ -2688,7 +2692,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_execute = db.execute
 
@@ -2899,7 +2903,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_rollback = db.rollback
             started = asyncio.Event()
@@ -2962,7 +2966,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_execute = db.execute
             started = asyncio.Event()
@@ -3010,11 +3014,11 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: mycol"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_same)
         # No raise: the exact duplicate signal for this column is the idempotent
         # re-run marker and is tolerated.
-        await store._add_column_if_absent("thought", "mycol", "TEXT")
+        await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_duplicate_message_for_other_column_propagates(
         self,
@@ -3030,10 +3034,10 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: othercol"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_other)
         with pytest.raises(aiosqlite.OperationalError, match="othercol"):
-            await store._add_column_if_absent("thought", "mycol", "TEXT")
+            await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_duplicate_message_for_prefix_column_propagates(
         self,
@@ -3054,10 +3058,10 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: mycol_extra"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_prefix)
         with pytest.raises(aiosqlite.OperationalError, match="mycol_extra"):
-            await store._add_column_if_absent("thought", "mycol", "TEXT")
+            await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_unrelated_operational_error_propagates(
         self,
@@ -3065,7 +3069,7 @@ class TestAddColumnIfAbsentExactMatch:
     ) -> None:
         """A non-duplicate OperationalError (e.g. no such table) propagates."""
         with pytest.raises(aiosqlite.OperationalError):
-            await store._add_column_if_absent("no_such_table", "c", "TEXT")
+            await store._migrator._add_column_if_absent("no_such_table", "c", "TEXT")
 
 
 # ----------------------------------------------------------------------

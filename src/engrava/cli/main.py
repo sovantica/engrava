@@ -2678,7 +2678,7 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
     (``thought_fts_config``, the hyphen-aware ``unicode61`` config
     schema_core.sql sets up) -- it neither touches that configuration nor
     needs to restate it, so this does not duplicate what
-    :meth:`SqliteEngravaCore._rebuild_fts_index` (the core-schema-v3
+    :meth:`CoreSchemaMigrator._rebuild_fts_index` (the core-schema-v3
     migration step) does to *create* that configuration in the first place.
 
     Args:

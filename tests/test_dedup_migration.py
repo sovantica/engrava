@@ -119,7 +119,7 @@ async def test_migrate_v9_to_v10_adds_column_and_index(
     assert not await _index_exists(fresh_db, "idx_thought_content_hash")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v9_to_v10()
+    await store._migrator._migrate_core_v9_to_v10()
 
     cols_after = await _table_columns(fresh_db, "thought")
     assert "content_hash" in cols_after
@@ -134,7 +134,7 @@ async def test_migrate_v9_to_v10_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v9_to_v10()
+        await store._migrator._migrate_core_v9_to_v10()
 
     cols = await _table_columns(fresh_db, "thought")
     assert "content_hash" in cols
@@ -157,7 +157,7 @@ async def test_migrate_v9_to_v10_preserves_existing_rows(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v9_to_v10()
+    await store._migrator._migrate_core_v9_to_v10()
 
     cursor = await fresh_db.execute(
         "SELECT thought_id, content, content_hash FROM thought WHERE thought_id = ?",

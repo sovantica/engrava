@@ -109,7 +109,7 @@ async def test_migrate_v10_to_v11_adds_column(
     assert "metadata_json" not in cols_before
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v10_to_v11()
+    await store._migrator._migrate_core_v10_to_v11()
 
     cols_after = await _table_columns(fresh_db, "thought")
     assert "metadata_json" in cols_after
@@ -123,7 +123,7 @@ async def test_migrate_v10_to_v11_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v10_to_v11()
+        await store._migrator._migrate_core_v10_to_v11()
 
     cols = await _table_columns(fresh_db, "thought")
     assert "metadata_json" in cols
@@ -145,7 +145,7 @@ async def test_migrate_v10_to_v11_preserves_existing_rows_with_default(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v10_to_v11()
+    await store._migrator._migrate_core_v10_to_v11()
 
     cursor = await fresh_db.execute(
         "SELECT thought_id, content, metadata_json FROM thought WHERE thought_id = ?",

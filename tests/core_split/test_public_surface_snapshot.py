@@ -38,7 +38,22 @@ _DATA_PATH = Path(__file__).parent / "data" / "public_surface_snapshot.json"
 #: by design (see ``_module_bound_names`` below) -- so a moved name needs an
 #: explicit entry here to stay in the snapshot. Each later extraction adds the
 #: module-level names it moves.
-RE_EXPORTS = frozenset({"_LatencyRingBuffer", "_SUPPRESS_SEARCH_METRICS"})
+RE_EXPORTS = frozenset(
+    {
+        "_LatencyRingBuffer",
+        "_SUPPRESS_SEARCH_METRICS",
+        "_run_cleanup_step_quietly",
+        "CORE_SCHEMA_HEAD_VERSION",
+        "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
+        "_FK_RECREATE_TARGET_VERSION",
+        "_CORE_TABLE_NAMES",
+        "_CANONICAL_TIMESTAMP_COLUMNS",
+        "_CANONICAL_WHOLE_SECOND_GLOB",
+        "_CANONICAL_FRACTION_GLOB",
+        "_ZERO_FRACTION_GLOB",
+        "_TIMESTAMP_NORMALISATION_BATCH_SIZE",
+    }
+)
 
 #: Private seams other code reaches directly, even though they are not part
 #: of the public (non-underscore) surface: Sova calls ``_probe_fts``;

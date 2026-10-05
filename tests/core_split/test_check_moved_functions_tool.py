@@ -299,6 +299,141 @@ def test_compound_tuple_del_rewrite_is_reported_unchanged() -> None:
     assert diff is None
 
 
+def _compare_slice(
+    old_source: str,
+    old_path: str,
+    new_source: str,
+    new_path: str,
+    *,
+    old_slice: slice,
+    new_slice: slice,
+    rewrites: list[tuple[str, str]] | None = None,
+) -> str | None:
+    """Dedent both sources and run the tool's slice-mode comparison on them."""
+    parsed_rewrites = [check_tool._parse_rewrite(f"{old}=>{new}") for old, new in rewrites or []]
+    return check_tool._compare_function_slice_sources(
+        textwrap.dedent(old_source),
+        old_path,
+        textwrap.dedent(new_source),
+        new_path,
+        parsed_rewrites,
+        old_slice=old_slice,
+        new_slice=new_slice,
+    )
+
+
+def test_slice_mode_matches_a_prefix_despite_a_different_docstring() -> None:
+    """Slice mode skips each function's own docstring at ``body[0]``.
+
+    The two docstrings differ (and are excluded from both slices), but the
+    three statements after them are identical -- proving a split can move
+    the version-dispatch prefix of one function into a differently
+    documented new one and still verify unchanged.
+    """
+    old_source = '''
+        def old_func():
+            """Old docstring."""
+            a = 1
+            b = 2
+            return a + b
+    '''
+    new_source = '''
+        def new_func():
+            """A completely different new docstring."""
+            a = 1
+            b = 2
+            return a + b
+    '''
+    diff = _compare_slice(
+        old_source, "old_func", new_source, "new_func", old_slice=slice(1, 4), new_slice=slice(1, 4)
+    )
+    assert diff is None
+
+
+def test_slice_mode_catches_a_dropped_statement() -> None:
+    """A statement missing from the new slice is reported changed."""
+    old_source = """
+        def old_func():
+            a = 1
+            b = 2
+            return a + b
+    """
+    new_source = """
+        def new_func():
+            a = 1
+            return a + b
+    """
+    diff = _compare_slice(
+        old_source, "old_func", new_source, "new_func", old_slice=slice(0, 3), new_slice=slice(0, 2)
+    )
+    assert diff is not None
+
+
+def test_slice_mode_tail_matches_the_suffix_after_a_delegating_call() -> None:
+    """The statements *after* a split point compare unchanged too.
+
+    Mirrors ``ensure_schema``'s own split: the old function's tail
+    (everything after its version-dispatch prefix) must equal the new
+    function's tail (everything after its one-line delegating call).
+    """
+    old_source = """
+        def old_func(self):
+            self._dispatch()
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._probe()
+    """
+    new_source = """
+        def new_func(self):
+            self._migrator.dispatch()
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._probe()
+    """
+    diff = _compare_slice(
+        old_source, "old_func", new_source, "new_func", old_slice=slice(1, 3), new_slice=slice(1, 3)
+    )
+    assert diff is None
+
+
+def test_slice_mode_applies_the_rewrite_map_like_whole_function_mode() -> None:
+    """A declared rewrite applies inside a slice comparison just as it does for a whole function."""
+    old_source = """
+        def old_func(self):
+            a = 1
+            return self._db
+    """
+    new_source = """
+        def new_func(self):
+            a = 1
+            return self._core._db
+    """
+    diff = _compare_slice(
+        old_source,
+        "old_func",
+        new_source,
+        "new_func",
+        old_slice=slice(0, 2),
+        new_slice=slice(0, 2),
+        rewrites=[("self._db", "self._core._db")],
+    )
+    assert diff is None
+
+
+def test_sliced_qualified_name_parses_bounds_and_round_trips() -> None:
+    """``[START:END]`` parses into integers; an empty bound parses as ``None``."""
+    sliced = check_tool.SlicedQualifiedName.parse("pkg.mod:Class.method[1:5]")
+    assert sliced.name == check_tool.QualifiedName(module="pkg.mod", in_module_path="Class.method")
+    assert (sliced.start, sliced.end) == (1, 5)
+    assert sliced.as_slice() == slice(1, 5)
+    assert str(sliced) == "pkg.mod:Class.method[1:5]"
+
+    open_ended = check_tool.SlicedQualifiedName.parse("pkg.mod:func[2:]")
+    assert (open_ended.start, open_ended.end) == (2, None)
+
+    whole_body = check_tool.SlicedQualifiedName.parse("pkg.mod:func")
+    assert (whole_body.start, whole_body.end) == (None, None)
+    assert str(whole_body) == "pkg.mod:func"
+
+
 def test_compound_tuple_rewrite_still_catches_a_real_change() -> None:
     """Ignoring ``ctx`` in the final comparison does not swallow a genuine difference.
 

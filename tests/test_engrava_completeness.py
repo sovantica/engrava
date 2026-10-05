@@ -573,7 +573,7 @@ class TestMigrationCoreV3ToV4:
         await conn.commit()
 
         # Re-run migration
-        await store._migrate_core_v3_to_v4()
+        await store._migrator._migrate_core_v3_to_v4()
         await conn.commit()
 
         t2 = await store.get_thought("t-bf")
@@ -601,7 +601,7 @@ class TestMigrationCoreV3ToV4:
         )
         await conn.commit()
 
-        await store._migrate_core_v3_to_v4()
+        await store._migrator._migrate_core_v3_to_v4()
         await conn.commit()
 
         t = await store.get_thought("t-partial")

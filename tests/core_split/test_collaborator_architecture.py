@@ -5,9 +5,9 @@ A **static source-dependency contract**, in the same spirit as
 collaborator module with ``ast`` and never imports or runs it, so a
 deliberately broken module (one that would raise on import) still gets
 checked. "Collaborator module" means every ``*.py`` file directly under
-``engrava/infrastructure/sqlite/core/`` except ``__init__.py`` and the two
-shared helpers, ``_logging.py`` and ``_clock.py``, which every collaborator
-may import.
+``engrava/infrastructure/sqlite/core/`` except ``__init__.py`` and the shared
+helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py`` and
+``schema_constants.py`` -- which every collaborator may import.
 
 Seven rules are enforced, each tied to one of the mechanics the staged
 collaborator-decomposition programme relies on for every extraction after
@@ -49,7 +49,8 @@ this one:
    ``self`` is walked in full, since it closes over the enclosing method's
    ``self``.
 5. A collaborator module never imports another collaborator module (the
-   ``_logging``/``_clock`` helpers are allowed).
+   ``_logging``/``_clock``/``_cleanup``/``schema_constants`` helpers are
+   allowed).
 6. A collaborator module never imports ``engrava_core`` outside an
    ``if TYPE_CHECKING:`` block.
 7. A collaborator never calls a public ``SqliteEngravaCore`` method, or one
@@ -81,7 +82,7 @@ _CORE_PACKAGE_PREFIX = "engrava.infrastructure.sqlite.core"
 
 #: Shared helpers every collaborator may import without tripping the
 #: sibling-import rule.
-_HELPER_STEMS = frozenset({"_logging", "_clock"})
+_HELPER_STEMS = frozenset({"_logging", "_clock", "_cleanup", "schema_constants"})
 
 #: The one attribute every collaborator's ``__init__`` may always assign:
 #: the facade reference itself.
@@ -96,9 +97,33 @@ _OWNED_STATE: dict[str, frozenset[str]] = {
 
 #: Qualified names (``<module stem>.<Class>.<method>`` or
 #: ``<module stem>.<function>``) exempted from the transaction-literal and
-#: commit/rollback/executescript rules. Empty in this change; the schema
-#: migrator's own DDL transactions populate this when it is extracted.
-_TRANSACTION_ALLOWLIST: frozenset[str] = frozenset()
+#: commit/rollback/executescript rules. The schema migrator keeps its own DDL
+#: transactions, unlike every other collaborator, which goes through the
+#: facade's write-lock machinery instead: these six hold every
+#: transaction-control site that survived the move unchanged, each with its
+#: own reason.
+_TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        # Runs the fresh-bootstrap ``executescript`` of schema_core.sql.
+        "migrator.CoreSchemaMigrator.ensure_core",
+        # Opens/commits/rolls back the per-step ``BEGIN IMMEDIATE`` transaction
+        # that wraps every core migration step but the FK recreate.
+        "migrator.CoreSchemaMigrator._run_pending_core_migrations",
+        # Runs ``executescript`` against a disposable, in-memory reference
+        # connection to compare column shapes -- never the live connection.
+        "migrator.CoreSchemaMigrator._existing_core_tables_match_bootstrap_shape",
+        # Creates the FTS5 sync triggers, whose own trigger bodies contain
+        # literal ``BEGIN ... END`` DDL.
+        "migrator.CoreSchemaMigrator._rebuild_fts_index",
+        # Owns the FK-recreate step's ``SAVEPOINT``/``ROLLBACK TO``/``RELEASE``
+        # and the leading/trailing ``commit()`` around it -- the one step
+        # excluded from the outer per-step transaction (see its docstring).
+        "migrator.CoreSchemaMigrator._recreate_child_tables_with_fk_atomically",
+        # Passes ``self._core._db.rollback`` as the cleanup callable after a
+        # successful FK recreate.
+        "migrator.CoreSchemaMigrator._restore_after_successful_recreate",
+    }
+)
 
 _TRANSACTION_TOKEN_RE = re.compile(
     r"\b(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b", re.IGNORECASE
@@ -589,6 +614,9 @@ def test_collaborator_modules_are_discovered() -> None:
     """
     stems = {path.stem for path in _collaborator_modules()}
     assert "metrics" in stems
+    assert "migrator" in stems
+    assert "_cleanup" not in stems
+    assert "schema_constants" not in stems
 
 
 # -- unit tests of the owned-state rule itself, on synthetic source ---------
