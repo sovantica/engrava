@@ -156,14 +156,22 @@ ignore = [
 "tests/**" = ["S101", "PLR2004", "D", "SLF001", "PT011", "B017", "FBT", "PLC0415", "ARG001", "ARG002"]
 "examples/**" = ["T201", "INP001", "D"]
 "scripts/**" = ["INP001", "T201", "ASYNC240"]
-# Both scripts import from tests/ (not an installed package), so they must
-# insert the repository root onto sys.path before that import can resolve --
-# the import cannot be moved above the sys.path mutation it depends on.
-# Scoped to these two files, not scripts/** as a whole: every other script
-# here is a genuine top-of-file-import script, and a directory-wide E402
-# ignore would stop catching a real ordering mistake in any of them.
+# These three scripts import from tests/ (not an installed package), so they
+# must insert the repository root onto sys.path before that import can
+# resolve -- the import cannot be moved above the sys.path mutation it
+# depends on. Scoped to these files, not scripts/** as a whole: every other
+# script here is a genuine top-of-file-import script, and a directory-wide
+# E402 ignore would stop catching a real ordering mistake in any of them.
 "scripts/build_upgrade_fixture.py" = ["E402"]
 "scripts/regenerate_search_goldens.py" = ["E402"]
+"scripts/regenerate_core_split_baselines.py" = ["E402"]
+# The collaborator modules behind the SQLite store are constructed with a
+# reference to the facade (``core``) and are deliberately required to read
+# its configuration and connection live rather than copy them -- the facade's
+# connection can be replaced at runtime (quarantine), so a copied reference
+# would keep writing to a stale one. That is the whole point of the pattern,
+# not a boundary slip to flag one access at a time.
+"src/engrava/infrastructure/sqlite/core/*.py" = ["SLF001"]
 
 [tool.mypy]
 strict = true

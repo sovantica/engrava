@@ -27,7 +27,6 @@ import uuid as _uuid
 from dataclasses import dataclass
 from importlib import resources
 from itertools import islice
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Self
 
 import aiosqlite
@@ -111,6 +110,12 @@ from engrava.domain.protocols.embedding_provider import RoleAwareEmbeddingProvid
 from engrava.domain.protocols.hooks import DefaultEngravaHooks, EngravaHooksProtocol
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
+from engrava.infrastructure.sqlite.core.metrics import (
+    _SUPPRESS_SEARCH_METRICS,
+)
+from engrava.infrastructure.sqlite.core.metrics import (
+    _LatencyRingBuffer as _LatencyRingBuffer,  # noqa: PLC0414
+)
 from engrava.infrastructure.sqlite.hygiene import (
     EvictionReason,
     HygieneResult,
@@ -122,6 +127,7 @@ from engrava.infrastructure.sqlite.journal_writer import JournalWriter
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Sequence
+    from pathlib import Path
 
     from engrava.config import (
         EmbeddingConfig,
@@ -132,7 +138,7 @@ if TYPE_CHECKING:
     )
     from engrava.domain.manifest import ExtensionManifest
     from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
-    from engrava.domain.models.metrics import EngravaMetrics, LatencyHistogram
+    from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.protocols.cycle_provider import CycleProvider
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
@@ -1018,10 +1024,6 @@ _VEC0_OVERFETCH_CAP = 500
 #: input set never exceeds the limit (newer SQLite raises the default, but
 #: staying at 999 is safe on every supported build).
 _SQLITE_MAX_VARS = 999
-_SUPPRESS_SEARCH_METRICS: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "engrava_suppress_search_metrics",
-    default=False,
-)
 
 #: Task-local suppression for a nested write's own auto-commit, read only by
 #: :meth:`SqliteEngravaCore._maybe_commit`. ``run_hygiene`` sets this for the
@@ -1035,43 +1037,6 @@ _SUPPRESS_NESTED_AUTO_COMMIT: contextvars.ContextVar[bool] = contextvars.Context
     "engrava_suppress_nested_auto_commit",
     default=False,
 )
-
-
-class _LatencyRingBuffer:
-    """Fixed-size async-safe ring buffer of recent search latencies."""
-
-    def __init__(self, window_size: int = 1000) -> None:
-        self._window_size = window_size
-        self._buf: list[float] = []
-        self._lock = asyncio.Lock()
-
-    async def record(self, latency_ms: float) -> None:
-        """Append a latency sample, evicting the oldest entry if needed."""
-        async with self._lock:
-            if len(self._buf) >= self._window_size:
-                self._buf.pop(0)
-            self._buf.append(latency_ms)
-
-    async def snapshot(self) -> LatencyHistogram:
-        """Return percentile statistics for the current window."""
-        from engrava.domain.models.metrics import LatencyHistogram  # noqa: PLC0415
-
-        async with self._lock:
-            samples = list(self._buf)
-
-        if not samples:
-            return LatencyHistogram()
-
-        arr = np.asarray(samples, dtype=np.float64)
-        return LatencyHistogram(
-            sample_count=len(samples),
-            p50_ms=float(np.percentile(arr, 50)),
-            p95_ms=float(np.percentile(arr, 95)),
-            p99_ms=float(np.percentile(arr, 99)),
-            min_ms=float(np.min(arr)),
-            max_ms=float(np.max(arr)),
-            mean_ms=float(np.mean(arr)),
-        )
 
 
 #: Default hard cap on the number of *distinct* thought ids the in-process
@@ -1868,7 +1833,11 @@ class SqliteEngravaCore:
             )
         else:
             self._metrics_config = _MetricsConfig()
-        self._latency_buffer = _LatencyRingBuffer(self._metrics_config.window_size)
+        from engrava.infrastructure.sqlite.core.metrics import (  # noqa: PLC0415
+            MetricsCollector,
+        )
+
+        self._metrics = MetricsCollector(self)
         self._operation_count: int = 0
         self._manifests: tuple[ExtensionManifest, ...] = tuple(manifests)
         # Serialises the dedup ``check existing -> INSERT or UPDATE``
@@ -2092,94 +2061,9 @@ class SqliteEngravaCore:
         )
         return await journal.verify_integrity()
 
-    async def _record_search_latency(self, latency_ms: float) -> None:
-        """Record a completed public-search latency when metrics are enabled."""
-        if self._metrics_config.enabled and not _SUPPRESS_SEARCH_METRICS.get():
-            await self._latency_buffer.record(latency_ms)
-
-    async def _main_db_path(self) -> Path | None:
-        """Resolve the main SQLite file path from the active connection."""
-        cursor = await self._db.execute("PRAGMA database_list")
-        rows = await cursor.fetchall()
-        for row in rows:
-            if str(row[1]) == "main" and row[2]:
-                return Path(str(row[2]))
-        return None
-
-    async def _storage_footprint(self) -> tuple[int, int, int, int]:
-        """Return ``(db_bytes, wal_bytes, vec_index_bytes, total_bytes)``."""
-        db_path = await self._main_db_path()
-        if db_path is None:
-            return (0, 0, 0, 0)
-
-        db_bytes = db_path.stat().st_size if db_path.exists() else 0
-        wal_path = Path(f"{db_path}-wal")
-        wal_bytes = wal_path.stat().st_size if wal_path.exists() else 0  # noqa: ASYNC240
-        vec_index_bytes = 0
-        total_bytes = db_bytes + wal_bytes + vec_index_bytes
-        return (db_bytes, wal_bytes, vec_index_bytes, total_bytes)
-
     async def metrics(self) -> EngravaMetrics:
         """Return a point-in-time snapshot of store health and workload metrics."""
-        import time  # noqa: PLC0415
-
-        from engrava.domain.models.metrics import (  # noqa: PLC0415
-            EdgeCounts,
-            EngravaMetrics,
-            StorageFootprint,
-            ThoughtCounts,
-        )
-
-        snapshot_ts = time.time()
-        if not self._metrics_config.enabled:
-            return EngravaMetrics(snapshot_timestamp=snapshot_ts)
-
-        thought_by_type_cursor = await self._db.execute(
-            "SELECT thought_type, COUNT(*) FROM thought GROUP BY thought_type"
-        )
-        thought_by_type_rows = await thought_by_type_cursor.fetchall()
-        thought_by_type = {str(row[0]): int(row[1]) for row in thought_by_type_rows}
-
-        thought_by_status_cursor = await self._db.execute(
-            "SELECT lifecycle_status, COUNT(*) FROM thought GROUP BY lifecycle_status"
-        )
-        thought_by_status_rows = await thought_by_status_cursor.fetchall()
-        thought_by_status = {str(row[0]): int(row[1]) for row in thought_by_status_rows}
-
-        thought_total_cursor = await self._db.execute("SELECT COUNT(*) FROM thought")
-        thought_total_row = await thought_total_cursor.fetchone()
-        thought_total = int(thought_total_row[0]) if thought_total_row is not None else 0
-
-        edge_by_type_cursor = await self._db.execute(
-            "SELECT edge_type, COUNT(*) FROM edge GROUP BY edge_type"
-        )
-        edge_by_type_rows = await edge_by_type_cursor.fetchall()
-        edge_by_type = {str(row[0]): int(row[1]) for row in edge_by_type_rows}
-
-        edge_total_cursor = await self._db.execute("SELECT COUNT(*) FROM edge")
-        edge_total_row = await edge_total_cursor.fetchone()
-        edge_total = int(edge_total_row[0]) if edge_total_row is not None else 0
-
-        db_bytes, wal_bytes, vec_index_bytes, total_bytes = await self._storage_footprint()
-        latency_snapshot = await self._latency_buffer.snapshot()
-
-        return EngravaMetrics(
-            snapshot_timestamp=snapshot_ts,
-            measured=True,
-            thoughts=ThoughtCounts(
-                by_type=thought_by_type,
-                by_status=thought_by_status,
-                total=thought_total,
-            ),
-            edges=EdgeCounts(by_type=edge_by_type, total=edge_total),
-            storage=StorageFootprint(
-                db_bytes=db_bytes,
-                wal_bytes=wal_bytes,
-                vec_index_bytes=vec_index_bytes,
-                total_bytes=total_bytes,
-            ),
-            search_latency=latency_snapshot,
-        )
+        return await self._metrics.snapshot()
 
     async def max_cycle(self) -> int:
         """Return the store's cognitive-cycle high-water mark.
@@ -11321,7 +11205,7 @@ class SqliteEngravaCore:
             raise VectorDimensionMismatchError(expected=expected_dim, actual=len(query_vector))
         if _query_vector_is_degenerate(query_vector):
             self._vector_arm_degradation_count += 1
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return []
 
         if self._vector_backend is not None and _filter_clause is None:
@@ -11349,7 +11233,7 @@ class SqliteEngravaCore:
                 include_archived=include_archived,
             )
             filtered = _sort_scored_descending(filtered)[:top_k]
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return filtered
         results = await self._search_similar_numpy(
             query_vector,
@@ -11358,7 +11242,7 @@ class SqliteEngravaCore:
             include_archived=include_archived,
             _filter_clause=_filter_clause,
         )
-        await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+        await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
         return results
 
     async def _filter_expired_results(
@@ -11612,21 +11496,21 @@ class SqliteEngravaCore:
 
         _t_start = _time.perf_counter()
         if not query or not query.strip():
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return []
 
         if not self._fts_probed:
             await self._probe_fts()
 
         if not self._fts_available:
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return []
 
         normalized_query = _normalize_fts_query(query)
         if not normalized_query:
             # The query held no indexable term (e.g. only punctuation); an empty
             # MATCH string is a syntax error in FTS5, so short-circuit to empty.
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return []
 
         filter_sql = ""
@@ -11701,7 +11585,7 @@ class SqliteEngravaCore:
             )
             fallback_query = _normalize_fts_query_bare(query)
             if not fallback_query:
-                await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+                await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
                 return []
             try:
                 cursor = await self._db.execute(
@@ -11731,10 +11615,10 @@ class SqliteEngravaCore:
                     type(exc).__name__,
                     getattr(exc, "sqlite_errorname", None),
                 )
-                await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+                await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
                 return []
         results = [(row["thought_id"], float(row["score"])) for row in rows]
-        await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+        await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
         return results
 
     # ------------------------------------------------------------------
@@ -13242,7 +13126,7 @@ class SqliteEngravaCore:
                 top_k=top_k,
             )
 
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
 
             self._buffer_accesses([tid for tid, _ in final])
             return HybridSearchResult(
@@ -13399,7 +13283,7 @@ class SqliteEngravaCore:
             top_k=top_k,
         )
 
-        await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+        await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
 
         self._buffer_accesses([tid for tid, _ in final])
         return HybridSearchResult(
@@ -13525,12 +13409,12 @@ class SqliteEngravaCore:
         reflection_ids = [str(r["thought_id"]) for r in rows]
 
         if not reflection_ids:
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             return HybridSearchResult(results=[], backends_used=frozenset())
 
         if effective_vector is None:
             # No scoring available — return unranked, capped at top_k
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             self._buffer_accesses(reflection_ids[:top_k])
             return HybridSearchResult(
                 results=[(rid, 0.0) for rid in reflection_ids[:top_k]],
@@ -13540,7 +13424,7 @@ class SqliteEngravaCore:
         # Score each REFLECTION by cosine similarity to the query vector
         q_norm = math.sqrt(sum(x * x for x in effective_vector))
         if q_norm == 0.0:
-            await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+            await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
             self._buffer_accesses(reflection_ids[:top_k])
             return HybridSearchResult(
                 results=[(rid, 0.0) for rid in reflection_ids[:top_k]],
@@ -13584,7 +13468,7 @@ class SqliteEngravaCore:
                 ]
 
         scores = _sort_scored_descending(scores)
-        await self._record_search_latency((_time.perf_counter() - _t_start) * 1000)
+        await self._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
         final_scores = scores[:top_k]
         self._buffer_accesses([rid for rid, _ in final_scores])
         return HybridSearchResult(

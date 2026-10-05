@@ -1,0 +1,62 @@
+[
+  {
+    "sequence_number": 1,
+    "mutation_type": "INSERT_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "ea3ced447d7a7f028f21fb3dbb9697cbcb647d33c2f6a12deb1c96104d6f3f61"
+  },
+  {
+    "sequence_number": 2,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "2199e436ab0b16bf191c501c6bb2ebf78d77279f7a9a61ba4d66560f7c339c0a"
+  },
+  {
+    "sequence_number": 3,
+    "mutation_type": "INSERT_THOUGHT",
+    "target_id": "t-ttl",
+    "entry_hash": "e1cda432d632a0b0d5ad3dc2af4006c44ab8669c8f3ec911bb8ff5faf5115c4d"
+  },
+  {
+    "sequence_number": 4,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-ttl",
+    "entry_hash": "aedd72447a7b7864d16bc3458fc0fb6a654b78d83dad0eb0dc575cd4fa495ae5"
+  },
+  {
+    "sequence_number": 5,
+    "mutation_type": "INSERT_THOUGHT",
+    "target_id": "t-eligible",
+    "entry_hash": "22964ce0e2e2ed7cad3b406574f3719c8071342b9b1bb3db84b1c112a01e2314"
+  },
+  {
+    "sequence_number": 6,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "433a4673d6931dc17cf20415ca15b93e9e21d2dfea67e42e74b1dd9dcc787985"
+  },
+  {
+    "sequence_number": 7,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-eligible",
+    "entry_hash": "13f913769e4ba620013d260ab44cc2b27a69412fb43c1d632f015da397d4db0f"
+  },
+  {
+    "sequence_number": 8,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "611b259d220c064d0bbf65e870e3f885a7116472f781a68c450db1e71cb46109"
+  },
+  {
+    "sequence_number": 9,
+    "mutation_type": "UPDATE_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "2b87dba6c291b609d6eb721f883dfa33a203598bdaed28cbface88cbc1e86e3e"
+  },
+  {
+    "sequence_number": 10,
+    "mutation_type": "DELETE_THOUGHT",
+    "target_id": "t-create",
+    "entry_hash": "7c98d58bf4b7164fe1edb8498260861eaab31df86c82622ae7b563f279598553"
+  }
+]
