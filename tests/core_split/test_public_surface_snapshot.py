@@ -52,6 +52,29 @@ RE_EXPORTS = frozenset(
         "_CANONICAL_FRACTION_GLOB",
         "_ZERO_FRACTION_GLOB",
         "_TIMESTAMP_NORMALISATION_BATCH_SIZE",
+        # core/fts_query.py
+        "_query_is_expert_syntax",
+        "_has_balanced_quoted_phrase",
+        "_normalize_fts_query",
+        "_normalize_fts_query_bare",
+        "_strip_fts_boundary_punctuation",
+        "_collapse_fts_wildcards",
+        "_sanitize_fts_bare_token",
+        "_normalize_fts_token",
+        "_fragment_exposes_fts_operator",
+        "_format_fts_bare_fragment",
+        "_FTS_FIELD_FILTER_RE",
+        "_FTS_UNSAFE_CHAR_RE",
+        "_FTS_BOOLEAN_OPERATORS",
+        # core/scoring.py
+        "_sort_scored_descending",
+        "_normalize_min_max",
+        "_parse_recency_now",
+        "_parse_row_timestamp",
+        # core/collapse.py
+        "_normalize_collapse_key",
+        "_retain_ranked_by_unit",
+        "_collapse_ranked_by_unit",
     }
 )
 

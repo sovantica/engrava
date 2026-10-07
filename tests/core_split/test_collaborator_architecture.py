@@ -6,8 +6,9 @@ collaborator module with ``ast`` and never imports or runs it, so a
 deliberately broken module (one that would raise on import) still gets
 checked. "Collaborator module" means every ``*.py`` file directly under
 ``engrava/infrastructure/sqlite/core/`` except ``__init__.py`` and the shared
-helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py`` and
-``schema_constants.py`` -- which every collaborator may import.
+helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py``,
+``schema_constants.py``, ``fts_query.py``, ``scoring.py`` and ``collapse.py``
+-- which every collaborator may import.
 
 Seven rules are enforced, each tied to one of the mechanics the staged
 collaborator-decomposition programme relies on for every extraction after
@@ -49,8 +50,8 @@ this one:
    ``self`` is walked in full, since it closes over the enclosing method's
    ``self``.
 5. A collaborator module never imports another collaborator module (the
-   ``_logging``/``_clock``/``_cleanup``/``schema_constants`` helpers are
-   allowed).
+   ``_logging``/``_clock``/``_cleanup``/``schema_constants``/``fts_query``/
+   ``scoring``/``collapse`` helpers are allowed).
 6. A collaborator module never imports ``engrava_core`` outside an
    ``if TYPE_CHECKING:`` block.
 7. A collaborator never calls a public ``SqliteEngravaCore`` method, or one
@@ -60,6 +61,14 @@ this one:
    override of a seam must stay reachable through the facade reference).
 8. A collaborator never creates a logger under any name but
    ``CORE_LOGGER_NAME``.
+
+A ninth, separate check runs over the *helper* modules instead (every
+``_HELPER_STEMS`` stem, including the pre-existing four): a helper may import
+another helper, but never ``engrava_core``, the ``SqliteEngravaCore`` class
+or a collaborator module -- unlike rule 6, with no ``TYPE_CHECKING``
+exception, since a pure-function helper never holds a facade reference to
+type. Without this, a helper could become a back-door collaborator invisible
+to the eight rules above, which never look at a helper module at all.
 """
 
 from __future__ import annotations
@@ -82,7 +91,9 @@ _CORE_PACKAGE_PREFIX = "engrava.infrastructure.sqlite.core"
 
 #: Shared helpers every collaborator may import without tripping the
 #: sibling-import rule.
-_HELPER_STEMS = frozenset({"_logging", "_clock", "_cleanup", "schema_constants"})
+_HELPER_STEMS = frozenset(
+    {"_logging", "_clock", "_cleanup", "schema_constants", "fts_query", "scoring", "collapse"}
+)
 
 #: The one attribute every collaborator's ``__init__`` may always assign:
 #: the facade reference itself.
@@ -617,6 +628,104 @@ def test_collaborator_modules_are_discovered() -> None:
     assert "migrator" in stems
     assert "_cleanup" not in stems
     assert "schema_constants" not in stems
+    # The pure retrieval helpers are helper modules, not collaborators: they
+    # hold no facade reference and are excluded from the eight-rule audit
+    # above, same as the pre-existing four.
+    assert "fts_query" not in stems
+    assert "scoring" not in stems
+    assert "collapse" not in stems
+
+
+def _helper_modules() -> list[Path]:
+    """Return every helper module path under the core package."""
+    return sorted(path for path in _CORE_PACKAGE_DIR.glob("*.py") if path.stem in _HELPER_STEMS)
+
+
+def _helper_purity_violations(module_stem: str, tree: ast.Module) -> list[Violation]:
+    """A helper module never imports ``engrava_core`` or a collaborator module.
+
+    Helper modules (``_HELPER_STEMS``) sit outside the eight-rule collaborator
+    audit above (``_collaborator_modules()`` excludes them on purpose), which
+    means nothing else in this file ever looks at their imports. Without this
+    check, a helper that reached back up to ``engrava_core`` or sideways into
+    a collaborator module would quietly become a second collaborator wearing
+    a helper's exemption -- invisible to every rule above. A helper may still
+    import another helper (``_cleanup`` imports ``_logging``).
+
+    The ``engrava_core`` rule also fires on the module's *re-exported* class,
+    not only its own module path: ``SqliteEngravaCore`` is re-exported from
+    ``engrava.infrastructure.sqlite`` and from top-level ``engrava``, so
+    checking only for ``_ENGRAVA_CORE_MODULE`` in the import's target set
+    would miss ``from engrava import SqliteEngravaCore`` and
+    ``from engrava.infrastructure.sqlite import SqliteEngravaCore`` -- a
+    helper reaching the facade class through either re-export is exactly as
+    much a back-door collaborator as one importing ``engrava_core`` directly.
+    """
+    violations: list[Violation] = []
+    allowed = {f"{_CORE_PACKAGE_PREFIX}.{stem}" for stem in _HELPER_STEMS}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == _ENGRAVA_CORE_MODULE:
+                    violations.append(
+                        Violation("helper-imports-core", module_stem, node.lineno, alias.name)
+                    )
+                elif alias.name.startswith(
+                    f"{_CORE_PACKAGE_PREFIX}."
+                ) and not _is_allowed_core_target(alias.name, allowed):
+                    violations.append(
+                        Violation(
+                            "helper-imports-collaborator", module_stem, node.lineno, alias.name
+                        )
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            targets = _import_from_targets(module_stem, node)
+            if _ENGRAVA_CORE_MODULE in targets:
+                violations.append(
+                    Violation("helper-imports-core", module_stem, node.lineno, _ENGRAVA_CORE_MODULE)
+                )
+            violations.extend(
+                Violation(
+                    "helper-imports-core-class",
+                    module_stem,
+                    node.lineno,
+                    f"{node.module}.{alias.name}",
+                )
+                for alias in node.names
+                if alias.name == "SqliteEngravaCore"
+            )
+            violations.extend(
+                Violation("helper-imports-collaborator", module_stem, node.lineno, target)
+                for target in targets
+                if target.startswith(f"{_CORE_PACKAGE_PREFIX}.")
+                and target != _CORE_PACKAGE_PREFIX
+                and not _is_allowed_core_target(target, allowed)
+            )
+    return violations
+
+
+def test_no_helper_module_imports_engrava_core_or_a_collaborator() -> None:
+    """A helper module never reaches up to the facade or sideways into a collaborator.
+
+    Three planted mutations this test must catch, each turning a helper
+    into a back-door collaborator invisible to the eight collaborator
+    rules above (helper modules are excluded from ``_collaborator_modules()``
+    on purpose, so this is the one check that still looks at them): adding
+    ``from engrava.infrastructure.sqlite import engrava_core`` to
+    ``core/fts_query.py``; adding ``from engrava.infrastructure.sqlite
+    import SqliteEngravaCore`` to it; and adding ``from engrava import
+    SqliteEngravaCore`` to it -- the module path and both of the class's
+    re-exports.
+    """
+    violations = [
+        v
+        for path in _helper_modules()
+        for v in _helper_purity_violations(path.stem, ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert not violations, "helper purity violations found:\n" + "\n".join(
+        str(v) for v in violations
+    )
 
 
 # -- unit tests of the owned-state rule itself, on synthetic source ---------

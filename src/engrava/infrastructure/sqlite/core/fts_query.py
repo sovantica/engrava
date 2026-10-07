@@ -1,0 +1,346 @@
+"""FTS5 query classification and sanitisation -- pure functions with no store state.
+
+Classifies a raw query as expert FTS5 syntax or bare natural language: an
+expert query is normalized token-by-token and passed through for FTS5
+itself to accept or reject, while a bare query's tokens are sanitized into
+safe, OR-joined terms. An expert query can still make FTS5 raise on the
+resulting ``MATCH`` (``"forum"?``, a phrase followed by a character FTS5
+does not accept there, is one) -- the caller retries that failure through
+the bare path instead of treating this module's output as guaranteed
+valid.
+"""
+
+from __future__ import annotations
+
+import re
+
+#: A token is treated as an FTS5 column filter only when it targets a real
+#: indexed column. ``thought_fts`` indexes exactly ``essence`` and ``content``
+#: (see :meth:`SqliteEngravaCore.ensure_schema`); any other ``word:rest`` token
+#: (URLs like ``http://...``, timestamps like ``12:30``) would make FTS5 read a
+#: non-existent column and raise, so it is sanitized as a bare token instead.
+_FTS_FIELD_FILTER_RE = re.compile(r"^(?:essence|content):.+", re.IGNORECASE)
+_FTS_UNSAFE_CHAR_RE = re.compile(r"[^\w\-*]")
+#: Standalone uppercase boolean operators that switch a query into expert mode.
+#: Lowercase ``and``/``or``/``not`` are ordinary words, not operators.
+_FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _query_is_expert_syntax(query: str) -> bool:
+    """Return ``True`` when a query should be parsed as expert FTS5 syntax.
+
+    A query is expert syntax when it holds a *deliberate* FTS5 construct:
+
+    * a **balanced** double-quoted phrase (an even number of ``"``) that wraps
+      at least one token,
+    * a standalone uppercase boolean operator (``AND``/``OR``/``NOT``), or
+    * a whitelisted column filter (``essence:``/``content:``).
+
+    An **odd/unbalanced** number of ``"`` is always bare: it can never form a
+    deliberate phrase and would only yield an invalid MATCH. Incidental
+    scare-quotes in a natural-language sentence (``he said "run"`` embedded in
+    prose, an unterminated ``"quote``) therefore take the bare, sanitizing path
+    rather than being misread as expert phrase syntax.
+
+    Expert queries are normalized token-by-token and joined with spaces,
+    preserving FTS5's native operators, phrase matching, column filters and
+    implicit-AND semantics.
+
+    Bare natural-language queries (none of the above) are instead OR-joined so
+    function words cannot block a match; BM25's IDF weighting handles
+    uninformative tokens at ranking time.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        ``True`` for expert syntax, ``False`` for a bare natural-language query.
+
+    """
+    if query.count('"') % 2 == 1:
+        # An unbalanced quote is never a deliberate phrase; take the bare path
+        # so it is sanitized rather than passed through as broken expert syntax.
+        return False
+    if _has_balanced_quoted_phrase(query):
+        return True
+    for token in query.split():
+        if token in _FTS_BOOLEAN_OPERATORS:
+            return True
+        if _FTS_FIELD_FILTER_RE.match(token.lstrip("(")):
+            return True
+    return False
+
+
+def _has_balanced_quoted_phrase(query: str) -> bool:
+    """Return ``True`` when ``query`` holds a balanced quoted phrase with content.
+
+    A balanced quoted phrase is an even, non-zero number of ``"`` where at least
+    one quoted span holds a non-whitespace token (so ``""`` or ``" "`` alone
+    does not qualify). Splitting on ``"`` places quoted spans at the odd indices
+    of the resulting list; the caller guarantees an even quote count, so those
+    indices are exactly the inside-quote spans.
+
+    Args:
+        query: The raw user-facing query string (assumed to have an even ``"``
+            count when a positive result is meaningful).
+
+    Returns:
+        ``True`` when at least one quoted span wraps a non-whitespace token.
+
+    """
+    # ``len(parts) - 1`` == quote count; an even quote count leaves the
+    # inside-quote spans at the odd indices of the split. With no quotes the
+    # range is empty and ``any`` is ``False``.
+    parts = query.split('"')
+    return any(parts[index].strip() for index in range(1, len(parts), 2))
+
+
+def _normalize_fts_query(query: str) -> str:
+    """Normalize a user-facing FTS query to SQLite FTS5-compatible syntax.
+
+    Two query classes are handled:
+
+    * **Expert syntax** (contains a quoted phrase or a standalone uppercase
+      ``AND``/``OR``/``NOT``): each token is normalized in place and the tokens
+      are joined with spaces, so FTS5's phrase matching, implicit AND, hyphen
+      handling and boolean operators all behave exactly as the caller wrote
+      them. Hyphenated identifiers such as ``REQ-FUNC*`` are still rewritten to
+      the accepted form ``"REQ-FUNC"*``.
+
+    * **Bare natural-language query** (no quotes, no uppercase operators): each
+      token expands to zero or more sanitized terms and the terms are joined
+      with ``OR``. This lets a question match any document sharing a content
+      word, instead of requiring every function word ("what", "was", "my") to
+      appear. BM25 IDF weighting keeps uninformative tokens from dominating the
+      ranking, so no stopword list or stemmer is needed in any language.
+
+    Unsafe characters (apostrophes, slashes, colons, ...) act as token
+    boundaries rather than being deleted, so contractions and clitics like
+    ``sister's`` or ``l'école`` split into matchable terms (``sister OR s``)
+    instead of becoming an unindexed merged token.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        An FTS5 MATCH expression. May be empty when no usable term remains.
+
+    """
+    expert = _query_is_expert_syntax(query)
+    terms: list[str] = []
+    for token in query.split():
+        terms.extend(_normalize_fts_token(token, expert=expert))
+    joiner = " " if expert else " OR "
+    return joiner.join(terms)
+
+
+def _normalize_fts_query_bare(query: str) -> str:
+    """Normalize ``query`` through the bare (sanitizing) path unconditionally.
+
+    Every token is sanitized into safe FTS5 fragments -- unsafe characters are
+    dropped and wildcards are reduced to valid prefix markers
+    (:func:`_collapse_fts_wildcards`) -- and the fragments are OR-joined. For any
+    input this yields a syntactically valid FTS5 MATCH expression (or the empty
+    string when no indexable term remains). This is the
+    execution-time fallback :meth:`SqliteEngravaCore.search_fts` retries with
+    when the primary — possibly expert — normalization produced an expression
+    that FTS5 rejected, so a stray hazardous character in an expert-looking
+    query degrades to a valid bare match instead of silently returning nothing.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        An always-valid FTS5 MATCH expression, or the empty string when the
+        query holds no indexable term.
+
+    """
+    terms: list[str] = []
+    for token in query.split():
+        terms.extend(_normalize_fts_token(token, expert=False))
+    return " OR ".join(terms)
+
+
+def _strip_fts_boundary_punctuation(raw: str) -> str:
+    """Strip unsupported leading and trailing punctuation from a bare token.
+
+    Args:
+        raw: A single unquoted token.
+
+    Returns:
+        The token with leading/trailing characters that FTS5 cannot start or
+        end a bare term with removed.
+
+    """
+    while raw and not (raw[0].isalnum() or raw[0] in {"_", '"'}):
+        raw = raw[1:]
+
+    while raw and not (raw[-1].isalnum() or raw[-1] in {"_", "*"}):
+        raw = raw[:-1]
+
+    return raw
+
+
+def _collapse_fts_wildcards(fragment: str) -> str:
+    """Reduce ``*`` wildcards in a bare fragment to FTS5-valid positions.
+
+    FTS5 accepts ``*`` only as a prefix marker attached to a preceding term
+    character (``foo*``, ``x*y*z``). A leading ``*``, a standalone ``*``, or a
+    run of consecutive ``*`` (``foo**``, ``foo***bar``) is a syntax error. This
+    keeps a ``*`` only when it directly follows a non-``*`` character and
+    collapses each run to a single marker, so the fragment is always a
+    syntactically valid FTS5 term while genuine prefix search (``foo*``) is
+    preserved.
+
+    Args:
+        fragment: A safe fragment containing only word characters, ``-`` and
+            ``*`` (as produced by the unsafe-character split).
+
+    Returns:
+        The fragment with every ``*`` reduced to a valid single prefix marker.
+        May be the empty string when the fragment was nothing but wildcards.
+
+    """
+    collapsed: list[str] = []
+    for char in fragment:
+        if char == "*":
+            # Keep a wildcard only when it attaches to a real term character;
+            # this drops leading wildcards and every wildcard after the first in
+            # a consecutive run.
+            if collapsed and collapsed[-1] != "*":
+                collapsed.append(char)
+        else:
+            collapsed.append(char)
+    return "".join(collapsed)
+
+
+def _sanitize_fts_bare_token(raw: str) -> list[str]:
+    """Split an unquoted bare token into safe FTS5 fragments.
+
+    Unsafe characters become fragment boundaries rather than being deleted, so
+    a contraction or clitic such as ``sister's`` splits into ``["sister", "s"]``
+    (which the ``unicode61`` tokenizer also produced at index time) instead of
+    merging into an unindexed ``sisters``. Each fragment's wildcards are then
+    reduced to FTS5-valid positions (see :func:`_collapse_fts_wildcards`) so a
+    consecutive- or leading-``*`` shape such as ``foo**`` can never reach the
+    ``MATCH`` as an invalid term.
+
+    Args:
+        raw: A single unquoted token, already paren-stripped.
+
+    Returns:
+        A list of non-empty safe fragments, in order. May be empty when the
+        token holds no indexable characters.
+
+    """
+    stripped = _strip_fts_boundary_punctuation(raw)
+    split = _FTS_UNSAFE_CHAR_RE.sub(" ", stripped)
+    collapsed = (_collapse_fts_wildcards(fragment) for fragment in split.split())
+    return [fragment for fragment in collapsed if fragment]
+
+
+def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:
+    """Normalize a single token into zero or more FTS5 terms.
+
+    Args:
+        token: A whitespace-delimited token from the raw query.
+        expert: ``True`` when the surrounding query is expert syntax. In expert
+            mode quoted phrases and uppercase operators pass through unchanged;
+            in bare mode every token is sanitized into plain OR-terms.
+
+    Returns:
+        The FTS5 terms this token contributes. A bare contraction may yield
+        several terms (``sister's`` -> ``["sister", "s"]``); an empty or
+        all-punctuation token yields ``[]``.
+
+    """
+    if not token:
+        return []
+    if expert and '"' in token:
+        return [token]
+    if expert and token in _FTS_BOOLEAN_OPERATORS:
+        return [token]
+
+    leading = ""
+    trailing = ""
+    raw = token
+    while raw.startswith("("):
+        leading += "("
+        raw = raw[1:]
+    while raw.endswith(")"):
+        trailing = ")" + trailing
+        raw = raw[:-1]
+
+    if expert and _FTS_FIELD_FILTER_RE.match(raw):
+        return [f"{leading}{raw}{trailing}"]
+
+    fragments = _sanitize_fts_bare_token(raw)
+    if not fragments:
+        return []
+
+    terms = [
+        _format_fts_bare_fragment(fragment, in_bare_query=not expert) for fragment in fragments
+    ]
+    if expert:
+        # Expert mode keeps each original token as one term, re-attaching any
+        # parentheses the caller used for grouping.
+        terms[0] = f"{leading}{terms[0]}"
+        terms[-1] = f"{terms[-1]}{trailing}"
+    return terms
+
+
+def _fragment_exposes_fts_operator(fragment: str) -> bool:
+    """Report whether a bare fragment exposes an uppercase FTS5 boolean operator.
+
+    In a bare, OR-joined query FTS5 reads an uppercase ``AND``/``OR``/``NOT`` as
+    a boolean *operator*, never a term, so emitting one as a bareword yields an
+    invalid ``MATCH`` (``forum OR NOT OR body`` and ``field*NOT`` both raise). A
+    keyword is exposed when it forms a whole ``*``-delimited segment of the
+    fragment: the entire fragment (``NOT``), the segment after a prefix marker
+    (``field*NOT``) or before one (``NOT*field``). A keyword merely glued into a
+    larger token (``NOTbar``) is an ordinary term and is *not* exposed. ``*`` is
+    the only intra-fragment boundary to consider, because a hyphen already
+    forces the fragment to be phrase-quoted upstream.
+
+    Args:
+        fragment: A safe fragment (word characters, ``-`` and ``*`` only) with
+            any trailing prefix marker already stripped by the caller.
+
+    Returns:
+        ``True`` when a ``*``-delimited segment equals an uppercase FTS5 boolean
+        operator, so the fragment must be phrase-quoted to parse as a literal.
+
+    """
+    return any(segment in _FTS_BOOLEAN_OPERATORS for segment in fragment.split("*"))
+
+
+def _format_fts_bare_fragment(fragment: str, *, in_bare_query: bool) -> str:
+    """Format a single sanitized fragment as an FTS5 term.
+
+    Preserves a trailing ``*`` prefix marker and phrase-quotes a fragment that a
+    bare term would otherwise misparse: a hyphenated identifier always (FTS5
+    would read the hyphen as a column/operator), and — only in a bare, OR-joined
+    query (``in_bare_query``) — a fragment that exposes an uppercase
+    ``AND``/``OR``/``NOT`` (see :func:`_fragment_exposes_fts_operator`), which
+    FTS5 would otherwise read as a boolean operator and reject. Phrase-quoting
+    forces literal-term parsing while still matching the same case-folded
+    documents. Expert-mode callers pass ``in_bare_query=False`` so a deliberate
+    operator token is left byte-for-byte as the caller wrote it.
+
+    Args:
+        fragment: A safe fragment containing only word characters, ``-`` or a
+            trailing ``*``.
+        in_bare_query: ``True`` when the fragment belongs to a bare, OR-joined
+            query, so an exposed uppercase boolean operator must be neutralized.
+
+    Returns:
+        The fragment rewritten as a valid FTS5 term.
+
+    """
+    suffix = ""
+    if fragment.endswith("*"):
+        fragment = fragment[:-1]
+        suffix = "*"
+    if "-" in fragment or (in_bare_query and _fragment_exposes_fts_operator(fragment)):
+        return f'"{fragment}"{suffix}'
+    return f"{fragment}{suffix}"

@@ -557,6 +557,7 @@ class TestDiscriminatingPower:
         assert reported_store.fts_match_failure_count == before
 
         # Substitute a classifier that treats any double quote as expert syntax.
+        import engrava.infrastructure.sqlite.core.fts_query as fts_query_mod
         import engrava.infrastructure.sqlite.engrava_core as core_mod
 
         def _old_is_expert(query: str) -> bool:
@@ -569,7 +570,7 @@ class TestDiscriminatingPower:
                     return True
             return False
 
-        monkeypatch.setattr(core_mod, "_query_is_expert_syntax", _old_is_expert)
+        monkeypatch.setattr(fts_query_mod, "_query_is_expert_syntax", _old_is_expert)
 
         before = reported_store.fts_match_failure_count
         await reported_store.search_fts(anchor)
@@ -617,7 +618,7 @@ class TestDiscriminatingPower:
         so the wildcard cases carry real discriminating power rather than
         passing vacuously.
         """
-        import engrava.infrastructure.sqlite.engrava_core as core_mod
+        import engrava.infrastructure.sqlite.core.fts_query as fts_query_mod
 
         anchor = "forum** body"
 
@@ -630,7 +631,7 @@ class TestDiscriminatingPower:
         assert baseline, "the collapsed primary MATCH must return real hits"
 
         # An identity collapse restores the raw ``**``.
-        monkeypatch.setattr(core_mod, "_collapse_fts_wildcards", lambda fragment: fragment)
+        monkeypatch.setattr(fts_query_mod, "_collapse_fts_wildcards", lambda fragment: fragment)
 
         before = reported_store.fts_match_failure_count
         reverted = await reported_store.search_fts(anchor, top_k=10)

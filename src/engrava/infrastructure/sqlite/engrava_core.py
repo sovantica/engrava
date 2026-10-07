@@ -19,7 +19,6 @@ import inspect
 import json
 import logging
 import math
-import re
 import sqlite3
 import struct
 import unicodedata
@@ -89,7 +88,7 @@ from engrava.domain.models._temporal import (
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.embedding import EmbeddingRecord
-from engrava.domain.models.filters import _validate_path, compile_effective_predicate
+from engrava.domain.models.filters import compile_effective_predicate
 from engrava.domain.models.journal import JournalIntegrityResult
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
@@ -108,6 +107,54 @@ from engrava.infrastructure.sqlite.aiosqlite_connect import connect
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.collapse import (
+    _collapse_ranked_by_unit as _collapse_ranked_by_unit,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.collapse import (
+    _normalize_collapse_key as _normalize_collapse_key,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.collapse import (
+    _retain_ranked_by_unit as _retain_ranked_by_unit,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _FTS_BOOLEAN_OPERATORS as _FTS_BOOLEAN_OPERATORS,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _FTS_FIELD_FILTER_RE as _FTS_FIELD_FILTER_RE,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _FTS_UNSAFE_CHAR_RE as _FTS_UNSAFE_CHAR_RE,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _collapse_fts_wildcards as _collapse_fts_wildcards,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _format_fts_bare_fragment as _format_fts_bare_fragment,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _fragment_exposes_fts_operator as _fragment_exposes_fts_operator,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _has_balanced_quoted_phrase as _has_balanced_quoted_phrase,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _normalize_fts_query as _normalize_fts_query,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _normalize_fts_query_bare as _normalize_fts_query_bare,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _normalize_fts_token as _normalize_fts_token,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _query_is_expert_syntax as _query_is_expert_syntax,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _sanitize_fts_bare_token as _sanitize_fts_bare_token,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.fts_query import (
+    _strip_fts_boundary_punctuation as _strip_fts_boundary_punctuation,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.core.metrics import (
     _SUPPRESS_SEARCH_METRICS,
@@ -142,6 +189,18 @@ from engrava.infrastructure.sqlite.core.schema_constants import (
 )
 from engrava.infrastructure.sqlite.core.schema_constants import (
     CORE_SCHEMA_HEAD_VERSION as CORE_SCHEMA_HEAD_VERSION,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.scoring import (
+    _normalize_min_max as _normalize_min_max,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.scoring import (
+    _parse_recency_now as _parse_recency_now,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.scoring import (
+    _parse_row_timestamp as _parse_row_timestamp,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.scoring import (
+    _sort_scored_descending as _sort_scored_descending,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.hygiene import (
     EvictionReason,
@@ -927,16 +986,6 @@ def _archived_exclusion_sql(*, column: str, include_archived: bool) -> str:
     return f" AND {column} != '{LifecycleStatus.ARCHIVED.value}'"
 
 
-#: A token is treated as an FTS5 column filter only when it targets a real
-#: indexed column. ``thought_fts`` indexes exactly ``essence`` and ``content``
-#: (see :meth:`SqliteEngravaCore.ensure_schema`); any other ``word:rest`` token
-#: (URLs like ``http://...``, timestamps like ``12:30``) would make FTS5 read a
-#: non-existent column and raise, so it is sanitized as a bare token instead.
-_FTS_FIELD_FILTER_RE = re.compile(r"^(?:essence|content):.+", re.IGNORECASE)
-_FTS_UNSAFE_CHAR_RE = re.compile(r"[^\w\-*]")
-#: Standalone uppercase boolean operators that switch a query into expert mode.
-#: Lowercase ``and``/``or``/``not`` are ordinary words, not operators.
-_FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
 #: Thought-count above which :meth:`SqliteEngravaCore.recall` emits a one-time
 #: DEBUG nudge when called without ``current_cycle`` (so the recency signal is
 #: silently inactive). Below this the omission is unremarkable; past it, a store
@@ -13174,326 +13223,6 @@ def _build_update_sql(
     return f"UPDATE {table} SET {assignments} WHERE {guard}"  # noqa: S608 -- table/columns/guard are internal literals; all values are bound
 
 
-def _query_is_expert_syntax(query: str) -> bool:
-    """Return ``True`` when a query should be parsed as expert FTS5 syntax.
-
-    A query is expert syntax when it holds a *deliberate* FTS5 construct:
-
-    * a **balanced** double-quoted phrase (an even number of ``"``) that wraps
-      at least one token,
-    * a standalone uppercase boolean operator (``AND``/``OR``/``NOT``), or
-    * a whitelisted column filter (``essence:``/``content:``).
-
-    An **odd/unbalanced** number of ``"`` is always bare: it can never form a
-    deliberate phrase and would only yield an invalid MATCH. Incidental
-    scare-quotes in a natural-language sentence (``he said "run"`` embedded in
-    prose, an unterminated ``"quote``) therefore take the bare, sanitizing path
-    rather than being misread as expert phrase syntax.
-
-    Expert queries are normalized token-by-token and joined with spaces,
-    preserving FTS5's native operators, phrase matching, column filters and
-    implicit-AND semantics.
-
-    Bare natural-language queries (none of the above) are instead OR-joined so
-    function words cannot block a match; BM25's IDF weighting handles
-    uninformative tokens at ranking time.
-
-    Args:
-        query: The raw user-facing query string.
-
-    Returns:
-        ``True`` for expert syntax, ``False`` for a bare natural-language query.
-
-    """
-    if query.count('"') % 2 == 1:
-        # An unbalanced quote is never a deliberate phrase; take the bare path
-        # so it is sanitized rather than passed through as broken expert syntax.
-        return False
-    if _has_balanced_quoted_phrase(query):
-        return True
-    for token in query.split():
-        if token in _FTS_BOOLEAN_OPERATORS:
-            return True
-        if _FTS_FIELD_FILTER_RE.match(token.lstrip("(")):
-            return True
-    return False
-
-
-def _has_balanced_quoted_phrase(query: str) -> bool:
-    """Return ``True`` when ``query`` holds a balanced quoted phrase with content.
-
-    A balanced quoted phrase is an even, non-zero number of ``"`` where at least
-    one quoted span holds a non-whitespace token (so ``""`` or ``" "`` alone
-    does not qualify). Splitting on ``"`` places quoted spans at the odd indices
-    of the resulting list; the caller guarantees an even quote count, so those
-    indices are exactly the inside-quote spans.
-
-    Args:
-        query: The raw user-facing query string (assumed to have an even ``"``
-            count when a positive result is meaningful).
-
-    Returns:
-        ``True`` when at least one quoted span wraps a non-whitespace token.
-
-    """
-    # ``len(parts) - 1`` == quote count; an even quote count leaves the
-    # inside-quote spans at the odd indices of the split. With no quotes the
-    # range is empty and ``any`` is ``False``.
-    parts = query.split('"')
-    return any(parts[index].strip() for index in range(1, len(parts), 2))
-
-
-def _normalize_fts_query(query: str) -> str:
-    """Normalize a user-facing FTS query to SQLite FTS5-compatible syntax.
-
-    Two query classes are handled:
-
-    * **Expert syntax** (contains a quoted phrase or a standalone uppercase
-      ``AND``/``OR``/``NOT``): each token is normalized in place and the tokens
-      are joined with spaces, so FTS5's phrase matching, implicit AND, hyphen
-      handling and boolean operators all behave exactly as the caller wrote
-      them. Hyphenated identifiers such as ``REQ-FUNC*`` are still rewritten to
-      the accepted form ``"REQ-FUNC"*``.
-
-    * **Bare natural-language query** (no quotes, no uppercase operators): each
-      token expands to zero or more sanitized terms and the terms are joined
-      with ``OR``. This lets a question match any document sharing a content
-      word, instead of requiring every function word ("what", "was", "my") to
-      appear. BM25 IDF weighting keeps uninformative tokens from dominating the
-      ranking, so no stopword list or stemmer is needed in any language.
-
-    Unsafe characters (apostrophes, slashes, colons, ...) act as token
-    boundaries rather than being deleted, so contractions and clitics like
-    ``sister's`` or ``l'école`` split into matchable terms (``sister OR s``)
-    instead of becoming an unindexed merged token.
-
-    Args:
-        query: The raw user-facing query string.
-
-    Returns:
-        An FTS5 MATCH expression. May be empty when no usable term remains.
-
-    """
-    expert = _query_is_expert_syntax(query)
-    terms: list[str] = []
-    for token in query.split():
-        terms.extend(_normalize_fts_token(token, expert=expert))
-    joiner = " " if expert else " OR "
-    return joiner.join(terms)
-
-
-def _normalize_fts_query_bare(query: str) -> str:
-    """Normalize ``query`` through the bare (sanitizing) path unconditionally.
-
-    Every token is sanitized into safe FTS5 fragments -- unsafe characters are
-    dropped and wildcards are reduced to valid prefix markers
-    (:func:`_collapse_fts_wildcards`) -- and the fragments are OR-joined. For any
-    input this yields a syntactically valid FTS5 MATCH expression (or the empty
-    string when no indexable term remains). This is the
-    execution-time fallback :meth:`SqliteEngravaCore.search_fts` retries with
-    when the primary — possibly expert — normalization produced an expression
-    that FTS5 rejected, so a stray hazardous character in an expert-looking
-    query degrades to a valid bare match instead of silently returning nothing.
-
-    Args:
-        query: The raw user-facing query string.
-
-    Returns:
-        An always-valid FTS5 MATCH expression, or the empty string when the
-        query holds no indexable term.
-
-    """
-    terms: list[str] = []
-    for token in query.split():
-        terms.extend(_normalize_fts_token(token, expert=False))
-    return " OR ".join(terms)
-
-
-def _strip_fts_boundary_punctuation(raw: str) -> str:
-    """Strip unsupported leading and trailing punctuation from a bare token.
-
-    Args:
-        raw: A single unquoted token.
-
-    Returns:
-        The token with leading/trailing characters that FTS5 cannot start or
-        end a bare term with removed.
-
-    """
-    while raw and not (raw[0].isalnum() or raw[0] in {"_", '"'}):
-        raw = raw[1:]
-
-    while raw and not (raw[-1].isalnum() or raw[-1] in {"_", "*"}):
-        raw = raw[:-1]
-
-    return raw
-
-
-def _collapse_fts_wildcards(fragment: str) -> str:
-    """Reduce ``*`` wildcards in a bare fragment to FTS5-valid positions.
-
-    FTS5 accepts ``*`` only as a prefix marker attached to a preceding term
-    character (``foo*``, ``x*y*z``). A leading ``*``, a standalone ``*``, or a
-    run of consecutive ``*`` (``foo**``, ``foo***bar``) is a syntax error. This
-    keeps a ``*`` only when it directly follows a non-``*`` character and
-    collapses each run to a single marker, so the fragment is always a
-    syntactically valid FTS5 term while genuine prefix search (``foo*``) is
-    preserved.
-
-    Args:
-        fragment: A safe fragment containing only word characters, ``-`` and
-            ``*`` (as produced by the unsafe-character split).
-
-    Returns:
-        The fragment with every ``*`` reduced to a valid single prefix marker.
-        May be the empty string when the fragment was nothing but wildcards.
-
-    """
-    collapsed: list[str] = []
-    for char in fragment:
-        if char == "*":
-            # Keep a wildcard only when it attaches to a real term character;
-            # this drops leading wildcards and every wildcard after the first in
-            # a consecutive run.
-            if collapsed and collapsed[-1] != "*":
-                collapsed.append(char)
-        else:
-            collapsed.append(char)
-    return "".join(collapsed)
-
-
-def _sanitize_fts_bare_token(raw: str) -> list[str]:
-    """Split an unquoted bare token into safe FTS5 fragments.
-
-    Unsafe characters become fragment boundaries rather than being deleted, so
-    a contraction or clitic such as ``sister's`` splits into ``["sister", "s"]``
-    (which the ``unicode61`` tokenizer also produced at index time) instead of
-    merging into an unindexed ``sisters``. Each fragment's wildcards are then
-    reduced to FTS5-valid positions (see :func:`_collapse_fts_wildcards`) so a
-    consecutive- or leading-``*`` shape such as ``foo**`` can never reach the
-    ``MATCH`` as an invalid term.
-
-    Args:
-        raw: A single unquoted token, already paren-stripped.
-
-    Returns:
-        A list of non-empty safe fragments, in order. May be empty when the
-        token holds no indexable characters.
-
-    """
-    stripped = _strip_fts_boundary_punctuation(raw)
-    split = _FTS_UNSAFE_CHAR_RE.sub(" ", stripped)
-    collapsed = (_collapse_fts_wildcards(fragment) for fragment in split.split())
-    return [fragment for fragment in collapsed if fragment]
-
-
-def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:
-    """Normalize a single token into zero or more FTS5 terms.
-
-    Args:
-        token: A whitespace-delimited token from the raw query.
-        expert: ``True`` when the surrounding query is expert syntax. In expert
-            mode quoted phrases and uppercase operators pass through unchanged;
-            in bare mode every token is sanitized into plain OR-terms.
-
-    Returns:
-        The FTS5 terms this token contributes. A bare contraction may yield
-        several terms (``sister's`` -> ``["sister", "s"]``); an empty or
-        all-punctuation token yields ``[]``.
-
-    """
-    if not token:
-        return []
-    if expert and '"' in token:
-        return [token]
-    if expert and token in _FTS_BOOLEAN_OPERATORS:
-        return [token]
-
-    leading = ""
-    trailing = ""
-    raw = token
-    while raw.startswith("("):
-        leading += "("
-        raw = raw[1:]
-    while raw.endswith(")"):
-        trailing = ")" + trailing
-        raw = raw[:-1]
-
-    if expert and _FTS_FIELD_FILTER_RE.match(raw):
-        return [f"{leading}{raw}{trailing}"]
-
-    fragments = _sanitize_fts_bare_token(raw)
-    if not fragments:
-        return []
-
-    terms = [
-        _format_fts_bare_fragment(fragment, in_bare_query=not expert) for fragment in fragments
-    ]
-    if expert:
-        # Expert mode keeps each original token as one term, re-attaching any
-        # parentheses the caller used for grouping.
-        terms[0] = f"{leading}{terms[0]}"
-        terms[-1] = f"{terms[-1]}{trailing}"
-    return terms
-
-
-def _fragment_exposes_fts_operator(fragment: str) -> bool:
-    """Report whether a bare fragment exposes an uppercase FTS5 boolean operator.
-
-    In a bare, OR-joined query FTS5 reads an uppercase ``AND``/``OR``/``NOT`` as
-    a boolean *operator*, never a term, so emitting one as a bareword yields an
-    invalid ``MATCH`` (``forum OR NOT OR body`` and ``field*NOT`` both raise). A
-    keyword is exposed when it forms a whole ``*``-delimited segment of the
-    fragment: the entire fragment (``NOT``), the segment after a prefix marker
-    (``field*NOT``) or before one (``NOT*field``). A keyword merely glued into a
-    larger token (``NOTbar``) is an ordinary term and is *not* exposed. ``*`` is
-    the only intra-fragment boundary to consider, because a hyphen already
-    forces the fragment to be phrase-quoted upstream.
-
-    Args:
-        fragment: A safe fragment (word characters, ``-`` and ``*`` only) with
-            any trailing prefix marker already stripped by the caller.
-
-    Returns:
-        ``True`` when a ``*``-delimited segment equals an uppercase FTS5 boolean
-        operator, so the fragment must be phrase-quoted to parse as a literal.
-
-    """
-    return any(segment in _FTS_BOOLEAN_OPERATORS for segment in fragment.split("*"))
-
-
-def _format_fts_bare_fragment(fragment: str, *, in_bare_query: bool) -> str:
-    """Format a single sanitized fragment as an FTS5 term.
-
-    Preserves a trailing ``*`` prefix marker and phrase-quotes a fragment that a
-    bare term would otherwise misparse: a hyphenated identifier always (FTS5
-    would read the hyphen as a column/operator), and — only in a bare, OR-joined
-    query (``in_bare_query``) — a fragment that exposes an uppercase
-    ``AND``/``OR``/``NOT`` (see :func:`_fragment_exposes_fts_operator`), which
-    FTS5 would otherwise read as a boolean operator and reject. Phrase-quoting
-    forces literal-term parsing while still matching the same case-folded
-    documents. Expert-mode callers pass ``in_bare_query=False`` so a deliberate
-    operator token is left byte-for-byte as the caller wrote it.
-
-    Args:
-        fragment: A safe fragment containing only word characters, ``-`` or a
-            trailing ``*``.
-        in_bare_query: ``True`` when the fragment belongs to a bare, OR-joined
-            query, so an exposed uppercase boolean operator must be neutralized.
-
-    Returns:
-        The fragment rewritten as a valid FTS5 term.
-
-    """
-    suffix = ""
-    if fragment.endswith("*"):
-        fragment = fragment[:-1]
-        suffix = "*"
-    if "-" in fragment or (in_bare_query and _fragment_exposes_fts_operator(fragment)):
-        return f'"{fragment}"{suffix}'
-    return f"{fragment}{suffix}"
-
-
 def _row_to_action(row: aiosqlite.Row) -> ActionRecord:
     """Map a SQLite row to an ActionRecord domain model.
 
@@ -13940,231 +13669,3 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return float(np.dot(va, vb) / (norm_a * norm_b))
-
-
-def _parse_recency_now(value: str) -> datetime.datetime:
-    """Parse the caller-supplied transaction-recency ``now`` instant.
-
-    Normalises via the shared temporal helper: UTC-normalised, a naive value
-    interpreted as UTC, and the **host timezone is never consulted**. A value
-    that is not a valid ISO-8601 timestamp is a malformed API argument and
-    raises :class:`InvalidRecencyArgumentError` at the call boundary — the
-    transaction-time recency axis never falls back to a host clock.
-
-    Args:
-        value: The caller's ``recency_now`` argument (an ISO-8601 string).
-
-    Returns:
-        The parsed instant as a timezone-aware ``datetime`` in UTC.
-
-    Raises:
-        InvalidRecencyArgumentError: If ``value`` is not a valid ISO-8601
-            timestamp, or is one whose instant has no UTC form within the
-            supported ``datetime`` range (an aware value at the range limits,
-            such as ``0001-01-01T00:00:00+01:00``). The underlying error is
-            chained as ``__cause__``.
-
-    """
-    try:
-        return parse_iso8601_to_utc(value)
-    except (ValueError, TypeError) as exc:
-        msg = f"recency_now must be an ISO-8601 timestamp, got {value!r}"
-        raise InvalidRecencyArgumentError(msg) from exc
-    except OverflowError as exc:
-        msg = f"recency_now {value!r} has no UTC form within the supported datetime range"
-        raise InvalidRecencyArgumentError(msg) from exc
-
-
-def _parse_row_timestamp(value: object) -> datetime.datetime | None:
-    """Parse a stored transaction-time row timestamp, tolerating bad data.
-
-    Returns the UTC-normalised instant, or ``None`` when the stored value is
-    missing (SQL ``NULL``), malformed (a legacy / imported row), or valid
-    ISO-8601 with no UTC form within the supported ``datetime`` range — a value
-    the core-21 upgrade leaves untouched because it cannot put it into the
-    canonical UTC form. Callers map a ``None`` result to the deterministic
-    minimum recency score — the row is treated as maximally old — so bad row
-    data never crashes the ranking path and never triggers a host-clock read.
-
-    Args:
-        value: The raw ``updated_at`` / ``created_at`` column value.
-
-    Returns:
-        The parsed instant, or ``None`` when the value is missing, malformed or
-        has no UTC form.
-
-    """
-    if not isinstance(value, str):
-        return None
-    try:
-        return parse_iso8601_to_utc(value)
-    except (ValueError, OverflowError):
-        return None
-
-
-def _sort_scored_descending(
-    results: list[tuple[str, float]],
-) -> list[tuple[str, float]]:
-    """Sort ``(thought_id, score)`` pairs into a deterministic total order.
-
-    Primary key is score descending; ties are broken by canonical
-    ``thought_id`` ascending. This makes the order invariant to the
-    physical scan order of the underlying query (the determinism guarantee
-    for the ranked retrieval path).
-
-    Args:
-        results: ``(thought_id, score)`` pairs.
-
-    Returns:
-        A new list sorted by score descending, then ``thought_id`` ascending.
-
-    """
-    return sorted(results, key=lambda item: (-item[1], item[0]))
-
-
-def _normalize_collapse_key(collapse_key: str | Sequence[str]) -> tuple[str, ...]:
-    """Normalize a ``collapse_key`` argument to a validated path tuple.
-
-    A single ``str`` becomes a one-element composite key; a sequence of
-    paths is kept in order. Every path is validated against the restricted
-    JSONPath grammar at **argument time** (never mid-query), reusing the
-    shared path validator, so a malformed path raises before any SQL runs.
-
-    Args:
-        collapse_key: A single metadata path (``"$.session_turn"``) or an
-            ordered sequence of paths forming a composite unit key
-            (``["$.session_id", "$.turn_index"]``).
-
-    Returns:
-        The ordered tuple of validated paths (length ``>= 1``).
-
-    Raises:
-        InvalidFilterPathError: If any path violates the path grammar, or
-            ``collapse_key`` is an empty sequence (no key to collapse on).
-
-    """
-    from engrava.domain.exceptions import InvalidFilterPathError  # noqa: PLC0415
-
-    paths: tuple[str, ...]
-    if isinstance(collapse_key, str):
-        paths = (collapse_key,)
-    else:
-        paths = tuple(collapse_key)
-        if not paths:
-            # An empty composite key has no grouping identity; reject it at
-            # argument time rather than silently behaving like collapse off.
-            msg = "<empty collapse_key sequence>"
-            raise InvalidFilterPathError(msg)
-    for path in paths:
-        _validate_path(path)
-    return paths
-
-
-def _retain_ranked_by_unit(
-    ranked: list[tuple[str, float]],
-    unit_keys: dict[str, tuple[object, ...] | None],
-    max_per_unit: int,
-) -> list[tuple[str, float]]:
-    """Retain up to ``max_per_unit`` best rows per unit on an already-ranked list.
-
-    Walks ``ranked`` top-down (it is already in the caller's deterministic
-    ranking order, so the members of each unit are visited highest-ranked
-    first). A row is admitted
-    unless its unit key has already reached ``max_per_unit`` admitted members,
-    in which case the surplus lower-ranked member is dropped. A row whose unit
-    key is ``None`` (missing / malformed metadata, or a composite with any-NULL
-    component) is its OWN unit and always passes through — never grouped with
-    another key-less row, which would silently drop distinct rows.
-
-    ``max_per_unit == 1`` is the single-keeper collapse (exactly the
-    highest-ranked member per unit survives); ``max_per_unit > 1`` is a strict
-    relaxation that keeps a unit's deeper members too — the intra-unit
-    retention count is the only thing that changes, never which distinct units
-    are eligible. The relative order of the surviving rows is preserved from
-    ``ranked`` (already in that order), so no re-sort with a new rule is
-    introduced; retention and final order both derive from that single
-    ranking order.
-
-    Args:
-        ranked: ``(thought_id, score)`` pairs already in the caller's
-            deterministic ranking order.
-        unit_keys: Map from ``thought_id`` to its unit-key tuple, or ``None``
-            for a key-less row. Missing ids are treated as ``None``.
-        max_per_unit: Maximum admitted members per non-None unit (``>= 1``).
-
-    Returns:
-        The retained ``(thought_id, score)`` list, with that ranking order
-        preserved.
-
-    """
-    unit_counts: dict[tuple[object, ...], int] = {}
-    retained: list[tuple[str, float]] = []
-    for thought_id, score in ranked:
-        unit = unit_keys.get(thought_id)
-        if unit is None:
-            # Key-less row: its own unit, never grouped with another.
-            retained.append((thought_id, score))
-            continue
-        admitted = unit_counts.get(unit, 0)
-        if admitted >= max_per_unit:
-            # Surplus lower-ranked member of an already-full unit: drop.
-            continue
-        unit_counts[unit] = admitted + 1
-        retained.append((thought_id, score))
-    return retained
-
-
-def _collapse_ranked_by_unit(
-    ranked: list[tuple[str, float]],
-    unit_keys: dict[str, tuple[object, ...] | None],
-) -> list[tuple[str, float]]:
-    """Collapse an already-ranked candidate list to one best row per unit.
-
-    The single-keeper special case of :func:`_retain_ranked_by_unit`
-    (``max_per_unit=1``): the first (highest-ranked) member of each **non-None**
-    unit key is the keeper; subsequent members of the same unit are dropped.
-    Key-less rows (``None`` unit key) always pass through as their own unit.
-
-    Args:
-        ranked: ``(thought_id, score)`` pairs already in the caller's
-            deterministic ranking order.
-        unit_keys: Map from ``thought_id`` to its unit-key tuple, or ``None``
-            for a key-less row. Missing ids are treated as ``None``.
-
-    Returns:
-        The collapsed ``(thought_id, score)`` list, with that ranking order
-        preserved.
-
-    """
-    return _retain_ranked_by_unit(ranked, unit_keys, max_per_unit=1)
-
-
-def _normalize_min_max(
-    results: list[tuple[str, float]],
-) -> list[tuple[str, float]]:
-    """Normalize scores to ``[0, 1]`` via min-max scaling.
-
-    Min-max encodes each score's *relative position* within this arm's score
-    distribution. When all scores are identical (``hi == lo``) there is no
-    distribution — and therefore no information about relative quality — so
-    every score maps to the neutral midpoint ``0.5`` rather than being asserted
-    at maximum confidence. A neutral midpoint (a) removes the unjustified
-    top-of-arm boost a lone or all-tied match would otherwise receive in the
-    fused blend, and (b) keeps a non-zero contribution, so a match found *only*
-    by this arm is not demoted below the other arm's hits. ``0.5`` also avoids
-    the division-by-zero the ``hi == lo`` branch guards against.
-
-    Args:
-        results: ``(thought_id, raw_score)`` pairs.
-
-    Returns:
-        ``(thought_id, normalized_score)`` pairs.
-
-    """
-    if not results:
-        return []
-    scores = [s for _, s in results]
-    lo, hi = min(scores), max(scores)
-    if hi == lo:
-        return [(tid, 0.5) for tid, _ in results]
-    return [(tid, (s - lo) / (hi - lo)) for tid, s in results]
