@@ -334,6 +334,7 @@
     "_run_cleanup_step_quietly",
     "_sanitize_fts_bare_token",
     "_sort_scored_descending",
+    "_split_expired_by_pinned",
     "_strip_fts_boundary_punctuation",
     "_validate_metadata",
     "_validate_metadata_value",
