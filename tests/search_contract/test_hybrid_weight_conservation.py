@@ -5,7 +5,7 @@ graph — each with a configured weight. When a signal is inactive for a query
 (no query text, no vector, recency reference absent, or a zeroed weight), its
 weight must be redistributed across the *active* signals rather than dropped, so
 the fused scores stay on a stable, comparable scale no matter which arms fired.
-:meth:`SqliteEngravaCore._redistribute_hybrid_weights` performs that
+:meth:`RetrievalEngine._redistribute_hybrid_weights` performs that
 redistribution.
 
 :class:`TestWeightConservationTable` enumerates all ``2**5`` active/inactive
@@ -42,6 +42,7 @@ from engrava.domain.enums import (
     ThoughtVisibility,
 )
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -75,7 +76,7 @@ def _redistribute(active: tuple[bool, bool, bool, bool, bool]) -> tuple[float, .
         The 5-tuple of effective weights.
     """
     fts_a, vec_a, rec_a, pri_a, gra_a = active
-    return SqliteEngravaCore._redistribute_hybrid_weights(
+    return RetrievalEngine._redistribute_hybrid_weights(
         fts_active=fts_a,
         vector_active=vec_a,
         recency_active=rec_a,

@@ -604,7 +604,7 @@ class TestGraphRankingChunkedFetch:
         graph_edge_decay = 0.5
         max_neighbors = 5  # >= 2, so a duplicate isn't hidden by [:max_neighbors] slicing
 
-        boosts = await store._load_graph_signal(
+        boosts = await store._retrieval._load_graph_signal(
             candidate_scores=candidate_scores,
             graph_edge_decay=graph_edge_decay,
             max_neighbors=max_neighbors,
@@ -641,7 +641,7 @@ class TestGraphRankingChunkedFetch:
         }
         graph_edge_decay = 0.5
 
-        boosts = await store._load_graph_signal(
+        boosts = await store._retrieval._load_graph_signal(
             candidate_scores=candidate_scores,
             graph_edge_decay=graph_edge_decay,
             max_neighbors=5,
@@ -729,7 +729,7 @@ class TestGraphRankingChunkQueryBounded:
             t_hub.thought_id: 0.5,
             t_other.thought_id: 0.5,
         }
-        adjacency = await store._fetch_candidate_adjacency(
+        adjacency = await store._retrieval._fetch_candidate_adjacency(
             list(candidate_scores.keys()),
             max_neighbors=max_neighbors,
         )

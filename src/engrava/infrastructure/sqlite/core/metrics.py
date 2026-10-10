@@ -9,24 +9,16 @@ graph, so it carries no transaction rule of its own beyond "never write".
 from __future__ import annotations
 
 import asyncio
-import contextvars
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from engrava.infrastructure.sqlite.core._task_flags import _SUPPRESS_SEARCH_METRICS
+
 if TYPE_CHECKING:
     from engrava.domain.models.metrics import EngravaMetrics, LatencyHistogram
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
-
-#: Task-local suppression for the public-search latency recorder, set for the
-#: duration of an internal hybrid-search call that must not count toward the
-#: caller-facing latency histogram (``search_hybrid`` delegating to its own
-#: FTS/vector arms is the one user at present).
-_SUPPRESS_SEARCH_METRICS: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "engrava_suppress_search_metrics",
-    default=False,
-)
 
 
 class _LatencyRingBuffer:

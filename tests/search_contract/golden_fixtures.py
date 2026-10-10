@@ -168,7 +168,7 @@ HYBRID_RANKING_QUERIES: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 # A directly-constructed store (no ``SearchConfig``) resolves an unspecified
 # ``recency_weight`` to the same ``0.10`` documented default as every other
-# construction path (see ``SqliteEngravaCore._resolve_hybrid_defaults``, which
+# construction path (see ``RetrievalEngine._resolve_hybrid_defaults``, which
 # reads it from ``SearchConfig``'s own field default). This golden still passes
 # it explicitly rather than relying on that default: its frozen scores are
 # pinned to a literal this module owns, not to whatever ``SearchConfig``'s

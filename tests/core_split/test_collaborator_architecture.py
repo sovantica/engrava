@@ -63,9 +63,9 @@ this one:
    ``CORE_LOGGER_NAME``.
 
 A ninth, separate check runs over the *helper* modules instead (every
-``_HELPER_STEMS`` stem, including the pre-existing four): a helper may import
-another helper, but never ``engrava_core``, the ``SqliteEngravaCore`` class
-or a collaborator module -- unlike rule 6, with no ``TYPE_CHECKING``
+``_HELPER_STEMS`` stem, including the pre-existing seven): a helper may
+import another helper, but never ``engrava_core``, the ``SqliteEngravaCore``
+class or a collaborator module -- unlike rule 6, with no ``TYPE_CHECKING``
 exception, since a pure-function helper never holds a facade reference to
 type. Without this, a helper could become a back-door collaborator invisible
 to the eight rules above, which never look at a helper module at all.
@@ -92,7 +92,17 @@ _CORE_PACKAGE_PREFIX = "engrava.infrastructure.sqlite.core"
 #: Shared helpers every collaborator may import without tripping the
 #: sibling-import rule.
 _HELPER_STEMS = frozenset(
-    {"_logging", "_clock", "_cleanup", "schema_constants", "fts_query", "scoring", "collapse"}
+    {
+        "_logging",
+        "_clock",
+        "_cleanup",
+        "schema_constants",
+        "fts_query",
+        "scoring",
+        "collapse",
+        "embedding_roles",
+        "_task_flags",
+    }
 )
 
 #: The one attribute every collaborator's ``__init__`` may always assign:
@@ -626,6 +636,7 @@ def test_collaborator_modules_are_discovered() -> None:
     stems = {path.stem for path in _collaborator_modules()}
     assert "metrics" in stems
     assert "migrator" in stems
+    assert "retrieval" in stems
     assert "_cleanup" not in stems
     assert "schema_constants" not in stems
     # The pure retrieval helpers are helper modules, not collaborators: they
@@ -634,6 +645,8 @@ def test_collaborator_modules_are_discovered() -> None:
     assert "fts_query" not in stems
     assert "scoring" not in stems
     assert "collapse" not in stems
+    assert "embedding_roles" not in stems
+    assert "_task_flags" not in stems
 
 
 def _helper_modules() -> list[Path]:

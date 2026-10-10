@@ -274,7 +274,7 @@ class TestReflectionsOnlyBatchFetch:
 
         single = await store.get_embedding(r.thought_id)
         assert single is not None
-        batched = await store._batch_fetch_embedding_blobs([r.thought_id])
+        batched = await store._retrieval._batch_fetch_embedding_blobs([r.thought_id])
         dim, blob = batched[r.thought_id]
         assert dim == single.dimension
         assert blob == single.vector_blob

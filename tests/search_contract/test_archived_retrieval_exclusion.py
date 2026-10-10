@@ -290,7 +290,7 @@ class TestArchivedGraphExpansionExclusion:
         try:
             # Default: the archived source is not propagated into combined.
             combined_default: dict[str, float] = {"refl": 0.8}
-            await store._expand_via_consolidated_from(
+            await store._retrieval._expand_via_consolidated_from(
                 combined=combined_default,
                 expansion_top_n=5,
                 propagation_factor=0.7,
@@ -301,7 +301,7 @@ class TestArchivedGraphExpansionExclusion:
 
             # Opt-in: the archived source is propagated.
             combined_opt_in: dict[str, float] = {"refl": 0.8}
-            await store._expand_via_consolidated_from(
+            await store._retrieval._expand_via_consolidated_from(
                 combined=combined_opt_in,
                 expansion_top_n=5,
                 propagation_factor=0.7,
@@ -325,7 +325,7 @@ class TestArchivedGraphExpansionExclusion:
         """
         store, conn = await self._build()
         try:
-            original = store._filter_observation_ids
+            original = store._retrieval._filter_observation_ids
 
             async def _leaky_filter(
                 candidate_ids: list[str],
@@ -345,7 +345,7 @@ class TestArchivedGraphExpansionExclusion:
             )
 
             with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(store, "_filter_observation_ids", _leaky_filter)
+                mp.setattr(store._retrieval, "_filter_observation_ids", _leaky_filter)
                 leaked = _ids((await store.search_hybrid(self._QUERY, top_k=20)).results)
 
             assert "src-archived" in leaked, (
@@ -433,7 +433,7 @@ class TestExpiredSourceGraphExpansionExclusion:
         try:
             for include_archived in (False, True):
                 combined: dict[str, float] = {"refl": 0.8}
-                await store._expand_via_consolidated_from(
+                await store._retrieval._expand_via_consolidated_from(
                     combined=combined,
                     expansion_top_n=5,
                     propagation_factor=0.7,
@@ -494,7 +494,7 @@ class TestExpiredSourceGraphExpansionExclusion:
             )
 
             with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(store, "_filter_observation_ids", _no_expiry_filter)
+                mp.setattr(store._retrieval, "_filter_observation_ids", _no_expiry_filter)
                 leaked = _ids((await store.search_hybrid(self._QUERY, top_k=20)).results)
 
             assert "src-expired" in leaked, (

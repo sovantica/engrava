@@ -42,6 +42,7 @@ from engrava import (
 )
 from engrava.config import _parse_search
 from engrava.infrastructure.sqlite import engrava_core as _core
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 from engrava.infrastructure.sqlite.engrava_core import (
     _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS,
     _MIN_RECENCY_SCORE,
@@ -243,7 +244,7 @@ class TestStoreTimeRecencyRanking:
             "UPDATE thought SET updated_at = NULL WHERE thought_id IN ('b','c')"
         )
 
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a", "b", "c"},
             now=_NOW_DT,
             half_life_seconds=86400.0,
@@ -277,7 +278,7 @@ class TestDeterminismAndNoClockRead:
         # would be years and the score ~0. Asserting the exact recency_now-based
         # decay proves the ranking uses the caller instant, never a host clock.
         await store.create_thought(_thought("a", updated_at="2026-07-16T11:59:00+00:00"))
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a"},
             now=_NOW_DT,
             half_life_seconds=604800.0,
@@ -298,7 +299,7 @@ class TestDeterminismAndNoClockRead:
     def test_transaction_scorer_reads_no_clock(self) -> None:
         # Source-level guard: the transaction recency scorer must derive age from
         # the caller's ``now`` only — never a host-clock read.
-        src = inspect.getsource(SqliteEngravaCore._load_transaction_recency_scores)
+        src = inspect.getsource(RetrievalEngine._load_transaction_recency_scores)
         assert "datetime.now" not in src
         assert "utcnow" not in src
         assert ".now(" not in src
@@ -467,7 +468,7 @@ class TestFailurePaths:
         await store._db.execute(
             "UPDATE thought SET updated_at = NULL, created_at = NULL WHERE thought_id = 'ghost'"
         )
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"live", "ghost"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["ghost"] == _MIN_RECENCY_SCORE
@@ -481,7 +482,7 @@ class TestFailurePaths:
             "UPDATE thought SET updated_at = 'not-a-timestamp', created_at = 'also-bad' "
             "WHERE thought_id = 'garbled'"
         )
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"garbled"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["garbled"] == _MIN_RECENCY_SCORE
@@ -525,7 +526,7 @@ class TestFailurePaths:
                 (planted,),
             )
 
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"new", "old", "planted"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         fused = await store.search_hybrid(
@@ -632,7 +633,7 @@ class TestTieBreakDeterminism:
         # maximum score 1.0; two future rows tie and break by thought_id.
         await store.create_thought(_thought("f_b", updated_at="2027-01-01T00:00:00+00:00"))
         await store.create_thought(_thought("f_a", updated_at="2030-01-01T00:00:00+00:00"))
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"f_a", "f_b"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["f_a"] == pytest.approx(1.0)
@@ -685,11 +686,11 @@ class TestNoClockRead:
             _core.datetime.datetime.now(datetime.UTC)
         with pytest.raises(_ClockReadError):
             _core.datetime.datetime.utcnow()
-        txn = await store._load_transaction_recency_scores(
+        txn = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert txn["a"] > 0.99
-        cyc = await store._load_recency_scores(
+        cyc = await store._retrieval._load_recency_scores(
             thought_ids={"a"}, current_cycle=5, recency_half_life=5
         )
         assert cyc["a"] > 0.0

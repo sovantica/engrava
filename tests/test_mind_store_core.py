@@ -33,7 +33,7 @@ from engrava import (
     VerificationStatus,
 )
 from engrava.domain.models.embedding import EmbeddingRecord
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import retrieval as _retrieval_module
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1171,7 +1171,7 @@ class TestSearchFTSNaturalLanguage:
         # Force a syntactically invalid MATCH expression past the normalizer to
         # exercise the defense-in-depth degradation in search_fts.
         monkeypatch.setattr(
-            engrava_core,
+            _retrieval_module,
             "_normalize_fts_query",
             lambda _query: 'unterminated "phrase',
         )

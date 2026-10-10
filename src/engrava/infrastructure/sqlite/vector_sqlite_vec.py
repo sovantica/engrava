@@ -149,7 +149,7 @@ class SqliteVecSearchBackend:
         by a pre-core-12 delete (no cascade to remove it) can no longer be
         resolved to an id this method returns. This is defense in depth
         alongside the reconciliation join in :meth:`sync_embeddings` and the
-        post-filter in ``SqliteEngravaCore._filter_expired_results`` — any
+        post-filter in ``RetrievalEngine._filter_expired_results`` — any
         one of the three, on its own, still lets a stale vector already in
         the index be returned.
 

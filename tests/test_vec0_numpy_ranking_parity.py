@@ -36,6 +36,7 @@ import pytest
 
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
 
@@ -328,14 +329,14 @@ class TestVec0NumpyRankingParity:
         numpy_results = await _collect(tmp_path, "numpy")
 
         async def _no_filter(
-            store: SqliteEngravaCore,
+            engine: RetrievalEngine,
             results: list[tuple[str, float]],
             *,
             include_archived: bool = False,
         ) -> list[tuple[str, float]]:
             return results
 
-        monkeypatch.setattr(SqliteEngravaCore, "_filter_expired_results", _no_filter)
+        monkeypatch.setattr(RetrievalEngine, "_filter_expired_results", _no_filter)
         vec_results = await _collect(tmp_path, "sqlite-vec")
 
         with pytest.raises(AssertionError, match="ranking diverged"):

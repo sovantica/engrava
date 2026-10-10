@@ -912,7 +912,7 @@ class TestSearchHybridReflections:
         import datetime
         from types import SimpleNamespace
 
-        from engrava.infrastructure.sqlite import engrava_core
+        from engrava.infrastructure.sqlite.core import retrieval as retrieval_module
 
         fixed_now = datetime.datetime(2026, 7, 23, 12, 0, tzinfo=datetime.UTC)
         await self._insert_reflection(
@@ -942,7 +942,7 @@ class TestSearchHybridReflections:
                 return fixed_now
 
         monkeypatch.setattr(
-            engrava_core,
+            retrieval_module,
             "datetime",
             SimpleNamespace(datetime=FixedDateTime, UTC=datetime.UTC),
         )

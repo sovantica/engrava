@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from engrava import SqliteEngravaCore
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import retrieval as _retrieval_module
 from engrava.infrastructure.sqlite.engrava_core import (
     _normalize_fts_query,
     _query_is_expert_syntax,
@@ -327,9 +327,9 @@ class TestGoldenDiscriminatingPower:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The column-filter drop makes every phrase-filter case miss its golden."""
-        original = engrava_core._normalize_fts_query
+        original = _retrieval_module._normalize_fts_query
         monkeypatch.setattr(
-            engrava_core,
+            _retrieval_module,
             "_normalize_fts_query",
             _make_column_filter_dropping_normalizer(original),
         )
@@ -340,7 +340,7 @@ class TestGoldenDiscriminatingPower:
         broken = {
             query
             for query in column_filter_phrase
-            if engrava_core._normalize_fts_query(query) != _EXPERT_CASES[query]
+            if _retrieval_module._normalize_fts_query(query) != _EXPERT_CASES[query]
         }
         # Every column-filter phrase case now diverges from its golden value...
         assert broken == column_filter_phrase
@@ -348,9 +348,9 @@ class TestGoldenDiscriminatingPower:
         assert broken
         # Non-column-filter cases are untouched by the surgical revert.
         for query in _EXPERT_CASES.keys() - column_filter_phrase:
-            assert engrava_core._normalize_fts_query(query) == _EXPERT_CASES[query]
+            assert _retrieval_module._normalize_fts_query(query) == _EXPERT_CASES[query]
         # The canonical case: scope dropped to a bare OR query.
-        assert engrava_core._normalize_fts_query('essence:"a b"') == "essence OR a OR b"
+        assert _retrieval_module._normalize_fts_query('essence:"a b"') == "essence OR a OR b"
         assert _EXPERT_CASES['essence:"a b"'] == 'essence:"a b"'
 
     async def test_revert_breaks_the_hybrid_ranked_golden(
@@ -365,9 +365,9 @@ class TestGoldenDiscriminatingPower:
         golden freezes must re-rank end-to-end when its scope is dropped, or the
         golden could not see that query's regression.
         """
-        original = engrava_core._normalize_fts_query
+        original = _retrieval_module._normalize_fts_query
         monkeypatch.setattr(
-            engrava_core,
+            _retrieval_module,
             "_normalize_fts_query",
             _make_column_filter_dropping_normalizer(original),
         )

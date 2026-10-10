@@ -18,23 +18,20 @@ rewrite map:
    elsewhere in the file is never mistaken for the definition.
 2. Groups the requested names into **maximal runs**: method names that sit
    consecutively in ``--source-class``'s body, with no method staying
-   behind between them. A run is extracted as **one contiguous slice of raw
-   lines**, from its first method's own line to its *last* method's own
-   ``end_lineno`` -- never as several per-method slices glued back together.
-   This matters because a method can end in a free-standing trailing
-   comment with no statement of its own (seen in practice: a closing remark
-   after an ``if`` block, with a blank line before it for visual
-   separation) -- such a comment is invisible to ``ast`` entirely, attached
-   to no node. A comment sitting *between two moved methods* is carried
-   across unchanged because the run never looks at the first method's own
-   end in the first place, only at the *last* one's; a comment sitting
-   between the run's last method and the next, staying one is deliberately
-   left where it is (see :func:`_group_into_runs`), since this script has no
-   way to tell a trailing remark apart from a section header for what
-   follows.
+   behind between them. Each run keeps its members' own `ast` nodes, in
+   declaration order, rather than collapsing immediately to a single line
+   range -- a run with a ``--stub`` member in the middle needs to treat that
+   member differently from its neighbours (see below), which a single
+   contiguous slice could not express.
 3. Never uses ``ast.unparse``, which would normalise whitespace and quote
    style and, since comments are not part of the AST at all, drop every
-   ``# noqa`` and inline comment outright.
+   ``# noqa`` and inline comment outright. A non-stubbed member's own text is
+   always a raw line slice; the exact text **between** two consecutive
+   members of the same run is carried along the same way, as a raw slice of
+   whatever sits between them (blank lines, or an inline comment) -- so a run
+   with no ``--stub`` member reproduces the pre-existing whole-run slice
+   byte-for-byte, and a run that does have one differs only where the stub
+   split requires it.
 4. Applies the declared rewrites (``--rewrite OLD=>NEW``, each a dotted
    attribute path such as ``self._db=>self._core._db``) **token-wise**, with
    ``tokenize`` -- never a blind text substitution. A pattern matches only a
@@ -53,20 +50,62 @@ rewrite map:
    ``--target`` (which must already exist, with the class and its
    ``__init__`` already written by hand -- a collaborator's constructor is
    never mechanical, so this tool does not attempt to generate one). Methods
-   *within* a run keep their original relative order -- the contiguous-slice
+   *within* a run keep their original relative order -- the member-by-member
    extraction in step 2 does not allow reordering them independently, which
    is deliberate: reordering untouched code is not a mechanical move.
-7. Deletes every run from ``--source``, together with its own leading blank
-   line (if the line right before it is blank), so the surviving members on
-   either side of a deleted run end up separated by exactly the one blank
-   line convention this project's own formatting already uses, with no
-   manual clean-up pass needed.
+7. Deletes every **non-stub** run from ``--source`` entirely, together with
+   its own leading blank line (if the line right before it is blank), so the
+   surviving members on either side of a deleted run end up separated by
+   exactly the one blank line convention this project's own formatting
+   already uses, with no manual clean-up pass needed. A run that holds a
+   ``--stub`` member is not deleted outright -- see below.
+
+**Stub mode** (``--stub NAME``, repeatable; each such name must also be given
+as ``--method``, since a stub is extracted like any other named method before
+this mode changes how its two halves are placed) covers the one public-method
+shape this tool previously left to a manual edit: a method whose *signature
+and docstring* must stay on the source class (unchanged, so callers and
+documentation never move), while its *body* moves to the target like any
+other extracted method, with the source left holding a one-line delegating
+call instead:
+
+* **In the source**, a stubbed method's own decorators, ``def`` line and
+  original docstring are kept as raw text, completely unchanged (so a
+  multi-line signature, an inline comment on the ``def`` line, or a ``# noqa``
+  code there all survive exactly as written). A generated delegating call
+  follows, at the docstring's own indentation: ``return await
+  self.<--delegate-attr>.<name>(...)`` for an ``async def``, or ``return
+  self.<--delegate-attr>.<name>(...)`` otherwise. Every parameter but ``self``
+  is forwarded by keyword, in signature order (positional-or-keyword
+  parameters, then keyword-only ones), one per line with a trailing comma --
+  already in ``ruff format``'s own shape for a multi-line call, so the
+  generated text needs no reformatting pass to satisfy ``ruff format
+  --check``. A method with no parameters but ``self`` gets a bare ``(...)`` on
+  one line; a method with ``*args`` or ``**kwargs``, which cannot be
+  forwarded by a fixed keyword list, or with no docstring at all (there would
+  be nothing to replace it with in the target), is refused with a
+  ``ValueError`` naming the method and the reason.
+* **In the target**, the same decorators and ``def`` line move across
+  unchanged, but the *original* docstring is replaced by one generated
+  one-line docstring reading "Body of :meth:`<source class>.<name>`; see its
+  docstring." (wrapped in triple double quotes, like any other docstring).
+  Everything after the docstring -- the method's real body -- moves exactly
+  like a non-stubbed method's body would: a raw slice, with the declared
+  rewrites and renames applied.
+* **When a stubbed method sits inside a run** together with non-stubbed
+  members, the run is not deleted or kept as one piece: every non-stubbed
+  member in it is still extracted and deleted exactly as before, while every
+  stubbed member keeps its reduced source form (decorators, ``def``, original
+  docstring, generated call) in the run's original line span. The text between
+  two members of the same run (raw, unrewritten) is reused on both sides
+  exactly as the surrounding members are, which is what keeps a run with no
+  stub in it byte-identical to the tool's pre-stub-mode behaviour.
 
 This is deliberately narrower than a general refactoring tool: it moves named
-methods whole, with simple dotted-attribute rewrites, into an already-scaffolded
-target class. It does not split a method, does not reshape a signature, and
-does not write delegating stubs for a public method some other change needs
-to keep behind a one-line shim -- those stay manual, reviewed edits.
+methods whole (or, in stub mode, splits a public one into an unchanged
+signature-plus-docstring and a moved body), with simple dotted-attribute
+rewrites, into an already-scaffolded target class. It does not split a method
+in any other way and does not reshape a signature.
 
 Usage::
 
@@ -80,9 +119,29 @@ Usage::
         --method _migrate_core_v4_to_v5=migrate_core_v4_to_v5 \
         --rewrite "self._db=>self._core._db"
 
+With stub mode, for a public method whose signature and docstring stay on the
+facade::
+
+    python scripts/extract_methods.py \
+        --source src/engrava/infrastructure/sqlite/engrava_core.py \
+        --source-class SqliteEngravaCore \
+        --target src/engrava/infrastructure/sqlite/core/retrieval.py \
+        --target-class RetrievalEngine \
+        --method recall --stub recall \
+        --method search_hybrid --stub search_hybrid \
+        --delegate-attr _retrieval \
+        --rewrite "self._db=>self._core._db"
+
 Verify the result with ``scripts/check_moved_functions_unchanged.py``, which
 compares each moved function's AST against its pre-move form modulo the same
-rewrite map -- this script does the move, that one proves it.
+rewrite map -- this script does the move, that one proves it. Its slice mode
+proves a stub's moved body (the statements after the docstring) is unchanged,
+modulo the rewrite map; it compares body slices, not a call against a
+signature, so it does not by itself prove a stub's forwarded call matches
+that signature. That is what this tool's own unit tests cover (parsing the
+generated call's keywords against the source method's parameters), and what
+a per-move delegation test such as ``tests/core_split/test_retrieval_delegation.py``
+re-proves against the real, moved code afterward.
 """
 
 from __future__ import annotations
@@ -226,18 +285,132 @@ def _member_start(node: FunctionNode) -> int:
     return node.decorator_list[0].lineno if node.decorator_list else node.lineno
 
 
+def _member_end(node: FunctionNode) -> int:
+    """Return *node*'s own last line, failing loudly if ``ast`` could not supply one."""
+    if node.end_lineno is None:
+        msg = f"{node.name} has no end_lineno (should be unreachable for parsed source)"
+        raise ValueError(msg)
+    return node.end_lineno
+
+
+def _docstring_stmt(node: FunctionNode) -> ast.Expr | None:
+    """Return *node*'s own docstring statement, or ``None`` if it has none.
+
+    A docstring is the first body statement when it is a bare string-literal
+    expression -- the same shape :func:`ast.get_docstring` recognises, kept
+    here as the statement node itself (not just the string) so its own line
+    span can be read directly.
+    """
+    if (
+        node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    ):
+        return node.body[0]
+    return None
+
+
+def _stub_param_names(node: FunctionNode) -> list[str]:
+    """Return every parameter name but ``self``, in call order.
+
+    Positional-or-keyword parameters first, then keyword-only ones -- the two
+    kinds a forwarding call can always pass by keyword. Refuses (raises
+    ``ValueError``) a method declaring ``*args`` or ``**kwargs``, since
+    neither can be forwarded through a fixed, named keyword list.
+    """
+    args = node.args
+    if args.vararg is not None or args.kwarg is not None:
+        msg = f"{node.name} takes *args or **kwargs; a stub cannot forward them by keyword"
+        raise ValueError(msg)
+    positional = [a.arg for a in (*args.posonlyargs, *args.args)]
+    if positional and positional[0] == "self":
+        positional = positional[1:]
+    return [*positional, *(a.arg for a in args.kwonlyargs)]
+
+
+def _stub_delegate_call(node: FunctionNode, delegate_attr: str, body_indent: str) -> str:
+    """Return the generated ``return [await] self.<delegate_attr>.<name>(...)`` text.
+
+    Every parameter but ``self`` is forwarded by keyword, in signature order,
+    one per line with a trailing comma -- already in ``ruff format``'s own
+    shape for a multi-line call (a "magic trailing comma" keeps it multi-line
+    regardless of whether it would fit on one), so the caller never needs a
+    separate reformatting pass. A method with no parameters but ``self``
+    gets a bare, one-line ``(...)``, since there is nothing to list.
+    """
+    params = _stub_param_names(node)
+    awaited = "await " if isinstance(node, ast.AsyncFunctionDef) else ""
+    head = f"{body_indent}return {awaited}self.{delegate_attr}.{node.name}("
+    if not params:
+        return f"{head})\n"
+    arg_indent = body_indent + "    "
+    arg_lines = "\n".join(f"{arg_indent}{name}={name}," for name in params)
+    return f"{head}\n{arg_lines}\n{body_indent})\n"
+
+
+def _stub_pieces(
+    lines: list[str],
+    member: FunctionNode,
+    source_class: str,
+    delegate_attr: str,
+) -> tuple[str, str]:
+    """Return ``(text kept in the source, text inserted in the target)`` for one stub.
+
+    The source keeps the member's own decorators, ``def`` line(s) and
+    original docstring as raw text, unchanged, then appends a generated
+    delegating call. The target gets the same decorators and ``def`` line(s),
+    a generated one-line docstring in place of the original, then the
+    member's real body (everything after the docstring), as a raw slice the
+    caller still has to run through the declared rewrites -- exactly like a
+    non-stubbed method's body.
+    """
+    docstring = _docstring_stmt(member)
+    if docstring is None:
+        msg = f"{member.name} has no docstring; --stub requires one to replace in the target"
+        raise ValueError(msg)
+
+    start = _member_start(member)
+    end = _member_end(member)
+    header_text = "".join(lines[start - 1 : docstring.lineno - 1])
+    docstring_text = "".join(lines[docstring.lineno - 1 : docstring.end_lineno])
+    tail_text = "".join(lines[docstring.end_lineno : end])
+    body_indent = " " * docstring.col_offset
+
+    delegate_call = _stub_delegate_call(member, delegate_attr, body_indent)
+    source_text = header_text + docstring_text + delegate_call
+
+    generated_docstring = (
+        f'{body_indent}"""Body of :meth:`{source_class}.{member.name}`; see its docstring."""\n'
+    )
+    target_text = header_text + generated_docstring + tail_text
+
+    return source_text, target_text
+
+
 @dataclass(frozen=True)
 class Run:
-    """A maximal run of consecutively requested methods, as one line range.
+    """A maximal run of consecutively requested methods, as their own AST nodes.
 
-    ``start``/``content_end`` bound the text to extract (1-indexed,
-    inclusive, no leading blank line -- see ``_delete_runs`` for how a
-    deletion additionally swallows that leading blank).
+    Kept as the member nodes themselves (not collapsed to a line range) so a
+    ``--stub`` member in the middle of a run can be treated differently from
+    its non-stubbed neighbours; ``start``/``content_end`` are still available
+    as properties for the (common) case where none of a run's members are
+    stubbed.
     """
 
-    start: int
-    content_end: int
+    members: tuple[FunctionNode, ...]
     first_cli_index: int
+
+    @property
+    def start(self) -> int:
+        """Return this run's own first line (its first member's own start)."""
+        return _member_start(self.members[0])
+
+    @property
+    def content_end(self) -> int:
+        """Return this run's own last line (its last member's own ``end_lineno``)."""
+        return _member_end(self.members[-1])
 
 
 def _group_into_runs(members: list[FunctionNode], names: list[str]) -> list[Run]:
@@ -247,22 +420,6 @@ def _group_into_runs(members: list[FunctionNode], names: list[str]) -> list[Run]
     order -- the full list, not just the requested ones, because two
     requested methods are only in the same run when no *unrequested*
     (staying) member sits between them in ``members``.
-
-    A run's ``content_end`` is the **last requested method's own**
-    ``end_lineno`` -- deliberately not extended forward to probe for a
-    trailing comment past it. A comment between two methods *inside* the
-    same run is already carried along for free (the run is one contiguous
-    line slice, from its first method's start straight through its last
-    method's ``end_lineno`` -- see step 2 of the module docstring), but a
-    comment sitting between the *last* moved method and the *next, staying*
-    one is exactly as likely to be a header for what follows (seen in
-    practice: a ``# ---`` section banner introducing the next, unrelated
-    group of methods) as a trailing remark on what was just moved -- and
-    this tool has no way to tell those apart. Stopping at ``end_lineno``
-    always leaves such a comment with the surviving code, which is the
-    direction a human reviewing the diff finds easiest to fix if it guessed
-    wrong: move the comment down by hand, rather than notice an extra
-    paragraph that quietly migrated to the wrong file.
     """
     by_name = {m.name: i for i, m in enumerate(members)}
     cli_index_by_name = {name: i for i, name in enumerate(names)}
@@ -277,24 +434,15 @@ def _group_into_runs(members: list[FunctionNode], names: list[str]) -> list[Run]
 
     runs: list[Run] = []
     for index_run in index_runs:
-        first_member = members[index_run[0]]
-        last_member = members[index_run[-1]]
-        start = _member_start(first_member)
-        if last_member.end_lineno is None:
-            msg = f"{last_member.name} has no end_lineno (should be unreachable for parsed source)"
-            raise ValueError(msg)
-        content_end = last_member.end_lineno
-
+        run_members = tuple(members[i] for i in index_run)
         first_cli_index = min(cli_index_by_name[members[i].name] for i in index_run)
-        runs.append(Run(start=start, content_end=content_end, first_cli_index=first_cli_index))
+        runs.append(Run(members=run_members, first_cli_index=first_cli_index))
 
     return runs
 
 
-def _extract(
-    source_path: Path, class_name: str, names: list[str]
-) -> tuple[list[str], list[Run], list[str]]:
-    """Return (*source lines*, *the runs found*, *each run's raw extracted text*)."""
+def _extract(source_path: Path, class_name: str, names: list[str]) -> tuple[list[str], list[Run]]:
+    """Return (*source lines*, *the runs found*), without yet rewriting anything."""
     lines = source_path.read_text(encoding="utf-8").splitlines(keepends=True)
     tree = ast.parse("".join(lines))
     cls = _class_node(tree, class_name)
@@ -309,32 +457,102 @@ def _extract(
 
     runs = _group_into_runs(members, names)
     runs.sort(key=lambda r: r.first_cli_index)
-    run_texts = ["".join(lines[run.start - 1 : run.content_end]) for run in runs]
-    return lines, runs, run_texts
+    return lines, runs
 
 
-def _delete_runs(lines: list[str], runs: list[Run]) -> list[str]:
-    """Delete every run's content from *lines*, each with its own leading blank line.
+def _run_target_text(
+    lines: list[str],
+    run: Run,
+    stub_names: frozenset[str],
+    source_class: str,
+    delegate_attr: str,
+) -> str:
+    """Return the text this run contributes to the target class.
 
-    Deleting ``[start, content_end]`` alone would leave the blank line that
-    used to separate this run from the *previous* surviving member sitting
-    right next to the blank line that already separates the *next*
-    surviving member -- two blanks where the file's convention keeps one.
-    Consuming the run's own leading blank line (when there is one) during
-    deletion, while never including it in the extracted text in the first
-    place (``_group_into_runs`` already excludes it), is what keeps that
-    convention intact with no separate clean-up pass.
+    Built member by member rather than as one contiguous slice, so a stubbed
+    member can contribute its *target* piece (generated docstring plus real
+    body) instead of its raw text. The text strictly between two consecutive
+    members (blank lines, or an inline comment) is reused unchanged either
+    way -- which is what makes a run with no stub in it reduce to exactly the
+    old contiguous-slice behaviour: the per-member pieces plus the unchanged
+    gaps between them reconstruct the same bytes a single slice would.
     """
-    delete_ranges: list[tuple[int, int]] = []
+    pieces: list[str] = []
+    members = run.members
+    for index, member in enumerate(members):
+        if member.name in stub_names:
+            _, target_piece = _stub_pieces(lines, member, source_class, delegate_attr)
+        else:
+            start = _member_start(member)
+            target_piece = "".join(lines[start - 1 : _member_end(member)])
+        pieces.append(target_piece)
+        if index < len(members) - 1:
+            gap_start = _member_end(member)
+            gap_end = _member_start(members[index + 1]) - 1
+            pieces.append("".join(lines[gap_start:gap_end]))
+    return "".join(pieces)
+
+
+def _source_replacement_for_run(
+    lines: list[str],
+    run: Run,
+    stub_names: frozenset[str],
+    source_class: str,
+    delegate_attr: str,
+) -> list[str] | None:
+    """Return the lines that replace this run's span in the source, or ``None`` to delete it.
+
+    ``None`` means the whole run disappears (no member of it is a stub): the
+    caller deletes its span outright, consuming its own leading blank line,
+    exactly as before stub mode existed. Otherwise, every non-stubbed member
+    contributes nothing (fully removed) and every stubbed member contributes
+    its reduced source form, joined by a single blank line -- the same
+    one-blank-line convention the rest of this tool already keeps wherever
+    moved content disappears.
+    """
+    stub_members = [m for m in run.members if m.name in stub_names]
+    if not stub_members:
+        return None
+    pieces = [
+        _stub_pieces(lines, member, source_class, delegate_attr)[0] for member in stub_members
+    ]
+    return "\n".join(pieces).splitlines(keepends=True)
+
+
+def _apply_runs_to_source(
+    lines: list[str],
+    runs: list[Run],
+    stub_names: frozenset[str],
+    source_class: str,
+    delegate_attr: str,
+) -> list[str]:
+    """Return *lines* with every run either deleted or replaced by its stub remainder.
+
+    A run with no stubbed member is deleted outright, together with its own
+    leading blank line (when the line right before it is blank) -- unchanged
+    from this tool's pre-stub-mode behaviour, so the surviving members on
+    either side of it end up separated by exactly the one blank line
+    convention this project's formatting already uses. A run with at least
+    one stubbed member is *replaced* in place by its reduced remainder
+    instead: no leading blank line is consumed, since the replacement text
+    itself starts exactly where the run used to.
+    """
+    replacements: list[tuple[int, int, list[str]]] = []
     for run in runs:
-        delete_start = run.start
-        if delete_start > 1 and lines[delete_start - 2].strip() == "":
-            delete_start -= 1
-        delete_ranges.append((delete_start, run.content_end))
+        replacement = _source_replacement_for_run(
+            lines, run, stub_names, source_class, delegate_attr
+        )
+        if replacement is None:
+            delete_start = run.start
+            if delete_start > 1 and lines[delete_start - 2].strip() == "":
+                delete_start -= 1
+            replacements.append((delete_start, run.content_end, []))
+        else:
+            replacements.append((run.start, run.content_end, replacement))
 
     result = lines
-    for start, end in sorted(delete_ranges, reverse=True):
-        result = result[: start - 1] + result[end:]
+    for start, end, new_lines in sorted(replacements, key=lambda r: r[0], reverse=True):
+        result = result[: start - 1] + new_lines + result[end:]
     return result
 
 
@@ -378,11 +596,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--method", action="append", required=True, dest="methods")
     parser.add_argument("--rewrite", action="append", default=[], dest="rewrites")
     parser.add_argument(
+        "--stub",
+        action="append",
+        default=[],
+        dest="stubs",
+        metavar="NAME",
+        help=(
+            "A method (also given as --method) whose signature and docstring stay on "
+            "--source-class; only its body moves. Repeatable. Requires --delegate-attr."
+        ),
+    )
+    parser.add_argument(
+        "--delegate-attr",
+        default=None,
+        metavar="ATTR",
+        help="The source-class attribute a --stub's generated call forwards through.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print what would change without writing either file.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    old_names = [MethodSpec.parse(m).old_name for m in args.methods]
+    unknown_stubs = [s for s in args.stubs if s not in old_names]
+    if unknown_stubs:
+        parser.error(f"--stub name(s) not also given as --method: {unknown_stubs}")
+    if args.stubs and not args.delegate_attr:
+        parser.error("--delegate-attr is required when --stub is used")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -390,9 +632,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     method_specs = [MethodSpec.parse(m) for m in args.methods]
     rewrites = [Rewrite.parse(r) for r in args.rewrites]
+    stub_names = frozenset(args.stubs)
 
     old_names = [m.old_name for m in method_specs]
-    lines, runs, run_texts = _extract(args.source, args.source_class, old_names)
+    lines, runs = _extract(args.source, args.source_class, old_names)
 
     # Rewrite declared attribute patterns, then every rename, across every
     # run's text at once -- not just the renamed method's own run -- so a
@@ -412,7 +655,10 @@ def main(argv: list[str] | None = None) -> int:
     attribute_patterns = [(r.old, r.new) for r in rewrites]
 
     rewritten_run_texts = []
-    for run_text in run_texts:
+    for run in runs:
+        run_text = _run_target_text(
+            lines, run, stub_names, args.source_class, args.delegate_attr or ""
+        )
         rewritten = _token_replace(run_text, attribute_patterns)
         rewritten = _token_replace(rewritten, rename_patterns)
         rewritten = _token_replace(rewritten, def_patterns)
@@ -421,7 +667,9 @@ def main(argv: list[str] | None = None) -> int:
     new_target_text = _insert_into_class(
         args.target.read_text(encoding="utf-8"), args.target_class, rewritten_run_texts
     )
-    new_source_lines = _delete_runs(lines, runs)
+    new_source_lines = _apply_runs_to_source(
+        lines, runs, stub_names, args.source_class, args.delegate_attr or ""
+    )
     new_source_text = "".join(new_source_lines)
 
     if args.dry_run:
@@ -429,9 +677,21 @@ def main(argv: list[str] | None = None) -> int:
             f"Would move {len(method_specs)} method(s) from {args.source_class} "
             f"to {args.target_class}:"
         )
+        members_by_name = {member.name: member for run in runs for member in run.members}
         for spec in method_specs:
             arrow = f" (renamed to {spec.new_name})" if spec.new_name != spec.old_name else ""
-            print(f"  {spec.old_name}{arrow}")
+            stub_note = " [stub left behind]" if spec.old_name in stub_names else ""
+            print(f"  {spec.old_name}{arrow}{stub_note}")
+            if spec.old_name in stub_names:
+                source_text, _ = _stub_pieces(
+                    lines,
+                    members_by_name[spec.old_name],
+                    args.source_class,
+                    args.delegate_attr or "",
+                )
+                print("    Stub left in the source:")
+                for line in source_text.splitlines():
+                    print(f"    | {line}")
         return 0
 
     args.target.write_text(new_target_text, encoding="utf-8")

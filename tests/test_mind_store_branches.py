@@ -473,7 +473,7 @@ class TestLoadRecencyScores:
     """_load_recency_scores() returns {} immediately for empty input."""
 
     async def test_empty_thought_ids_returns_empty_dict(self, store: SqliteEngravaCore) -> None:
-        result = await store._load_recency_scores(
+        result = await store._retrieval._load_recency_scores(
             thought_ids=set(),
             current_cycle=10,
             recency_half_life=50,
@@ -482,7 +482,7 @@ class TestLoadRecencyScores:
 
     async def test_nonempty_thought_ids_returns_scores(self, store: SqliteEngravaCore) -> None:
         await store.create_thought(_make_thought("t-001", updated_cycle=0))
-        result = await store._load_recency_scores(
+        result = await store._retrieval._load_recency_scores(
             thought_ids={"t-001"},
             current_cycle=10,
             recency_half_life=50,

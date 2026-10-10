@@ -13,17 +13,27 @@ exist, and this file catches both:
 * ``MOVED_NAMES`` -- a name moved out of ``engrava_core.py`` that nothing in
   the facade reads anymore (only the collaborator's own module globals do).
   Patching it through ``engrava_core`` misses; the patch must target the
-  helper module. Grows by one extraction's worth of names each time a step
-  moves something tests patch directly; it holds ``_LatencyRingBuffer`` and
-  ``_SUPPRESS_SEARCH_METRICS`` after the first collaborator extraction. An
-  imported binding the core still reads through its own module globals --
-  for example ``EdgeRecord`` (``test_edge_metadata.py``) -- is not a moved
-  name and stays patchable through ``engrava_core``.
-* ``FACADE_READ_NAMES`` -- the inverse: a name a facade method still looks up
-  through ``engrava_core``'s own module globals (the re-exported binding),
-  even though its code now lives in a helper module under
-  ``engrava.infrastructure.sqlite.core``. Patching it through the helper
-  module misses the facade; the patch must stay on ``engrava_core``.
+  module the code now lives in. Grows by one extraction's worth of names each
+  time a step moves something tests patch directly; it holds
+  ``_LatencyRingBuffer`` after the first collaborator extraction. An imported
+  binding the core still reads through its own module globals -- for example
+  ``EdgeRecord`` (``test_edge_metadata.py``) -- is not a moved name and stays
+  patchable through ``engrava_core``.
+* ``COLLABORATOR_READ_NAMES`` -- the inverse, and not necessarily the facade
+  any longer: a name defined in a helper module (``fts_query``, ``scoring``,
+  ``collapse``, ``embedding_roles``, ``_task_flags``) that is actually read
+  only inside one or more *collaborator* modules
+  (``engrava.infrastructure.sqlite.core.*``, each through its own import),
+  never through ``engrava_core`` and never through the helper module that
+  merely defines it. Patching it through ``engrava_core`` or through any
+  helper module misses every real reader; the patch must target a
+  collaborator module. Most of these names have exactly one collaborator
+  reader (``retrieval``); two are exceptions, each with its own reason where
+  declared below: ``_SUPPRESS_SEARCH_METRICS`` is read by both ``metrics`` and
+  ``retrieval``, and ``_retain_ranked_by_unit`` is also read by the
+  ``collapse`` helper itself -- but only from test-only code no ``src`` path
+  reaches, so a patch through ``core.collapse`` still misses the engine and
+  stays rejected.
 
 This is a **static, exact-literal-only** check: it parses every test module
 with ``ast`` and flags a ``monkeypatch.setattr`` / ``patch`` / ``patch.object``
@@ -55,7 +65,6 @@ from pathlib import Path
 MOVED_NAMES = frozenset(
     {
         "_LatencyRingBuffer",
-        "_SUPPRESS_SEARCH_METRICS",
         "_run_cleanup_step_quietly",
         "CORE_SCHEMA_HEAD_VERSION",
         "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
@@ -82,39 +91,63 @@ MOVED_NAMES = frozenset(
         "_FTS_BOOLEAN_OPERATORS",
         # core/collapse.py -- has no caller in src/, only tests.
         "_collapse_ranked_by_unit",
+        # core/retrieval.py -- two module-internal functions and five constants,
+        # read only by the engine's own methods in that same module (their only
+        # caller, search_similar / search_hybrid's siblings, moved there too).
+        "_query_vector_is_degenerate",
+        "_archived_exclusion_sql",
+        "_RECENCY_NUDGE_THRESHOLD",
+        "_DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS",
+        "_MIN_RECENCY_SCORE",
+        "_VEC0_OVERFETCH_CAP",
+        "_SQLITE_MAX_VARS",
     }
 )
 
-#: Names a collaborator extraction moved out of ``engrava_core.py`` that a
-#: facade method still reads through the facade module's own globals (the
-#: re-exported binding). Patching one of these through the helper module it
-#: now lives in would miss the facade read.
-FACADE_READ_NAMES = frozenset(
+#: Names defined in a helper module but actually read only inside one or more
+#: *collaborator* modules, each through its own import -- never through
+#: ``engrava_core`` (no facade method reads any of these any longer) and
+#: never through the helper module that merely defines them. Patching one of
+#: these through ``engrava_core`` or through a helper module misses every
+#: real reader; the patch must target a collaborator module.
+COLLABORATOR_READ_NAMES = frozenset(
     {
-        # core/fts_query.py -- search_fts's two entry points.
+        # core/fts_query.py -- search_fts's two entry points, read by retrieval.py.
         "_normalize_fts_query",
         "_normalize_fts_query_bare",
-        # core/scoring.py -- read by the hybrid/vector/reflections-only arms.
+        # core/scoring.py -- read by retrieval.py's hybrid/vector/reflections-only arms.
         "_sort_scored_descending",
         "_normalize_min_max",
         "_parse_recency_now",
         "_parse_row_timestamp",
-        # core/collapse.py -- read by search_hybrid's collapse step.
+        # core/collapse.py -- read by retrieval.py's search_hybrid collapse step.
+        # _retain_ranked_by_unit is also read by collapse.py's own
+        # _collapse_ranked_by_unit, but no src code calls that function (only
+        # tests do), so a patch through core.collapse still misses the engine
+        # and stays rejected, exactly as it was already rejected before this move.
         "_normalize_collapse_key",
         "_retain_ranked_by_unit",
+        # core/embedding_roles.py -- read by retrieval.py's vector/hybrid arms.
+        "_embed_query",
+        # core/_task_flags.py -- read by both metrics.py (the latency recorder)
+        # and retrieval.py (search_hybrid's suppression block); a patch through
+        # either collaborator reaches that module's own read.
+        "_SUPPRESS_SEARCH_METRICS",
     }
 )
 
 _ENGRAVA_CORE_MODULE = "engrava.infrastructure.sqlite.engrava_core"
-#: The helper modules a moved name's code can live in. A patch that targets
-#: one of these with a name from ``FACADE_READ_NAMES`` misses the facade
-#: read, exactly as a patch of a ``MOVED_NAMES`` name through
-#: ``engrava_core`` misses the collaborator's own read.
+#: The helper modules a ``COLLABORATOR_READ_NAMES`` name's code can live in.
+#: A patch that targets one of these misses every real (collaborator) reader,
+#: exactly as a patch of a ``MOVED_NAMES`` name through ``engrava_core``
+#: misses the collaborator's own read.
 _HELPER_MODULES = frozenset(
     {
         "engrava.infrastructure.sqlite.core.fts_query",
         "engrava.infrastructure.sqlite.core.scoring",
         "engrava.infrastructure.sqlite.core.collapse",
+        "engrava.infrastructure.sqlite.core.embedding_roles",
+        "engrava.infrastructure.sqlite.core._task_flags",
     }
 )
 _TESTS_ROOT = Path(__file__).parent.parent
@@ -188,10 +221,21 @@ def _module_role(module_dotted: str) -> frozenset[str]:
 def _name_violates(roles: frozenset[str], name: str) -> bool:
     """Return whether patching *name* through a module carrying any of *roles* misses its read.
 
-    ``engrava_core`` misses a ``MOVED_NAMES`` name (the collaborator no
-    longer reads it through the facade); ``helper`` misses a
-    ``FACADE_READ_NAMES`` name (the facade still reads it through
-    ``engrava_core``, not through the helper module the code now lives in).
+    ``engrava_core`` misses **both** name sets: a ``MOVED_NAMES`` name (the
+    collaborator no longer reads it through the facade) and a
+    ``COLLABORATOR_READ_NAMES`` name (no facade method has read one of these
+    since the method that did moved away too -- only a collaborator module
+    reads it now, through its own import). ``helper`` misses a
+    ``COLLABORATOR_READ_NAMES`` name (the helper module merely defines it;
+    the collaborator that imports it is the one real reader).
+
+    A ``MOVED_NAMES`` name patched through the module that defines it is not
+    checked. Such a patch reaches the defining module's own reads, but not a
+    module that imported the name. Ten of these names are also read by
+    another ``src`` module through its own import: the nine from
+    ``schema_constants`` and ``_run_cleanup_step_quietly`` from ``_cleanup``,
+    all by ``migrator``, two of them by the CLI too. No test patches one of
+    those through its defining module, and this file does not check that case.
 
     *roles* is a set rather than one role, because the alias-to-module map
     this file builds is file-wide, not per function: the same local alias
@@ -201,18 +245,21 @@ def _name_violates(roles: frozenset[str], name: str) -> bool:
     binding silently overwrite an earlier one for the same alias name --
     means neither function's patch goes unchecked.
     """
-    return ("engrava_core" in roles and name in MOVED_NAMES) or (
-        "helper" in roles and name in FACADE_READ_NAMES
-    )
+    if "engrava_core" in roles and (name in MOVED_NAMES or name in COLLABORATOR_READ_NAMES):
+        return True
+    return "helper" in roles and name in COLLABORATOR_READ_NAMES
 
 
 def _moved_name_violations(path: Path) -> list[tuple[int, str]]:
     """Return every ``(lineno, target)`` patch of a name through the wrong module in *path*.
 
-    Two independent directions, both literal-target-only (see module
-    docstring): a ``MOVED_NAMES`` name patched through ``engrava_core``
-    (misses the collaborator), and a ``FACADE_READ_NAMES`` name patched
-    through one of the three helper modules (misses the facade).
+    Three wrong-target checks over two name sets, all literal-target-only
+    (see module docstring): a ``MOVED_NAMES`` name patched through
+    ``engrava_core`` (misses the collaborator); a ``COLLABORATOR_READ_NAMES``
+    name patched through ``engrava_core`` (no facade method reads one of
+    these either, now that the method that did moved away); and a
+    ``COLLABORATOR_READ_NAMES`` name patched through one of the helper
+    modules (misses every collaborator reader).
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     alias_role_sets: dict[str, set[str]] = {}
@@ -269,9 +316,9 @@ def test_no_test_patches_a_moved_name_through_the_wrong_module() -> None:
     spelled out, patched through its old facade location instead of
     ``core.metrics``); and a test patches
     ``engrava.infrastructure.sqlite.core.fts_query._normalize_fts_query`` (a
-    ``FACADE_READ_NAMES`` name patched through the helper module instead of
-    ``engrava_core``, where the facade still looks it up). Either shape goes
-    red here.
+    ``COLLABORATOR_READ_NAMES`` name patched through the helper module that
+    merely defines it, instead of ``core.retrieval``, the collaborator that
+    actually reads it). Either shape goes red here.
     """
     offenders = [
         f"{path.relative_to(_TESTS_ROOT.parent)}:{lineno}: {target}"
@@ -317,3 +364,50 @@ def test_alias_role_is_not_lost_when_the_same_name_is_reused_for_another_module(
     violations = _moved_name_violations(synthetic)
 
     assert any(target.endswith("_LatencyRingBuffer") for _, target in violations), violations
+
+
+def test_collaborator_read_name_patched_through_engrava_core_is_rejected(tmp_path: Path) -> None:
+    """A ``COLLABORATOR_READ_NAMES`` name patched through ``engrava_core`` is rejected too.
+
+    Regression for the gap where ``_name_violates`` checked only the
+    ``helper`` direction for this set, missing ``engrava_core`` entirely --
+    no facade method reads one of these names any longer either, now that
+    the method that did moved away with it. Three literal call shapes, over
+    two of this set's names: a single dotted string (the most common shape
+    elsewhere in this suite); ``patch.object`` on an aliased module
+    reference; and ``monkeypatch.setattr`` on an aliased module reference.
+    ``_normalize_fts_query`` has one collaborator reader, ``retrieval``;
+    ``_SUPPRESS_SEARCH_METRICS`` is one of the two declared exceptions, with
+    two readers, and the sharper case, since it sat in ``MOVED_NAMES`` --
+    where ``engrava_core`` was already checked -- before this collaborator's
+    own extraction moved it into this set.
+    """
+    source = (
+        "from unittest import mock\n"
+        "\n"
+        "\n"
+        "def test_string_target(monkeypatch):\n"
+        "    monkeypatch.setattr(\n"
+        '        "engrava.infrastructure.sqlite.engrava_core._normalize_fts_query", None\n'
+        "    )\n"
+        "\n"
+        "\n"
+        "def test_patch_object_via_alias():\n"
+        "    import engrava.infrastructure.sqlite.engrava_core as core_mod\n"
+        '    mock.patch.object(core_mod, "_SUPPRESS_SEARCH_METRICS", None)\n'
+        "\n"
+        "\n"
+        "def test_setattr_via_alias(monkeypatch):\n"
+        "    import engrava.infrastructure.sqlite.engrava_core as core_mod\n"
+        '    monkeypatch.setattr(core_mod, "_normalize_fts_query", None)\n'
+    )
+    synthetic = tmp_path / "test_synthetic_collaborator_read_through_facade.py"
+    synthetic.write_text(source, encoding="utf-8")
+
+    violations = _moved_name_violations(synthetic)
+
+    assert len(violations) == 3, violations
+    targets = {target for _, target in violations}
+    assert "engrava.infrastructure.sqlite.engrava_core._normalize_fts_query" in targets
+    assert any(t.endswith("_SUPPRESS_SEARCH_METRICS") for t in targets)
+    assert any(t.endswith("core_mod._normalize_fts_query") for t in targets)

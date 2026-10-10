@@ -1198,14 +1198,14 @@ class TestSqliteVecExpiredFilter:
 
         # Simulate results that would come from sqlite-vec.
         results = [("t-exp", 0.9), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
 
         ids = [r[0] for r in filtered]
         assert "t-exp" not in ids
         assert "t-ok" in ids
 
     async def test_filter_empty_input(self, store: SqliteEngravaCore) -> None:
-        filtered = await store._filter_expired_results([])
+        filtered = await store._retrieval._filter_expired_results([])
         assert filtered == []
 
     async def test_filter_keeps_non_expired(
@@ -1217,7 +1217,7 @@ class TestSqliteVecExpiredFilter:
         await store.create_thought(_make_thought(thought_id="t-ok"))
 
         results = [("t-future", 0.9), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
         assert len(filtered) == 2
 
     async def test_filter_drops_an_id_with_no_thought_row_at_all(
@@ -1237,7 +1237,7 @@ class TestSqliteVecExpiredFilter:
         await store.create_thought(_make_thought(thought_id="t-ok"))
 
         results = [("t-never-existed", 0.95), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
 
         ids = [r[0] for r in filtered]
         assert "t-never-existed" not in ids
@@ -1255,7 +1255,7 @@ class TestSqliteVecExpiredFilter:
         also dropping it would silently keep every phantom hit whenever none
         of them happened to resolve.
         """
-        filtered = await store._filter_expired_results([("t-a", 0.9), ("t-b", 0.5)])
+        filtered = await store._retrieval._filter_expired_results([("t-a", 0.9), ("t-b", 0.5)])
         assert filtered == []
 
 

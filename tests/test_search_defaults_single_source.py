@@ -40,7 +40,7 @@ from engrava import SearchConfig, SqliteEngravaCore
 from engrava.config import _parse_search
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
-from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore as _CoreClass
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -87,7 +87,7 @@ class TestResolveHybridDefaultsSingleSource:
         """Red at the base: recency resolved 0.0 there, SearchConfig() is 0.1."""
         assert direct_store._search_config is None
         expected = SearchConfig()
-        resolved = direct_store._resolve_hybrid_defaults(
+        resolved = direct_store._retrieval._resolve_hybrid_defaults(
             fts_weight=None,
             vector_weight=None,
             recency_weight=None,
@@ -205,13 +205,13 @@ class TestNoDuplicatedLiteralFallbackRemains:
         ]
 
     def test_resolve_hybrid_defaults_has_no_literal_fallback(self) -> None:
-        offenders = self._numeric_else_branches(_CoreClass._resolve_hybrid_defaults)
+        offenders = self._numeric_else_branches(RetrievalEngine._resolve_hybrid_defaults)
         assert offenders == [], (
             f"_resolve_hybrid_defaults falls back to a numeric literal: {offenders}"
         )
 
     def test_search_reflections_only_has_no_literal_fallback(self) -> None:
-        offenders = self._numeric_else_branches(_CoreClass.search_reflections_only)
+        offenders = self._numeric_else_branches(RetrievalEngine.search_reflections_only)
         assert offenders == [], (
             f"search_reflections_only falls back to a numeric literal: {offenders}"
         )

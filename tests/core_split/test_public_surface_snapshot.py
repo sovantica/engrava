@@ -75,6 +75,16 @@ RE_EXPORTS = frozenset(
         "_normalize_collapse_key",
         "_retain_ranked_by_unit",
         "_collapse_ranked_by_unit",
+        # core/embedding_roles.py
+        "_embed_query",
+        # core/retrieval.py
+        "_query_vector_is_degenerate",
+        "_archived_exclusion_sql",
+        "_RECENCY_NUDGE_THRESHOLD",
+        "_DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS",
+        "_MIN_RECENCY_SCORE",
+        "_VEC0_OVERFETCH_CAP",
+        "_SQLITE_MAX_VARS",
     }
 )
 
