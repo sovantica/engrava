@@ -257,10 +257,12 @@ Distinct from the DB-wide **Embedding Dimension Consistency** above (which is
 about the *stored corpus* all sharing one dimension): this is about a single
 **query** vector whose length does not match the store's embedding dimension.
 
-`search_similar()` (and the vector arm of `search_hybrid()`) computes cosine
-similarity between the query vector and stored embeddings, which is only defined
-when both share a dimension. A wrong-length query vector is a caller-contract
-violation, so it is **raised loudly** as
+`search_similar()` (and the vector arm of `search_hybrid()`, when that arm
+actually runs — which needs a positive `vector_weight`; at `0.0` an explicit
+`query_vector` is neither read nor checked, so this section does not apply)
+computes cosine similarity between the query vector and stored embeddings,
+which is only defined when both share a dimension. A wrong-length query
+vector is a caller-contract violation, so it is **raised loudly** as
 `VectorDimensionMismatchError` (carrying `expected` and `actual`) rather than
 silently returning an empty result. The check is dimension-only and runs before
 the degeneracy check, so a wrong-length all-zero vector is a dimension error, not

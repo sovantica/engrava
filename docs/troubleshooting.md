@@ -68,8 +68,9 @@ erroring when its prerequisite is missing. Work through this checklist:
 
 | If… | then… |
 |---|---|
-| No `embedding_provider` is configured (and you pass no `query_vector`) | the **vector** signal is skipped — only FTS/priority run. A purely semantic query with no shared keywords may find nothing. Passing your own `query_vector` re-enables the vector signal without a provider, for thoughts whose vectors you stored with `store_embedding`. |
+| No `embedding_provider` is configured (and you pass no `query_vector`) | the **vector** signal is skipped; the other signals still run when their own conditions hold (FTS, recency, priority and graph each need a positive weight, and recency a reference). A purely semantic query with no shared keywords may find nothing. Passing your own `query_vector` re-enables the vector signal without a provider, for thoughts whose vectors you stored with `store_embedding` — but only with a positive `vector_weight`; at `0.0` the weight itself skips the arm and the vector you passed is never even read. |
 | You pass `query_text` but no provider and no `query_vector` | same as above — there is no vector to compare against. |
+| `fts_weight` or `vector_weight` is `0.0` | that arm is skipped outright, the same as when it is unavailable: its query never runs and it never appears in `backends_used`. With neither arm left (both weights at `0.0`, or one at `0.0` and the other unavailable too), the call falls back to the query-less window — see [search.md](search.md#graceful-degradation) — which does not match the query. |
 | No explicit `current_cycle` or `recency_now`, and no configured `cycle_provider` | the **recency** signal is skipped because no recency reference is available. |
 | `recency_weight` is `0.0` | recency is disabled even when a cycle or transaction-time reference is available. |
 | The query shares no FTS tokens with any thought | FTS legitimately returns nothing — this is a real miss, not a bug. Note a *bare* query is `OR`-matched (any shared word hits), so this is rarer than it looks; if you instead get **too many** hits, you may want strict matching — see below. |
@@ -260,7 +261,10 @@ next to the model name; a store built without one records none. Adding,
 changing or removing a prefix is therefore a change to the corpus identity, and
 the vectors already stored were produced under the old one. A change to the
 `query_prefix` alone does not raise this error; it raises
-`EmbeddingQueryPrefixMismatchError` at search time instead. See
+`EmbeddingQueryPrefixMismatchError` at search time instead — but only when the
+query is actually embedded, so a search with a positive `vector_weight`, a
+non-blank query and no explicit `query_vector`. A `0.0` `vector_weight` skips the embedding step
+(and this check) entirely. See
 [Embeddings guide → Asymmetric prefixes](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models).
 
 **Fix.** Use the same embedding model and `document_prefix` the database was

@@ -215,6 +215,40 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 
 ## Version Notes
 
+### 0.7.1 -> 0.8.0
+
+**Behaviour change: a zero `fts_weight` or `vector_weight` now skips that arm entirely, not just its score
+contribution.**
+
+**Who is affected.** Any caller or config that sets `fts_weight=0.0` or `vector_weight=0.0` on a `search_hybrid()`
+call — directly, or through `recall()` with a `SearchConfig` whose `default_fts_weight` or
+`default_vector_weight` is `0.0`.
+
+**What changed.** The zeroed arm's query used to still run: `search_fts()` or `search_similar()` was still
+called, its hits still entered the candidate set (contributing nothing to the score, but ranked on the other
+signals and occupying a candidate slot), and the arm still appeared in `backends_used` — only the *score* contribution was redistributed
+away. Now the arm is skipped outright: its query is never issued, and it never appears in `backends_used`. With
+`vector_weight=0.0` specifically, the query text is also never embedded (no provider call, no query-prefix
+check), and an explicit `query_vector` is neither read nor checked — not for a degenerate value, not for a
+dimension mismatch.
+
+**What you see.** The skipped arm brings no candidates and is gone from `backends_used`. When the other arm is
+unavailable too (no FTS5 or an empty query; or no embedding provider and no explicit vector), the call serves the
+query-less window, which does not match the query text. To keep an arm's hits as candidates, give it a small
+positive weight instead of `0.0`.
+
+**Behaviour change: the query-less window now weighs recency like the main path.**
+
+**Who is affected.** Any caller reaching the query-less fallback — no FTS5/vector arm active, including through
+the change above — with a positive `recency_weight`, a recency reference, and an active priority or graph
+weight.
+
+**What changed.** The fallback used to add the *raw* recency decay to a row's score before adding the weighted
+priority term, instead of first multiplying the decay by the same redistributed recency weight the main
+(FTS/vector-active) path already applies to its own recency signal. The redistributed weight is `1.0` — no
+change — only when recency is the only active signal there; with priority or graph also active it is smaller, so
+scores change, and with priority active the ranking order can change too.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

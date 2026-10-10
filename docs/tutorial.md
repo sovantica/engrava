@@ -179,19 +179,19 @@ Stored 4 notes.
 Of the two notes containing the word `coffee`, only one reaches the top three.
 The other — `"Buy oat milk and coffee beans on the way home."` — never reaches
 `top_k=3` at all, while a standup note that mentions neither coffee nor espresso
-does. That is the toy `embed` showing. Two things
-combine to produce it:
+does. That is the toy `embed` showing, with a positive vector weight (the
+default). Two things combine to produce it:
 
 - Only two notes match the keyword query, and the FTS arm is min-max normalized
   across its candidates, so the weaker of the two matches is pinned to `0.0` —
   the oat-milk note loses its entire keyword contribution.
-- The hash vectors still score every note, but a sha256 digest has no relation
-  to meaning, so those scores are effectively arbitrary. The vector arm and
-  the real, cycle-based recency signal together are what separates the bottom
-  three: either one alone still separates them, but run the same query with
-  both `vector_weight=0.0` and `recency_weight=0.0` and those three come back
-  with one and the same score (`0.043`, to three decimals). Here the arbitrary
-  scores happen to put the standup note above the oat-milk note.
+- The hash vectors still score every note, including the two that share no
+  words with the query at all, and a sha256 digest has no relation to meaning,
+  so those scores are effectively arbitrary — here they happen to rank the
+  standup note above the oat-milk note. A vector weight of `0.0` turns that arm
+  off entirely rather than merely zeroing its contribution: run the same query
+  with `vector_weight=0.0` and the standup and espresso notes are not just
+  out-ranked, they are gone — only the two keyword matches come back.
 
 Swap the toy `embed` for a provider backed by a semantic embedding model (see the
 [Embeddings guide](guides/embeddings.md)) and the vector scores start reflecting

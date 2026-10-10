@@ -259,14 +259,24 @@ class EngravaReadProtocol(Protocol):
             - Recency: exponential decay from ``updated_cycle``.
 
         Graceful degradation:
-            - If FTS5 is unavailable, returns pure vector results.
-            - If no embeddings exist, returns pure FTS5 results.
-            - If ``query_vector`` is ``None`` and no embedding provider
-              is configured, vector search is skipped.
+            - If FTS5 is unavailable, ``query_text`` is empty, or
+              ``fts_weight`` is ``0.0``, FTS is skipped.
+            - If no embeddings exist, the vector arm finds nothing.
+            - If ``query_vector`` is ``None`` and no embedding provider is
+              configured, or ``vector_weight`` is ``0.0``, vector search is
+              skipped. A zero weight skips more than the score: the query is
+              not embedded, an explicit ``query_vector`` is neither read nor
+              checked, and no provider call happens.
             - If neither recency reference (``current_cycle`` or
               ``recency_now``) is present, recency is skipped.
             - Disabled component weights are redistributed
               proportionally to active components.
+            - If neither the FTS nor the vector arm is left active (both
+              weights ``0.0``, or one ``0.0`` and the other arm unavailable
+              too), the call falls back to a query-less window that does not
+              match the query text; when recency is active there, its decay
+              is weighted by the same redistributed recency weight the
+              active-arm path applies to its own recency signal.
 
         Recency has two separately-typed axes; a query selects **exactly one**
         reference — the cognitive ``current_cycle`` or the transaction-time
@@ -277,12 +287,16 @@ class EngravaReadProtocol(Protocol):
 
         Args:
             query_text: Text query for FTS5 keyword search.
-            query_vector: Embedding vector for similarity search.
-                When ``None`` and an embedding provider is configured,
-                the query text is auto-embedded.
+            query_vector: Embedding vector for similarity search. When
+                ``None`` and an embedding provider is configured, non-blank
+                query text is auto-embedded — but only with a positive
+                ``vector_weight``; at ``0.0`` neither an explicit vector nor
+                the provider is consulted.
             top_k: Maximum number of final merged results.
-            fts_weight: Optional FTS5 fusion-weight override.
-            vector_weight: Optional vector fusion-weight override.
+            fts_weight: Optional FTS5 fusion-weight override. ``0.0`` skips
+                the FTS arm entirely.
+            vector_weight: Optional vector fusion-weight override. ``0.0``
+                skips the vector arm entirely.
             recency_weight: Optional recency fusion-weight override.
             recency_half_life: Optional cognitive-cycle recency half-life
                 override (in cycles).

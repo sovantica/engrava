@@ -30,25 +30,46 @@ value, still wins over the table.
 
 - FTS5 unavailable or empty query → FTS skipped.
 - `query_vector` is `None` and no embedding provider → vector skipped.
+- `fts_weight` is `0.0` → the FTS arm is skipped outright, the same as when
+  FTS5 is unavailable: `search_fts` is never called, and `"fts5"` never
+  appears in `backends_used`.
+- `vector_weight` is `0.0` → the vector arm is skipped outright. This skips
+  more than the score: the query text is never embedded (no provider call,
+  no query-prefix check), an explicit `query_vector` is neither read nor
+  checked (a degenerate value is not counted and a dimension mismatch does
+  not raise), `search_similar` is never called, and `"vector"` never appears
+  in `backends_used`.
 - No explicit `current_cycle`, no configured cycle provider, and no
   `recency_now` → recency skipped.
 - `priority_weight` is `0.0` → priority skipped.
 - `graph_weight` is `0.0` → the graph ranking signal is skipped and costs
   nothing. (Reflection-source candidate expansion is a separate step; see
   [below](#reflection-source-candidate-expansion).)
-- All signals disabled → a dedicated query-less window of `top_k` rows (not a
-  `list_thoughts` call), pre-ordered `updated_cycle DESC` so the truncation keeps
-  the freshest rows. With no cycle reference, every row scores a flat `0.0`. A
-  reference supplied at `recency_weight=0.0` — `current_cycle` or `recency_now`
-  — is **accepted but inert** here too: the weight gates recency on this
-  query-less path the same way it does everywhere else, so the row still scores
-  a flat `0.0` rather than a decayed one. If another signal is active on this
-  same path (`priority_weight` defaults on), zeroing `recency_weight` can
-  change which row ranks first, not just shrink the scores, because the
-  now-flat recency term stops competing with it. The compiled `filters=` /
-  `visibility=` predicate is applied in-query and archived thoughts stay
-  excluded unless `include_archived` is set, so this path enforces the same
-  eligibility as the FTS and vector arms.
+- All signals disabled, or neither the FTS nor the vector arm is left active
+  (both `fts_weight` and `vector_weight` at `0.0`, or one of them at `0.0`
+  and the other arm unavailable too) → a dedicated query-less window of
+  `top_k` rows (not a `list_thoughts` call). The query text plays no part in
+  this window, so it does not match the query. With no active recency axis,
+  the window is pre-ordered `updated_cycle DESC` so the truncation keeps the
+  freshest rows, and every row's recency term is a flat `0.0`; with an active
+  axis, the window is ordered and scored along that axis (next bullet). A reference supplied at `recency_weight=0.0`
+  — `current_cycle` or `recency_now` — is **accepted but inert** here too:
+  the weight gates recency on this query-less path the same way it does
+  everywhere else, so the row's recency term stays a flat `0.0` rather than a
+  decayed one. When recency *is* active here, its decay is multiplied by the same
+  redistributed recency weight the FTS/vector-active path applies to its own
+  recency signal, before priority is added — so a query-less row scores what
+  an FTS/vector-active candidate with no arm contribution and no graph boost
+  would score. That redistributed weight equals `1.0` (the raw decay,
+  unchanged) only when recency is the only active signal; with priority or
+  graph also active it is smaller, and with priority active the ranking
+  order can change too. If another signal is active on this same path
+  (`priority_weight` defaults on), zeroing `recency_weight` can change which
+  row ranks first, not just shrink the scores, because the now-flat recency
+  term stops competing with it. The compiled `filters=` / `visibility=`
+  predicate is applied in-query and archived thoughts stay excluded unless
+  `include_archived` is set, so this path enforces the same eligibility as
+  the FTS and vector arms.
 - That same query-less window serves whenever **both** the FTS and vector arms
   are out, even if recency survives — recency stays active only with a reference
   **and** a recency weight above `0.0`. The window is then ordered and scored
@@ -69,7 +90,10 @@ value, still wins over the table.
   widening — so backfill has distinct candidates to draw from. See the
   "De-fragmentation / collapse" and `reflection_topk_cap` sections below.
 
-The vector arm distinguishes two bad-query-vector cases:
+The vector arm distinguishes two bad-query-vector cases — but only when the
+vector arm actually runs, which needs a positive `vector_weight`: at `0.0`
+an explicit `query_vector` is neither read nor checked, so neither case below
+applies, whatever shape it has.
 
 - A **degenerate** `query_vector` (empty, all-zero, or non-finite) → the vector
   arm returns nothing and the read-only `vector_arm_degradation_count` counter is

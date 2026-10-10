@@ -1152,8 +1152,12 @@ class SearchConfig:
     the ``search_hybrid()`` call.
 
     Attributes:
-        default_fts_weight: Default FTS5 score weight.
-        default_vector_weight: Default vector similarity weight.
+        default_fts_weight: Default FTS5 score weight. ``0.0`` skips the FTS
+            arm entirely (``search_fts`` is not called), not merely its score.
+        default_vector_weight: Default vector similarity weight. ``0.0``
+            skips the vector arm entirely: the query is not embedded, an
+            explicit ``query_vector`` is neither read nor checked, and
+            ``search_similar`` is not called.
         default_recency_weight: Default recency signal weight.
         default_priority_weight: Default priority signal weight.
         default_graph_weight: Default graph-neighbour signal weight.

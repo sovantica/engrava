@@ -308,8 +308,15 @@ whole section is optional.
 | `vec0_overfetch_factor` | `int` | `4` | Bounded multiplier applied to `top_k` when the sqlite-vec (`vec0`) backend serves `search_similar()`. `vec0` applies its `LIMIT` before expired/retired rows are filtered, so the arm over-fetches then trims to `top_k`. Must be `>= 1`. No effect on the numpy backend. |
 
 Weights are redistributed proportionally when a signal is unavailable
-(e.g. no `current_cycle` → recency skipped). Set any weight to `0.0`
-to disable that signal entirely.
+(e.g. no `current_cycle` → recency skipped). Set any of the five weights to
+`0.0` and that signal is disabled entirely, not merely zeroed out: a `0.0`
+`fts_weight` skips the keyword arm (`search_fts` is not called, and `"fts5"`
+never appears in `backends_used`), and a `0.0` `vector_weight` skips the
+vector arm (the query is not embedded, and `"vector"` never appears in
+`backends_used`). With neither arm left — both at `0.0`, or one at `0.0` and
+the other unavailable — the call falls back to the query-less window
+described in [search.md](search.md#graceful-degradation), which does not
+match the query text.
 
 > **The graph ranking signal is off by default.** `default_graph_weight` is
 > `0.0`, so a default store runs no graph ranking queries. This is separate from

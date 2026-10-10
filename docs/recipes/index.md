@@ -42,7 +42,8 @@ async def store_turn(store, user_text, agent_text, *, cycle, session_id, turn_in
 ## Retrieve context for a prompt
 
 Get the most relevant prior memories and turn them into prompt-ready text. With
-an embedding provider configured, `search_hybrid` embeds the query for you:
+an embedding provider configured and a positive `vector_weight` (the default),
+`search_hybrid` embeds a non-blank query for you:
 
 ```python
 async def context_for(store, query, cycle, top_k=5):

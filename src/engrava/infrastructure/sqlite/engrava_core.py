@@ -9263,25 +9263,44 @@ class SqliteEngravaCore:
               clock — a missing ``recency_now`` simply leaves this axis off.
 
         Graceful degradation:
-            - If FTS5 unavailable or ``query_text`` empty → FTS skipped.
-            - If ``query_vector`` is ``None`` and no provider → vector skipped.
+            - If FTS5 unavailable, ``query_text`` empty, or ``fts_weight`` is
+              ``0.0`` → FTS skipped: ``search_fts`` is not called, and
+              ``"fts5"`` never appears in ``backends_used``.
+            - If ``query_vector`` is ``None`` and no provider, or
+              ``vector_weight`` is ``0.0`` → vector skipped. A zero weight
+              skips more than the score: the query is not embedded (no
+              provider call, no query-prefix check), an explicit
+              ``query_vector`` is neither read nor checked (a degenerate
+              value is not counted, a dimension mismatch does not raise), and
+              ``"vector"`` never appears in ``backends_used``.
             - If neither recency reference is present (no ``current_cycle`` /
               ``cycle_provider`` and no ``recency_now``) → recency skipped.
             - If ``priority_weight`` is ``0.0`` → priority skipped.
             - If ``graph_weight`` is ``0.0`` → graph skipped.
             - Disabled weights redistributed proportionally to active signals.
-            - If all signals disabled → fallback to its own query over
+            - If all signals disabled, or neither the FTS nor the vector arm
+              is left active (both weights ``0.0``, or one ``0.0`` and the
+              other arm unavailable too) → fallback to its own query over
               ``thought`` (see :meth:`RetrievalEngine._fallback_hybrid_results`), not a call
-              to ``list_thoughts``.
+              to ``list_thoughts``. The query text plays no part in this
+              fallback, so it does not match the query; when recency is
+              active there, its decay is weighted by the same redistributed
+              recency weight the active-arm path applies to its own recency
+              signal, before priority is added.
 
         Args:
             query_text: Text query for FTS5 keyword search.
-            query_vector: Embedding vector for similarity search.
-                When ``None`` and an embedding provider is configured,
-                the query text is auto-embedded.
+            query_vector: Embedding vector for similarity search. When
+                ``None`` and an embedding provider is configured, non-blank
+                query text is auto-embedded — but only when ``vector_weight`` is
+                positive; at ``0.0`` the vector arm is skipped and neither an
+                explicit vector nor the provider is consulted.
             top_k: Maximum number of final merged results.
-            fts_weight: Optional FTS5 fusion-weight override.
-            vector_weight: Optional vector fusion-weight override.
+            fts_weight: Optional FTS5 fusion-weight override. ``0.0`` skips
+                the FTS arm entirely (not merely its score contribution).
+            vector_weight: Optional vector fusion-weight override. ``0.0``
+                skips the vector arm entirely: no query embedding, no
+                provider call, and an explicit ``query_vector`` is ignored.
             recency_weight: Optional recency fusion-weight override.
             recency_half_life: Optional recency half-life override.
             current_cycle: Current cycle number for **cognitive-cycle** recency.

@@ -511,7 +511,10 @@ query — `"vector"` appears only when a configured embedding provider actually
 reached the query (see [Store resolution](#store-resolution-remember--recall--link)
 above); its absence with a `--config` you expect to configure one is the
 degradation this command's whole design exists to avoid, not something to
-silently tolerate.
+silently tolerate. `"vector"` is also absent when the configured
+`vector_weight` is `0.0` — the arm is skipped outright regardless of the
+provider — but that is a deliberate opt-out, not the degradation this
+paragraph warns about.
 
 ### `link`
 

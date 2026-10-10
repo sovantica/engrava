@@ -37,9 +37,13 @@ egress is unacceptable. See [Security](security.md).
 ## Are embeddings required?
 
 No. Without an embedding provider and without an explicit `query_vector`,
-search runs on FTS5/BM25 (keyword), priority, and recency signals — semantic
-vector matching is skipped. A caller-supplied `query_vector` still activates
-it with no provider configured. Add a provider (local or remote) when you
+semantic vector matching is skipped and search runs on its other signals,
+keyword (FTS5/BM25) matching among them by default. A caller-supplied `query_vector` still activates it with no provider
+configured, but only with a positive `vector_weight`; at `0.0` the vector arm
+is skipped outright and the vector you passed is never read. With neither
+arm left, the call falls back to a query-less window instead (see
+[search.md](search.md#graceful-degradation)), which does not match the
+query. Add a provider (local or remote) when you
 want the store to generate vectors for you. See the
 [Embeddings guide](guides/embeddings.md). Note that storing on write only embeds
 when you set both `embedding_provider=...` **and** `auto_embed=True`.

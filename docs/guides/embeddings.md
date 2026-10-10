@@ -6,12 +6,15 @@ provider so retrieval actually understands meaning, and how the query side
 works.
 
 > **Embeddings are optional.** With no provider configured, search still works
-> using the bundled lexical FTS5/BM25 index — the vector signal is skipped
+> using the bundled lexical FTS5/BM25 index (provided `fts_weight` is itself
+> positive, the default) — the vector signal is skipped
 > (`HybridSearchResult.backends_used` will not contain `"vector"`) unless you
-> pass your own `query_vector` to `search_hybrid` for thoughts whose vectors you
-> stored with `store_embedding`. A provider plus `auto_embed=True` (new
-> thoughts are embedded on write) gives semantic retrieval without supplying
-> vectors yourself; otherwise store vectors yourself with `store_embedding`.
+> pass your own `query_vector` to `search_hybrid` **and `vector_weight` is
+> positive**, for thoughts whose vectors you stored with `store_embedding`; at
+> `0.0` the explicit vector is neither read nor checked. A provider plus
+> `auto_embed=True` (new thoughts are embedded on write) gives semantic
+> retrieval without supplying vectors yourself; otherwise store vectors
+> yourself with `store_embedding`.
 
 ## Two things a provider gives you
 
@@ -26,9 +29,12 @@ works.
    *not* vector-identical to the corpus it replaces.
 2. **Query-time embedding** — at search time the query must also be a vector.
    `search_hybrid` takes the query *text* and, when a provider is configured,
-   embeds it **for you** (unless you pass an explicit `query_vector`).
-   `search_similar` takes a *vector* directly, so you embed the query yourself
-   first. See [The query side](#the-query-side) for both.
+   **the vector weight is positive** and the text is not blank, embeds it
+   **for you** (unless you
+   pass an explicit `query_vector` — also only read with a positive vector
+   weight). At a `0.0` vector weight the arm is skipped outright and the text
+   is never embedded. `search_similar` takes a *vector* directly, so you embed
+   the query yourself first. See [The query side](#the-query-side) for both.
 
 The corpus and the query must use **the same model / dimension** — once a store
 has embeddings for one model, writing with a different model raises
@@ -339,8 +345,11 @@ The two search methods handle the query vector differently — `search_hybrid`
 takes the query **text**, `search_similar` takes a query **vector**.
 
 **`search_hybrid(query_text, query_vector=None, ...)`** — pass the query text.
-When an embedding provider is configured, Engrava embeds that text for you if
-you don't supply a `query_vector`; pass one explicitly only to override:
+When an embedding provider is configured **and `vector_weight` is positive,
+the default**, Engrava embeds non-blank text for you if you don't supply a
+`query_vector`; pass one explicitly only to override. A `vector_weight` of
+`0.0` skips the vector arm outright: neither the provider nor an explicit
+`query_vector` is consulted.
 
 ```python
 # Provider configured → the query text is embedded for you:
@@ -351,9 +360,14 @@ query_vec = await provider.embed("trips to Japan")
 result = await store.search_hybrid("trips to Japan", query_vector=query_vec, top_k=5)
 ```
 
-If **no** provider is configured **and** you pass no `query_vector`,
-`search_hybrid` skips the vector signal and falls back to the lexical (FTS5/BM25)
-signal — still useful, just keyword-based rather than semantic.
+If **no** provider is configured **and** you pass no `query_vector` — or
+`vector_weight` is `0.0` regardless of either — `search_hybrid` skips the
+vector signal and falls back to the lexical (FTS5/BM25) signal, still useful,
+just keyword-based rather than semantic — **provided `fts_weight` is itself
+positive, the default.** With neither arm left (both weights `0.0`, or one
+`0.0` and the other unavailable too), the call falls back to the query-less
+window instead (see [search.md](../search.md#graceful-degradation)), which
+does not match the query.
 
 **`search_similar(query_vector, ...)`** — takes a ready vector as its first,
 required argument. It does not accept query text, so there is nothing for it to
@@ -422,7 +436,10 @@ A few rules make this safe to adopt incrementally:
 - **Changing `query_prefix` alone does *not* re-embed anything** — it does not touch
   stored vectors. But the corpus records the query prefix it was built to pair with,
   so querying with a *divergent* query prefix raises `EmbeddingQueryPrefixMismatchError`
-  loudly at search time rather than silently degrading ranking. The fix is to restore
+  loudly at search time rather than silently degrading ranking — but only when the
+  query is actually embedded (a positive `vector_weight`, a non-blank query and no
+  explicit `query_vector`); at `vector_weight=0.0` the query is never embedded, so this
+  check never runs. The fix is to restore
   the matching query prefix (or deliberately re-embed with a new document prefix).
 - **Prefixes count toward the context window.** A configured prefix is prepended
   before encoding, so a long document whose text *plus* prefix exceeds the model's

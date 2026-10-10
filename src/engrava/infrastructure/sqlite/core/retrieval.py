@@ -1403,6 +1403,8 @@ class RetrievalEngine:
         current_cycle: int | None,
         transaction_now: datetime.datetime | None,
         recency_weight: float,
+        fts_weight: float,
+        vector_weight: float,
     ) -> tuple[bool, list[float] | None, bool]:
         """Resolve active hybrid-search components for the current query.
 
@@ -1410,20 +1412,32 @@ class RetrievalEngine:
         cognitive ``current_cycle`` or the transaction-time ``transaction_now``
         (never both; the two are mutually exclusive by the time this runs) — and
         the recency weight is positive.
+
+        The FTS and vector arms are each gated on their own resolved weight
+        too, the same way recency is gated on its own: a zero ``fts_weight``
+        makes ``fts_active`` ``False`` regardless of FTS availability or the
+        query text. A zero ``vector_weight`` leaves ``effective_vector``
+        ``None`` without reading ``query_vector`` at all and without
+        embedding ``query_text`` — an explicit vector is neither used nor
+        checked, and no provider call happens.
         """
         if not self._core._fts_probed:
             await self._core._probe_fts()
 
-        fts_active = bool(self._core._fts_available and query_text and query_text.strip())
+        fts_active = bool(
+            fts_weight > 0.0 and self._core._fts_available and query_text and query_text.strip()
+        )
 
-        effective_vector = query_vector
-        if (
-            effective_vector is None
-            and self._core._embedding_provider is not None
-            and query_text.strip()
-        ):
-            await self._core._ensure_query_prefix_pairs()
-            effective_vector = await _embed_query(self._core._embedding_provider, query_text)
+        effective_vector: list[float] | None = None
+        if vector_weight > 0.0:
+            effective_vector = query_vector
+            if (
+                effective_vector is None
+                and self._core._embedding_provider is not None
+                and query_text.strip()
+            ):
+                await self._core._ensure_query_prefix_pairs()
+                effective_vector = await _embed_query(self._core._embedding_provider, query_text)
 
         recency_reference_present = current_cycle is not None or transaction_now is not None
         recency_active = recency_reference_present and recency_weight > 0.0
@@ -1858,6 +1872,8 @@ class RetrievalEngine:
             current_cycle=current_cycle,
             transaction_now=transaction_now,
             recency_weight=resolved_recency_weight,
+            fts_weight=resolved_fts_weight,
+            vector_weight=resolved_vector_weight,
         )
         vector_active = effective_vector is not None
         priority_active = resolved_priority_weight > 0.0
@@ -1900,6 +1916,13 @@ class RetrievalEngine:
                 filter_clause=filter_clause_plain,
                 include_archived=include_archived,
             )
+            if recency_active:
+                # Weigh this query-less window's recency term by the same
+                # redistributed weight the main path applies to its recency
+                # signal, before priority is added -- so a candidate here
+                # scores what a main-path candidate with no arm contribution
+                # and no graph boost would score, not the raw decay alone.
+                fallback = [(tid, score * eff_rec_w) for tid, score in fallback]
             if priority_active and fallback:
                 backends_used.add("priority")
                 priority_scores = await self._load_priority_scores(

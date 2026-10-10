@@ -37,8 +37,11 @@ A typed, weighted, directional link between two thoughts — what makes Engrava 
 The vector representation of a thought that powers semantic (meaning-based)
 search. Embeddings are optional — without a provider and without an explicit
 `query_vector`, vector retrieval is skipped and search falls back to the
-lexical (FTS5) index; a caller-supplied `query_vector` still works with no
-provider configured. See the [Embeddings guide](guides/embeddings.md).
+lexical (FTS5) index, provided `fts_weight` is itself positive, the default;
+a caller-supplied `query_vector` still works with no provider configured, but
+only with a positive `vector_weight` — at `0.0` the vector arm is skipped
+outright regardless of what you pass. See the
+[Embeddings guide](guides/embeddings.md).
 
 ### Reflection
 

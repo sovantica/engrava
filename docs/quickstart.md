@@ -312,7 +312,9 @@ for thought_id, score in await store.search_similar(vector, top_k=5):
 
 > Tip: configure the provider on the store with `auto_embed=True` (or via
 > `engrava.yaml`) and Engrava embeds thoughts on write — and embeds your query
-> for you in `search_hybrid`. See the [Embeddings guide](guides/embeddings.md).
+> for you in `search_hybrid`, with a positive `vector_weight` (the default) and a
+> non-blank query.
+> See the [Embeddings guide](guides/embeddings.md).
 
 ## Query with MindQL
 

@@ -55,10 +55,12 @@ await store.ensure_schema()
 ```
 
 `auto_embed=True` means thoughts are embedded on write. At search time you may
-pass an explicit `query_vector`; if you omit it, the store embeds the query
-text for you **when an embedding provider is configured**. Passing it yourself
-is handy when you've already computed the vector or want a different query
-representation.
+pass an explicit `query_vector`; if you omit it, the store embeds non-blank
+query text for you **when an embedding provider is configured and
+`vector_weight` is positive, the default**. At `vector_weight=0.0` the vector arm is skipped
+outright: neither the provider nor an explicit vector is consulted. Passing
+it yourself is handy when you've already computed the vector or want a
+different query representation.
 
 ## Step 1 — store the incoming message (a *percept*)
 

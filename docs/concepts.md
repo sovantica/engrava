@@ -160,8 +160,9 @@ for what `engrava migrate` cleans up on a database that already holds dangling
 
 An **embedding** is the vector representation of a thought that powers semantic
 (meaning-based) search. Embeddings are optional: with no embedding provider
-configured, search still works using the bundled lexical (FTS5/BM25) index, and
-the vector signal is simply skipped. Configure a provider (and `auto_embed`) to
+configured and no explicit `query_vector`, the vector signal is skipped and
+search runs on its other signals, keyword (FTS5/BM25) matching among them by
+default. Configure a provider (and `auto_embed`) to
 get semantic retrieval. See [Configuration](configuration.md) and the search
 docs for the provider options.
 
