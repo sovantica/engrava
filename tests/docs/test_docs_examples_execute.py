@@ -769,12 +769,17 @@ async def _invoke_assemble_unit(ns: dict[str, object], store: SqliteEngravaCore)
 # (markdown path, anchor substring, invoke). ``invoke`` is ``None`` when the block
 # already does everything it claims once a store exists; otherwise it is a
 # registered callback (above) that calls the block's own helper with literal
-# arguments. This is the source of truth these 35 promoted blocks live in;
+# arguments. This is the source of truth these 37 promoted blocks live in;
 # ``test_docs_examples_coverage.py`` folds their locations into the executed side.
 FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     (
         "docs/api-reference.md",
         'FieldPredicate("$.subtype", FieldOp.EQ, "supports")',
+        None,
+    ),
+    (
+        "docs/api-reference.md",
+        "endpoint_filters=MetadataFilter",
         None,
     ),
     (
@@ -832,6 +837,7 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     ("docs/recipes/index.md", "async def search_in_session", _invoke_search_in_session),
     ("docs/recipes/index.md", "resume from the stored high-water mark", None),
     ("docs/search.md", "print(store.fts_match_failure_count)", None),
+    ("docs/search.md", 'thought_type="REFLECTION"', None),
     ("docs/search.md", "the caller owns", None),
     ("docs/search.md", "OR-matched", None),
     ("docs/search.md", "python async", None),
@@ -918,7 +924,7 @@ async def test_fixture_executed_doc_block_runs(
 ) -> None:
     """A fragment that only assumes a store/connection runs against a fresh fixture.
 
-    Promotes the 35 ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks out of
+    Promotes the 37 ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks out of
     the compile-only tier: each executes against exactly the
     plain store ``docs/quickstart.md``'s "Create a Store" section builds, and each
     helper it defines is invoked with literal arguments registered in

@@ -141,6 +141,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         current_cycle: int | None = None,
         recency_now: str | None = None,
         recency_now_half_life: int | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -155,6 +158,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             current_cycle: Optional cognitive-cycle recency reference.
             recency_now: Optional transaction-time recency instant (ISO-8601).
             recency_now_half_life: Optional transaction-time half-life override.
+            thought_type: Optional exact-equality filter, forwarded verbatim.
+            lifecycle_status: Optional exact-equality filter, forwarded
+                verbatim.
+            priority: Optional exact-equality filter, forwarded verbatim.
             filters: Optional metadata filter forwarded verbatim.
             visibility: Optional bounded visibility query filter.
             collapse_key: Optional de-fragmentation unit key.
@@ -173,6 +180,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 current_cycle=current_cycle,
                 recency_now=recency_now,
                 recency_now_half_life=recency_now_half_life,
+                thought_type=thought_type,
+                lifecycle_status=lifecycle_status,
+                priority=priority,
                 filters=filters,
                 visibility=visibility,
                 collapse_key=collapse_key,
@@ -205,6 +215,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         exclude_visibility: str | None = None,
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
+        filters: MetadataFilter | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -221,6 +232,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             include_expired: If True, include expired thoughts.
             provenance_filter: Optional typed filter over the ``provenance``
                 JSON column, forwarded verbatim.
+            filters: Optional metadata filter over the thought's own
+                ``metadata``, forwarded verbatim.
             limit: Maximum number of results to return.
             offset: Number of results to skip.
 
@@ -239,6 +252,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 exclude_visibility=exclude_visibility,
                 include_expired=include_expired,
                 provenance_filter=provenance_filter,
+                filters=filters,
                 limit=limit,
                 offset=offset,
             )
@@ -314,6 +328,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         recency_now_half_life: int | None = None,
         fts_top_k: int = 50,
         vector_top_k: int = 50,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -338,6 +355,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
                 collapse-pool widening.
+            thought_type: Optional exact-equality filter, forwarded verbatim.
+            lifecycle_status: Optional exact-equality filter, forwarded
+                verbatim.
+            priority: Optional exact-equality filter, forwarded verbatim.
             filters: Optional metadata filter forwarded verbatim.
             visibility: Optional bounded visibility query filter.
             collapse_key: Optional de-fragmentation unit key.
@@ -363,6 +384,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 recency_now_half_life=recency_now_half_life,
                 fts_top_k=fts_top_k,
                 vector_top_k=vector_top_k,
+                thought_type=thought_type,
+                lifecycle_status=lifecycle_status,
+                priority=priority,
                 filters=filters,
                 visibility=visibility,
                 collapse_key=collapse_key,
@@ -415,7 +439,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         edge_type: EdgeType | None = None,
         source: KnowledgeSource | None = None,
         filters: MetadataFilter | None = None,
+        endpoint_filters: MetadataFilter | None = None,
         limit: int = 5000,
+        offset: int = 0,
     ) -> list[EdgeRecord]:
         """List edges matching optional filters.
 
@@ -424,10 +450,14 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             source: If given, restrict to this knowledge source.
             filters: Optional typed ``AND`` filter over the edge
                 ``metadata_json`` column, forwarded verbatim.
+            endpoint_filters: Optional typed ``AND`` filter over both
+                endpoints' own ``metadata_json``, forwarded verbatim.
             limit: Maximum number of edges to return.
+            offset: Number of edges to skip, forwarded verbatim.
 
         Returns:
-            List of matching edge records, ordered by ``created_cycle`` DESC.
+            List of matching edge records, ordered by ``created_cycle`` DESC,
+            then ``edge_id`` DESC.
 
         """
         async with self._reading():
@@ -435,7 +465,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 edge_type=edge_type,
                 source=source,
                 filters=filters,
+                endpoint_filters=endpoint_filters,
                 limit=limit,
+                offset=offset,
             )
 
     async def get_embedding(self, thought_id: str) -> EmbeddingRecord | None:

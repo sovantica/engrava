@@ -117,7 +117,7 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str], ...] = (
     ("docs/memory-hygiene.md", "never auto-archived or auto-GC'd"),  # pinned
     ("docs/memory-hygiene.md", "preview.would_evict"),  # run_hygiene
     # mindql.md
-    ("docs/mindql.md", "raw_sql="),  # raw SELECT
+    ("docs/mindql.md", 'select_params=("P1",)'),  # raw SELECT
     ("docs/mindql.md", "EXPLAIN FIND thoughts"),  # EXPLAIN
     ("docs/mindql.md", "MindQLParseError as exc"),  # parse fields + error
     # observability.md
@@ -653,6 +653,12 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
         "assumes a store + embedding with reflections present; illustrative",
     ),
     (
+        "docs/mindql.md",
+        "json_extract(metadata_json",
+        CompileOnlyReason.NO_ASSERTABLE_CLAIM,
+        "constructs a MindQLQuery but never runs it; illustrative json_extract predicate",
+    ),
+    (
         "docs/troubleshooting.md",
         "row_factory = aiosqlite.Row  # required",
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
@@ -760,7 +766,7 @@ _EXPECTED_COMPILE_ONLY_REASON_TALLY: dict[str, int] = {
     CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION.value: 0,
     CompileOnlyReason.DEFINITION_ONLY.value: 10,
     CompileOnlyReason.HARNESS_SHAPE_MISMATCH.value: 0,
-    CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 0,
+    CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 1,
     CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 8,
     CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 27,
     CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 2,

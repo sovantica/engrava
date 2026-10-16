@@ -133,6 +133,107 @@ def _archived_exclusion_sql(*, column: str, include_archived: bool) -> str:
     return f" AND {column} != '{LifecycleStatus.ARCHIVED.value}'"
 
 
+def _compile_scoped_search_predicate(
+    filters: MetadataFilter | None,
+    visibility: VisibilityQueryFilter | None,
+    *,
+    thought_type: str | None,
+    lifecycle_status: str | None,
+    priority: str | None,
+    metadata_column: str,
+    enum_column_prefix: str,
+) -> tuple[str, list[object]] | None:
+    """Combine the column predicate and the guarded metadata predicate for one alias.
+
+    ``thought_type`` / ``lifecycle_status`` / ``priority`` compile to exact
+    equality on the thought's own enum columns -- the same semantics
+    ``list_thoughts`` already has -- ``AND``-ed with each other and with the
+    effective ``filters`` / ``visibility`` predicate. The combined fragment is
+    ``<column predicate> AND <guarded metadata predicate>`` when both exist:
+    the column predicate sits **outside** the ``json_valid`` guard
+    :func:`compile_effective_predicate` wraps the metadata half in, so a
+    column-only filter still matches a row whose ``metadata_json`` is
+    malformed.
+
+    Args:
+        filters: Optional metadata conjunction, forwarded to
+            :func:`compile_effective_predicate`.
+        visibility: Optional bounded visibility group, forwarded to
+            :func:`compile_effective_predicate`.
+        thought_type: Optional exact-equality filter on the ``thought_type``
+            column.
+        lifecycle_status: Optional exact-equality filter on the
+            ``lifecycle_status`` column.
+        priority: Optional exact-equality filter on the ``priority`` column.
+        metadata_column: SQL column expression holding the metadata JSON
+            document for this alias (e.g. ``t.metadata_json``).
+        enum_column_prefix: SQL prefix for the three enum columns at this
+            alias (e.g. ``t.``, or ``""`` for an unaliased ``thought`` query).
+
+    Returns:
+        A ``(sql_fragment, params)`` pair ready to ``AND`` into a ``WHERE``
+        clause, or ``None`` when nothing constrains anything (column filters,
+        ``filters`` and ``visibility`` all absent), so the caller can preserve
+        the exact unfiltered query path.
+
+    """
+    column_terms: list[str] = []
+    column_params: list[object] = []
+    if thought_type is not None:
+        column_terms.append(f"{enum_column_prefix}thought_type = ?")
+        column_params.append(thought_type)
+    if lifecycle_status is not None:
+        column_terms.append(f"{enum_column_prefix}lifecycle_status = ?")
+        column_params.append(lifecycle_status)
+    if priority is not None:
+        column_terms.append(f"{enum_column_prefix}priority = ?")
+        column_params.append(priority)
+
+    metadata_predicate = compile_effective_predicate(filters, visibility, column=metadata_column)
+
+    if not column_terms:
+        return metadata_predicate
+    column_fragment = " AND ".join(column_terms)
+    if metadata_predicate is None:
+        return (column_fragment, column_params)
+    metadata_fragment, metadata_params = metadata_predicate
+    return (
+        f"({column_fragment}) AND ({metadata_fragment})",
+        [*column_params, *metadata_params],
+    )
+
+
+def _validate_archived_lifecycle_filter(
+    lifecycle_status: str | None, *, include_archived: bool
+) -> None:
+    """Reject ``lifecycle_status="ARCHIVED"`` without the ``include_archived`` escape hatch.
+
+    Shared by :meth:`RetrievalEngine.search_hybrid` and :meth:`RetrievalEngine.recall`
+    so the rejection happens **before either entry point issues any query** --
+    including ``recall``'s own recency-nudge ``SELECT COUNT(*) FROM thought``
+    probe, which runs ahead of its delegation into ``search_hybrid`` and would
+    otherwise execute before this check ever ran. Without ``include_archived``,
+    every candidate path already excludes ``ARCHIVED`` rows
+    (``_archived_exclusion_sql``), so an explicit ``lifecycle_status="ARCHIVED"``
+    column filter would otherwise compile to a predicate the archived-exclusion
+    clause makes permanently unsatisfiable -- a silent always-empty result
+    rather than a clear rejection.
+
+    Args:
+        lifecycle_status: The caller's ``lifecycle_status`` argument, checked
+            verbatim (no normalisation).
+        include_archived: The caller's ``include_archived`` argument.
+
+    Raises:
+        ValueError: If ``lifecycle_status == "ARCHIVED"`` and ``include_archived``
+            is falsy.
+
+    """
+    if lifecycle_status == LifecycleStatus.ARCHIVED.value and not include_archived:
+        msg = "lifecycle_status='ARCHIVED' requires include_archived=True to search archived rows"
+        raise ValueError(msg)
+
+
 #: Thought-count above which :meth:`SqliteEngravaCore.recall` emits a one-time
 #: DEBUG nudge when called without ``current_cycle`` (so the recency signal is
 #: silently inactive). Below this the omission is unremarkable; past it, a store
@@ -190,6 +291,9 @@ class RetrievalEngine:
         current_cycle: int | None = None,
         recency_now: str | None = None,
         recency_now_half_life: int | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -197,6 +301,14 @@ class RetrievalEngine:
         include_archived: bool = False,
     ) -> HybridSearchResult:
         """Body of :meth:`SqliteEngravaCore.recall`; see its docstring."""
+        # The ARCHIVED escape hatch, checked here too -- before any query --
+        # so this rejection reaches the caller before the recency-nudge probe
+        # below ever runs. Delegating into search_hybrid alone is not enough:
+        # that call happens AFTER the nudge's own SELECT COUNT(*), so without
+        # this, recall(..., lifecycle_status="ARCHIVED") would execute SQL
+        # before raising. See _validate_archived_lifecycle_filter's docstring.
+        _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
+
         # The nudge fires only when there is genuinely no recency source: no
         # explicit cycle, no configured provider, AND no transaction-time
         # ``recency_now``. With any of those set, recency is (or can be) active
@@ -226,6 +338,9 @@ class RetrievalEngine:
             current_cycle=current_cycle,
             recency_now=recency_now,
             recency_now_half_life=recency_now_half_life,
+            thought_type=thought_type,
+            lifecycle_status=lifecycle_status,
+            priority=priority,
             filters=filters,
             visibility=visibility,
             collapse_key=collapse_key,
@@ -1686,6 +1801,9 @@ class RetrievalEngine:
         graph_edge_decay: float | None = None,
         include_reflections: bool = True,
         reflection_boost: float | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -1698,6 +1816,10 @@ class RetrievalEngine:
         from engrava.domain.models.search import HybridSearchResult  # noqa: PLC0415
 
         _t_start = _time.perf_counter()
+
+        # The ARCHIVED escape hatch, checked at argument time before any
+        # query -- see _validate_archived_lifecycle_filter's docstring.
+        _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
 
         # --- Recency axis selection (cognitive cycle XOR transaction time) ---
         # Two separately-typed recency references; a query selects exactly one.
@@ -1751,9 +1873,28 @@ class RetrievalEngine:
         # queries ``thought`` unaliased (metadata_json). ``None`` when neither
         # argument constrains anything, so the unfiltered query path is
         # unchanged (apart from the always-on deterministic tie-break).
-        filter_clause_t = compile_effective_predicate(filters, visibility, column="t.metadata_json")
-        filter_clause_plain = compile_effective_predicate(
-            filters, visibility, column="metadata_json"
+        # thought_type / lifecycle_status / priority compile to a column
+        # predicate combined into the SAME tuple -- see
+        # ``_compile_scoped_search_predicate`` -- so every site below that
+        # already consumes ``filter_clause_t`` / ``filter_clause_plain``
+        # applies the three column filters with no further change.
+        filter_clause_t = _compile_scoped_search_predicate(
+            filters,
+            visibility,
+            thought_type=thought_type,
+            lifecycle_status=lifecycle_status,
+            priority=priority,
+            metadata_column="t.metadata_json",
+            enum_column_prefix="t.",
+        )
+        filter_clause_plain = _compile_scoped_search_predicate(
+            filters,
+            visibility,
+            thought_type=thought_type,
+            lifecycle_status=lifecycle_status,
+            priority=priority,
+            metadata_column="metadata_json",
+            enum_column_prefix="",
         )
 
         # Validate the intra-unit retention depth at argument time (never

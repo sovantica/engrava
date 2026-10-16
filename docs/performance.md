@@ -60,15 +60,18 @@ of the vector backend.
 
 ## Filtered search and the vector fast path
 
-`search_hybrid()` / `recall()` with a `filters=` or `visibility=` argument scope
-the ranked query (see [Scoped retrieval](search.md#scoped-retrieval)). There is a
-performance consequence worth knowing.
+`search_hybrid()` / `recall()` with a `filters=`, `visibility=`, `thought_type=`,
+`lifecycle_status=` or `priority=` argument scope the ranked query (see
+[Scoped retrieval](search.md#scoped-retrieval)). There is a performance
+consequence worth knowing.
 
-**An active filter disables the `sqlite-vec` fast path.** With no filter, the
-vector arm runs on the compiled `vec0` table. With a filter, the vector arm
-instead runs an **exhaustive NumPy cosine over the rows that match the filter** —
-because the filter is an arbitrary `metadata` predicate that `vec0` cannot apply
-before it picks its `k` nearest neighbours. The filtered cost is:
+**Any active scoping argument disables the `sqlite-vec` fast path**, including a
+column-only filter with no `filters=`/`visibility=` at all. With no scoping
+argument, the vector arm runs on the compiled `vec0` table. With one, the
+vector arm instead runs an **exhaustive NumPy cosine over the rows that match**,
+because the combined predicate (metadata and/or column) is not something
+`vec0` can apply before it picks its `k` nearest neighbours. The filtered cost
+is:
 
 - **~O(N_total)** for the scan that selects the eligible rows, **plus**
 - **O(N_eligible × dims)** for the cosine over those eligible embeddings.

@@ -134,12 +134,19 @@ assert restored.lifecycle_status is LifecycleStatus.ACTIVE
 | `include_expired` | `bool` | Include expired thoughts (default `False`) |
 | `min_cycle` | `int \| None` | Minimum `updated_cycle`, inclusive (`list_thoughts` only) |
 | `max_cycle` | `int \| None` | Maximum `updated_cycle`, inclusive (`list_thoughts` only) |
+| `filters` | `MetadataFilter \| None` | Typed `AND` filter over the thought's own `metadata`, through the same machinery `search_hybrid`'s `filters` uses. `None` (or an empty filter) leaves the result unchanged; applied before `limit`/`offset` so it never starves a page. A row whose `metadata` is malformed JSON never matches a non-empty filter |
 | `limit` | `int` | Max results (`list_thoughts` only; default `50`) |
 | `offset` | `int` | Results to skip (`list_thoughts` only; default `0`) |
 
 > `list_thoughts` also supports `visibility`, `exclude_visibility`, and
 > `provenance_filter` (see
 > [Provenance capture](#provenance-capture)).
+>
+> `count_thoughts` takes only `filters` from the metadata-predicate family (no
+> `min_cycle`/`max_cycle`/`provenance_filter`): `count_thoughts(filters=f, ...)`
+> always equals the total number of matching rows across every page
+> `list_thoughts(filters=f, ...)` would return for the same filter, not just
+> one page's length.
 
 ##### Provenance capture
 
@@ -208,7 +215,7 @@ already exists.
 |--------|---------|-------------|
 | `await create_edge(edge)` | `EdgeRecord` | Persist an `EdgeRecord`; raises `ReferentialIntegrityError` on a missing endpoint or `DuplicateEdgeError` for an existing `(from, to, type)` relationship |
 | `await get_edges(thought_id, *, direction='BOTH', limit=None)` | `list[EdgeRecord]` | Edges for a thought (`direction` is `'IN'`/`'OUT'`/`'BOTH'`, keyword-only); `limit` must be `None` or an integer `>= 0` and keeps the highest-`weight` edges, `0` returns an empty list, `None` returns every edge unordered. Raises `ValueError` if `limit` is negative or a `bool` |
-| `await list_edges(*, edge_type=None, source=None, filters=None, limit=5000)` | `list[EdgeRecord]` | List edges with optional filters (`filters` is a typed `MetadataFilter` over the edge `metadata`; see the [`metadata` field](#metadata-field-edges) note) |
+| `await list_edges(*, edge_type=None, source=None, filters=None, endpoint_filters=None, limit=5000, offset=0)` | `list[EdgeRecord]` | List edges with optional filters (`filters` is a typed `MetadataFilter` over the edge `metadata`; see the [`metadata` field](#metadata-field-edges) note). `endpoint_filters` is the same kind of filter applied to **both** endpoints' own `metadata`: an edge is kept only when the source and target thought both exist and both match; `None` (or empty) leaves the result unchanged. `offset` (`>= 0`, else `ValueError`) is applied with `limit` after every filter. Ordered by `created_cycle` DESC, then `edge_id` DESC, so consecutive pages partition the filtered set |
 | `await update_edge(edge_id, **changes)` | `EdgeRecord` | Update edge fields — only those that actually change (a no-op writes nothing). Raises `ValueError` if the edge does not exist at the initial read. Raises `StaleDataError` on a real change whose guarded write matches no row — another guarded write bumped `revision` in between, or deleted the row — see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) |
 | `await delete_edge(edge_id)` | `bool` | Hard delete; `True` if a row was removed |
 | `await invalidate_edge(edge_id, valid_until)` | `EdgeRecord` | Close the edge's *valid-time* interval at the given ISO-8601 instant — deterministic, idempotent, and **not a delete** (the row stays on file). Invalidating a thought does **not** cascade to its edges; invalidate them separately. See [Bi-temporal Model](bitemporal.md#invalidate-vs-delete) |
@@ -298,7 +305,7 @@ returns a single `HybridSearchResult` container.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `await recall(query, *, top_k=10, current_cycle=None, recency_now=None, recency_now_half_life=None, filters=None, visibility=None, collapse_key=None, collapse_max_per_unit=None, include_archived=False)` | `HybridSearchResult` | Ergonomic shorthand over `search_hybrid` for the common retrieval case; supports either recency axis, scoped retrieval, collapse, and archived-row opt-in |
+| `await recall(query, *, top_k=10, current_cycle=None, recency_now=None, recency_now_half_life=None, thought_type=None, lifecycle_status=None, priority=None, filters=None, visibility=None, collapse_key=None, collapse_max_per_unit=None, include_archived=False)` | `HybridSearchResult` | Ergonomic shorthand over `search_hybrid` for the common retrieval case; supports either recency axis, scoped retrieval, collapse, and archived-row opt-in |
 | `await search_fts(query, top_k=10, *, include_archived=False)` | `list[tuple[str, float]]` | FTS5/BM25 text search → `(thought_id, bm25_score)`; malformed expert expressions retry once through safe bare normalization |
 | `await search_hybrid(query_text, query_vector=None, *, top_k=10, ...)` | `HybridSearchResult` | Combined FTS + vector + recency + priority + graph |
 | `await search_reflections_only(query_text, query_vector=None, *, top_k=10, current_cycle=None)` | `HybridSearchResult` | Search restricted to active, unexpired REFLECTION thoughts, ranked by vector similarity and optional cycle recency. Expiry is evaluated against one UTC instant captured for the call; `expires_at <= now` is excluded. |
@@ -325,6 +332,9 @@ async def search_hybrid(
     graph_edge_decay: float | None = None,
     include_reflections: bool = True,
     reflection_boost: float | None = None,
+    thought_type: str | None = None,
+    lifecycle_status: str | None = None,
+    priority: str | None = None,
     filters: MetadataFilter | None = None,
     visibility: VisibilityQueryFilter | None = None,
     collapse_key: str | Sequence[str] | None = None,
@@ -344,16 +354,24 @@ with `recency_now`; `recency_half_life` is measured in cognitive cycles.
 > re-activate a row. `search_reflections_only` remains restricted to active
 > reflections and has no archive opt-in. See
 > [Search](search.md#archived-thoughts-are-excluded-by-default).
+>
+> Passing `lifecycle_status="ARCHIVED"` without `include_archived=True` raises
+> `ValueError` at argument time, before any query, naming `include_archived=True`
+> as the way to search archived rows. With `include_archived=True` it returns
+> archived rows only.
 
 ##### Scoped & de-fragmented retrieval (keyword-only)
 
-Both `recall` and `search_hybrid` accept the same four opt-in keywords for
+Both `recall` and `search_hybrid` accept the same opt-in keywords for
 narrowing and de-duplicating ranked results. Every one defaults to `None` and
 the `None` path is byte-identical to an unscoped query, so existing callers see
 no change.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
+| `thought_type` | `str \| None` | Exact-equality filter on the thought's own `thought_type` column, with the same semantics `list_thoughts(thought_type=...)` has. `None` leaves the candidate set unchanged. Applied pre-ranking at every site `filters` reaches (both arms, the query-less fallback, and `CONSOLIDATED_FROM` expansion): an excluded row is never selected, never takes an arm's slot, and is never added by expansion. `AND`-ed with `lifecycle_status` / `priority` and with `filters`, but combined **outside** the metadata predicate's `json_valid` guard: a column-only filter still matches a row whose `metadata` is malformed. |
+| `lifecycle_status` | `str \| None` | Exact-equality filter on `lifecycle_status`, with the same pre-ranking semantics as `thought_type`. `"ARCHIVED"` without `include_archived=True` raises `ValueError` (see above). |
+| `priority` | `str \| None` | Exact-equality filter on `priority`, with the same pre-ranking semantics as `thought_type`. |
 | `filters` | `MetadataFilter \| None` | Metadata scope — an `AND` of typed `FieldPredicate`s over the thought's `metadata`, applied *in-arm* before each arm's candidate limit so it never starves `top_k`. `None` (or an empty filter) leaves the candidate set unchanged. A query refinement, **not** a security boundary. |
 | `visibility` | `VisibilityQueryFilter \| None` | Bounded `(visibility IN … [OR owner = …])` refinement over `$.visibility` / `$.owner` — the "public-or-mine" pattern. **A query filter, not access control:** it performs no authentication, authorization, or ownership enforcement; the caller can forge `owner`; it is bypassable and must not be used to protect tenant data (use one store per tenant for isolation). |
 | `collapse_key` | `str \| Sequence[str] \| None` | Opt-in de-fragmentation unit key — a single metadata path (`"$.session_id"`) or an ordered sequence forming a composite key. When set, only the single best-ranked row per caller-defined unit reaches the result and the freed slots backfill deeper distinct units. A **presentation / de-dup convenience, not a filter and not isolation.** The collapse step mutates no score, but *setting* `collapse_key` widens the internal candidate pool, which can rescale the min-max-normalized keyword scores and shift order among units; only `collapse_key=None` leaves the path byte-identical. A missing/malformed key ⇒ the row is its own unit, never collapsed. |
@@ -603,6 +621,22 @@ from engrava.domain.models.filters import FieldOp, FieldPredicate, MetadataFilte
 supports = await store.list_edges(
     edge_type=EdgeType.ASSOCIATED,
     filters=MetadataFilter([FieldPredicate("$.subtype", FieldOp.EQ, "supports")]),
+)
+```
+
+**Filtering by endpoint.** `list_edges(endpoint_filters=...)` takes the same
+kind of `MetadataFilter`, but applies it to **both endpoints' own metadata**
+instead of the edge's: an edge is kept only when the source thought and the
+target thought both exist and each one's `metadata` matches the predicate.
+An edge with only one matching endpoint, or with an endpoint that resolves no
+thought at all, is excluded. Only the endpoint's metadata is consulted; its
+expiry, lifecycle and visibility are not.
+
+```python
+from engrava.domain.models.filters import FieldOp, FieldPredicate, MetadataFilter
+
+scoped = await store.list_edges(
+    endpoint_filters=MetadataFilter([FieldPredicate("$.scope", FieldOp.EQ, "team-a")]),
 )
 ```
 

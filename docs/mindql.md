@@ -59,6 +59,27 @@ Filterable `thought` columns include `thought_type`, `lifecycle_status`,
 `confirmation_count`, `created_cycle`, `updated_cycle`, and `thought_id`.
 A column outside the per-table allowlist raises `MindQLParseError`.
 
+**No metadata predicate yet.** `FIND`'s `WHERE` has no way to reach into the
+`metadata` JSON column: there is no `metadata` entry in the per-table
+allowlist above, so `FIND thoughts WHERE metadata.scope = 'a'` raises
+`MindQLParseError`. For an arbitrary metadata predicate today, use
+`list_thoughts(filters=...)` (see
+[the filters table](api-reference.md#list_thoughts--count_thoughts-filters-keyword-only)),
+or a read-only `SELECT` with `json_extract`:
+
+```python
+from engrava import MindQLCommand, MindQLQuery
+
+query = MindQLQuery(
+    command=MindQLCommand.SELECT,
+    raw_sql="SELECT thought_id FROM thought WHERE json_extract(metadata_json, '$.scope') = ?",
+    select_params=("a",),
+)
+```
+
+A typed metadata predicate inside `FIND`'s own grammar is grammar work for a
+later MindQL release, not this one.
+
 **Default row cap.** A `FIND` with no `LIMIT` clause is capped at **100 rows**
 when it runs, so an unqualified `FIND thoughts` can never trigger an unbounded
 scan. The cap is applied at execution, not at parse time — `parse("FIND thoughts")`

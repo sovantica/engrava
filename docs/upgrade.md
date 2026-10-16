@@ -249,6 +249,38 @@ priority term, instead of first multiplying the decay by the same redistributed 
 change — only when recency is the only active signal there; with priority or graph also active it is smaller, so
 scores change, and with priority active the ranking order can change too.
 
+**New, additive: a metadata filter on listing, endpoint filters and paging on edges, and three column filters on
+search.**
+
+**Who is affected.** Nobody who does not pass a new keyword: every new parameter defaults to `None` / `0`, and
+the `None` / default path is byte-identical to today's.
+
+**What is new.** `list_thoughts(filters=...)` and `count_thoughts(filters=...)` take the same typed
+`MetadataFilter` `search_hybrid()` already accepts, applied before `LIMIT`/`OFFSET`, so a filtered count always
+agrees with the total number of matching rows across every page, under the same filter. `list_edges(endpoint_filters=...)`
+keeps an edge only when *both* endpoints' own `metadata` match; `list_edges(offset=...)` skips the first `offset`
+matching rows before applying `limit`. `search_hybrid()`
+and `recall()` gain `thought_type=`, `lifecycle_status=` and `priority=` (the same exact-equality semantics
+`list_thoughts` already has for those three columns), applied pre-ranking at every site `filters` already
+reaches. `ReadOnlyEngrava` and the read protocol gain the same parameters.
+
+**Behaviour change: `list_edges`'s tie order is now deterministic.**
+
+**Who is affected.** Any caller reading more than one row of `list_edges()` where two or more rows share the
+same `created_cycle`. Their relative order used to be unspecified: in practice it followed whichever `edge_type`
+index SQLite's query planner happened to pick.
+
+**What changed.** The order is now `created_cycle DESC, edge_id DESC` (a full, explicit tie-break) instead
+of `created_cycle DESC` alone, whose tie order silently followed the query plan (by `to_thought_id` on a
+fully-indexed schema, by `from_thought_id` without that index).
+
+**What you see.** Rows that tie on `created_cycle` can come back in a different relative order than before.
+Dreaming's LPA clustering builds its adjacency map by walking `list_edges()` in this order, so a dreaming run on
+a store whose dream edges tie on `created_cycle` can group nodes into different clusters on the first run after
+this upgrade; later runs are deterministic (no longer query-plan-dependent) either way. If your own code paginates
+`list_edges()` and depends on tied rows keeping their previous relative order, re-check it against the new,
+explicit order.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

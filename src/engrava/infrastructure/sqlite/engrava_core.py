@@ -6621,6 +6621,9 @@ class SqliteEngravaCore:
         current_cycle: int | None = None,
         recency_now: str | None = None,
         recency_now_half_life: int | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -6669,6 +6672,14 @@ class SqliteEngravaCore:
                 ``SearchConfig.recency_now_half_life_seconds`` = 604800);
                 consulted only with ``recency_now``. Delegated to
                 :meth:`search_hybrid`.
+            thought_type: Optional exact-equality filter on ``thought_type``;
+                delegated to :meth:`search_hybrid`. ``None`` leaves the
+                candidate set unchanged.
+            lifecycle_status: Optional exact-equality filter on
+                ``lifecycle_status``; delegated to :meth:`search_hybrid`.
+                ``"ARCHIVED"`` requires ``include_archived=True``.
+            priority: Optional exact-equality filter on ``priority``;
+                delegated to :meth:`search_hybrid`.
             filters: Optional :class:`~engrava.domain.models.filters.MetadataFilter`
                 — an ``AND`` of typed field predicates over ``metadata``;
                 delegated to :meth:`search_hybrid`. ``None`` (or an empty
@@ -6727,6 +6738,9 @@ class SqliteEngravaCore:
             current_cycle=current_cycle,
             recency_now=recency_now,
             recency_now_half_life=recency_now_half_life,
+            thought_type=thought_type,
+            lifecycle_status=lifecycle_status,
+            priority=priority,
             filters=filters,
             visibility=visibility,
             collapse_key=collapse_key,
@@ -7290,7 +7304,7 @@ class SqliteEngravaCore:
         validate_interval_ordering(existing_row["valid_from"], normalized)
         return await self.update_thought(thought_id, valid_until=normalized)
 
-    async def list_thoughts(
+    async def list_thoughts(  # noqa: C901
         self,
         *,
         priority: str | None = None,
@@ -7302,6 +7316,7 @@ class SqliteEngravaCore:
         exclude_visibility: str | None = None,
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
+        filters: MetadataFilter | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -7337,6 +7352,15 @@ class SqliteEngravaCore:
                 the provenance identity index. Rows whose ``provenance`` is NULL
                 or malformed JSON never match a non-empty filter (the predicate
                 is ``json_valid``-guarded).
+            filters: Optional
+                :class:`~engrava.domain.models.filters.MetadataFilter` — an
+                ``AND`` of typed field predicates over the thought's own
+                ``metadata`` column (the same machinery ``search_hybrid``'s
+                ``filters`` uses). ``None`` (or an empty filter) leaves the
+                result unchanged. Applied in the ``WHERE`` clause, before
+                ``ORDER BY``/``LIMIT``/``OFFSET``, so it never starves a page.
+                A row whose ``metadata_json`` is malformed JSON never matches
+                a non-empty filter (the predicate is ``json_valid``-guarded).
             limit: Maximum number of results to return.
             offset: Number of results to skip.
 
@@ -7387,6 +7411,18 @@ class SqliteEngravaCore:
             clauses.append(fragment)
             params.extend(provenance_params)
 
+        # Metadata filtering reuses the same generic json_extract predicate
+        # machinery, pointed at the thought's own ``metadata_json`` column
+        # (search_hybrid's ``filters`` points it at the same column too). A
+        # None / empty filter contributes nothing, leaving the query path
+        # unchanged; the whole predicate is json_valid-guarded, so a
+        # malformed metadata row is non-matching for a non-empty filter.
+        metadata_clause = compile_effective_predicate(filters, None, column="metadata_json")
+        if metadata_clause is not None:
+            fragment, metadata_params = metadata_clause
+            clauses.append(fragment)
+            params.extend(metadata_params)
+
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         sql = f"SELECT * FROM thought{where} ORDER BY updated_cycle DESC LIMIT ? OFFSET ?"  # noqa: S608
         params.extend([limit, offset])
@@ -7403,6 +7439,7 @@ class SqliteEngravaCore:
         thought_type: str | None = None,
         priority: str | None = None,
         include_expired: bool = False,
+        filters: MetadataFilter | None = None,
     ) -> int:
         """Count thoughts matching the given filters.
 
@@ -7415,6 +7452,16 @@ class SqliteEngravaCore:
             thought_type: Filter by thought type.
             priority: Filter by priority level (e.g. ``"P1"``).
             include_expired: If True, include expired thoughts. Defaults to False.
+            filters: Optional
+                :class:`~engrava.domain.models.filters.MetadataFilter` — the
+                same metadata predicate ``list_thoughts(filters=...)`` takes.
+                ``None`` (or an empty filter) leaves the count unchanged, so
+                ``count_thoughts(filters=f, ...)`` always equals the total
+                number of matching rows across every page
+                ``list_thoughts(filters=f, ...)`` would return under the same
+                filter, not just one page's length. Only ``filters`` is added
+                here; parity with ``list_thoughts``'s other keyword arguments
+                is out of scope.
 
         Returns:
             Number of thoughts matching the filters.
@@ -7436,6 +7483,15 @@ class SqliteEngravaCore:
         if priority is not None:
             clauses.append("priority = ?")
             params.append(priority)
+
+        # Metadata filtering: the same machinery and column as
+        # list_thoughts(filters=...) (see there for the json_valid-guard
+        # note). A None / empty filter contributes nothing.
+        metadata_clause = compile_effective_predicate(filters, None, column="metadata_json")
+        if metadata_clause is not None:
+            fragment, metadata_params = metadata_clause
+            clauses.append(fragment)
+            params.extend(metadata_params)
 
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         sql = f"SELECT COUNT(*) FROM thought{where}"  # noqa: S608
@@ -8056,7 +8112,9 @@ class SqliteEngravaCore:
         edge_type: EdgeType | None = None,
         source: KnowledgeSource | None = None,
         filters: MetadataFilter | None = None,
+        endpoint_filters: MetadataFilter | None = None,
         limit: int = 5000,
+        offset: int = 0,
     ) -> list[EdgeRecord]:
         """List edges matching optional filters.
 
@@ -8079,12 +8137,34 @@ class SqliteEngravaCore:
                 AND-conjunction, a 250-predicate cap. Edges whose
                 ``metadata_json`` is malformed JSON never match a non-empty
                 filter (the predicate is ``json_valid``-guarded).
+            endpoint_filters: Optional
+                :class:`~engrava.domain.models.filters.MetadataFilter` over the
+                edge's **endpoints** — an edge is kept only when *both* the
+                source and target thought exist and each one's own
+                ``metadata_json`` matches the predicate (compiled once per
+                endpoint and checked via ``EXISTS``). ``None`` (or an empty
+                filter) leaves the result unchanged. Only the endpoint's
+                metadata is consulted — its expiry, lifecycle and visibility
+                are not. An endpoint whose ``metadata_json`` is malformed JSON
+                never matches a non-empty filter (``json_valid``-guarded, same
+                as ``filters``).
             limit: Maximum number of edges to return.
+            offset: Number of edges to skip, applied with ``limit`` after
+                every filter. Must be ``>= 0``.
 
         Returns:
-            List of matching edge records, ordered by ``created_cycle`` DESC.
+            List of matching edge records, ordered by ``created_cycle`` DESC,
+            then ``edge_id`` DESC (so consecutive pages partition the
+            filtered set with no gap or overlap).
+
+        Raises:
+            ValueError: If ``offset`` is negative.
 
         """
+        if offset < 0:
+            msg = f"offset must be >= 0, got {offset}"
+            raise ValueError(msg)
+
         clauses: list[str] = []
         params: list[object] = []
 
@@ -8107,9 +8187,35 @@ class SqliteEngravaCore:
             clauses.append(fragment)
             params.extend(metadata_params)
 
+        # Endpoint filtering: the same predicate, compiled once per endpoint
+        # alias and checked via EXISTS against the thought table, so an edge
+        # is kept only when BOTH endpoints resolve to a thought whose own
+        # metadata matches -- an edge with one matching and one non-matching
+        # endpoint (or a missing endpoint, e.g. a referentially-orphaned row)
+        # is excluded by either EXISTS clause alone.
+        from_clause = compile_effective_predicate(endpoint_filters, None, column="f.metadata_json")
+        if from_clause is not None:
+            from_fragment, from_params = from_clause
+            clauses.append(
+                "EXISTS (SELECT 1 FROM thought f "  # noqa: S608
+                f"WHERE f.thought_id = edge.from_thought_id AND {from_fragment})"
+            )
+            params.extend(from_params)
+        to_clause = compile_effective_predicate(endpoint_filters, None, column="t2.metadata_json")
+        if to_clause is not None:
+            to_fragment, to_params = to_clause
+            clauses.append(
+                "EXISTS (SELECT 1 FROM thought t2 "  # noqa: S608
+                f"WHERE t2.thought_id = edge.to_thought_id AND {to_fragment})"
+            )
+            params.extend(to_params)
+
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        sql = f"SELECT * FROM edge{where} ORDER BY created_cycle DESC LIMIT ?"  # noqa: S608
-        params.append(limit)
+        sql = (
+            f"SELECT * FROM edge{where} "  # noqa: S608
+            "ORDER BY created_cycle DESC, edge_id DESC LIMIT ? OFFSET ?"
+        )
+        params.extend([limit, offset])
         cursor = await self._db.execute(sql, params)
         rows = await cursor.fetchall()
         return [_row_to_edge(r) for r in rows]
@@ -9228,6 +9334,9 @@ class SqliteEngravaCore:
         graph_edge_decay: float | None = None,
         include_reflections: bool = True,
         reflection_boost: float | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -9345,6 +9454,28 @@ class SqliteEngravaCore:
             reflection_boost: Multiplier applied to REFLECTION thought
                 scores. ``None`` uses the value from ``SearchConfig``
                 (default ``1.0``).
+            thought_type: Optional exact-equality filter on the thought's own
+                ``thought_type`` column -- the same semantics
+                ``list_thoughts(thought_type=...)`` already has. ``None``
+                leaves the candidate set unchanged. ``AND``-ed with
+                ``lifecycle_status`` / ``priority`` and with ``filters``, and
+                applied pre-ranking at every site ``filters`` reaches (both
+                arms, the query-less fallback and the ``CONSOLIDATED_FROM``
+                expansion): an excluded row is never selected, never takes an
+                arm's slot, and is never added by expansion. Combined with
+                the metadata predicate **outside** its ``json_valid`` guard,
+                so a column-only filter still matches a row whose
+                ``metadata_json`` is malformed.
+            lifecycle_status: Optional exact-equality filter on
+                ``lifecycle_status``, with the same pre-ranking semantics as
+                ``thought_type``. ``"ARCHIVED"`` without
+                ``include_archived=True`` raises ``ValueError`` at argument
+                time, before any query -- every candidate path already
+                excludes ``ARCHIVED`` rows by default, so the escape hatch
+                must be named explicitly rather than silently returning
+                nothing.
+            priority: Optional exact-equality filter on ``priority``, with the
+                same pre-ranking semantics as ``thought_type``.
             filters: Optional :class:`~engrava.domain.models.filters.MetadataFilter`
                 — an ``AND`` of typed field predicates over ``metadata``.
                 ``None`` (or an empty filter) leaves the candidate set
@@ -9430,8 +9561,10 @@ class SqliteEngravaCore:
                 and ``recency_now`` are supplied.
             InvalidRecencyArgumentError: If ``recency_now`` is not a valid
                 ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``.
-            ValueError: If a fusion weight is negative or ``recency_half_life``
-                (the cognitive-cycle half-life) is not a positive integer.
+            ValueError: If a fusion weight is negative, ``recency_half_life``
+                (the cognitive-cycle half-life) is not a positive integer, or
+                ``lifecycle_status="ARCHIVED"`` is given without
+                ``include_archived=True``.
 
         """
         return await self._retrieval.search_hybrid(
@@ -9452,6 +9585,9 @@ class SqliteEngravaCore:
             graph_edge_decay=graph_edge_decay,
             include_reflections=include_reflections,
             reflection_boost=reflection_boost,
+            thought_type=thought_type,
+            lifecycle_status=lifecycle_status,
+            priority=priority,
             filters=filters,
             visibility=visibility,
             collapse_key=collapse_key,

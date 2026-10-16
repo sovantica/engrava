@@ -58,6 +58,9 @@ class EngravaReadProtocol(Protocol):
         current_cycle: int | None = None,
         recency_now: str | None = None,
         recency_now_half_life: int | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -84,6 +87,14 @@ class EngravaReadProtocol(Protocol):
                 omitting it leaves the axis off.
             recency_now_half_life: Optional transaction-time half-life override,
                 in seconds; consulted only with ``recency_now``.
+            thought_type: Optional exact-equality filter on ``thought_type``;
+                delegated to ``search_hybrid``. ``None`` leaves the candidate
+                set unchanged.
+            lifecycle_status: Optional exact-equality filter on
+                ``lifecycle_status``; delegated to ``search_hybrid``.
+                ``"ARCHIVED"`` requires ``include_archived=True``.
+            priority: Optional exact-equality filter on ``priority``;
+                delegated to ``search_hybrid``.
             filters: Optional metadata filter (an ``AND`` of typed field
                 predicates over ``metadata``); delegated to
                 ``search_hybrid``. ``None`` leaves the candidate set
@@ -142,6 +153,7 @@ class EngravaReadProtocol(Protocol):
         exclude_visibility: str | None = None,
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
+        filters: MetadataFilter | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -162,6 +174,12 @@ class EngravaReadProtocol(Protocol):
                 ``session_id`` / ``actor_id`` predicate uses the provenance
                 identity index. Provenance is an untrusted hint, not a security
                 boundary.
+            filters: Optional typed ``AND`` filter over the thought's own
+                ``metadata`` column (the same machinery ``search_hybrid``'s
+                ``filters`` uses). ``None`` (or an empty filter) leaves the
+                result unchanged. Applied before ``ORDER BY``/``LIMIT``/
+                ``OFFSET``. A row whose ``metadata_json`` is malformed JSON
+                never matches a non-empty filter.
             limit: Maximum number of results to return.
             offset: Number of results to skip.
 
@@ -241,6 +259,9 @@ class EngravaReadProtocol(Protocol):
         recency_now_half_life: int | None = None,
         fts_top_k: int = 50,
         vector_top_k: int = 50,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
         collapse_key: str | Sequence[str] | None = None,
@@ -316,6 +337,18 @@ class EngravaReadProtocol(Protocol):
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
                 collapse-pool widening.
+            thought_type: Optional exact-equality filter on the thought's own
+                ``thought_type`` column, the same semantics
+                ``list_thoughts(thought_type=...)`` has. ``None`` leaves the
+                candidate set unchanged. Applied pre-ranking at every site
+                ``filters`` reaches, combined with the metadata predicate but
+                outside its ``json_valid`` guard.
+            lifecycle_status: Optional exact-equality filter on
+                ``lifecycle_status``, with the same pre-ranking semantics as
+                ``thought_type``. ``"ARCHIVED"`` without
+                ``include_archived=True`` raises ``ValueError``.
+            priority: Optional exact-equality filter on ``priority``, with the
+                same pre-ranking semantics as ``thought_type``.
             filters: Optional metadata filter (an ``AND`` of typed field
                 predicates over ``metadata``), applied in-arm before each
                 arm's limit so it never starves ``top_k``. ``None`` (or an
@@ -415,7 +448,9 @@ class EngravaReadProtocol(Protocol):
         edge_type: EdgeType | None = None,
         source: KnowledgeSource | None = None,
         filters: MetadataFilter | None = None,
+        endpoint_filters: MetadataFilter | None = None,
         limit: int = 5000,
+        offset: int = 0,
     ) -> list[EdgeRecord]:
         """List edges matching optional filters.
 
@@ -428,10 +463,22 @@ class EngravaReadProtocol(Protocol):
                 the result unchanged. Edges with malformed ``metadata_json`` never
                 match a non-empty filter. A query refinement, not a security
                 boundary.
+            endpoint_filters: Optional typed ``AND`` filter over **both**
+                endpoints' own ``metadata_json``. An edge is kept only when
+                both the source and target thought exist and each one's
+                metadata matches. ``None`` (or an empty filter) leaves the
+                result unchanged. An endpoint with malformed ``metadata_json``
+                never matches a non-empty filter.
             limit: Maximum number of edges to return.
+            offset: Number of edges to skip, applied with ``limit`` after
+                every filter. Must be ``>= 0``.
 
         Returns:
-            List of matching edge records, ordered by ``created_cycle`` DESC.
+            List of matching edge records, ordered by ``created_cycle`` DESC,
+            then ``edge_id`` DESC.
+
+        Raises:
+            ValueError: If ``offset`` is negative.
 
         """
         ...

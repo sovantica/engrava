@@ -385,10 +385,11 @@ result = await store.search_hybrid(
 
 ## Scoped retrieval
 
-`search_hybrid()` and `recall()` accept two optional, keyword-only filter
-arguments that scope the ranked query to rows whose `metadata` satisfies a
-typed predicate. Both default to `None` (no filtering, the candidate set is
-unchanged).
+`search_hybrid()` and `recall()` accept optional, keyword-only filter
+arguments that scope the ranked query: `filters` and `visibility` test the
+row's `metadata`; `thought_type`, `lifecycle_status` and `priority` test the
+thought's own enum columns. Every one defaults to `None` (no filtering, the
+candidate set is unchanged).
 
 ```python
 from engrava import FieldOp, FieldPredicate, MetadataFilter, VisibilityQueryFilter
@@ -419,6 +420,34 @@ matching rows and is never starved by out-of-filter candidates consuming the
 ranking budget. This is the key advantage over over-fetching and post-filtering
 (which can starve `top_k`) or a raw `json_extract` pre-filter (which loses the
 hybrid ranking).
+
+**Column filters.** `thought_type`, `lifecycle_status` and `priority` are
+exact-equality filters on the thought's own columns, with the same semantics
+`list_thoughts(thought_type=...)` already has:
+
+```python
+# Only REFLECTION thoughts, ranked the same way as any other query:
+result = await store.search_hybrid(
+    "quarterly themes",
+    top_k=10,
+    thought_type="REFLECTION",
+)
+```
+
+They are applied **pre-ranking, at the same sites `filters` reaches** (both
+arms, the query-less fallback, and the `CONSOLIDATED_FROM` expansion stage),
+so an excluded row is never selected, never occupies an arm's window, and is
+never pulled in by expansion. They combine with `filters` by `AND`, but the
+column predicate sits **outside** the metadata predicate's `json_valid`
+guard: a column-only filter still matches a row whose `metadata` is malformed
+JSON (where a `filters` predicate on that same row would not).
+
+`lifecycle_status="ARCHIVED"` needs the archived escape hatch: without
+`include_archived=True` it raises `ValueError` at argument time, before any
+query. Every arm already excludes `ARCHIVED` rows by default (see
+[Archived thoughts are excluded by default](#archived-thoughts-are-excluded-by-default)
+below), so searching *for* them has to say so explicitly rather than
+silently returning nothing.
 
 **Semantics:**
 
@@ -596,12 +625,14 @@ async def assemble_unit(query: str, thought_id: str) -> str:
   metadata `filters=` you already have on `search_hybrid()`/`recall()` — the same
   surface you call to read a result's text. `search_hybrid()`'s result stays
   `(thought_id, score)` tuples.
-- **The metadata predicate lives on the ranked search surface**
-  (`search_hybrid`/`recall` `filters=`), not on the public `search_similar` or
-  `search_fts` methods or on `list_thoughts` (whose filters cover the built-in
-  columns + provenance, not arbitrary metadata), so gathering a unit's chunks
-  is a filtered hybrid search with a generous `top_k`; the ranking is
-  irrelevant because you re-order by your own ordinal.
+- **The metadata predicate used here lives on the ranked search surface**
+  (`search_hybrid`/`recall` `filters=`). `list_thoughts(filters=...)` accepts
+  the same predicate but pages through every matching chunk, with no query
+  match required. Neither public `search_similar` nor `search_fts`
+  accepts a metadata filter at all.
+  This example keeps using `search_hybrid`/`recall` for consistency with the
+  rest of this page. The ranking itself is irrelevant here, because you
+  re-order by your own ordinal.
 - **Precondition (yours to guarantee).** Contiguous order is only as good as the
   metadata you wrote: without a stable, orderable ordinal on each chunk, siblings
   can be *fetched* but not meaningfully *ordered* — engrava has no chunk-sequence
