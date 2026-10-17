@@ -77,7 +77,7 @@ _SCOPES_HEADING: Final = "## Scopes"
 _SCOPE_NAME: Final = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _BACKTICKED: Final = re.compile(r"`([^`]+)`")
 _ANY_LIST_MARKER: Final = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
-_EM_DASH: Final = "—"
+_SEPARATOR: Final = " - "
 
 
 class VocabularyParseError(AssertionError):
@@ -184,8 +184,9 @@ def _tier_bullets(tier: str) -> list[str]:
 def _split_bullet(bullet: str) -> tuple[list[str], str]:
     """Split one scope bullet into its declared names and its description.
 
-    A bullet declares its scope name(s) as backticked tokens before the em dash;
-    anything after the em dash is prose and may cite other scopes freely.
+    A bullet declares its scope name(s) as backticked tokens before the
+    separator (a spaced hyphen, ``" - "``); anything after the separator is
+    prose and may cite other scopes freely.
 
     Args:
         bullet: Bullet text without the ``- `` marker.
@@ -194,12 +195,12 @@ def _split_bullet(bullet: str) -> tuple[list[str], str]:
         The declared scope names and the description that follows them.
 
     Raises:
-        VocabularyParseError: If the bullet lacks an em dash or a backticked name.
+        VocabularyParseError: If the bullet lacks the separator or a backticked name.
     """
-    if _EM_DASH not in bullet:
-        msg = f"bullet without an em-dash description: {bullet!r}"
+    if _SEPARATOR not in bullet:
+        msg = f"bullet without a ' - '-separated description: {bullet!r}"
         raise VocabularyParseError(msg)
-    head, _, description = bullet.partition(_EM_DASH)
+    head, _, description = bullet.partition(_SEPARATOR)
     declared = _BACKTICKED.findall(head)
     if not declared:
         msg = f"bullet declares no backticked scope: {bullet!r}"
@@ -229,7 +230,7 @@ def docs_tier_descriptions(tier: str) -> dict[str, str]:
         tier: Key of :data:`TIERS`.
 
     Returns:
-        Mapping from each declared scope name to the prose after its em dash.
+        Mapping from each declared scope name to the prose after its separator.
     """
     described: dict[str, str] = {}
     for bullet in _tier_bullets(tier):

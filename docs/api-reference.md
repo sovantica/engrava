@@ -33,11 +33,11 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `db` | `aiosqlite.Connection` | — | An already-open aiosqlite connection (set `row_factory = aiosqlite.Row`) |
+| `db` | `aiosqlite.Connection` | none | An already-open aiosqlite connection (set `row_factory = aiosqlite.Row`) |
 | `hooks` | `EngravaHooksProtocol \| None` | `None` | Extension hooks (defaults to `DefaultEngravaHooks`) |
 | `embedding_provider` | `EmbeddingProviderProtocol \| None` | `None` | Provider used when `auto_embed=True` |
 | `auto_embed` | `bool` | `False` | Auto-embed thoughts on create/update |
-| `require_embedding` | `bool` | `False` | When `True`, a failure of the provider's embed call raises `EmbeddingGenerationError` instead of only logging a `WARNING` and re-raising the provider error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). Two independent questions decide the outcome for the thought row. If the call does not own the outermost transaction — nested inside the caller's own `suspend_auto_commit()` window — nothing is durable yet, on any path: the outermost window's exit decides, so a caller that catches the failure and exits that window cleanly still commits every row inserted so far, single item or batch alike, while an uncaught failure rolls it back (see `bulk_store` below). If the call does own the outermost transaction, the path decides: `create_thought`/`update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` instead wraps its whole batch's inserts and trailing embed call in one transaction, so a failure there rolls the whole batch back regardless, and none of it is persisted (batch auto-embed is one provider call made after every row is inserted, not a per-row step, so nothing is aborted partway). What is left behind is path-specific and only meaningful for whatever actually committed: `create_thought` leaves no embedding row at all; `update_thought` leaves any embedding the row already had in place — if the update committed, that embedding is now stale against the new content, and the row is still findable by vector search against that outdated vector; if the row had no embedding before, it still has none, and remains unfindable by vector search; if the update instead rolled back — only possible when this call is nested inside a caller's own window and the caller lets the failure escape it — the durable state reverts to whatever existed when that outermost window opened, not merely to what this call itself started from: an earlier write to the same thought inside the same window is undone right along with it; if the thought was created inside that same window, it no longer exists at all afterward; if it already existed before the window opened, it reverts to that pre-window state, and the retained embedding matches it only if it already did — an earlier update on the same thought, before this window ever opened, whose own re-embed failed can already have left that pre-window state stale, and this rollback neither detects nor repairs that. No effect unless `auto_embed=True`. |
+| `require_embedding` | `bool` | `False` | When `True`, a failure of the provider's embed call raises `EmbeddingGenerationError` instead of only logging a `WARNING` and re-raising the provider error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). Two independent questions decide the outcome for the thought row. If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: the outermost window's exit decides, so a caller that catches the failure and exits that window cleanly still commits every row inserted so far, single item or batch alike, while an uncaught failure rolls it back (see `bulk_store` below). If the call does own the outermost transaction, the path decides: `create_thought`/`update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` instead wraps its whole batch's inserts and trailing embed call in one transaction, so a failure there rolls the whole batch back regardless, and none of it is persisted (batch auto-embed is one provider call made after every row is inserted, not a per-row step, so nothing is aborted partway). What is left behind is path-specific and only meaningful for whatever actually committed: `create_thought` leaves no embedding row at all; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale against the new content, and the row is still findable by vector search against that outdated vector; if the row had no embedding before, it still has none, and remains unfindable by vector search; if the update instead rolled back (only possible when this call is nested inside a caller's own window and the caller lets the failure escape it), the durable state reverts to whatever existed when that outermost window opened, not merely to what this call itself started from: an earlier write to the same thought inside the same window is undone right along with it; if the thought was created inside that same window, it no longer exists at all afterward; if it already existed before the window opened, it reverts to that pre-window state, and the retained embedding matches it only if it already did: an earlier update on the same thought, before this window ever opened, whose own re-embed failed can already have left that pre-window state stale, and this rollback neither detects nor repairs that. No effect unless `auto_embed=True`. |
 | `search_config` | `SearchConfig \| None` | `None` | Default hybrid-search weights, recency half-lives, graph expansion, reflection handling, and bounded candidate-pool settings |
 | `journal_enabled` | `bool` | `False` | Record mutations in the hash-chain journal |
 | `ttl_strategy` | `str` | `"archive"` | Expiry action: `"archive"` or `"delete"` |
@@ -51,14 +51,14 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 | `cycle_provider` | `CycleProvider \| None` | `None` | Runtime-only cognitive-cycle source used when a supported call omits `current_cycle` and no explicit `recency_now` selects transaction-time recency; explicit cycle values, including `0`, win |
 | `write_lock_acquire_timeout_seconds` | `float` | `600.0` | Bound on how long a *different* task waits to acquire the in-process guarded-write lock before `WriteLockTimeoutError` is raised instead of hanging; the same task re-enters its own lock for free regardless of this value. Raise it for a store whose embedding provider or batch sizes can legitimately hold the lock (e.g. `bulk_store`'s batch embedding call) longer than the default covers |
 
-> The `SqliteEngravaCore(db_path=...)` form does **not** exist — pass a
+> The `SqliteEngravaCore(db_path=...)` form does **not** exist: pass a
 > connection, or use `await SqliteEngravaCore.from_config(path)`.
 
 #### Factory
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `await SqliteEngravaCore.from_config(config_path, *, cycle_provider=None, write_lock_acquire_timeout_seconds=600.0)` | `SqliteEngravaCore` | Build from a YAML config; opens + owns the connection and applies the schema. `cycle_provider` is a runtime object and is never read from YAML. `write_lock_acquire_timeout_seconds` is forwarded verbatim to the constructor (below) and is likewise never read from YAML — a runtime tuning knob, not corpus-affecting configuration. Use the result as an async context manager. |
+| `await SqliteEngravaCore.from_config(config_path, *, cycle_provider=None, write_lock_acquire_timeout_seconds=600.0)` | `SqliteEngravaCore` | Build from a YAML config; opens + owns the connection and applies the schema. `cycle_provider` is a runtime object and is never read from YAML. `write_lock_acquire_timeout_seconds` is forwarded verbatim to the constructor (below) and is likewise never read from YAML: a runtime tuning knob, not corpus-affecting configuration. Use the result as an async context manager. |
 
 #### Schema
 
@@ -71,7 +71,7 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 #### Thought CRUD
 
 `create_thought` takes a single frozen `ThoughtRecord` object (build it, then
-pass it) and returns the persisted record — it does **not** take field
+pass it) and returns the persisted record: it does **not** take field
 keyword arguments and does **not** return a UUID string.
 
 | Method | Returns | Description |
@@ -79,16 +79,16 @@ keyword arguments and does **not** return a UUID string.
 | `await remember(text, *, metadata=None, deduplicate=False)` | `ThoughtRecord` | Store a bare string as an `ACTIVE` P3 `NOTE` at cycle `0`; its first 200 characters become `essence`. Use an explicit `ThoughtRecord` when the caller owns cognitive cycles or needs other fields. |
 | `await create_thought(thought, *, expires_after_seconds=None, deduplicate=False)` | `ThoughtRecord` | Persist a `ThoughtRecord`; returns the stored record. Raises `ValueError` if the ID already exists. |
 | `await get_or_create(thought, *, expires_after_seconds=None)` | `tuple[ThoughtRecord, bool]` | Content-hash convenience over dedup: returns `(existing, False)` on a hash hit (confirmation bumped, like `deduplicate=True`) or `(new, True)` on a miss. The `bool` tells you whether it created, removing the check-then-create round trip. Does not alter a matched row's fields. |
-| `await upsert_by_hash(thought, *, expires_after_seconds=None)` | `ThoughtRecord` | Update-on-match upsert: on a hash hit, overwrites the stored row's mutable fields (`essence`, `priority`, `metadata`, `visibility`, `lifecycle_status`, `source`, `confidence`, `source_type`, `thought_type`) from `thought` and returns it (**no** confirmation bump — distinct from `deduplicate=True`, which returns the stored record unchanged); on a miss, inserts. `content` is never rewritten (it is the hash key). |
-| `await bulk_store(thoughts, *, deduplicate=False)` | `list[ThoughtRecord]` | Transactional batch insert: the whole list commits **once**. Called on its own, any row error rolls the whole batch back and nothing is persisted. Nested inside the caller's own `suspend_auto_commit()` window, a row error still aborts the batch's inserts, but only the outermost window's exit decides commit/rollback — if the caller catches the error and that outer window then exits cleanly, the batch's successful prefix commits along with the rest of the window's work. Order preserved. Under `auto_embed`, all thoughts are embedded in one batch provider call. `deduplicate` applies per row. |
+| `await upsert_by_hash(thought, *, expires_after_seconds=None)` | `ThoughtRecord` | Update-on-match upsert: on a hash hit, overwrites the stored row's mutable fields (`essence`, `priority`, `metadata`, `visibility`, `lifecycle_status`, `source`, `confidence`, `source_type`, `thought_type`) from `thought` and returns it (**no** confirmation bump, distinct from `deduplicate=True`, which returns the stored record unchanged); on a miss, inserts. `content` is never rewritten (it is the hash key). |
+| `await bulk_store(thoughts, *, deduplicate=False)` | `list[ThoughtRecord]` | Transactional batch insert: the whole list commits **once**. Called on its own, any row error rolls the whole batch back and nothing is persisted. Nested inside the caller's own `suspend_auto_commit()` window, a row error still aborts the batch's inserts, but only the outermost window's exit decides commit/rollback: if the caller catches the error and that outer window then exits cleanly, the batch's successful prefix commits along with the rest of the window's work. Order preserved. Under `auto_embed`, all thoughts are embedded in one batch provider call. `deduplicate` applies per row. |
 | `await get_thought(thought_id)` | `ThoughtRecord \| None` | Retrieve by ID; `None` if not found |
-| `await update_thought(thought_id, **changes)` | `ThoughtRecord` | Partial update: writes only the fields named in `changes` (plus the `updated_at` stamp), so columns another writer changed meanwhile are preserved; returns the row read back after the write. Raises `ThoughtNotFoundError` if the thought is missing when the call starts. Raises `StaleDataError` when the guarded write matches no row — any other guarded write bumped the row's `revision` in between (which rejects this update whatever field it touched), or deleted the row — see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) |
-| `await restore_thought(thought_id, *, current_cycle=None)` | `ThoughtRecord` | Un-archive: transition an `ARCHIVED` thought back to `ACTIVE`, clearing both hygiene markers (`archived_at_cycle` and `archived_at`). It does not restore `expires_at`: an expiry cleared during hygiene archival stays cleared after restore. The reversible counterpart to the memory-hygiene / TTL / manual archive paths, journaled as an `UPDATE_THOUGHT`. Raises `ThoughtNotFoundError` if missing, `InvalidTransitionError` if the thought is not currently `ARCHIVED`, `StaleDataError` if the guarded write matches no row — another guarded write bumped `revision` in between, or deleted the row (see `update_thought` for what that guard does and does not catch). This is the **canonical** un-archive path; a raw `update_thought(lifecycle_status=...)` back to `ACTIVE` does not manage those markers. |
+| `await update_thought(thought_id, **changes)` | `ThoughtRecord` | Partial update: writes only the fields named in `changes` (plus the `updated_at` stamp), so columns another writer changed meanwhile are preserved; returns the row read back after the write. Raises `ThoughtNotFoundError` if the thought is missing when the call starts. Raises `StaleDataError` when the guarded write matches no row: any other guarded write bumped the row's `revision` in between (which rejects this update whatever field it touched), or deleted the row (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)) |
+| `await restore_thought(thought_id, *, current_cycle=None)` | `ThoughtRecord` | Un-archive: transition an `ARCHIVED` thought back to `ACTIVE`, clearing both hygiene markers (`archived_at_cycle` and `archived_at`). It does not restore `expires_at`: an expiry cleared during hygiene archival stays cleared after restore. The reversible counterpart to the memory-hygiene / TTL / manual archive paths, journaled as an `UPDATE_THOUGHT`. Raises `ThoughtNotFoundError` if missing, `InvalidTransitionError` if the thought is not currently `ARCHIVED`, `StaleDataError` if the guarded write matches no row: another guarded write bumped `revision` in between, or deleted the row (see `update_thought` for what that guard does and does not catch). This is the **canonical** un-archive path; a raw `update_thought(lifecycle_status=...)` back to `ACTIVE` does not manage those markers. |
 | `await list_thoughts(...)` | `list[ThoughtRecord]` | List with filters (keyword-only) |
 | `await count_thoughts(...)` | `int` | Count with filters (keyword-only) |
-| `await delete_thought(thought_id)` | `bool` | Hard delete; `True` if a row was removed. Deleting a thought also deletes the edges for which it is either endpoint, its embedding, and its linked actions — `delete_thought` issues those deletes itself, in the same savepoint as the parent delete, rather than relying on the `ON DELETE CASCADE` the core-12 migration adds to `edge`, `embedding` and `action`. See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) for a database that already holds dangling `embedding` rows from an older engrava build. |
-| `await invalidate_thought(thought_id, valid_until)` | `ThoughtRecord` | Close the thought's *valid-time* interval at the given ISO-8601 instant — deterministic, idempotent, non-cascading, and **not a delete** (the row stays on file and remains retrievable for instants before `valid_until`). Raises `ThoughtNotFoundError` if missing. See [Bi-temporal Model](bitemporal.md#invalidate-vs-delete) |
-| `await record_access(thought_id)` | `None` | Mark a thought as accessed — bumps `access_count` and sets `last_accessed_at`; raises `ThoughtNotFoundError` if missing. Drives the access-frequency dreaming signal. |
+| `await delete_thought(thought_id)` | `bool` | Hard delete; `True` if a row was removed. Deleting a thought also deletes the edges for which it is either endpoint, its embedding, and its linked actions: `delete_thought` issues those deletes itself, in the same savepoint as the parent delete, rather than relying on the `ON DELETE CASCADE` the core-12 migration adds to `edge`, `embedding` and `action`. See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) for a database that already holds dangling `embedding` rows from an older engrava build. |
+| `await invalidate_thought(thought_id, valid_until)` | `ThoughtRecord` | Close the thought's *valid-time* interval at the given ISO-8601 instant: deterministic, idempotent, non-cascading, and **not a delete** (the row stays on file and remains retrievable for instants before `valid_until`). Raises `ThoughtNotFoundError` if missing. See [Bi-temporal Model](bitemporal.md#invalidate-vs-delete) |
+| `await record_access(thought_id)` | `None` | Mark a thought as accessed: bumps `access_count` and sets `last_accessed_at`; raises `ThoughtNotFoundError` if missing. Drives the access-frequency dreaming signal. |
 
 ```python
 import uuid
@@ -150,7 +150,7 @@ assert restored.lifecycle_status is LifecycleStatus.ACTIVE
 
 ##### Provenance capture
 
-Attach optional, typed write-time **provenance** to a thought — the signals that
+Attach optional, typed write-time **provenance** to a thought: the signals that
 become irrecoverable once a synthesised thought exists (which session/actor
 produced it, what query and instruction shaped it, which thoughts it was built
 from). Set `ThoughtRecord.provenance` to a `ProvenanceContext` before
@@ -175,14 +175,14 @@ await store.create_thought(record)
 
 | `ProvenanceContext` field | Type | Notes |
 |---|---|---|
-| `session_id` | `str \| None` | Session handle. **Indexed** for lookup. ≤256 chars |
-| `actor_id` | `str \| None` | Actor/agent handle. **Indexed**. ≤256 chars |
-| `retrieval_query` | `str \| None` | Query text that retrieved the feeding context. ≤4096 chars |
-| `instruction_context` | `str \| None` | Instruction / system-prompt fragment. ≤4096 chars |
-| `retrieval_context_ids` | `list[str] \| None` | Source thought ids. Queryable, not indexed. ≤128 × ≤256 chars |
+| `session_id` | `str \| None` | Session handle. **Indexed** for lookup. <=256 chars |
+| `actor_id` | `str \| None` | Actor/agent handle. **Indexed**. <=256 chars |
+| `retrieval_query` | `str \| None` | Query text that retrieved the feeding context. <=4096 chars |
+| `instruction_context` | `str \| None` | Instruction / system-prompt fragment. <=4096 chars |
+| `retrieval_context_ids` | `list[str] \| None` | Source thought ids. Queryable, not indexed. <=128 x <=256 chars |
 
 **Query by provenance.** `list_thoughts(provenance_filter=...)` takes a
-`MetadataFilter` — an `AND` of `FieldPredicate`s over the `provenance` JSON
+`MetadataFilter`: an `AND` of `FieldPredicate`s over the `provenance` JSON
 column. Predicates on `$.session_id` / `$.actor_id` use the provenance identity
 index; rows whose `provenance` is `NULL` or malformed JSON never match a
 non-empty filter.
@@ -197,10 +197,10 @@ mine = await store.list_thoughts(
 )
 ```
 
-> **Untrusted hint — never identity, authentication, or authorization.**
+> **Untrusted hint: never identity, authentication, or authorization.**
 > Provenance is descriptive-only: the engine grants it zero authority and
 > consults it for no access, ranking, or consolidation decision. `actor_id` is
-> **not** a tenant boundary — tenant isolation is the store's file boundary (one
+> **not** a tenant boundary: tenant isolation is the store's file boundary (one
 > store per tenant). The engine never infers provenance; the caller passes it
 > explicitly.
 
@@ -216,9 +216,9 @@ already exists.
 | `await create_edge(edge)` | `EdgeRecord` | Persist an `EdgeRecord`; raises `ReferentialIntegrityError` on a missing endpoint or `DuplicateEdgeError` for an existing `(from, to, type)` relationship |
 | `await get_edges(thought_id, *, direction='BOTH', limit=None)` | `list[EdgeRecord]` | Edges for a thought (`direction` is `'IN'`/`'OUT'`/`'BOTH'`, keyword-only); `limit` must be `None` or an integer `>= 0` and keeps the highest-`weight` edges, `0` returns an empty list, `None` returns every edge unordered. Raises `ValueError` if `limit` is negative or a `bool` |
 | `await list_edges(*, edge_type=None, source=None, filters=None, endpoint_filters=None, limit=5000, offset=0)` | `list[EdgeRecord]` | List edges with optional filters (`filters` is a typed `MetadataFilter` over the edge `metadata`; see the [`metadata` field](#metadata-field-edges) note). `endpoint_filters` is the same kind of filter applied to **both** endpoints' own `metadata`: an edge is kept only when the source and target thought both exist and both match; `None` (or empty) leaves the result unchanged. `offset` (`>= 0`, else `ValueError`) is applied with `limit` after every filter. Ordered by `created_cycle` DESC, then `edge_id` DESC, so consecutive pages partition the filtered set |
-| `await update_edge(edge_id, **changes)` | `EdgeRecord` | Update edge fields — only those that actually change (a no-op writes nothing). Raises `ValueError` if the edge does not exist at the initial read. Raises `StaleDataError` on a real change whose guarded write matches no row — another guarded write bumped `revision` in between, or deleted the row — see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) |
+| `await update_edge(edge_id, **changes)` | `EdgeRecord` | Update edge fields: only those that actually change (a no-op writes nothing). Raises `ValueError` if the edge does not exist at the initial read. Raises `StaleDataError` on a real change whose guarded write matches no row: another guarded write bumped `revision` in between, or deleted the row (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)) |
 | `await delete_edge(edge_id)` | `bool` | Hard delete; `True` if a row was removed |
-| `await invalidate_edge(edge_id, valid_until)` | `EdgeRecord` | Close the edge's *valid-time* interval at the given ISO-8601 instant — deterministic, idempotent, and **not a delete** (the row stays on file). Invalidating a thought does **not** cascade to its edges; invalidate them separately. See [Bi-temporal Model](bitemporal.md#invalidate-vs-delete) |
+| `await invalidate_edge(edge_id, valid_until)` | `EdgeRecord` | Close the edge's *valid-time* interval at the given ISO-8601 instant: deterministic, idempotent, and **not a delete** (the row stays on file). Invalidating a thought does **not** cascade to its edges; invalidate them separately. See [Bi-temporal Model](bitemporal.md#invalidate-vs-delete) |
 
 The database permits at most one edge for each
 `(from_thought_id, to_thought_id, edge_type)` tuple, independently of
@@ -265,7 +265,7 @@ between a REFLECTION and the source thoughts it summarises.
 | `await consolidated_member_ids(reflection_id)` | `list[str]` | The thought IDs a REFLECTION was consolidated from |
 | `await consolidated_source_statuses(reflection_id)` | `list[str]` | The lifecycle statuses of those source thoughts (e.g. to detect a fully-archived, orphaned cluster) |
 | `await reflections_consolidated_from(source_id)` | `list[str]` | The REFLECTION IDs that consolidated a given source thought (the reverse direction) |
-| `await thought_exists_by_source(*, source, thought_type_value)` | `bool` | Whether any thought exists with the given `source` and type — keyword-only |
+| `await thought_exists_by_source(*, source, thought_type_value)` | `bool` | Whether any thought exists with the given `source` and type: keyword-only |
 
 ```python
 # Walk a REFLECTION down to its sources, and back from a source to its REFLECTIONs.
@@ -295,18 +295,18 @@ exists = await store.thought_exists_by_source(
 |--------|---------|-------------|
 | `await store_embedding(thought_id, vector, *, model_name="all-MiniLM-L12-v2", embedding_id=None)` | `EmbeddingRecord` | Store an embedding vector (dimension derived from `len(vector)`) |
 | `await get_embedding(thought_id)` | `EmbeddingRecord \| None` | Retrieve embedding |
-| `await search_similar(query_vector, top_k=10, threshold=0.0, *, include_archived=False)` | `list[tuple[str, float]]` | Cosine similarity search → `(thought_id, score)`. Raises `VectorDimensionMismatchError` on a wrong-length query vector; a degenerate vector degrades to `[]` (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). |
+| `await search_similar(query_vector, top_k=10, threshold=0.0, *, include_archived=False)` | `list[tuple[str, float]]` | Cosine similarity search -> `(thought_id, score)`. Raises `VectorDimensionMismatchError` on a wrong-length query vector; a degenerate vector degrades to `[]` (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). |
 
 #### Full-Text & Hybrid Search
 
-`search_fts` and `search_similar` return `(thought_id, score)` tuples — fetch
+`search_fts` and `search_similar` return `(thought_id, score)` tuples: fetch
 the record with `get_thought` when you need its fields. `search_hybrid`
 returns a single `HybridSearchResult` container.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `await recall(query, *, top_k=10, current_cycle=None, recency_now=None, recency_now_half_life=None, thought_type=None, lifecycle_status=None, priority=None, filters=None, visibility=None, collapse_key=None, collapse_max_per_unit=None, include_archived=False)` | `HybridSearchResult` | Ergonomic shorthand over `search_hybrid` for the common retrieval case; supports either recency axis, scoped retrieval, collapse, and archived-row opt-in |
-| `await search_fts(query, top_k=10, *, include_archived=False)` | `list[tuple[str, float]]` | FTS5/BM25 text search → `(thought_id, bm25_score)`; malformed expert expressions retry once through safe bare normalization |
+| `await search_fts(query, top_k=10, *, include_archived=False)` | `list[tuple[str, float]]` | FTS5/BM25 text search -> `(thought_id, bm25_score)`; malformed expert expressions retry once through safe bare normalization |
 | `await search_hybrid(query_text, query_vector=None, *, top_k=10, ...)` | `HybridSearchResult` | Combined FTS + vector + recency + priority + graph |
 | `await search_reflections_only(query_text, query_vector=None, *, top_k=10, current_cycle=None)` | `HybridSearchResult` | Search restricted to active, unexpired REFLECTION thoughts, ranked by vector similarity and optional cycle recency. Expiry is evaluated against one UTC instant captured for the call; `expires_at <= now` is excluded. |
 
@@ -372,9 +372,9 @@ no change.
 | `thought_type` | `str \| None` | Exact-equality filter on the thought's own `thought_type` column, with the same semantics `list_thoughts(thought_type=...)` has. `None` leaves the candidate set unchanged. Applied pre-ranking at every site `filters` reaches (both arms, the query-less fallback, and `CONSOLIDATED_FROM` expansion): an excluded row is never selected, never takes an arm's slot, and is never added by expansion. `AND`-ed with `lifecycle_status` / `priority` and with `filters`, but combined **outside** the metadata predicate's `json_valid` guard: a column-only filter still matches a row whose `metadata` is malformed. |
 | `lifecycle_status` | `str \| None` | Exact-equality filter on `lifecycle_status`, with the same pre-ranking semantics as `thought_type`. `"ARCHIVED"` without `include_archived=True` raises `ValueError` (see above). |
 | `priority` | `str \| None` | Exact-equality filter on `priority`, with the same pre-ranking semantics as `thought_type`. |
-| `filters` | `MetadataFilter \| None` | Metadata scope — an `AND` of typed `FieldPredicate`s over the thought's `metadata`, applied *in-arm* before each arm's candidate limit so it never starves `top_k`. `None` (or an empty filter) leaves the candidate set unchanged. A query refinement, **not** a security boundary. |
-| `visibility` | `VisibilityQueryFilter \| None` | Bounded `(visibility IN … [OR owner = …])` refinement over `$.visibility` / `$.owner` — the "public-or-mine" pattern. **A query filter, not access control:** it performs no authentication, authorization, or ownership enforcement; the caller can forge `owner`; it is bypassable and must not be used to protect tenant data (use one store per tenant for isolation). |
-| `collapse_key` | `str \| Sequence[str] \| None` | Opt-in de-fragmentation unit key — a single metadata path (`"$.session_id"`) or an ordered sequence forming a composite key. When set, only the single best-ranked row per caller-defined unit reaches the result and the freed slots backfill deeper distinct units. A **presentation / de-dup convenience, not a filter and not isolation.** The collapse step mutates no score, but *setting* `collapse_key` widens the internal candidate pool, which can rescale the min-max-normalized keyword scores and shift order among units; only `collapse_key=None` leaves the path byte-identical. A missing/malformed key ⇒ the row is its own unit, never collapsed. |
+| `filters` | `MetadataFilter \| None` | Metadata scope: an `AND` of typed `FieldPredicate`s over the thought's `metadata`, applied *in-arm* before each arm's candidate limit so it never starves `top_k`. `None` (or an empty filter) leaves the candidate set unchanged. A query refinement, **not** a security boundary. |
+| `visibility` | `VisibilityQueryFilter \| None` | Bounded `(visibility IN ... [OR owner = ...])` refinement over `$.visibility` / `$.owner`: the "public-or-mine" pattern. **A query filter, not access control:** it performs no authentication, authorization, or ownership enforcement; the caller can forge `owner`; it is bypassable and must not be used to protect tenant data (use one store per tenant for isolation). |
+| `collapse_key` | `str \| Sequence[str] \| None` | Opt-in de-fragmentation unit key: a single metadata path (`"$.session_id"`) or an ordered sequence forming a composite key. When set, only the single best-ranked row per caller-defined unit reaches the result and the freed slots backfill deeper distinct units. A **presentation / de-dup convenience, not a filter and not isolation.** The collapse step mutates no score, but *setting* `collapse_key` widens the internal candidate pool, which can rescale the min-max-normalized keyword scores and shift order among units; only `collapse_key=None` leaves the path byte-identical. A missing/malformed key -> the row is its own unit, never collapsed. |
 | `collapse_max_per_unit` | `int \| None` | Opt-in intra-unit retention depth for `collapse_key`. `None` (default) keeps one best row per unit; an integer `>= 1` keeps up to that many highest-ranked members of a unit and lets the freed slots backfill deeper distinct units. Only effective together with `collapse_key`; a value `< 1` is rejected. |
 
 ```python
@@ -402,9 +402,9 @@ result = await store.recall(
 | `await cleanup_expired(now=None, *, exclude_id=None)` | `CleanupResult` | Archive or delete thoughts past their `expires_at` |
 | `await run_hygiene(*, current_cycle=None, now=None)` | `HygieneResult` | Run one [Forgetting / Memory Hygiene](memory-hygiene.md) pass: archive cold thoughts (reversibly) and, when `auto_gc_enabled`, GC ones past both restore windows. Raises `RuntimeError` if no policy was supplied; returns an empty result when the supplied policy is disabled. |
 | `await derive_existing(thought_id)` | `DeriveResult` | Backfill: run the registered derived-records producer over an already-stored source thought (idempotent). Raises `SourceThoughtNotFoundError` if the id is absent. See [Backfilling existing thoughts](extension-hooks.md). |
-| `await flush_access_buffer()` | `int` | Persist buffered retrieval-access deltas in one batch; returns the number of buffered entries drained (distinct thought ids submitted to the update), not necessarily the number of rows actually updated — an id whose thought was deleted since it was buffered is drained but matches no row |
+| `await flush_access_buffer()` | `int` | Persist buffered retrieval-access deltas in one batch; returns the number of buffered entries drained (distinct thought ids submitted to the update), not necessarily the number of rows actually updated: an id whose thought was deleted since it was buffered is drained but matches no row |
 | `await retire_orphan_reflections()` | `int` | Archive active REFLECTIONs whose entire `CONSOLIDATED_FROM` source set is no longer active |
-| `attach_dreaming_extension(extension)` | `None` | Wire a `DreamingConsolidatorProtocol` implementation onto the store so `consolidate()` can run it — the supported alternative to setting the private `_dreaming_extension` attribute directly. A second call replaces whatever was attached before; there is no way to detach through this method. Checks `extension` against the `runtime_checkable` `DreamingConsolidatorProtocol` (which looks for a `run_consolidation` member) and raises `TypeError` if that check fails; it does not check the method's signature or that it is a coroutine function, so a same-named but wrong-shaped one (sync, or a different signature) fails only once `consolidate()` calls it. See [Dreaming](dreaming.md#attaching-a-hand-built-extension-to-a-store). |
+| `attach_dreaming_extension(extension)` | `None` | Wire a `DreamingConsolidatorProtocol` implementation onto the store so `consolidate()` can run it: the supported alternative to setting the private `_dreaming_extension` attribute directly. A second call replaces whatever was attached before; there is no way to detach through this method. Checks `extension` against the `runtime_checkable` `DreamingConsolidatorProtocol` (which looks for a `run_consolidation` member) and raises `TypeError` if that check fails; it does not check the method's signature or that it is a coroutine function, so a same-named but wrong-shaped one (sync, or a different signature) fails only once `consolidate()` calls it. See [Dreaming](dreaming.md#attaching-a-hand-built-extension-to-a-store). |
 | `await consolidate(*, current_cycle=None)` | `ConsolidationResult` | Run the dreaming extension wired by `from_config`; raises `RuntimeError` when dreaming is not enabled and uses `cycle_provider` when no explicit cycle is supplied |
 | `await verify_embedding_model()` | `None` | Raise `EmbeddingModelMismatchError` if the stored model lock disagrees with the configured provider |
 | `async with store.suppress_access_tracking():` | context manager | Suppress implicit retrieval-access buffering inside the current async task; nestable and concurrency-safe, with no effect when access tracking is disabled. Used by internal maintenance and read-only views so their reads do not inflate the frequency signal. |
@@ -428,7 +428,7 @@ async with store.suspend_auto_commit():
 
 A composition wrapper that delegates reads to the wrapped store and raises
 `ReadOnlyViolationError` on any write. Use it to hand a retrieval-only view of
-shared memory to a component that should never mutate it — e.g. a sub-agent or
+shared memory to a component that should never mutate it: e.g. a sub-agent or
 worker whose job is only to look things up. Delegated reads suppress access
 tracking, so they do not stage deferred access-count mutations.
 
@@ -459,8 +459,8 @@ letter, then use lowercase letters, digits, `_`, or `-`, up to 63 characters.
 
 | Method | Description |
 |--------|-------------|
-| `await get_store(service_name, *, migrate=True)` | Lazily create/open and initialize a service store on first access. The manager caches the store, so later calls for the same name return the same live instance until `close_all()` or deletion (`migrate` is ignored on a cache hit — the schema state was already decided by whichever call created the cached instance). With the default `migrate=True`, construction calls `ensure_schema()`: a fresh service is bootstrapped and an existing behind one is brought current — this can raise `SchemaVersionError`. Pass `migrate=False` to skip `ensure_schema()` and open the core schema exactly as stored; for a service that does not exist yet this leaves it with no core schema (pair it with a version check first, e.g. via `peek_schema_version()`). **This is not "no schema write at all":** the manager still configures the configured vector backend after construction regardless of `migrate`, and with `vector_backend="sqlite-vec"` that creates the `embedding_vec` virtual table and its supporting shadow tables on first use if they are not already present — independent of `ensure_schema()` and of `migrate`. |
-| `await peek_schema_version(service_name)` | Read a service database's stamped `user_version` without opening it through `ensure_schema()` — a plain `PRAGMA` on a throwaway connection, so this call itself can never migrate or refuse anything. Returns `None` when the service has no database file yet. Raises `ConfigError` for an invalid name. Meant to be checked before `get_store(..., migrate=False)`, so a caller can warn, refuse, or proceed on its own terms first. |
+| `await get_store(service_name, *, migrate=True)` | Lazily create/open and initialize a service store on first access. The manager caches the store, so later calls for the same name return the same live instance until `close_all()` or deletion (`migrate` is ignored on a cache hit: the schema state was already decided by whichever call created the cached instance). With the default `migrate=True`, construction calls `ensure_schema()`: a fresh service is bootstrapped and an existing behind one is brought current: this can raise `SchemaVersionError`. Pass `migrate=False` to skip `ensure_schema()` and open the core schema exactly as stored; for a service that does not exist yet this leaves it with no core schema (pair it with a version check first, e.g. via `peek_schema_version()`). **This is not "no schema write at all":** the manager still configures the configured vector backend after construction regardless of `migrate`, and with `vector_backend="sqlite-vec"` that creates the `embedding_vec` virtual table and its supporting shadow tables on first use if they are not already present: independent of `ensure_schema()` and of `migrate`. |
+| `await peek_schema_version(service_name)` | Read a service database's stamped `user_version` without opening it through `ensure_schema()`: a plain `PRAGMA` on a throwaway connection, so this call itself can never migrate or refuse anything. Returns `None` when the service has no database file yet. Raises `ConfigError` for an invalid name. Meant to be checked before `get_store(..., migrate=False)`, so a caller can warn, refuse, or proceed on its own terms first. |
 | `service_exists(service_name)` | Validate the service name, then check whether its `.db` file exists without opening or creating it. Raises `ConfigError` for an invalid name. |
 | `await list_services()` | Scan `data_dir` for `.db` files and return their stems in sorted order; returns `[]` when the directory does not exist. |
 | `await delete_service(service_name)` | Close and evict a cached store, then delete its `.db`, `.db-wal`, and `.db-shm` files. Raises `FileNotFoundError` when the main database file does not exist. This permanently deletes that service's data. |
@@ -530,14 +530,14 @@ copy). Do not use it for `ThoughtRecord` lifecycle or timestamp changes.
 
 #### `metadata` field
 
-`MetadataValue = str | int | float | bool | None | dict[str, MetadataValue]`
-— leaf values must be JSON-serializable scalars; nested `dict` values are
+`MetadataValue = str | int | float | bool | None | dict[str, MetadataValue]`:
+leaf values must be JSON-serializable scalars; nested `dict` values are
 accepted for structured namespaces (e.g.
 `metadata["source"] = {"is_self": True, "confidence": "high"}`). Lists,
 tuples, and other rich containers are rejected at the `create_thought` /
 `update_thought` boundaries with a `ValueError`.
 
-Conventional keys (recommended, **not enforced** — callers decide what
+Conventional keys (recommended, **not enforced**: callers decide what
 to populate):
 
 | Key | Type | Purpose | Example |
@@ -593,22 +593,22 @@ extension is recommended for filtering queries (`json_extract(metadata_json, '$.
 
 #### `metadata` field (edges)
 
-Edges carry the **same** generic `metadata` field as thoughts —
-`dict[str, MetadataValue]`, default `{}` — with the identical value domain
+Edges carry the **same** generic `metadata` field as thoughts:
+`dict[str, MetadataValue]`, default `{}`, with the identical value domain
 (`str | int | float | bool | None | dict[str, MetadataValue]`; lists and
 non-finite floats such as `NaN` / `Infinity` are rejected) and the same
 ~4 KiB warn / ~64 KiB hard-reject size limits. It is validated at the
 `create_edge` / `update_edge` boundaries with a `ValueError`.
 
 Unlike thought metadata, edge metadata keys carry **no reserved meaning and
-no conventional-key table** — the field is a purely generic carrier. Engrava
+no conventional-key table**: the field is a purely generic carrier. Engrava
 assigns no domain semantics to any key, applies no metadata-driven ranking,
 enforces no vocabulary, and makes no compatibility guarantee about key names,
 so do **not** treat any key as "well-known". Engrava's own edge creators
 (dreaming, derived records) write an empty `{}`.
 
-**Filtering.** `list_edges(filters=...)` accepts a typed `MetadataFilter` — an
-`AND` of `FieldPredicate`s over the edge `metadata` — reusing the exact
+**Filtering.** `list_edges(filters=...)` accepts a typed `MetadataFilter` (an
+`AND` of `FieldPredicate`s over the edge `metadata`) reusing the exact
 machinery that backs thought-metadata filtering: operators `EQ` and `IN` only,
 the restricted `$` / `$.key` / `$[0]` JSONPath grammar, and a 250-predicate
 cap. An edge whose stored metadata is malformed JSON never matches a non-empty
@@ -657,7 +657,7 @@ on the `edge` table since `user_version = 19`.
 
 ### `ActionRecord`
 
-Records an action the agent took (a tool call, a message, …), linked to the
+Records an action the agent took (a tool call, a message, ...), linked to the
 thought that prompted it, with execution and verification state.
 
 | Field | Type | Description |
@@ -675,18 +675,18 @@ thought that prompted it, with execution and verification state.
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `await create_action(action)` | `ActionRecord` | Persist an `ActionRecord` |
-| `await update_action(action_id, *, status=None, verification_status=None)` | `ActionRecord` | Advance a stored action's `status` and/or `verification_status`. Validates the transition when `status` changes (illegal jump raises `InvalidTransitionError`); a verification-only update is allowed even on a terminal action. Raises `ActionNotFoundError` when the id is unknown at the initial read. A supplied value equal to the stored one is a no-op (no write, so it cannot go stale). On a real change, raises `StaleDataError` if the guarded write matches no row — another guarded write bumped `revision` in between, or deleted the row — see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) |
+| `await update_action(action_id, *, status=None, verification_status=None)` | `ActionRecord` | Advance a stored action's `status` and/or `verification_status`. Validates the transition when `status` changes (illegal jump raises `InvalidTransitionError`); a verification-only update is allowed even on a terminal action. Raises `ActionNotFoundError` when the id is unknown at the initial read. A supplied value equal to the stored one is a no-op (no write, so it cannot go stale). On a real change, raises `StaleDataError` if the guarded write matches no row: another guarded write bumped `revision` in between, or deleted the row (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)) |
 | `await get_actions(thought_id)` | `list[ActionRecord]` | Actions linked to a thought |
 
-`ActionStatus` is a state machine: `PLANNED → EXECUTING → CONFIRMED` / `FAILED`,
-and `PLANNED → BLOCKED → PLANNED`. `can_transition_to(...)` / `evolve(...)`
+`ActionStatus` is a state machine: `PLANNED -> EXECUTING -> CONFIRMED` / `FAILED`,
+and `PLANNED -> BLOCKED -> PLANNED`. `can_transition_to(...)` / `evolve(...)`
 enforce valid transitions on the in-memory record, and `update_action(...)`
 enforces the same transitions when advancing the **stored** action (an illegal
 change raises `InvalidTransitionError`).
 
 When a linked action reaches a terminal state (`CONFIRMED` / `FAILED`), the
-source thought's `action_outcome_score` — the mean outcome value over its
-terminal actions, `None` when it has none — is recomputed. That score is also
+source thought's `action_outcome_score`, the mean outcome value over its
+terminal actions (`None` when it has none), is recomputed. That score is also
 read by the optional `action_outcome` dreaming signal and by Memory Hygiene's
 usage-history gate and scoring path.
 
@@ -751,8 +751,8 @@ for thought_id, score in result.results:
 ### Forgetting (Memory Hygiene) types
 
 Configured under `hygiene_policy` and returned by
-[`run_hygiene`](#metrics--maintenance) — see [Memory Hygiene](memory-hygiene.md)
-and [Configuration → `hygiene_policy`](configuration.md#hygiene_policy).
+[`run_hygiene`](#metrics--maintenance): see [Memory Hygiene](memory-hygiene.md)
+and [Configuration: `hygiene_policy`](configuration.md#hygiene_policy).
 
 | Type | Kind | Key fields |
 |------|------|------------|
@@ -764,7 +764,7 @@ and [Configuration → `hygiene_policy`](configuration.md#hygiene_policy).
 
 Three exported helpers build the structured `metadata` dict that pins a
 thought's origin (self vs external, source id, language). They are pure
-functions — same arguments always return an equal dict — and you are free to
+functions (same arguments always return an equal dict), and you are free to
 pass a literal dict instead; the helpers exist to remove typo-driven shape
 mismatches at the call site.
 
@@ -787,20 +787,20 @@ Pass the returned dict as `ThoughtRecord(..., metadata=...)`.
 
 ## Enums
 
-All enums are `StrEnum` — JSON-serializable and stored as strings.
+All enums are `StrEnum`: JSON-serializable and stored as strings.
 
 | Enum | Values |
 |------|--------|
 | `ThoughtType` | `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE` |
 | `Priority` | `P1`, `P2`, `P3`, `P4` (P1 highest) |
-| `LifecycleStatus` | `CREATED`, `ACTIVE`, `DONE`, `ARCHIVED` — allowed transitions are `CREATED → ACTIVE`, `ACTIVE → DONE`, `ACTIVE → ARCHIVED` (direct, without passing through `DONE`), `DONE → ARCHIVED`, and the reverse `ARCHIVED → ACTIVE` |
+| `LifecycleStatus` | `CREATED`, `ACTIVE`, `DONE`, `ARCHIVED`: allowed transitions are `CREATED -> ACTIVE`, `ACTIVE -> DONE`, `ACTIVE -> ARCHIVED` (direct, without passing through `DONE`), `DONE -> ARCHIVED`, and the reverse `ARCHIVED -> ACTIVE` |
 | `EdgeType` | `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY` |
 | `ActionType` | `CLI_OUTPUT`, `TOOL_CALL`, `MESSAGE`, `STATE_UPDATE` |
 | `ActionStatus` | `PLANNED`, `EXECUTING`, `CONFIRMED`, `FAILED`, `BLOCKED` |
-| `ThoughtVisibility` | member names `PRIVATE`, `SELECTIVE`, `PUBLIC` — **stored values are lowercase** (`"private"`, `"selective"`, `"public"`) |
+| `ThoughtVisibility` | member names `PRIVATE`, `SELECTIVE`, `PUBLIC`: **stored values are lowercase** (`"private"`, `"selective"`, `"public"`) |
 | `KnowledgeSource` | `EXPERIENCE`, `SEEDED_LLM`, `DISTILLED_LLM`, `DREAMING` |
 | `VerificationStatus` | `PENDING`, `CONFIRMED`, `PARTIAL`, `FAILED`, `UNVERIFIABLE` |
-| `SplitMode` | `PARAGRAPH`, `FIXED_WINDOW` — the `StructuralSplitProducer` split strategy (see [Structural split modes](extension-hooks.md#1a5-split-modes-structuralsplitproducer)) |
+| `SplitMode` | `PARAGRAPH`, `FIXED_WINDOW`: the `StructuralSplitProducer` split strategy (see [Structural split modes](extension-hooks.md#1a5-split-modes-structuralsplitproducer)) |
 
 ## Exceptions
 
@@ -811,14 +811,14 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 |-----------|------|-------------|
 | `EngravaError` | `Exception` | Base for all engrava errors |
 | `ThoughtNotFoundError` | `EngravaError` | Thought ID not found |
-| `StaleDataError` | `EngravaError` | The guarded update matched no row: another guarded write bumped the row's `revision`, or deleted the row, before this write. Raised by `update_thought` / `restore_thought` / `update_edge` / `update_action` (on a real change) / `upsert_by_hash`. Nothing of the update was applied. Not a general staleness check — see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) |
+| `StaleDataError` | `EngravaError` | The guarded update matched no row: another guarded write bumped the row's `revision`, or deleted the row, before this write. Raised by `update_thought` / `restore_thought` / `update_edge` / `update_action` (on a real change) / `upsert_by_hash`. Nothing of the update was applied. Not a general staleness check (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)) |
 | `InvalidTransitionError` | `EngravaError` | Invalid lifecycle state transition |
 | `ReferentialIntegrityError` | `EngravaError` | `create_edge` named an endpoint (`from_thought_id` or `to_thought_id`) that is not an existing thought |
 | `DuplicateEdgeError` | `EngravaError` | The directed `(from_thought_id, to_thought_id, edge_type)` relationship already exists |
 | `ReadOnlyViolationError` | `EngravaError` | Write attempt on read-only store |
-| `EmbeddingModelMismatchError` | `EngravaError` | The embedding identity (model name, dimension, document-prefix fingerprint) supplied to a write or to `verify_embedding_model()` disagrees with the identity already stored for the corpus. The identity comes from the configured provider; for `store_embedding()` the model name and dimension come from the `model_name` and vector passed in, while the document-prefix fingerprint still comes from the configured provider, so with a prefixed provider the identity is assembled from both, and the error can fire with no provider configured. Raised when an embedding is stored (`store_embedding`, including the auto-embed path) and by `verify_embedding_model()`. The identity is compared on every embedding write and on every `verify_embedding_model()` call, not only the first — a later write on the same store instance with a different model name, dimension, or document-prefix raises `EmbeddingModelMismatchError` instead of being silently accepted (see [Known Limitations](known-limitations.md#embedding-dimension-consistency)), except a write tagged with the internal `dreaming-centroid` sentinel model name (a REFLECTION centroid, not a configured provider's output), which skips the comparison entirely. A first `store_embedding()` call whose own write then fails locks nothing: the identity commits only together with that write actually landing, so a corrected retry is never refused by an identity a failed first call left behind. The `engrava restore` CLI command does not raise this class: it reports a snapshot/target model mismatch as a CLI error (exit `1`) that suggests `--re-embed` or `--skip-embeddings` |
+| `EmbeddingModelMismatchError` | `EngravaError` | The embedding identity (model name, dimension, document-prefix fingerprint) supplied to a write or to `verify_embedding_model()` disagrees with the identity already stored for the corpus. The identity comes from the configured provider; for `store_embedding()` the model name and dimension come from the `model_name` and vector passed in, while the document-prefix fingerprint still comes from the configured provider, so with a prefixed provider the identity is assembled from both, and the error can fire with no provider configured. Raised when an embedding is stored (`store_embedding`, including the auto-embed path) and by `verify_embedding_model()`. The identity is compared on every embedding write and on every `verify_embedding_model()` call, not only the first: a later write on the same store instance with a different model name, dimension, or document-prefix raises `EmbeddingModelMismatchError` instead of being silently accepted (see [Known Limitations](known-limitations.md#embedding-dimension-consistency)), except a write tagged with the internal `dreaming-centroid` sentinel model name (a REFLECTION centroid, not a configured provider's output), which skips the comparison entirely. A first `store_embedding()` call whose own write then fails locks nothing: the identity commits only together with that write actually landing, so a corrected retry is never refused by an identity a failed first call left behind. The `engrava restore` CLI command does not raise this class: it reports a snapshot/target model mismatch as a CLI error (exit `1`) that suggests `--re-embed` or `--skip-embeddings` |
 | `EmbeddingProviderContractError` | `EngravaError` | A configured embedding provider does not expose `dimension`, a required `EmbeddingProviderProtocol` member. Carries `provider_class` / `member`. Raised where the core reads the member (vector search, `verify_embedding_model`), never at construction. A provider that has the property and fails inside it raises its own exception instead |
-| `EmbeddingGenerationError` | `EngravaError` | Auto-embed failed under `require_embedding=True`; carries the failing `thought_id`. If the call does not own the outermost transaction — nested inside the caller's own `suspend_auto_commit()` window — nothing is durable yet, on any path: the outermost window's exit decides, so a caller that catches this and exits that window cleanly commits everything inserted so far, single item or the whole batch alike (not a prefix, since this error only fires after the whole batch is already inserted, see `bulk_store` above), while an uncaught failure rolls it back. If the call does own the outermost transaction, the path decides: `create_thought`/`update_thought` have already committed by the time this fires, so the failure cannot undo them; a standalone `bulk_store` instead wraps the whole batch's inserts and trailing embed call in one transaction, so this failure rolls the whole batch back regardless — including this thought — so nothing is persisted. What is left behind is path-specific and only meaningful for whatever actually committed: `create_thought` leaves no embedding row at all; `update_thought` leaves any embedding the row already had in place — if the update committed, that embedding is now stale against the new content, and the row is still findable by vector search against that outdated vector; if the row had no embedding before, it still has none, and remains unfindable by vector search; if the update instead rolled back — only possible when this call is nested inside a caller's own window and the caller lets the failure escape it — the durable state reverts to whatever existed when that outermost window opened, not merely to what this call itself started from: an earlier write to the same thought inside the same window is undone right along with it; if the thought was created inside that same window, it no longer exists at all afterward; if it already existed before the window opened, it reverts to that pre-window state, and the retained embedding matches it only if it already did — an earlier update on the same thought, before this window ever opened, whose own re-embed failed can already have left that pre-window state stale, and this rollback neither detects nor repairs that |
+| `EmbeddingGenerationError` | `EngravaError` | Auto-embed failed under `require_embedding=True`; carries the failing `thought_id`. If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: the outermost window's exit decides, so a caller that catches this and exits that window cleanly commits everything inserted so far, single item or the whole batch alike (not a prefix, since this error only fires after the whole batch is already inserted, see `bulk_store` above), while an uncaught failure rolls it back. If the call does own the outermost transaction, the path decides: `create_thought`/`update_thought` have already committed by the time this fires, so the failure cannot undo them; a standalone `bulk_store` instead wraps the whole batch's inserts and trailing embed call in one transaction, so this failure rolls the whole batch back regardless (including this thought), so nothing is persisted. What is left behind is path-specific and only meaningful for whatever actually committed: `create_thought` leaves no embedding row at all; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale against the new content, and the row is still findable by vector search against that outdated vector; if the row had no embedding before, it still has none, and remains unfindable by vector search; if the update instead rolled back (only possible when this call is nested inside a caller's own window and the caller lets the failure escape it), the durable state reverts to whatever existed when that outermost window opened, not merely to what this call itself started from: an earlier write to the same thought inside the same window is undone right along with it; if the thought was created inside that same window, it no longer exists at all afterward; if it already existed before the window opened, it reverts to that pre-window state, and the retained embedding matches it only if it already did: an earlier update on the same thought, before this window ever opened, whose own re-embed failed can already have left that pre-window state stale, and this rollback neither detects nor repairs that |
 | `ExtensionMigrationError` | `EngravaError` | Extension schema migration failed (e.g. attempted downgrade) |
 | `ActionNotFoundError` | `EngravaError` | Action record ID not found; carries the failing `action_id` |
 | `InvalidFilterError` | `EngravaError` | Metadata/visibility filter invalid at construction (bad value, empty filter, unsupported operator, or too many predicates) |
@@ -827,19 +827,19 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 | `JournalIntegrityError` | `EngravaError` | On-open journal check (`journal.verify_on_open`) found a broken hash chain; carries first-broken diagnostics |
 | `DerivedRecordError` | `EngravaError` | The derived-records seam rejected a producer result (over-cap return, or a derived identity colliding with its source); carries the failing `source_thought_id` |
 | `SourceThoughtNotFoundError` | `EngravaError` | `derive_existing` targeted a source `thought_id` that does not exist; carries the failing `thought_id` |
-| `VectorDimensionMismatchError` | `EngravaError` | A vector-search query vector's length differs from the store's embedding dimension; carries `expected` / `actual`. **Not** a `ValueError` — catch this typed error (or `EngravaError`). |
+| `VectorDimensionMismatchError` | `EngravaError` | A vector-search query vector's length differs from the store's embedding dimension; carries `expected` / `actual`. **Not** a `ValueError`: catch this typed error (or `EngravaError`). |
 | `CycleProviderError` | `EngravaError` | A configured cycle provider returned a boolean, non-integer, or negative value |
 | `RecencyModeConflictError` | `EngravaError` | A query explicitly supplied both `current_cycle` and `recency_now` |
 | `InvalidRecencyArgumentError` | `EngravaError` | `recency_now` is malformed or `recency_now_half_life` is not positive |
-| `ConnectionQuarantinedError` | `EngravaError` | The connection was quarantined because a rollback or unwind this store depends on could not be proven to have completed, leaving the transaction potentially indeterminate; the store instance is terminal and must be replaced. Reachable when an outer transaction rollback fails (including recovery after a failed commit), and from independent guarded-unwind paths: the savepoint unwind of a guarded write failing (a derived child's own row or edge insert included), and **any** failure of `delete_thought`'s (or the TTL delete strategy's, or hygiene GC's) child-row savepoint unwind — not only a cancellation racing the savepoint release, but also an ordinary error (e.g. a trigger veto) whose own `ROLLBACK TO` is then itself unable to complete, with no cancellation and no derivation involved. Reachable with the derived-records seam **disabled**, since neither of the delete-path triggers touches that seam. The triggering call preserves its original failure unless cleanup cancellation takes precedence; `ConnectionQuarantinedError` surfaces on subsequent guarded operations, including queued writers. A close timeout can itself raise it |
-| `WriteContentionError` | `EngravaError` | Two distinct raise sites. (1) The dedup probe-and-insert window (`create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and `bulk_store(deduplicate=True)` per row — sharing the same internal dedup-insert path `create_thought(deduplicate=True)` uses, not a call to the public `create_thought()` itself — but `bulk_store`'s whole batch runs inside one transaction, so only its *first* row opens this window; later rows in the same batch share the window the first row already holds) could not get the cross-connection write lock: `PRAGMA busy_timeout` already waits out normal contention on *each* `BEGIN IMMEDIATE` attempt, and the store's own bounded retries with backoff are exhausted on top of that (`attempts` counts these). (2) A `revision`-guarded write (`update_thought`, `restore_thought`, `update_edge`, `update_action`) reports lock contention on its single `UPDATE`; there is no application-level retry here, so `attempts` is always `1`. Carries `operation` and `attempts`; from `bulk_store`, `operation` reads `"create_thought"` (that shared path's fixed label, not evidence the public method ran), not `"bulk_store"` — a caller branching on `operation` should account for that. Retrying the call outright is safe in both cases — nothing was read or written under the failed attempt |
-| `WriteLockTimeoutError` | `EngravaError` | A task could not acquire the store's in-process write lock within `write_lock_acquire_timeout_seconds`. Usually a task spawned and awaited from inside another task's own `suspend_auto_commit()` window (an out-of-contract deadlock this store ends by raising, rather than hanging); can also mean that bound is configured too small for a legitimately slow embedding provider — see [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang) |
-| `DedupLockReentryError` | `EngravaError` | The current task already holds the store's dedup lock and tried to acquire it again — same-task reentry into `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, or `bulk_store(deduplicate=True)` while one of those is still mid-window on this task, most concretely an `update_thought` override (reached from `upsert_by_hash`'s hit branch, which calls it when a mutable field differs, while `_write_lock` and `_dedup_lock` are held) that calls back into one of those same four entry points. A plain, non-reentrant lock would block that second acquisition on itself forever; this is raised instead, the same "raise, don't hang" policy `WriteLockTimeoutError` applies to a *different* task's wait — see [Extension hooks §1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch) |
-| `SchemaVersionError` | `EngravaError` | `ensure_schema()` refused the database: a populated sub-floor schema (below the bootstrap floor, but already carrying a row — not safe to silently stamp current), a sub-floor schema whose core tables hold zero rows but already exist under an older shape the bootstrap script's `CREATE ... IF NOT EXISTS` statements would leave untouched, or one stamped above this build's head version (nothing to migrate; opening it would understand less than it claims to). Carries `current_version` and `reason` (`"populated_sub_floor"`, `"stale_shape_sub_floor"`, or `"newer_than_head"`). Reachable anywhere `ensure_schema()` runs, which includes `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command. See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) |
-| `CoreMigrationError` | `EngravaError` | `ensure_schema()` upgraded the on-disk schema but a migration step's own postcondition (a required column, table, index, foreign key, or trigger) did not hold afterward. Carries the target schema version and what was missing. The version is **not** stamped past the last fully-applied step, so the next call to `ensure_schema()` retries the remaining steps rather than silently treating a half-migrated database as current. In practice this means the on-disk file or the running build is not one this version of engrava can safely bring current — replace the database from a backup, or use a build that matches its schema history. Reachable anywhere `ensure_schema()` runs: `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command |
+| `ConnectionQuarantinedError` | `EngravaError` | The connection was quarantined because a rollback or unwind this store depends on could not be proven to have completed, leaving the transaction potentially indeterminate; the store instance is terminal and must be replaced. Reachable when an outer transaction rollback fails (including recovery after a failed commit), and from independent guarded-unwind paths: the savepoint unwind of a guarded write failing (a derived child's own row or edge insert included), and **any** failure of `delete_thought`'s (or the TTL delete strategy's, or hygiene GC's) child-row savepoint unwind, not only a cancellation racing the savepoint release, but also an ordinary error (e.g. a trigger veto) whose own `ROLLBACK TO` is then itself unable to complete, with no cancellation and no derivation involved. Reachable with the derived-records seam **disabled**, since neither of the delete-path triggers touches that seam. The triggering call preserves its original failure unless cleanup cancellation takes precedence; `ConnectionQuarantinedError` surfaces on subsequent guarded operations, including queued writers. A close timeout can itself raise it |
+| `WriteContentionError` | `EngravaError` | Two distinct raise sites. (1) The dedup probe-and-insert window (`create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and `bulk_store(deduplicate=True)` per row: sharing the same internal dedup-insert path `create_thought(deduplicate=True)` uses, not a call to the public `create_thought()` itself, but `bulk_store`'s whole batch runs inside one transaction, so only its *first* row opens this window; later rows in the same batch share the window the first row already holds) could not get the cross-connection write lock: `PRAGMA busy_timeout` already waits out normal contention on *each* `BEGIN IMMEDIATE` attempt, and the store's own bounded retries with backoff are exhausted on top of that (`attempts` counts these). (2) A `revision`-guarded write (`update_thought`, `restore_thought`, `update_edge`, `update_action`) reports lock contention on its single `UPDATE`; there is no application-level retry here, so `attempts` is always `1`. Carries `operation` and `attempts`; from `bulk_store`, `operation` reads `"create_thought"` (that shared path's fixed label, not evidence the public method ran), not `"bulk_store"`: a caller branching on `operation` should account for that. Retrying the call outright is safe in both cases: nothing was read or written under the failed attempt |
+| `WriteLockTimeoutError` | `EngravaError` | A task could not acquire the store's in-process write lock within `write_lock_acquire_timeout_seconds`. Usually a task spawned and awaited from inside another task's own `suspend_auto_commit()` window (an out-of-contract deadlock this store ends by raising, rather than hanging); can also mean that bound is configured too small for a legitimately slow embedding provider (see [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang)) |
+| `DedupLockReentryError` | `EngravaError` | The current task already holds the store's dedup lock and tried to acquire it again: same-task reentry into `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, or `bulk_store(deduplicate=True)` while one of those is still mid-window on this task, most concretely an `update_thought` override (reached from `upsert_by_hash`'s hit branch, which calls it when a mutable field differs, while `_write_lock` and `_dedup_lock` are held) that calls back into one of those same four entry points. A plain, non-reentrant lock would block that second acquisition on itself forever; this is raised instead, the same "raise, don't hang" policy `WriteLockTimeoutError` applies to a *different* task's wait (see [Extension hooks section 1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch)) |
+| `SchemaVersionError` | `EngravaError` | `ensure_schema()` refused the database: a populated sub-floor schema (below the bootstrap floor, but already carrying a row, not safe to silently stamp current), a sub-floor schema whose core tables hold zero rows but already exist under an older shape the bootstrap script's `CREATE ... IF NOT EXISTS` statements would leave untouched, or one stamped above this build's head version (nothing to migrate; opening it would understand less than it claims to). Carries `current_version` and `reason` (`"populated_sub_floor"`, `"stale_shape_sub_floor"`, or `"newer_than_head"`). Reachable anywhere `ensure_schema()` runs, which includes `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command. See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) |
+| `CoreMigrationError` | `EngravaError` | `ensure_schema()` upgraded the on-disk schema but a migration step's own postcondition (a required column, table, index, foreign key, or trigger) did not hold afterward. Carries the target schema version and what was missing. The version is **not** stamped past the last fully-applied step, so the next call to `ensure_schema()` retries the remaining steps rather than silently treating a half-migrated database as current. In practice this means the on-disk file or the running build is not one this version of engrava can safely bring current: replace the database from a backup, or use a build that matches its schema history. Reachable anywhere `ensure_schema()` runs: `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command |
 | `ConfigError` | `ValueError` | YAML or direct config construction violates a documented configuration invariant |
-| `MindQLParseError` | `Exception` | `parse()` rejects invalid MindQL syntax — see [Discovery and parsing helpers](#discovery-and-parsing-helpers) |
-| `MindStoreError` | `Exception` | Deprecated compatibility alias. It does not *derive* from `EngravaError`, it **is** `EngravaError` — the same class object, resolved lazily through `engrava.__getattr__`, which emits a `DeprecationWarning` on access. Its base is therefore `Exception`, like the class it aliases. New code should catch `EngravaError` directly — see [Deprecated compatibility aliases](#deprecated-compatibility-aliases) |
+| `MindQLParseError` | `Exception` | `parse()` rejects invalid MindQL syntax (see [Discovery and parsing helpers](#discovery-and-parsing-helpers)) |
+| `MindStoreError` | `Exception` | Deprecated compatibility alias. It does not *derive* from `EngravaError`, it **is** `EngravaError`: the same class object, resolved lazily through `engrava.__getattr__`, which emits a `DeprecationWarning` on access. Its base is therefore `Exception`, like the class it aliases. New code should catch `EngravaError` directly (see [Deprecated compatibility aliases](#deprecated-compatibility-aliases)) |
 
 > `create_edge` raises `ReferentialIntegrityError` when an endpoint thought
 > does not exist and `DuplicateEdgeError` when the relationship already exists.
@@ -884,14 +884,14 @@ YAML. The store validates each pulled value as a real, non-negative `int`.
 
 ### `EngravaHooksProtocol`
 
-Extension hook interface — see [Extensions](extensions.md).
+Extension hook interface: see [Extensions](extensions.md).
 
 ### `DerivedRecordProducerProtocol`
 
 Optional capability: return `N` derived records from one stored thought. Core
 persists each as an ordinary thought after the source is durable, through a
 core-owned, guarded, per-child lifecycle. See
-[Extension hooks §1A](extension-hooks.md#1a-derived-records-extension-seam).
+[Extension hooks section 1A](extension-hooks.md#1a-derived-records-extension-seam).
 
 ```python
 class DerivedRecordProducerProtocol(Protocol):
@@ -932,7 +932,7 @@ See [MindQL](mindql.md) for the query language reference.
 `SqliteEngravaCore` exposes a convenience that runs a MindQL query directly
 against the store's own connection, so you don't have to construct a
 `MindQLExecutor` yourself. Like the executor, it takes a **parsed**
-`MindQLQuery` — `parse()` the string first.
+`MindQLQuery`: `parse()` the string first.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -951,19 +951,19 @@ print(result.rows)
 
 `MindQLExtension` registers a custom MindQL command: `command_name`,
 `handler`, `description`, and `category` (defaults to `"extension"`). The
-executor invokes `handler` with two positional arguments — a
-`ReadOnlyAccessor` and the parsed argument list — and awaits a
+executor invokes `handler` with two positional arguments (a
+`ReadOnlyAccessor` and the parsed argument list) and awaits a
 `list[dict[str, object]]` back. See
 [Custom MindQL Commands](extensions.md#custom-mindql-commands) for a worked
 example.
 
-A handler receives a `ReadOnlyAccessor`, never the store's live connection —
+A handler receives a `ReadOnlyAccessor`, never the store's live connection:
 its only capability is `execute()`, restricted to a single `SELECT`:
 
 | Type | Member | Description |
 |---|---|---|
 | `ReadOnlyAccessor` | `await execute(sql, parameters=()) -> ReadOnlyCursor` | Runs one `SELECT` statement through the same guard as the `SELECT` passthrough; raises `MindQLParseError` for anything else. |
-| `ReadOnlyCursor` | `fetchone()`, `fetchall()`, `fetchmany(size=None)`, `async for row in cursor`, `.description` | The read surface of an `aiosqlite.Cursor` and nothing else — no `execute()`-family method, no `connection`. |
+| `ReadOnlyCursor` | `fetchone()`, `fetchall()`, `fetchmany(size=None)`, `async for row in cursor`, `.description` | The read surface of an `aiosqlite.Cursor` and nothing else: no `execute()`-family method, no `connection`. |
 
 See [Extension Commands](mindql.md#extension-commands) for the read-only
 guarantee this closes off.
@@ -971,8 +971,8 @@ guarantee this closes off.
 ### `MindQLExecutor`
 
 `MindQLExecutor` runs against an open `aiosqlite.Connection` (the same
-connection the store wraps), and `execute()` takes a **parsed** `MindQLQuery`
-— parse the string first.
+connection the store wraps), and `execute()` takes a **parsed** `MindQLQuery`:
+parse the string first.
 
 ```python
 from engrava import MindQLExecutor, MindQLResult, parse

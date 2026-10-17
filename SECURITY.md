@@ -18,11 +18,11 @@ the website.
 
 ## Out of scope
 
-- Sovantica-wide infrastructure — email **security@sovantica.ai** once
+- Sovantica-wide infrastructure: email **security@sovantica.ai** once
   the studio policy is live.
-- Third-party services that engrava integrates with — report upstream
+- Third-party services that engrava integrates with: report upstream
   to the vendor.
-- Rate-limit or denial-of-service findings on the public static site —
+- Rate-limit or denial-of-service findings on the public static site:
   `engrava.ai` has no server-side state to protect.
 
 ## Reporting

@@ -16,7 +16,7 @@ Engrava does not make every write idempotent.
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
-| `StaleDataError` | The guarded update matched no row — another guarded write bumped the row's `revision` in between, **or deleted the row**; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update — and handle the row being gone | No, not without re-reading |
+| `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone | No, not without re-reading |
 | Remote embedding timeout, network error, `408`, `409`, `425`, `429`, or selected `5xx` | Depends on the operation; a single thought/update may already be committed | Let the provider exhaust its bounded retry policy, then reconcile by thought ID | Not the whole write blindly |
 | SQLite `OperationalError` containing `locked` or `busy` | The operation did not complete successfully; reconcile durable state when the write boundary is ambiguous | Reduce writer contention or increase `busy_timeout`; retry only an operation known to converge | Only with operation-specific proof |
 | `WriteContentionError` | The call could not get the cross-connection write lock, after `busy_timeout` and, for the dedup calls, the store's own bounded retries; the failed attempt wrote nothing | Retry the call; if it keeps recurring, remove the contention (see SQLite lock contention below) | Yes, the call itself |
@@ -24,7 +24,7 @@ Engrava does not make every write idempotent.
 | `DedupLockReentryError` | A task re-entered the dedup window it already holds and was refused instead of blocking on itself | Fix the caller: an `update_thought()` override reached from `upsert_by_hash()`'s hit branch must not call back into a dedup entry point | No |
 | Rising `fts_match_failure_count` | Search retried with sanitized FTS syntax; the vector and other hybrid arms can still contribute | Inspect warning logs and offending queries | Engrava already retries the FTS arm once |
 | Rising `vector_arm_degradation_count` | The vector arm returned no results for an empty, zero, or non-finite query vector | Fix query embedding generation | No; the same vector degrades again |
-| `EmbeddingGenerationError` from single-item create/update | If this call owns its outermost transaction, the thought/update is committed; embedding is missing (create), or, only if the row already had one, left in place and now stale (update) — otherwise still none. Nested inside the caller's own `suspend_auto_commit()`, nothing is durable yet: the *outermost* window's exit decides, and rollback reverts to whatever existed when that outermost window opened, not just to before this call — an earlier write to the same thought inside the same window is undone too, and a thought created inside that window no longer exists at all after rollback | If this call owned its transaction: look up the thought and repair its embedding, do not recreate it. If it was nested and the outer window rolled back, do not assume based on which call you issued — look the thought up by id first: absent means nothing this window wrote for it survived, including an earlier create in the same window — create it; present means it reverted to whatever state existed before the window opened — reissue the write against that state (a blind create instead raises `ValueError` on the still-existing id) | Only when durable: retry embedding, not creation/update. Otherwise, look the thought up first and branch on what you find: create it if absent, or reissue the update if it is present — do not retry blindly based on which call you originally issued |
+| `EmbeddingGenerationError` from single-item create/update | If this call owns its outermost transaction, the thought/update is committed; embedding is missing (create), or, only if the row already had one, left in place and now stale (update), otherwise still none. Nested inside the caller's own `suspend_auto_commit()`, nothing is durable yet: the *outermost* window's exit decides, and rollback reverts to whatever existed when that outermost window opened, not just to before this call: an earlier write to the same thought inside the same window is undone too, and a thought created inside that window no longer exists at all after rollback | If this call owned its transaction: look up the thought and repair its embedding, do not recreate it. If it was nested and the outer window rolled back, do not assume based on which call you issued; look the thought up by id first: absent means nothing this window wrote for it survived, including an earlier create in the same window: create it; present means it reverted to whatever state existed before the window opened: reissue the write against that state (a blind create instead raises `ValueError` on the still-existing id) | Only when durable: retry embedding, not creation/update. Otherwise, look the thought up first and branch on what you find: create it if absent, or reissue the update if it is present; do not retry blindly based on which call you originally issued |
 | `JournalIntegrityError`, `ExtensionMigrationError`, `SchemaVersionError`, `CoreMigrationError` | Store opening or migration was rejected; `CoreMigrationError` leaves the schema version at the last fully applied step | Stop writes, preserve the files, diagnose or restore. For `SchemaVersionError`, read `reason`: `newer_than_head` needs a newer Engrava; for the two sub-floor reasons, do not delete or re-initialise the file (see below) | No |
 | `EngravaError` caught as the base class | Depends on the subclass; the base type says nothing about what committed | Handle the specific subclasses above first and put a base-class handler after them; treat anything that reaches it as unclassified | Not on the base type alone |
 | `ConnectionQuarantinedError` | The store instance is terminally unusable | Close it, create a new store over a fresh connection, then reconcile durable state | Never on the same store |
@@ -47,7 +47,7 @@ These failures require a changed request, not backoff:
   Restore the matching model/prefix/dimension or deliberately re-embed the
   corpus; repeating the same call cannot repair the mismatch.
 - `EmbeddingProviderContractError` identifies a custom embedding provider that
-  does not expose a required `EmbeddingProviderProtocol` member — today a public
+  does not expose a required `EmbeddingProviderProtocol` member: today a public
   `dimension`. It names the provider class and the member; retrying cannot help,
   add the property. A provider that *has* the property and fails inside it does
   not raise this: its own exception propagates unchanged, and is classified by
@@ -73,7 +73,7 @@ These failures require a changed request, not backoff:
   overwriting that write. Between ordinary tasks sharing one store the write
   lock serialises guarded writes, so it almost never fires there; the shapes it
   does catch are a write from a second store on the same file and a same-task
-  nested write from a caller-owned hook — see
+  nested write from a caller-owned hook: see
   [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror).
 - `WriteLockTimeoutError` and `DedupLockReentryError` are raised instead of a
   hang. The first means a task waited longer than
@@ -109,8 +109,8 @@ carries `current_version` and a `reason`:
 - `populated_sub_floor` and `stale_shape_sub_floor`: the file is stamped below
   the bootstrap floor and this build cannot tell which older version produced
   it, so it refuses instead of stamping it current. Do not delete or
-  re-initialise it — even when no core table holds a row, it may carry data
-  outside the core tables — preserve it and follow Backup & Recovery.
+  re-initialise it (even when no core table holds a row, it may carry data
+  outside the core tables); preserve it and follow Backup & Recovery.
 
 `CoreMigrationError` means a migration step returned without leaving the
 structure it targets (a column, table, index, foreign key, or trigger) in place.
@@ -151,7 +151,7 @@ otherwise the provider's original exception is re-raised. Strict mode changes
 the exception type, **not** the single-item commit boundary. A derived
 child's own embedding failure is a separate path: under the default
 `on_error="log"` derivation gate, it is logged and derivation continues, so
-the call that created or updated the source does not see it — see
+the call that created or updated the source does not see it: see
 [Derived records](#derived-records).
 
 For a search that only failed while generating its query vector, retrying the
@@ -237,7 +237,7 @@ model lock rejects an incompatible model or dimension.
 `update_thought()` commits the updated row and journal entry before re-embedding
 when `essence` or `content` changed, provided this call owns its outermost
 transaction. Nested inside the caller's own `suspend_auto_commit()` window,
-nothing is durable yet on any path — the outermost window's exit decides,
+nothing is durable yet on any path: the outermost window's exit decides,
 rolling back an uncaught failure and everything it inserted. If the update
 does commit and query generation then fails, the row contains the new text
 but:
@@ -284,8 +284,8 @@ then committed as its own unit before its embedding and `DERIVED_FROM` edge are
 completed. Re-running `derive_existing(source_id)` reuses deterministic children
 and edges and fills missing enrichment, provided the producer obeys the
 deterministic content contract. A failed child undoes only its own failing
-step — the row and its journal entry, the edge and its journal entry, or an
-embedding attempt — never an earlier child's work, and never a caller's other
+step (the row and its journal entry, the edge and its journal entry, or an
+embedding attempt), never an earlier child's work, and never a caller's other
 pending writes when `derive_existing` runs inside the caller's own
 `suspend_auto_commit()` window or a raw `BEGIN`. When a step's own unwind
 cannot itself be trusted to have completed, it terminally quarantines the
@@ -320,7 +320,7 @@ Operational rules:
   `write_lock_acquire_timeout_seconds` it raises `WriteLockTimeoutError`), and
   nesting on the *same* task is supported (only the outermost call commits or
   rolls back). Drive the
-  window from one task at a time regardless — a second task's write is safe
+  window from one task at a time regardless: a second task's write is safe
   from corruption, but it still simply waits, so interleaving unrelated writes
   through a long-running window serialises them for no benefit. See
   [Concurrency](concurrency.md#suspend_auto_commit-is-now-a-real-exclusive-window)
@@ -449,13 +449,13 @@ failing proxy. This state never clears. Any of these triggers it:
   `restore_thought`, `update_edge`, `update_action`, a derived child's row
   insert or edge insert) failed;
 - the savepoint unwind of a `delete_thought` failed, including a delete made
-  through the TTL delete strategy or hygiene garbage collection — an ordinary
+  through the TTL delete strategy or hygiene garbage collection: an ordinary
   error such as a trigger veto can cause this, not only a cancellation, and the
   derived-records seam need not be involved;
 - the outer transaction's body failed and its rollback also failed, or the
   compensating rollback after a failed commit could not complete;
 - `close()` gave up waiting on the physical close after
-  `close_timeout_seconds` — see
+  `close_timeout_seconds`: see
   [Deployment](deployment.md#if-the-worker-never-answers).
 
 The call that triggered the quarantine can surface its original error (or a
@@ -510,7 +510,7 @@ Use these contracts narrowly:
 | `create_thought()` | Not idempotent; the same ID raises and a new ID creates another row |
 | `remember()` | Not idempotent; each call creates a fresh ID unless content deduplication is requested |
 | `create_thought(deduplicate=True)` / `get_or_create()` | Prevent duplicate content rows, but each hit increments `confirmation_count`; not observationally idempotent |
-| `bulk_store()` | Atomic through source+embedding commit when it owns that transaction outright — nested inside a caller's own `suspend_auto_commit()`, a caught row error can still commit the batch's successful prefix, while a caught embedding failure (see [API reference](api-reference.md#exceptions)) commits every row the batch inserted instead, since that failure only fires after every row is already in — and, either way, not safe to replay blindly after a post-commit derivation failure |
+| `bulk_store()` | Atomic through source+embedding commit when it owns that transaction outright: nested inside a caller's own `suspend_auto_commit()`, a caught row error can still commit the batch's successful prefix, while a caught embedding failure (see [API reference](api-reference.md#exceptions)) commits every row the batch inserted instead, since that failure only fires after every row is already in; either way, not safe to replay blindly after a post-commit derivation failure |
 | Retrieval calls | Do not mutate graph content, but can buffer access-frequency events when access tracking is enabled |
 
 When an API is not listed as idempotent, assume that retry requires an
@@ -518,9 +518,9 @@ application-level operation key and a read-back/reconciliation step.
 
 ## Related documentation
 
-- [API Reference](api-reference.md) — signatures, return types, and typed errors
-- [Troubleshooting](troubleshooting.md) — symptom-to-fix entries
-- [Concurrency](concurrency.md) — WAL, busy timeout, and writer topology
-- [Embeddings](guides/embeddings.md) — providers, model locks, and retry settings
-- [Observability](observability.md) — metrics and degradation signals
-- [Backup & Recovery](backup-and-recovery.md) — WAL-safe backup and restore
+- [API Reference](api-reference.md): signatures, return types, and typed errors
+- [Troubleshooting](troubleshooting.md): symptom-to-fix entries
+- [Concurrency](concurrency.md): WAL, busy timeout, and writer topology
+- [Embeddings](guides/embeddings.md): providers, model locks, and retry settings
+- [Observability](observability.md): metrics and degradation signals
+- [Backup & Recovery](backup-and-recovery.md): WAL-safe backup and restore

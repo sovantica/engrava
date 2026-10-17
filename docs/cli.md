@@ -15,11 +15,11 @@ These apply to every command and go **before** the command name:
 | Option | Values / type | Default | Description |
 |---|---|---|---|
 | `--db` | path | `./engrava.db` | Path to the SQLite database. Falls back to the `ENGRAVA_DB` env var, then the default. |
-| `--config` | path | — | Path to `engrava.yaml`. Falls back to the `ENGRAVA_CONFIG` env var. |
+| `--config` | path | none | Path to `engrava.yaml`. Falls back to the `ENGRAVA_CONFIG` env var. |
 | `--format` | `table` \| `json` \| `csv` | `table` | Output format for commands that print records. |
 | `--verbose` | flag | off | Emit DEBUG logs from Engrava modules to stderr for this invocation. Command data on stdout keeps its selected format. |
 | `--no-extensions` | flag | off | Prevent loading both `engrava.cli` and `engrava.extensions` entry points. `ENGRAVA_DISABLE_EXTENSIONS=1` provides the same control. |
-| `--help` | flag | — | Show help and exit (works on the root and on every command). |
+| `--help` | flag | none | Show help and exit (works on the root and on every command). |
 
 **Environment variables.** `ENGRAVA_DB` and `ENGRAVA_CONFIG` are CLI fallbacks for
 `--db` and `--config` respectively; the explicit flag always wins
@@ -119,22 +119,22 @@ the way the commands above do. A path that does not exist yet is created at
 head, and so is an empty file (no bytes, no schema).
 
 A destructive command never deletes rows through an engine that does not
-understand the schema it is deleting from — that gap is how a deleted thought
+understand the schema it is deleting from: that gap is how a deleted thought
 could come back on an unmigrated database (see
 [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated)).
 Apart from `recall` under `--config`, a read command is allowed to attempt
-anyway, because refusing an ordinary read over a pending migration would be a worse failure than the one this replaces —
+anyway, because refusing an ordinary read over a pending migration would be a worse failure than the one this replaces,
 but it is never silent about the gap. `query` classifies by the **parsed**
 command, not by the fact that you typed `query`: a registered extension
 command can write, so it is refused like a destructive one whenever the
 schema is behind.
 
-`migrate` is not in either row — running the pending migrations (or refusing
+`migrate` is not in either row: running the pending migrations (or refusing
 to, when the database is a populated pre-history schema `ensure_schema()`
 cannot safely bootstrap, or is stamped above this build's head version) is
 its entire job.
 
-A refusal is a plain message on stderr, exit `1`, and nothing on stdout —
+A refusal is a plain message on stderr, exit `1`, and nothing on stdout:
 also under `--json` and `--format json`. It is not an `engrava.cli.error.v1`
 object.
 
@@ -152,7 +152,7 @@ database before doing anything else, and so do `snapshot` and `restore` when
 no `--config` is also given. A file that exists but is not a valid SQLite
 database (truncated, corrupted, or a plain text file), a path that is a
 directory, or any other failure while opening it exits `1` with a message
-naming the configured path — never a stack trace and never a hang:
+naming the configured path, never a stack trace and never a hang:
 
 ```bash
 $ engrava --db corrupt.sqlite info
@@ -161,8 +161,8 @@ $ echo $?
 1
 ```
 
-The named path is exactly the one the invocation was configured with — via
-`--db`, `ENGRAVA_DB`, or the CLI's own default — never resolved to an absolute
+The named path is exactly the one the invocation was configured with (via
+`--db`, `ENGRAVA_DB`, or the CLI's own default), never resolved to an absolute
 path the caller did not supply. Rerun with `--verbose` to log the caught
 exception's stack (frame filename, line, and function only, the same
 deliberately-not-a-full-traceback shape the `remember` / `recall` / `link`
@@ -170,15 +170,15 @@ deliberately-not-a-full-traceback shape the `remember` / `recall` / `link`
 
 `snapshot` and `restore` are the two exceptions: when `--config` is also
 given to either, the CLI loads it in its own group callback, before either
-command's body — and this boundary — ever runs. A `--config` value the
-loader itself rejects — missing, unparseable YAML, or the wrong shape —
+command's body (and this boundary) ever runs. A `--config` value the
+loader itself rejects (missing, unparseable YAML, or the wrong shape)
 still exits `1` with a clean `Error: ...` message from that same callback;
 a `--config` path that cannot even be opened (a directory, a
 permission error, content that is not valid UTF-8) is not caught there and
 can exit `1` with a raw traceback instead of a message naming the path.
 
 The `--service` branch of `snapshot` / `restore` resolves a different,
-per-service path through service resolution (see above) instead — an
+per-service path through service resolution (see above) instead: an
 unclassified failure there is not yet named this way either.
 
 ### `info`
@@ -197,7 +197,7 @@ engrava --db engrava.db info
 The two version numbers are unrelated and are named separately on purpose:
 `metrics schema version` is the shape of the `EngravaMetrics` object returned
 by `await store.metrics()` (bumped when a field is added to that dataclass),
-and `database schema version` is the database's own `PRAGMA user_version` —
+and `database schema version` is the database's own `PRAGMA user_version`:
 the one [Schema-version checks](#schema-version-checks) above gates on.
 `--format json info` carries the same two numbers as
 `metrics_schema_version` and `database_schema_version`; see the [Upgrade
@@ -225,7 +225,7 @@ engrava --db engrava.db --format json verify
 
 The exit code is **`0`** when the chain verifies, **`1`** when it does not (the
 text output names the first broken `sequence`, and the JSON output carries
-`first_invalid_sequence` / `error_message`) or when the database is missing —
+`first_invalid_sequence` / `error_message`) or when the database is missing,
 so it drops straight into a CI job, a pre-backup hook, or a monitoring check. An
 empty or absent journal verifies as valid with `entries_checked: 0`.
 
@@ -253,23 +253,23 @@ engrava query "FIND thoughts WHERE valid_now"          # only currently-valid fa
 ```
 
 The bi-temporal `valid_now`, `valid_at`, `valid_within`, and `valid_between`
-predicates work here too — see [MindQL](mindql.md) for their full semantics.
+predicates work here too: see [MindQL](mindql.md) for their full semantics.
 
 ## Store resolution (`remember` / `recall` / `link`)
 
 `remember`, `recall`, and `link` are the one-shot memory verbs: store or
-search a thought, or create an edge, in a single invocation — no `python -c`
+search a thought, or create an edge, in a single invocation: no `python -c`
 needed. They resolve the database they act on through the same two-tier
 precedence, highest first, plus the CLI's own default:
 
 1. A non-empty `--db` (or `ENGRAVA_DB`). This wins outright: with a non-empty
-   `--db`, a `--config` file — even a missing or malformed one — is never
-   read by these three commands at all. **`--db ""` does not count as given**
-   — it is resolved the same way an *omitted* `--db` is (falling through to
+   `--db`, a `--config` file (even a missing or malformed one) is never
+   read by these three commands at all. **`--db ""` does not count as given**:
+   it is resolved the same way an *omitted* `--db` is (falling through to
    `ENGRAVA_DB`, then the CLI's own default below), because this tier tests
    the value by truthiness, not by whether the flag appeared on the command
    line at all. `--db .` or `--db ./engrava.db` are values; `--db ""` is not.
-2. Otherwise, a `--config` file's own `database.path` — loaded the same way
+2. Otherwise, a `--config` file's own `database.path`: loaded the same way
    `SqliteEngravaCore.from_config()` loads it, so a configured `embeddings`,
    `search`, and `journal` section all apply. This is why these three
    commands exist separately from a bare connection: `recall` over a
@@ -279,7 +279,7 @@ precedence, highest first, plus the CLI's own default:
    or that fails to parse, is always an error (exit `2`) rather than being
    silently treated as though `--config` had never been given. **`--config
    ""` is, by the same truthiness rule as `--db` above, indistinguishable
-   from omitting `--config` entirely** — it is never validated, and this
+   from omitting `--config` entirely**: it is never validated, and this
    tier never fires for it.
 3. Otherwise, the CLI's own default (`./engrava.db`).
 
@@ -287,7 +287,7 @@ Exactly one tier fires per invocation; `--verbose` reports which one and the
 resolved path. None of the three commands takes a `--service` option today
 (unlike [`snapshot`](#snapshot) / [`restore`](#restore)), so a service
 selected via `services.default_service` is never reachable from any of the
-three — that config section is consulted only by `snapshot` / `restore`
+three: that config section is consulted only by `snapshot` / `restore`
 themselves.
 
 **Creation.** `remember` and `link` create the resolved database (and its
@@ -301,7 +301,7 @@ Created database: new.db
 091aa106-fcc0-45a3-a19b-d335ad05ea45
 ```
 
-`recall` never creates a database — a read against a database nobody wrote to
+`recall` never creates a database: a read against a database nobody wrote to
 yet exits `3` naming the resolved path, rather than silently reporting zero
 hits:
 
@@ -317,31 +317,31 @@ $ echo $?
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure — anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`) — actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved — a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report — deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail — no chained-exception text, no source lines, no local variables — for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output now escaping immediately too, rather than the earlier behaviour where it could be absorbed and the command would still exit `1` with an ordinary error object. |
+| `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output now escaping immediately too, rather than the earlier behaviour where it could be absorbed and the command would still exit `1` with an ordinary error object. |
 | `2` | A usage or validation error: an unknown edge type, an empty `TEXT`, a malformed `--meta` / `--filter` token, an out-of-range `--top-k` / `--weight`, or a non-empty `--config` that does not exist or fails to parse. The message names the offending value when available, and for an enum, every valid member. |
-| `3` | The resolved database does not exist (`recall` only — `remember` / `link` create it instead). |
+| `3` | The resolved database does not exist (`recall` only, `remember` / `link` create it instead). |
 | `4` | `link` named a `FROM` or `TO` thought that does not exist. The message names it, when available. |
 
 Exit `2` is also what a small, non-exhaustive set of failures Click itself
-catches use — see **What is never JSON** below for why those are plain text
+catches use: see **What is never JSON** below for why those are plain text
 regardless of `--json`, and for the honest (not exhaustive) rule a consumer
 should apply instead of expecting a closed list.
 
-**`--json` errors.** Once a `--json` failure reaches the command's own code —
-`--type` / `--priority` / `--top-k` / `--weight` already parsed and `--json`
-already known — an ordinary exception becomes a JSON object, never a bare
+**`--json` errors.** Once a `--json` failure reaches the command's own code
+(`--type` / `--priority` / `--top-k` / `--weight` already parsed and `--json`
+already known), an ordinary exception becomes a JSON object, never a bare
 traceback, whatever raised it: every specific `error` kind below
 keeps its documented exit code, and anything neither this command nor its
 libraries were specifically checked for still becomes one, under `"error":
 "unexpected_error"`, exit `1` (see the exit-code table above). This does
 **not** cover a failure Click's own argument parser rejects before that code
-ever runs — a bad flag, an invalid choice, a missing value — which is plain
+ever runs (a bad flag, an invalid choice, a missing value), which is plain
 usage text at exit `2` whether or not `--json` was given, because `--json`
 itself has not necessarily been parsed yet; see **What is never JSON** below
 for the full, non-exhaustive list. It also does not cover a genuine Ctrl-C or
-`sys.exit()` — even one that only surfaces while this CLI is building that
+`sys.exit()` (even one that only surfaces while this CLI is building that
 very failure's message, or, under `--verbose`, while it is building that
-message's stack log — which propagates immediately, exactly as it would
+message's stack log), which propagates immediately, exactly as it would
 from a command's own body, rather than becoming a JSON object at all. A
 schema-version refusal is not covered either: it is a plain message on stderr
 (see [Schema-version checks](#schema-version-checks)).
@@ -350,34 +350,34 @@ schema-version refusal is not covered either: it is a plain message on stderr
 {"schema": "engrava.cli.error.v1", "error": "invalid_edge_type", "message": "Invalid edge type 'MADE_UP'; valid values: ASSOCIATED, DEPENDS_ON, DERIVED_FROM, MESSAGE_OF, BRIDGE, CONSOLIDATED_FROM, CONTESTED_BY"}
 ```
 
-`schema` is a plain version string (not a URL) — there is no schema registry
+`schema` is a plain version string (not a URL): there is no schema registry
 to publish a URL against. `error` is a short machine-readable identifier
 (`invalid_edge_type`, `missing_thought`, `database_not_found`,
 `malformed_meta`, `malformed_filter`, `empty_text`, `invalid_top_k`,
 `invalid_weight`, `invalid_config`, `unexpected_error`); `message` usually
-contains the offending value, or — for `unexpected_error` — the underlying
+contains the offending value, or (for `unexpected_error`) the underlying
 exception's type and text. It does not always: an `invalid_config` or
 `missing_thought` whose underlying `ConfigError` / `ReferentialIntegrityError`
 is a third-party subclass, or whose relevant field (the config error's
 `message`, or the referential error's `column` / `referenced_id`) is present
 but not the plain type this CLI requires before using it, instead gets a
 fixed message. That detail is **omitted**, not attempted and failed to
-read: this CLI validates a field's type — and, for `missing_thought`, that
+read: this CLI validates a field's type (and, for `missing_thought`, that
 it names one of the two real columns and matches the id this invocation was
-actually given — before ever reading it for display, and shows nothing at
+actually given) before ever reading it for display, and shows nothing at
 all rather than a value it did not validate.
 
 **Reading `--json` errors from stderr.** The JSON object above is always the
 *last line* written to stderr, and nothing this CLI controls writes anything
-else to stderr afterwards — the write happens once, after every cleanup a
+else to stderr afterwards: the write happens once, after every cleanup a
 failing invocation still had open (closing a database, for instance) has
 already run to completion, never before it. It is not always the *only*
 line, though: `remember` / `link` echo a `Created database: ...` notice to
 stderr the first time they create the resolved database, before anything can
 fail, and `--verbose` writes its own resolution notice (and, on an
-unanticipated failure, the caught exception's stack — filename, line number
+unanticipated failure, the caught exception's stack: filename, line number
 and function name per frame, not a full Python traceback, and typically
-multiple lines) to stderr as the invocation proceeds — all of that precedes
+multiple lines) to stderr as the invocation proceeds: all of that precedes
 the JSON object on a failing run, never follows it. Neither notice is
 guaranteed to be a single line: both echo caller-supplied text (a path, an
 exception's own message)
@@ -389,8 +389,8 @@ element** of stderr, not the whole stream. `stderr.split("\n")` and
 `str.splitlines()` both recover the same final element reliably: the error
 object's own `ensure_ascii=True` encoding (see
 `_emit_and_exit` in `engrava.cli.memory_commands`) guarantees it never
-contains a literal U+0085/U+2028/U+2029 — the three Unicode line separators
-`str.splitlines()` treats as breaks but a strict `"\n"` split does not — so
+contains a literal U+0085/U+2028/U+2029: the three Unicode line separators
+`str.splitlines()` treats as breaks but a strict `"\n"` split does not, so
 nothing inside the object itself can make the two recipes disagree about
 where it ends; the test suite proves this directly by embedding a U+2028 in
 a `--db` path and checking that both recipes decode the identical object.
@@ -398,13 +398,13 @@ What the two recipes do **not** agree on is the *earlier* lines: one of
 those separators inside an echoed path or a stack line makes
 `str.splitlines()` split that line into extra fragments, where a strict
 `"\n"` split keeps it intact as one. That only matters to a consumer who
-also parses the earlier lines — recovering an echoed `Created database:
-...` path exactly, say — and for that, split strictly on `"\n"`. For
+also parses the earlier lines (recovering an echoed `Created database:
+...` path exactly, say), and for that, split strictly on `"\n"`. For
 recovering only the final error object, either recipe is safe.
 
 **What is never JSON, `--json` or not.** A failure Click itself rejects
-*before* this command's own code — and therefore before `--json` has even
-been parsed — always prints Click's own plain usage text to stderr and exits
+*before* this command's own code (and therefore before `--json` has even
+been parsed) always prints Click's own plain usage text to stderr and exits
 `2`. This is **not a closed list**: it is everything Click's own argument
 parser rejects on its way to calling this command's body, and that surface
 belongs to Click, not to this CLI. Known examples include an invalid `--type`
@@ -414,8 +414,8 @@ parse as a number, a missing required argument (`TEXT`, `FROM`/`TO`, `link`'s
 extra argument, an invalid root `--format`, and a missing value for any
 option that takes one (`--db`, `--config`, `--meta`, `--filter`, `--top-k`,
 `--weight`, `--type`, `--priority`). The rule for a consumer: **if `--json`'s
-own JSON object was never confirmed to have been reached — i.e. you cannot
-rule out a parse-phase rejection or a schema-version refusal — do not assume
+own JSON object was never confirmed to have been reached (i.e. you cannot
+rule out a parse-phase rejection or a schema-version refusal), do not assume
 stderr decodes**; attempt `json.loads()` and fall back to treating the raw text
 as plain text on failure, rather than relying on an enumerated exception list (this one or
 any other) to be complete.
@@ -423,14 +423,14 @@ any other) to be complete.
 One parse-phase footgun worth naming explicitly: an option that takes a
 value (`--meta`, `--filter`, `--top-k`, `--weight`, `--type`, `--priority`)
 **consumes the very next token as that value, even if it looks like another
-flag**, so a missing value does not reliably produce an error at all —
+flag**, so a missing value does not reliably produce an error at all:
 Click's ordinary behaviour, not a bug, for these six. Use `--option=value`
 (`=` syntax) when a value might otherwise be ambiguous with a following flag,
 rather than relying on Click to catch the omission.
 
 `--db` and `--config` are **not** on that list. A `--db` or `--config` value
 starting with `-` is a rejected usage error (exit `2`, Click's own plain usage
-text, `--json` or not — see **What is never JSON** above), so
+text, `--json` or not, see **What is never JSON** above), so
 `engrava --db --json remember "x"` fails rather than taking `--json` as a
 database path. A caller who genuinely needs such a path can disambiguate it the
 usual shell way, by prefixing it (`--db ./--json`).
@@ -438,7 +438,7 @@ usual shell way, by prefixing it (`--db ./--json`).
 ### `remember`
 
 Stores `TEXT` as a thought and prints its id. Built over `create_thought()`
-with an explicitly constructed `ThoughtRecord` — **not** the library's
+with an explicitly constructed `ThoughtRecord`: **not** the library's
 `remember()` shorthand, which takes only text, metadata, and a dedup flag and
 always produces a `NOTE` / `P3` thought, so it cannot honour `--type` /
 `--priority`.
@@ -448,7 +448,7 @@ always produces a `NOTE` / `P3` thought, so it cannot honour `--type` /
 | `TEXT` | positional | required | Content to store. `-` reads it from stdin instead. |
 | `--type` | thought type | `NOTE` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`. |
 | `--priority` | priority | `P3` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest). |
-| `--meta` | `KEY=VALUE` | — | Metadata entry (repeatable). Values are stored as strings. |
+| `--meta` | `KEY=VALUE` | none | Metadata entry (repeatable). Values are stored as strings. |
 | `--dedup` | flag | off | On identical existing content, bump `confirmation_count` and print the *existing* id instead of inserting a duplicate. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.remember.v1`) instead of a bare id. |
 
@@ -467,14 +467,14 @@ engrava --db my.db remember "same content twice" --dedup   # run again: same id,
 ```
 
 `deduplicated` is `true` only when `--dedup` was given **and** it matched an
-existing thought — the printed `thought_id` is that existing thought's, not a
+existing thought: the printed `thought_id` is that existing thought's, not a
 new row's.
 
 ### `recall`
 
 Searches for thoughts relevant to `QUERY` and prints ranked results. Calls
 the library `recall()` directly, so it behaves exactly like a direct library
-call against the same database or config — unlike a bare connection, which
+call against the same database or config: unlike a bare connection, which
 has no embedding provider and so no vector arm at all. This is not a
 substitute for [`query`](#query): `query` runs structural MindQL (`FIND` /
 `COUNT` / `SELECT`) with no ranking and no embedding provider of its own.
@@ -483,7 +483,7 @@ substitute for [`query`](#query): `query` runs structural MindQL (`FIND` /
 |---|---|---|---|
 | `QUERY` | positional | required | Natural-language text to search for. |
 | `--top-k` | int | `10` | Maximum results to return. |
-| `--filter` | `KEY=VALUE` | — | `KEY` is a metadata filter path (a dotted key such as `a.b` addresses a nested field); equality only; repeatable — different keys AND-combine, a repeated key keeps its last value. |
+| `--filter` | `KEY=VALUE` | none | `KEY` is a metadata filter path (a dotted key such as `a.b` addresses a nested field); equality only; repeatable, different keys AND-combine, a repeated key keeps its last value. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.recall.v1`) instead of a formatted table. |
 
 ```bash
@@ -496,8 +496,8 @@ Three checks run in this order. A `KEY` missing an `=` is `malformed_filter`,
 exit `2`, checked before the database is even resolved. Next, a database
 that does not exist exits `3` (see above), whatever the filter's path
 validity. Only once the database is confirmed to exist does a `KEY` that is
-not a valid metadata filter path — `FieldPredicate`'s own path grammar, not
-a rule this command adds — become `malformed_filter`, exit `2` too: the
+not a valid metadata filter path (`FieldPredicate`'s own path grammar, not
+a rule this command adds) become `malformed_filter`, exit `2` too: the
 offending `KEY=VALUE` token is named in the message.
 
 `--json` output:
@@ -507,19 +507,19 @@ offending `KEY=VALUE` token is named in the message.
 ```
 
 `backends_used` names every search backend that was *available* for this
-query — `"vector"` appears only when a configured embedding provider actually
+query: `"vector"` appears only when a configured embedding provider actually
 reached the query (see [Store resolution](#store-resolution-remember--recall--link)
 above); its absence with a `--config` you expect to configure one is the
 degradation this command's whole design exists to avoid, not something to
 silently tolerate. `"vector"` is also absent when the configured
-`vector_weight` is `0.0` — the arm is skipped outright regardless of the
-provider — but that is a deliberate opt-out, not the degradation this
+`vector_weight` is `0.0` (the arm is skipped outright regardless of the
+provider), but that is a deliberate opt-out, not the degradation this
 paragraph warns about.
 
 ### `link`
 
 Creates a typed edge from `FROM` to `TO` and prints its id. Builds an
-`EdgeRecord` and calls the public `create_edge()` — there is no public
+`EdgeRecord` and calls the public `create_edge()`: there is no public
 `link()` to call instead.
 
 | Option | Type | Default | Description |
@@ -554,7 +554,7 @@ $ echo $?
 ### `snapshot`
 
 Exports thoughts, edges, embeddings, and actions to a JSONL snapshot (one
-record per line) — **not** the audit journal; see below.
+record per line): **not** the audit journal; see below.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
@@ -563,21 +563,21 @@ record per line) — **not** the audit journal; see below.
 
 **Default output path** depends on the mode:
 
-- **Single database:** `<db-stem>.snapshot.jsonl` next to the database — e.g.
-  `--db engrava.db` → `engrava.snapshot.jsonl` (the `.db` suffix is replaced).
+- **Single database:** `<db-stem>.snapshot.jsonl` next to the database: e.g.
+  `--db engrava.db` -> `engrava.snapshot.jsonl` (the `.db` suffix is replaced).
 - **Multi-service:** `<data_dir>/<service>.snapshot.jsonl`.
 
 **`--service`** resolves in three ways (see [Service resolution](#service-resolution)):
 
-- **Explicit `--service NAME`** targets that service even with no services config
-  — the service database is looked up in the data directory, which is the
+- **Explicit `--service NAME`** targets that service even with no services config:
+  the service database is looked up in the data directory, which is the
   services config's `data_dir` if one is loaded, otherwise the **parent directory
   of `--db`**. `snapshot` only reads: if that service database does not already
   exist it prints `Service 'NAME' not found` and exits `1` without creating
   anything (`restore` is the command that creates a missing service database).
-- **Omitted, with a services config loaded** → falls back to
+- **Omitted, with a services config loaded** -> falls back to
   `services.default_service`.
-- **Omitted, with no services config** → snapshots the single `--db` database.
+- **Omitted, with no services config** -> snapshots the single `--db` database.
 
 ```bash
 engrava --db engrava.db snapshot -o backup.jsonl
@@ -587,8 +587,8 @@ engrava --config engrava.yaml snapshot --service tenant_a   # data_dir from conf
 ```
 
 > A snapshot exports every column of the `thought`, `edge`, `embedding`, and
-> `action` records — including the bi-temporal `valid_from` / `valid_until`
-> fields — but **not** the audit journal (`journal_entry`). See
+> `action` records (including the bi-temporal `valid_from` / `valid_until`
+> fields) but **not** the audit journal (`journal_entry`). See
 > [Backup & Recovery](backup-and-recovery.md) for what this means and when to use
 > a physical file backup instead.
 
@@ -616,7 +616,7 @@ Restores a database from a JSONL snapshot produced by `snapshot`.
 |---|---|---|---|
 | `-i`, `--input` | path | **required** | JSONL snapshot file to restore. |
 | `--clear` | flag | off | Empty the target's four core tables and its journal before restoring (not `_metadata`, `extension_schema_versions`, or extension-owned tables). |
-| `--clear-identity` | flag | off | Also clear the target's stored embedding identity (model name, dimension, prefix metadata). Requires `--clear`. Recovers a target whose stored `embedding_dimension` is corrupt -- `--clear` alone preserves an existing identity, corrupt or not. |
+| `--clear-identity` | flag | off | Also clear the target's stored embedding identity (model name, dimension, prefix metadata). Requires `--clear`. Recovers a target whose stored `embedding_dimension` is corrupt: `--clear` alone preserves an existing identity, corrupt or not. |
 | `--skip-embeddings` | flag | off | Import without embedding records. |
 | `--re-embed` | flag | off | Re-embed all thoughts via the target provider, ignoring source embeddings. Requires `--config` with top-level or per-service embeddings. |
 | `--orphan-journal-entries` | flag | off | Allow a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty to replace a colliding row anyway. Without it, such a collision is refused. |
@@ -641,7 +641,7 @@ snapshot taken by an earlier version, which may hold other ISO-8601 forms,
 restores with its timestamps compared by instant. A value that cannot be read
 as an ISO-8601 instant is restored as it was.
 
-`--skip-embeddings` and `--re-embed` are **mutually exclusive** — passing both
+`--skip-embeddings` and `--re-embed` are **mutually exclusive**: passing both
 fails with:
 
 ```
@@ -683,27 +683,27 @@ as-is, so it cannot excuse a target that is already inconsistent going in.
 restore (neither `--re-embed` nor `--skip-embeddings`) additionally checks the
 `model_name` and `dimension` every `embedding` row in the snapshot declares
 against that same reference before inserting it, with the same centroid
-exemption — never against a configured
+exemption: never against a configured
 provider, which a plain restore never resolves, and never against the
 snapshot's metadata header, which is not proof of anything the rows do not
 already say for themselves. On a mismatch, restore fails before committing
 anything, naming both identities; choose `--re-embed` (with `--clear`, or into
 a target that holds no embeddings) to regenerate vectors with the configured
-provider, or `--skip-embeddings` to import without vectors — an
+provider, or `--skip-embeddings` to import without vectors: an
 already-inconsistent target itself is not fixed by either flag and needs its
 own repair (or `--clear`) first.
 A normal restore of a snapshot that has a non-centroid embedding row, into a
 target that holds neither a stored model nor any non-centroid embeddings when
 the inserts begin (including one just emptied with `--clear --clear-identity`),
-writes the identity that first row declares as the target's lock —
+writes the identity that first row declares as the target's lock:
 the same `_metadata` write embedding directly into it would make, though
 restore trusts the snapshot's declaration rather than computing and measuring a
 vector itself.
 
 **This check cannot see the document or query prefix the corpus was built
-with** (see [Embeddings guide → Asymmetric prefixes for instruction-tuned
-models](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models))
-— a snapshot carries neither, only the vectors and a declared model name and
+with** (see [Embeddings guide: Asymmetric prefixes for instruction-tuned
+models](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models)):
+a snapshot carries neither, only the vectors and a declared model name and
 dimension for each. A target that already had a prefix
 fingerprint locked before this restore keeps it unless the restore is run with
 `--clear --clear-identity` or `--re-embed`, but a
@@ -711,21 +711,21 @@ target that locks fresh from the snapshot's own vectors
 (see above) records no prefix at all, regardless of what the source corpus
 actually used. If the source corpus was built with a non-empty document
 prefix, confirm that out of band before pointing a prefix-aware provider at
-a restored target — restore itself cannot tell you.
+a restored target: restore itself cannot tell you.
 
 > Restore recreates thoughts, edges, embeddings, and actions, **not** the audit
 > journal. A **fresh target** therefore starts with an empty journal, and
 > **`--clear`** empties the journal along with the data it wipes. A restore
-> **without `--clear`** merges into the target — and if that target's journal
+> **without `--clear`** merges into the target, and if that target's journal
 > is non-empty, **it refuses any record that collides** with an existing row
 > (primary key or `UNIQUE` constraint) and rolls the whole restore back,
 > rather than letting the merge silently replace it. Pass
 > **`--orphan-journal-entries`** to allow the merge anyway; that restores the
 > pre-gate behaviour, where a merge can orphan journal entries even when no
-> incoming ID collides with one the journal describes — a duplicate
+> incoming ID collides with one the journal describes: a duplicate
 > `(from_thought_id, to_thought_id, edge_type)` triple replaces an existing
 > edge, and replacing a thought cascades to that thought's own edges,
-> embeddings, and actions — and `verify` still reports the chain as **valid**
+> embeddings, and actions, and `verify` still reports the chain as **valid**
 > even though it no longer matches the data. The gate never applies to an
 > empty journal, which is the ordinary case since journaling is opt-in.
 > See [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)
@@ -734,7 +734,7 @@ a restored target — restore itself cannot tell you.
 ### `gc`
 
 Garbage-collects `ARCHIVED` thoughts together with every edge touching one on
-either end — including edges whose other end is still live — their embeddings and
+either end (including edges whose other end is still live), their embeddings and
 the actions sourced from them, then reconciles the vector index by removing every
 `vec0` row no `embedding` row owns. With `--expired` it also runs the TTL expiry
 cleanup first.
@@ -742,14 +742,14 @@ cleanup first.
 > **`gc` keeps pinned and protected-priority rows by default.** An `ARCHIVED`
 > thought that is `pinned`, or at a priority in the hygiene policy's
 > protected-priority set, survives `gc` and is reported as kept rather than
-> deleted — see [Forgetting → Protection](memory-hygiene.md#protection--what-never-gets-forgotten)
+> deleted: see [Forgetting: Protection](memory-hygiene.md#protection-what-never-gets-forgotten)
 > for the default and how `--config`'s `hygiene_policy:` section overrides it.
 > Pass `--include-pinned` to delete them
-> too — the unconditional behaviour `gc` used to always have. `gc --expired`'s
+> too: the unconditional behaviour `gc` used to always have. `gc --expired`'s
 > TTL pass has its own, narrower rule: it skips a `pinned` row regardless of
 > `--include-pinned` (a TTL is the row's own explicit lifetime, not hygiene
-> protection), but a protected-priority row with an expired TTL still expires —
-> see [Data lifecycle → Time-to-live](data-lifecycle.md#time-to-live-ttl-and-expiry).
+> protection), but a protected-priority row with an expired TTL still expires:
+> see [Data lifecycle: Time-to-live](data-lifecycle.md#time-to-live-ttl-and-expiry).
 > When `--config` names an `engrava.yaml` with `journal.enabled: true`, both
 > passes append their journal entries (`DELETE_THOUGHT` for what `gc` itself
 > deletes; the TTL pass's own entries the way `cleanup_expired()` already
@@ -759,7 +759,7 @@ cleanup first.
 > **`gc` now refuses on a database that is not on the current schema.** If
 > `--db` (or the resolved service database) is below or above this build's
 > head schema version, `gc` deletes nothing and exits `1` naming
-> `engrava migrate` — see [Schema-version checks](#schema-version-checks)
+> `engrava migrate`: see [Schema-version checks](#schema-version-checks)
 > above. If a `gc` that used to run cleanly now exits non-zero, that is this
 > refusal, not a regression in what it collects: run `engrava migrate` first.
 
@@ -779,15 +779,15 @@ engrava --db engrava.db gc --expired --dry-run
 The behaviour of `gc --expired` depends on `ttl.strategy`: with `delete` it
 removes expired rows and then collects pre-existing archived rows; with the
 default `archive` it archives the expired rows and stops **only if it archived at
-least one** — collecting the rows it just archived would defeat the soft-retire.
+least one**: collecting the rows it just archived would defeat the soft-retire.
 With no expired rows to archive it falls through to collecting pre-existing
 `ARCHIVED` rows. See
-[Data lifecycle → running cleanup](data-lifecycle.md#running-cleanup).
+[Data lifecycle: running cleanup](data-lifecycle.md#running-cleanup).
 
 > **`gc` refuses to delete on a `vec0`-indexed store without the vector extra.**
 > If the database carries an `embedding_vec` table and `sqlite-vec` cannot be
-> loaded — most commonly because `engrava[vec]` is not installed, though an
-> unsupported build, an OS error or a SQLite error fail the same way — a pass that
+> loaded (most commonly because `engrava[vec]` is not installed, though an
+> unsupported build, an OS error or a SQLite error fail the same way), a pass that
 > is about to physically delete stops **before deleting anything** and exits `1`
 > with:
 >
@@ -798,7 +798,7 @@ With no expired rows to archive it falls through to collecting pre-existing
 > Removing the rows without removing their vectors would strand those vectors in
 > an index nothing can then reach them through. Only *deleting* passes are
 > refused: `--dry-run` is never refused, and neither is a run with nothing to
-> delete. Read the archive strategy carefully, though — `gc --expired` under the
+> delete. Read the archive strategy carefully, though: `gc --expired` under the
 > default `ttl.strategy: archive` stops after archiving **only when it actually
 > archived something**. With no expired rows to archive it falls through to the
 > archived-collection pass, which *is* refused when there are archived rows to
@@ -821,7 +821,7 @@ indented JSON document and can be filtered by lifecycle status.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `-o`, `--output` | path | `<db-stem>.export.json` (derived) | Output JSON file path. Written next to the database with the `.db` suffix replaced, e.g. `--db engrava.db` → `engrava.export.json`. |
+| `-o`, `--output` | path | `<db-stem>.export.json` (derived) | Output JSON file path. Written next to the database with the `.db` suffix replaced, e.g. `--db engrava.db` -> `engrava.export.json`. |
 | `--status` | lifecycle status | all | Only export thoughts with this `lifecycle_status` (e.g. `ACTIVE`). |
 
 ```bash
@@ -830,7 +830,7 @@ engrava --db engrava.db export --status ACTIVE
 ```
 
 > **Failure safety.** `export` reads the `thought` and `edge` tables from one
-> consistent point in time -- without `--status`, that means a commit
+> consistent point in time. Without `--status`, that means a commit
 > landing between the two scans can never leave an edge in the export whose
 > thought is missing; with `--status`, an exported edge can still reference
 > a thought the filter itself excluded, which is the filter's doing, not a
@@ -860,7 +860,7 @@ print(result.valid)
 
 ## See also
 
-- [MindQL](mindql.md) — the query language `engrava query` runs
-- [Backup & Recovery](backup-and-recovery.md) — snapshot/restore vs physical backup
-- [Data Lifecycle](data-lifecycle.md) — what `gc` and `gc --expired` do
-- [Configuration](configuration.md) — the `engrava.yaml` that `--config` loads
+- [MindQL](mindql.md): the query language `engrava query` runs
+- [Backup & Recovery](backup-and-recovery.md): snapshot/restore vs physical backup
+- [Data Lifecycle](data-lifecycle.md): what `gc` and `gc --expired` do
+- [Configuration](configuration.md): the `engrava.yaml` that `--config` loads

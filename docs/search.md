@@ -9,8 +9,8 @@ into a single ranked result list.
 |---|--------|------------|---------|--------|
 | 1 | **FTS5 keyword** | `default_fts_weight` | `0.30` | BM25 full-text score (min-max normalized) |
 | 2 | **Vector similarity** | `default_vector_weight` | `0.55` | Cosine similarity from embedding search |
-| 3 | **Recency** | `default_recency_weight` | `0.10` | Exponential decay along one recency axis — cognitive-cycle (`current_cycle`) or transaction-time (`recency_now`); see [Two recency axes](#two-recency-axes) |
-| 4 | **Priority** | `default_priority_weight` | `0.05` | Boost multiplier per priority level (P1–P4) |
+| 3 | **Recency** | `default_recency_weight` | `0.10` | Exponential decay along one recency axis: cognitive-cycle (`current_cycle`) or transaction-time (`recency_now`); see [Two recency axes](#two-recency-axes) |
+| 4 | **Priority** | `default_priority_weight` | `0.05` | Boost multiplier per priority level (P1-P4) |
 | 5 | **Graph** | `default_graph_weight` | `0.00` | 1-hop-weighted neighbour boost (opt-in) |
 
 Default weights sum to `1.0`. When a signal is unavailable (e.g. neither
@@ -21,44 +21,44 @@ its weight is **redistributed proportionally** across active signals.
 **The table's defaults apply on every construction path.**
 `SqliteEngravaCore(conn, ...)` with no `search_config` argument resolves them
 exactly like a store built with a default `SearchConfig()` or `from_config`
-with no override — one source, `SearchConfig`'s own field defaults, so an
+with no override (one source: `SearchConfig`'s own field defaults), so an
 omitted `search:` section and `search: {}` resolve identically too. An
 explicit per-call weight, or a `SearchConfig` you built with a different
 value, still wins over the table.
 
 ## Graceful Degradation
 
-- FTS5 unavailable or empty query → FTS skipped.
-- `query_vector` is `None` and no embedding provider → vector skipped.
-- `fts_weight` is `0.0` → the FTS arm is skipped outright, the same as when
+- FTS5 unavailable or empty query -> FTS skipped.
+- `query_vector` is `None` and no embedding provider -> vector skipped.
+- `fts_weight` is `0.0` -> the FTS arm is skipped outright, the same as when
   FTS5 is unavailable: `search_fts` is never called, and `"fts5"` never
   appears in `backends_used`.
-- `vector_weight` is `0.0` → the vector arm is skipped outright. This skips
+- `vector_weight` is `0.0` -> the vector arm is skipped outright. This skips
   more than the score: the query text is never embedded (no provider call,
   no query-prefix check), an explicit `query_vector` is neither read nor
   checked (a degenerate value is not counted and a dimension mismatch does
   not raise), `search_similar` is never called, and `"vector"` never appears
   in `backends_used`.
 - No explicit `current_cycle`, no configured cycle provider, and no
-  `recency_now` → recency skipped.
-- `priority_weight` is `0.0` → priority skipped.
-- `graph_weight` is `0.0` → the graph ranking signal is skipped and costs
+  `recency_now` -> recency skipped.
+- `priority_weight` is `0.0` -> priority skipped.
+- `graph_weight` is `0.0` -> the graph ranking signal is skipped and costs
   nothing. (Reflection-source candidate expansion is a separate step; see
   [below](#reflection-source-candidate-expansion).)
 - All signals disabled, or neither the FTS nor the vector arm is left active
   (both `fts_weight` and `vector_weight` at `0.0`, or one of them at `0.0`
-  and the other arm unavailable too) → a dedicated query-less window of
+  and the other arm unavailable too) -> a dedicated query-less window of
   `top_k` rows (not a `list_thoughts` call). The query text plays no part in
   this window, so it does not match the query. With no active recency axis,
   the window is pre-ordered `updated_cycle DESC` so the truncation keeps the
   freshest rows, and every row's recency term is a flat `0.0`; with an active
   axis, the window is ordered and scored along that axis (next bullet). A reference supplied at `recency_weight=0.0`
-  — `current_cycle` or `recency_now` — is **accepted but inert** here too:
+  (`current_cycle` or `recency_now`) is **accepted but inert** here too:
   the weight gates recency on this query-less path the same way it does
   everywhere else, so the row's recency term stays a flat `0.0` rather than a
   decayed one. When recency *is* active here, its decay is multiplied by the same
   redistributed recency weight the FTS/vector-active path applies to its own
-  recency signal, before priority is added — so a query-less row scores what
+  recency signal, before priority is added, so a query-less row scores what
   an FTS/vector-active candidate with no arm contribution and no graph boost
   would score. That redistributed weight equals `1.0` (the raw decay,
   unchanged) only when recency is the only active signal; with priority or
@@ -71,36 +71,36 @@ value, still wins over the table.
   `include_archived` is set, so this path enforces the same eligibility as
   the FTS and vector arms.
 - That same query-less window serves whenever **both** the FTS and vector arms
-  are out, even if recency survives — recency stays active only with a reference
+  are out, even if recency survives: recency stays active only with a reference
   **and** a recency weight above `0.0`. The window is then ordered and scored
   along the active recency axis: `COALESCE(updated_at, created_at) DESC` with
   transaction-time decay when the transaction axis is active, `updated_cycle DESC`
   with cognitive-cycle decay otherwise (the two axes are mutually exclusive).
 - **A fallback result is still a result:** `collapse_key` /
   `collapse_max_per_unit` and `reflection_topk_cap` apply to this query-less
-  window exactly as they do to an ordinary FTS/vector-active search — a
+  window exactly as they do to an ordinary FTS/vector-active search: a
   fragmented unit is still collapsed to its best-ranked row(s), and
   REFLECTIONs are still capped at `top_k * reflection_topk_cap`, with the
   same off-list-candidate backfill. When `collapse_key` is set (or the
   reflection cap is below `1.0`, which the default `0.3` is), the fallback
   also widens its own row window by `search.collapse_pool_factor` beyond
   `top_k`, the same bounded headroom collapse and the cap already get from
-  the FTS/vector arms' `fts_top_k` / `vector_top_k` pools — each is a
+  the FTS/vector arms' `fts_top_k` / `vector_top_k` pools (each is a
   **minimum** per-arm pool, raised to `top_k` when smaller, before that
-  widening — so backfill has distinct candidates to draw from. See the
+  widening), so backfill has distinct candidates to draw from. See the
   "De-fragmentation / collapse" and `reflection_topk_cap` sections below.
 
-The vector arm distinguishes two bad-query-vector cases — but only when the
+The vector arm distinguishes two bad-query-vector cases, but only when the
 vector arm actually runs, which needs a positive `vector_weight`: at `0.0`
 an explicit `query_vector` is neither read nor checked, so neither case below
 applies, whatever shape it has.
 
-- A **degenerate** `query_vector` (empty, all-zero, or non-finite) → the vector
+- A **degenerate** `query_vector` (empty, all-zero, or non-finite) -> the vector
   arm returns nothing and the read-only `vector_arm_degradation_count` counter is
   incremented (a bad query embedding, not an empty corpus). It does **not** raise.
 - A **wrong-dimension** `query_vector` (its length differs from the store's
   embedding dimension) is a caller-contract violation and **raises**
-  `VectorDimensionMismatchError` — it is not silently degraded. See
+  `VectorDimensionMismatchError`: it is not silently degraded. See
   [Observability signals](observability.md#observability-signals) and
   [Known Limitations](known-limitations.md#query-vector-dimension-mismatch).
 
@@ -128,11 +128,11 @@ raised as a typed contract error.
 
 ## Archived thoughts are excluded by default
 
-Every ranked read — `search_hybrid()`, `recall()`, `search_fts()`, and
-`search_similar()` — drops **archived** thoughts (`lifecycle_status = ARCHIVED`)
+Every ranked read (`search_hybrid()`, `recall()`, `search_fts()`, and
+`search_similar()`) drops **archived** thoughts (`lifecycle_status = ARCHIVED`)
 from its default candidate set, the same eligibility class as expired rows and
 retired reflections. This is the retrieval side of
-[Forgetting](memory-hygiene.md) — an **opt-in, off-by-default** hygiene loop — but
+[Forgetting](memory-hygiene.md) (an **opt-in, off-by-default** hygiene loop), but
 the exclusion applies to any archived row, whether or not that loop is enabled: an
 archived (forgotten) thought stops surfacing without being deleted.
 
@@ -143,15 +143,15 @@ The exclusion is **reversible**:
 - passing `include_archived=True` to any of the four methods re-admits archived
   rows for that one call, without restoring them.
 
-> **Behaviour change.** Marking a thought `ARCHIVED` — including via the TTL
-> `archive` strategy — now removes it from default retrieval; previously an
+> **Behaviour change.** Marking a thought `ARCHIVED` (including via the TTL
+> `archive` strategy) now removes it from default retrieval; previously an
 > archived thought still surfaced in search. It is still counted by
 > `count_thoughts()` / `list_thoughts()` (those are not ranked retrieval),
-> provided it is not also expired — both methods default to excluding expired
+> provided it is not also expired: both methods default to excluding expired
 > rows regardless of lifecycle status, so an archived-and-expired row needs
 > `include_expired=True` too. To exclude an archived row deliberately, filter
 > on `lifecycle_status` yourself. The retired-reflection
-> freshness floor is independent — a retired `REFLECTION` stays excluded even under
+> freshness floor is independent: a retired `REFLECTION` stays excluded even under
 > `include_archived=True`. See [Data lifecycle](data-lifecycle.md#lifecycle-states)
 > and [Known Limitations](known-limitations.md#archived-thoughts-and-default-retrieval).
 
@@ -164,23 +164,23 @@ present; without one, recency remains off:
 | Axis | Reference | Ages a row by | Half-life unit | For |
 |---|---|---|---|---|
 | **Cognitive-cycle** | `current_cycle` | `updated_cycle` vs the cycle | cycles (`recency_half_life`) | agents that own and advance a logical cycle |
-| **Transaction-time** | `recency_now` | `updated_at` (→ `created_at`) vs the instant | seconds (`recency_now_half_life`) | "recently stored" — wall-time recency on any store |
+| **Transaction-time** | `recency_now` | `updated_at` (-> `created_at`) vs the instant | seconds (`recency_now_half_life`) | "recently stored": wall-time recency on any store |
 
 Both use the same exponential half-life decay; only the clock differs. The
 transaction-time axis makes "recently written" rankable even on a store where
 every row shares one cognitive cycle (the common case for externally-written
-memories) — the signal cycle-recency cannot express there.
+memories): the signal cycle-recency cannot express there.
 
 `recency_now` is a caller-supplied ISO-8601 instant: engrava's core reads **no
 wall clock** in ranking, so retrieval stays deterministic and replayable (same
-store + same `recency_now` → same ranking). A naive value is interpreted as UTC
+store + same `recency_now` yields the same ranking). A naive value is interpreted as UTC
 (the host timezone is never consulted); a malformed `recency_now` (or a
 non-positive `recency_now_half_life`) raises `InvalidRecencyArgumentError`. A row
 whose `updated_at`/`created_at` is missing or malformed is treated as maximally
 old (the minimum recency score). An explicit `recency_now` **takes precedence
 over a passive `cycle_provider`** (the provider is not consulted when
 `recency_now` is supplied with no explicit `current_cycle`); supplying **both
-explicit** references — `current_cycle` *and* `recency_now` — raises
+explicit** references (`current_cycle` *and* `recency_now`) raises
 `RecencyModeConflictError`.
 
 ```python
@@ -198,7 +198,7 @@ results = await store.search_hybrid(
 
 The units never mix: a wall-clock age is never subtracted from a cognitive
 cycle. To use transaction-time recency on a store that has a cycle provider
-configured, **pass `recency_now` while omitting an explicit `current_cycle`** —
+configured, **pass `recency_now` while omitting an explicit `current_cycle`**:
 the provider is passive and is not consulted, so the query ranks by transaction
 time. (Omitting `recency_now` instead selects the provider's cognitive-cycle
 recency.) You only hit `RecencyModeConflictError` if you explicitly pass *both*
@@ -206,7 +206,7 @@ recency.) You only hit `RecencyModeConflictError` if you explicitly pass *both*
 
 ## Keyword query syntax (FTS)
 
-The keyword signal — and the `search_fts()` method that exposes it directly —
+The keyword signal (and the `search_fts()` method that exposes it directly)
 runs your text against an SQLite FTS5 index. engrava
 normalises the query before handing it to FTS5, with two modes that switch
 automatically on what you type:
@@ -215,7 +215,7 @@ automatically on what you type:
 `what was my sister doing` is treated as a bag of words joined with `OR`, so a
 document matches when it shares **any** word. BM25's IDF weighting then ranks the
 documents that share the most *distinctive* words first, so common function words
-(`what`, `was`, `my`) carry little weight and need no stopword list or stemmer —
+(`what`, `was`, `my`) carry little weight and need no stopword list or stemmer:
 this works in any language. (Before this, the words were joined with FTS5's
 implicit `AND`, so a question only matched documents containing *every* word and
 relevant answers were missed.)
@@ -228,17 +228,17 @@ hits = await store.search_fts("what was my sister doing", top_k=10)
 **Expert syntax is preserved unchanged.** If your query uses FTS5 operators, it is
 passed through as written:
 
-- **quoted phrases** — `"machine learning"` matches the exact phrase;
-- **uppercase booleans** — `AND`, `OR`, `NOT` (must be uppercase) compose terms,
+- **quoted phrases**: `"machine learning"` matches the exact phrase;
+- **uppercase booleans**: `AND`, `OR`, `NOT` (must be uppercase) compose terms,
   e.g. `python AND NOT snake`;
-- **prefix** — a trailing `*` does prefix matching, e.g. `neur*`;
-- **column filters** — `essence:` and `content:` restrict a term to that column,
+- **prefix**: a trailing `*` does prefix matching, e.g. `neur*`;
+- **column filters**: `essence:` and `content:` restrict a term to that column,
   e.g. `content:berlin`.
 
 **Punctuation never raises.** Unsafe characters split a token into separate terms
 rather than breaking the query: a contraction like `sister's` becomes `sister OR
 s`, so it still matches a stored `sister's dog`. Pasting a URL or a timestamp is
-safe too — only the real `essence:` / `content:` column filters are honoured, so
+safe too: only the real `essence:` / `content:` column filters are honoured, so
 `http://example.com` and `12:30` are treated as ordinary search terms (they do
 **not** become spurious `http:` / `12:` column filters). When a normalized
 full-text expression is a genuinely malformed FTS5 query, engrava logs a warning,
@@ -265,22 +265,22 @@ For each candidate C in the fusion pool:
                ordered by edge.weight DESC (deterministic)
   For each (edge, neighbour):
     neighbour_base = candidate_scores.get(neighbour, 0.0)  # 0 if neighbour is off-pool
-    boost[C] += edge.weight × neighbour_base × graph_edge_decay
-final_score[C] += graph_weight × boost[C]
+    boost[C] += edge.weight * neighbour_base * graph_edge_decay
+final_score[C] += graph_weight * boost[C]
 ```
 
 A neighbour outside the fusion pool contributes `0`, not its own fts/vector
-score — only pool members' base scores propagate (see
+score: only pool members' base scores propagate (see
 [Graph-aware search](dreaming.md#graph-aware-search)).
 
 Key properties:
 
-- **Only semantic scores propagate** — priority, recency, and graph
+- **Only semantic scores propagate**: priority, recency, and graph
   scores are excluded from `neighbour_base` to prevent hub-cascade
   effects.
-- **No new candidates** — graph signal re-ranks existing results, it
+- **No new candidates**: graph signal re-ranks existing results, it
   does not add thoughts to the result set.
-- **Deterministic** — neighbours are sorted by `edge.weight DESC`
+- **Deterministic**: neighbours are sorted by `edge.weight DESC`
   before the `max_neighbors` cap is applied.
 
 ### Configuration
@@ -314,10 +314,10 @@ candidates. When the ranking signal is active, the implementation batches the
 candidate pool into fixed-size ID chunks (one query per chunk, needed to stay
 under SQLite's bound-parameter ceiling once the pool is large) and each
 chunk's query itself is bounded at the SQL layer to at most
-`max_neighbors_per_candidate` rows per candidate — via a ranking window over
+`max_neighbors_per_candidate` rows per candidate: via a ranking window over
 that candidate's edges, not a limit applied in Python after fetching
-everything — so the total rows returned across all chunks is
-`O(top_k × max_neighbors_per_candidate)`, not the size of the full adjacency.
+everything, so the total rows returned across all chunks is
+`O(top_k * max_neighbors_per_candidate)`, not the size of the full adjacency.
 
 ### Observability
 
@@ -335,7 +335,7 @@ fusion signal:
 2. It follows each reflection's outgoing `CONSOLIDATED_FROM` edges, ordered by
    edge weight, and admits only source thoughts of type `OBSERVATION`.
 3. Each admitted source receives
-   `parent_score × graph_expansion_propagation_factor × edge.weight`; when the
+   `parent_score * graph_expansion_propagation_factor * edge.weight`; when the
    source is already present, the higher of its existing and propagated score
    wins.
 
@@ -415,7 +415,7 @@ result = await store.recall(
 ```
 
 **Where the filter is applied.** The predicate runs **inside each search arm,
-before that arm's limit** — so a narrow filter still returns up to `top_k`
+before that arm's limit**, so a narrow filter still returns up to `top_k`
 matching rows and is never starved by out-of-filter candidates consuming the
 ranking budget. This is the key advantage over over-fetching and post-filtering
 (which can starve `top_k`) or a raw `json_extract` pre-filter (which loses the
@@ -451,7 +451,7 @@ silently returning nothing.
 
 **Semantics:**
 
-- `filters` is a `MetadataFilter` — an `AND` of `FieldPredicate(path, op, value)`
+- `filters` is a `MetadataFilter`: an `AND` of `FieldPredicate(path, op, value)`
   over JSON paths (`$`, `$.key`, `$.key[0]`). Operators are `EQ` and `IN`.
 - `EQ None` matches both a missing path and an explicit JSON `null`. An empty
   `IN` matches nothing. An empty `MetadataFilter` is a match-all no-op.
@@ -463,24 +463,24 @@ silently returning nothing.
   metadata `AND`.
 - Filter objects validate **at construction** (bad path, unsupported operator,
   out-of-range integer, non-finite float, an all-empty `VisibilityQueryFilter`)
-  and raise `InvalidFilterError` / `InvalidFilterPathError` — never mid-query.
+  and raise `InvalidFilterError` / `InvalidFilterPathError`, never mid-query.
 
 > **A filter is a query refinement, not an isolation boundary.** It narrows what
 > a ranked query *considers*; it performs no authentication, authorization,
 > ownership validation, or write enforcement. The `visibility` filter reads only
 > the metadata your application wrote, and a caller can omit it or supply any
-> `owner`. **Do not use it to keep one tenant's data away from another** — for
+> `owner`. **Do not use it to keep one tenant's data away from another**: for
 > tenant isolation give each tenant its own store via `EngravaManager`
 > (see [migrating-from-other-memory.md](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy)).
 
 **Determinism.** Results are ordered by combined score descending, with ties
-broken by canonical `thought_id` ascending — a stable total order independent of
+broken by canonical `thought_id` ascending: a stable total order independent of
 the underlying scan order. (This tie-break is always applied, with or without a
 filter.)
 
 > **Note on BM25 scores.** The keyword arm's BM25 ranking uses store-global
 > corpus statistics. A filter changes which rows are *eligible*, but does not
-> recompute term frequencies over the filtered subset — relative scores are
+> recompute term frequencies over the filtered subset; relative scores are
 > still computed against the whole corpus. This is the intended behaviour for a
 > query refinement within one memory.
 
@@ -488,8 +488,8 @@ filter.)
 
 `search_hybrid()` and `recall()` also accept an optional, keyword-only
 `collapse_key` that **de-duplicates fragments of the same logical unit** in the
-result. When many rows in your store describe the *same* thing — for example
-several chunks of one conversation turn, or several versions of one document —
+result. When many rows in your store describe the *same* thing (for example
+several chunks of one conversation turn, or several versions of one document),
 a plain ranked query can fill the top-`k` window with near-duplicates of one
 unit and push other, distinct units out. `collapse_key` keeps only the single
 best-ranked row per unit and lets deeper *distinct* units take the freed slots.
@@ -522,10 +522,10 @@ unchanged.
 - `collapse_key` is a single JSON path (`"$.turn_id"`) or an ordered sequence of
   paths forming a **composite key** (`["$.session_id", "$.turn_index"]`). Paths
   use the same grammar as `filters` (`$`, `$.key`, `$.key[0]`) and are validated
-  **at call time** — a malformed path raises `InvalidFilterPathError`, never
+  **at call time**: a malformed path raises `InvalidFilterPathError`, never
   mid-query.
 - A row whose key is **missing**, holds malformed metadata, or (for a composite
-  key) is missing **any** component is treated as its **own** unit — it is never
+  key) is missing **any** component is treated as its **own** unit: it is never
   collapsed with another row. Distinct key-less rows all survive.
 - The kept row per unit is the highest-ranked one under the same deterministic
   order used everywhere on this path (combined score descending, then canonical
@@ -535,14 +535,14 @@ unchanged.
   set (configurable as `search.collapse_pool_factor`, default `4`); the
   `collapse_key=None` path is never widened. Because the keyword arm's scores
   are min-max normalized over the candidate set, this wider pool can rescale the
-  normalized fusion scores and shift the relative order among units — so setting
+  normalized fusion scores and shift the relative order among units, so setting
   `collapse_key` is not score-neutral even though the collapse step itself never
   mutates a score. Only `collapse_key=None` is byte-identical to a plain query.
 
 **Keeping more than one row per unit (`collapse_max_per_unit`).** By default
 collapse keeps a *single* best row per unit. When a unit is genuinely a long,
-multi-part thing — say one long turn split into several chunks whose useful
-detail is spread across more than the top chunk — dropping every chunk but the
+multi-part thing (say one long turn split into several chunks whose useful
+detail is spread across more than the top chunk), dropping every chunk but the
 best one can discard the part you actually need. The optional, keyword-only
 `collapse_max_per_unit` sets how many of a unit's highest-ranked rows may reach
 the result, so a long unit can keep its deeper rows while the remaining slots
@@ -558,21 +558,21 @@ result = await store.search_hybrid(
 )
 ```
 
-- `None` (the default) keeps exactly one best row per unit — identical to
+- `None` (the default) keeps exactly one best row per unit: identical to
   passing only `collapse_key`. An integer `>= 1` keeps up to that many of a
   unit's highest-ranked rows; `1` is the single-best-row default.
 - It only takes effect together with `collapse_key` (there is no unit to
-  retain by otherwise), and is validated at call time — a value below `1` raises
+  retain by otherwise), and is validated at call time: a value below `1` raises
   `InvalidFilterError`.
 - It only relaxes the per-unit retention count. It never adds a row a search arm
   did not produce, never mutates a score, and never merges or drops a *distinct*
   unit as a side effect; the usual `top_k` truncation still applies, so distinct
   units beyond `top_k` are dropped exactly as they are without it. Key-less rows
-  are unaffected — each is already its own unit.
+  are unaffected: each is already its own unit.
 
 > **Collapse is a presentation convenience, not a filter and not an isolation
 > boundary.** It does not change which rows are *eligible* (use `filters` /
-> `visibility` for that). The collapse step itself mutates no score — it only
+> `visibility` for that). The collapse step itself mutates no score: it only
 > decides which of the already-eligible rows is shown per unit, dropping
 > lower-ranked members of the same unit. (Setting `collapse_key` does widen the
 > internal candidate pool, which can affect normalized fusion scores and order,
@@ -584,8 +584,8 @@ result = await store.search_hybrid(
 ### Whole-turn assembly (a caller-side recipe)
 
 Collapse and `collapse_max_per_unit` decide *which rows* reach your prompt. If you
-also want the reader to see a unit's **contiguous** text — a whole conversation
-turn in order, not only the chunks that happened to rank — assemble it yourself
+also want the reader to see a unit's **contiguous** text (a whole conversation
+turn in order, not only the chunks that happened to rank), assemble it yourself
 from the results, using only the public API. engrava stores no intrinsic
 chunk-sequence, so this works exactly to the extent your ingest wrote **(a)** a
 stable unit key and **(b)** an orderable ordinal (e.g. a `chunk_index`) on each
@@ -622,7 +622,7 @@ async def assemble_unit(query: str, thought_id: str) -> str:
 ```
 
 - **No new API, no result-shape change.** This uses only `get_thought` and the
-  metadata `filters=` you already have on `search_hybrid()`/`recall()` — the same
+  metadata `filters=` you already have on `search_hybrid()`/`recall()`: the same
   surface you call to read a result's text. `search_hybrid()`'s result stays
   `(thought_id, score)` tuples.
 - **The metadata predicate used here lives on the ranked search surface**
@@ -635,9 +635,9 @@ async def assemble_unit(query: str, thought_id: str) -> str:
   re-order by your own ordinal.
 - **Precondition (yours to guarantee).** Contiguous order is only as good as the
   metadata you wrote: without a stable, orderable ordinal on each chunk, siblings
-  can be *fetched* but not meaningfully *ordered* — engrava has no chunk-sequence
+  can be *fetched* but not meaningfully *ordered*: engrava has no chunk-sequence
   concept of its own. Write the ordinal at ingest alongside the unit key.
-- **Where it runs.** Entirely on the results engrava already returned — prompt and
+- **Where it runs.** Entirely on the results engrava already returned: prompt and
   context assembly is your application's concern, not the store's.
 
 ## Configuration Reference

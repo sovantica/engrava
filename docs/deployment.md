@@ -30,7 +30,7 @@ async def main() -> None:
   the same file.
 - **Do not share one store across event loops.** The store holds `asyncio.Lock`s
   that bind to one loop the first time they have to wait, and reject a waiter
-  from any other loop — see
+  from any other loop: see
   [Concurrency](concurrency.md#many-async-tasks-one-store). One store belongs to
   one running loop.
 - **Share that one store across the tasks in the loop.** You do **not** need a
@@ -53,12 +53,12 @@ keeps **three** files side by side:
 | File | Purpose |
 |---|---|
 | `engrava.db` | The main database. |
-| `engrava.db-wal` | The write-ahead log — **uncommitted and recently-committed data lives here** until checkpointed. |
+| `engrava.db-wal` | The write-ahead log: **uncommitted and recently-committed data lives here** until checkpointed. |
 | `engrava.db-shm` | Shared-memory index for the WAL. |
 
 Operational consequences:
 
-- **Use a WAL-safe backup method** — copying only the `.db` file (or copying the
+- **Use a WAL-safe backup method**: copying only the `.db` file (or copying the
   three files non-atomically while writes continue) can capture inconsistent
   state. See [Backup & Recovery](backup-and-recovery.md) for the live-vs-stopped
   options.
@@ -71,18 +71,18 @@ Operational consequences:
 
 ## Containers
 
-- **Mount a volume for the database directory**, not just the file — SQLite needs
+- **Mount a volume for the database directory**, not just the file: SQLite needs
   to create the `-wal`/`-shm` siblings next to the `.db`.
-- Point `database.path` in your `engrava.yaml` at the mounted volume — that's the
+- Point `database.path` in your `engrava.yaml` at the mounted volume: that's the
   setting `from_config` reads. (`ENGRAVA_DB` is a **CLI-only** fallback for the
   `engrava --db` flag; it does **not** configure `from_config`, so application
   code should set `database.path`, not rely on `ENGRAVA_DB`.)
 - One container instance = one writer. If you scale to multiple replicas, they
-  must **not** all write the same database file — that is unsupported, not merely
+  must **not** all write the same database file: that is unsupported, not merely
   contended (see
   [multiple stores, one file](concurrency.md#multiple-stores-one-database-file)).
   Either run a single writer replica, or give each replica its own database via
-  [`EngravaManager`](concurrency.md#per-service-isolation) — construct it with
+  [`EngravaManager`](concurrency.md#per-service-isolation): construct it with
   the full `EngravaConfig` (not just `config.services`) so each replica's
   store gets the same journal, hygiene policy, TTL, hooks and dreaming
   settings a single-database `from_config` open would.
@@ -104,22 +104,22 @@ servers (Gunicorn/Uvicorn workers, etc.):
   landed first succeeds; the stale one raises). Deduplication does not duplicate
   across stores apart from a raw-transaction fallback. Other cross-store races
   remain, so one writer per file is the contract. See
-  [Concurrency → Multiple stores, one database file](concurrency.md#multiple-stores-one-database-file).
+  [Concurrency: Multiple stores, one database file](concurrency.md#multiple-stores-one-database-file).
 - **Per-tenant or per-worker isolation:** give each its own database file via
   [`EngravaManager`](concurrency.md#per-service-isolation) when you need
   independent writers. Construct it with the full `EngravaConfig` (not just
-  `config.services`) to apply the rest of `engrava.yaml` — the journal,
-  hygiene policy, TTL, hooks and dreaming — to every service it builds.
+  `config.services`) to apply the rest of `engrava.yaml` (the journal,
+  hygiene policy, TTL, hooks and dreaming) to every service it builds.
 
 ## Graceful shutdown
 
-Who closes the connection depends on how you opened the store — because the store
+Who closes the connection depends on how you opened the store: because the store
 only closes a connection it **owns**:
 
 - **`from_config` (owned connection).** `from_config` opens and owns the
   connection. Leaving the `async with` block closes it for you; equivalently, call
   `await store.close()`, which **closes and releases the owned connection
-  cleanly**. (It does not issue an explicit WAL checkpoint — that is a
+  cleanly**. (It does not issue an explicit WAL checkpoint: that is a
   backup/maintenance step, `PRAGMA wal_checkpoint(TRUNCATE)`, covered in
   [Backup & Recovery](backup-and-recovery.md#if-you-can-stop-or-quiesce-writers).)
 
@@ -133,7 +133,7 @@ only closes a connection it **owns**:
   ```
 
 - **Manual `SqliteEngravaCore(conn)` (caller-managed connection).** The store does
-  **not** own your connection, so `store.close()` is a **no-op** here — *you* must
+  **not** own your connection, so `store.close()` is a **no-op** here: *you* must
   close the connection you created:
 
   ```python
@@ -162,7 +162,7 @@ only closes a connection it **owns**:
 
   A bare `async with aiosqlite.connect(...) as conn:` looks like a shortcut
   for this, but `aiosqlite.Connection.__aexit__` is an unconditional `await
-  close()` — if the block above raised, a close failure there replaces the
+  close()`: if the block above raised, a close failure there replaces the
   real error instead of the caller ever seeing it. Use the explicit
   `try`/`except`/`else` shape above whenever a close failure must never hide
   the original one.
@@ -173,27 +173,27 @@ Wire whichever applies into your framework's shutdown hook (e.g. FastAPI
 ### If the worker never answers
 
 `store.close()` waits for the background worker to finish whatever it was
-doing before it can close the connection — including flushing buffered
+doing before it can close the connection: including flushing buffered
 access-tracking data first, when that feature is on. Those are two separate
 waits, each bounded on its own by `close_timeout_seconds` (30 seconds by
 default; tune it on `from_config()` / the manual constructor) rather than
-open-ended — **not one shared budget for the call, and not the same
+open-ended, **not one shared budget for the call, and not the same
 consequence if either one expires:**
 
 - **The flush wait's bound expiring** is treated as an ordinary flush
-  failure — the buffered access-tracking counts are best-effort telemetry
-  that self-heals from a lost flush — so it quarantines nothing by itself.
+  failure (the buffered access-tracking counts are best-effort telemetry
+  that self-heals from a lost flush), so it quarantines nothing by itself.
   `close()` still goes on to attempt the physical close afterwards on an
   owned connection.
 - **The physical-close wait's bound expiring** is the one with a lasting
-  consequence: the store is left permanently unusable — every further
-  operation on it raises `ConnectionQuarantinedError` — because the worker's
+  consequence: the store is left permanently unusable (every further
+  operation on it raises `ConnectionQuarantinedError`) because the worker's
   last operation never reported and the connection's true state can no
   longer be trusted. A second `close()` call is the one exception with a
   timing-dependent outcome: while the abandoned physical close is still
   pending, it waits out its own bound on that same close and raises
   `ConnectionQuarantinedError` too, but once that close finishes, a later
-  `close()` call returns normally instead — every other operation on the
+  `close()` call returns normally instead; every other operation on the
   store still raises.
 
 A worker that never answers at all can therefore make one `close()` call on
@@ -202,7 +202,7 @@ at the default) before returning: up to the full bound stuck in the flush
 (no lasting effect on its own), then up to the full bound again stuck in the
 physical close (the one that quarantines). Either way, a caller closing a
 store whose worker has stopped responding still gets control back instead
-of hanging forever — just not within a single `close_timeout_seconds`
+of hanging forever, just not within a single `close_timeout_seconds`
 window.
 
 Bounding `close()` does not bound the ordinary ~20-second residual delay
@@ -211,25 +211,25 @@ thread: a daemon and a non-daemon worker thread took the same ~20 seconds to
 exit, and by the time that residual delay is even observed the worker
 thread has already finished. That delay instead lives inside the
 interpreter's own async-runtime shutdown sequence, which runs *after* your
-code — including a returned `close()` — has already handed back control, so
+code (including a returned `close()`) has already handed back control, so
 nothing about how `close()` waits (bounded or not) can shorten it.
 
 That measurement did not test, and does not rule out, a worker that never
 finishes at all. aiosqlite creates its connection's worker thread non-daemon,
 so a genuinely wedged worker leaves that thread running indefinitely even
-after `close()` has abandoned the wait and raised `ConnectionQuarantinedError`
-— and a live non-daemon thread is what keeps a Python process from exiting,
+after `close()` has abandoned the wait and raised `ConnectionQuarantinedError`,
+and a live non-daemon thread is what keeps a Python process from exiting,
 regardless of the async-runtime delay above. If a clean, prompt process exit
 matters for your deployment, treat a `ConnectionQuarantinedError` from
 `close()` as a signal to end the process explicitly (rather than trusting the
-ordinary shutdown path) — that is a choice about how you exit, not a fix to
+ordinary shutdown path): that is a choice about how you exit, not a fix to
 either delay.
 
 ## See also
 
-- [Concurrency](concurrency.md) — what one store guarantees, busy timeout, isolation
-- [Backup & Recovery](backup-and-recovery.md) — WAL-safe backup and restore
-- [Security](security.md) — file, network, extension, and tenant trust boundaries
-- [Error handling and recovery](error-handling.md) — retry, repair, or replace
-- [Configuration](configuration.md) — the YAML the deployment loads
-- [Known Limitations](known-limitations.md) — filesystem and locking constraints
+- [Concurrency](concurrency.md): what one store guarantees, busy timeout, isolation
+- [Backup & Recovery](backup-and-recovery.md): WAL-safe backup and restore
+- [Security](security.md): file, network, extension, and tenant trust boundaries
+- [Error handling and recovery](error-handling.md): retry, repair, or replace
+- [Configuration](configuration.md): the YAML the deployment loads
+- [Known Limitations](known-limitations.md): filesystem and locking constraints

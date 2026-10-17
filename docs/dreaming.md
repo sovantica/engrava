@@ -1,43 +1,43 @@
-# Dreaming — Memory Consolidation
+# Dreaming: Memory Consolidation
 
 Engrava's **dreaming** extension provides periodic memory consolidation:
 it evaluates eligible candidate thoughts, scores them against configurable
-signals, and — when the corresponding gates, thresholds, and caps permit —
+signals, and (when the corresponding gates, thresholds, and caps permit)
 may promote qualifying ones by setting their priority to **P1**.
 
-Dreaming runs **outside** the normal CRUD path — the consumer decides
+Dreaming runs **outside** the normal CRUD path: the consumer decides
 when to invoke `run_consolidation()` (after N cycles, in a cron job,
 or manually).
 
 ## How memory consolidation works (the dreaming loop)
 
 Think of a single memory's journey through an agent's lifetime. The first two
-steps — ingest and confirmation — happen on the **normal write path** as you use
+steps (ingest and confirmation) happen on the **normal write path** as you use
 the store. The consolidation part is **manual**: when you call
-`run_consolidation()`, that one call runs promotion → edge creation → reflection
-clustering/creation → an orphan sweep, in order.
+`run_consolidation()`, that one call runs promotion, edge creation, reflection
+clustering/creation and an orphan sweep, in order.
 
 ```
   ingest        you create an OBSERVATION ("user prefers email")   (write path)
-    │
-    ▼
+    |
+    v
   confirm       the same fact is re-encountered over time, so its  (write path)
-    │           confirmation_count grows (e.g. via deduplicate=True)
-    │
-    ▼  run_consolidation(current_cycle=N)   ── manual ──
-    │
-  ┌─┴───────────────────────────────────────────────────────┐
-  │ 1. promote   thoughts that pass the gates and clear       │
-  │              promote_threshold are raised to priority P1  │
-  │ 2. link      a promoted thought *may* gain ASSOCIATED      │
-  │              edges to similar neighbours (when enabled)    │
-  │ 3. reflect   related thoughts *may* be clustered into      │
-  │              REFLECTION meta-thoughts (when enabled)       │
-  │ 4. sweep     stale REFLECTIONs whose sources left the      │
-  │              active set are retired                         │
-  └─┬───────────────────────────────────────────────────────┘
-    │
-    ▼
+    |           confirmation_count grows (e.g. via deduplicate=True)
+    |
+    v  run_consolidation(current_cycle=N)   -- manual --
+    |
+  +-+-------------------------------------------------------------+
+  | 1. promote   thoughts that pass the gates and clear           |
+  |              promote_threshold are raised to priority P1      |
+  | 2. link      a promoted thought *may* gain ASSOCIATED         |
+  |              edges to similar neighbours (when enabled)       |
+  | 3. reflect   related thoughts *may* be clustered into         |
+  |              REFLECTION meta-thoughts (when enabled)          |
+  | 4. sweep     stale REFLECTIONs whose sources left the         |
+  |              active set are retired                           |
+  +-+-------------------------------------------------------------+
+    |
+    v
   improved      later searches rank the P1 memory higher (priority
   retrieval     signal), follow any new edges (graph signal), and can
                 surface a REFLECTION instead of many raw thoughts
@@ -47,36 +47,36 @@ Walking the journey:
 
 1. **Ingest.** You store memories as thoughts (typically `OBSERVATION`s) on the
    normal write path. Dreaming does nothing yet.
-2. **Confirm.** As the same knowledge recurs, its `confirmation_count` rises —
+2. **Confirm.** As the same knowledge recurs, its `confirmation_count` rises:
    automatically when you write with `deduplicate=True` (identical content
    collapses and bumps the count), or via your own logic. This is *evidence the
    memory matters*, and it feeds dreaming's confirmation signal. (Distinct from
-   `confidence`, the static belief-strength you set — see
+   `confidence`, the static belief-strength you set: see
    [Core Concepts](concepts.md#reliability-confidence-vs-confirmation_count).)
 3. **Promote.** When you run consolidation, each candidate must first pass the
    [gates](#gates) (e.g. old enough, enough confirmations) and then score above
    `promote_threshold` across the weighted [signals](#signals). Survivors are
    promoted to **P1**. (Both bars matter: a thought that passes the gates but
-   scores low is *not* promoted — see
+   scores low is *not* promoted: see
    [Troubleshooting](troubleshooting.md#dreaming-promotes-nothing-consolidation-is-inert).)
 4. **Link.** A promoted thought *may* gain `ASSOCIATED` [edges](#edge-creation)
-   to similar neighbours — when edge creation is enabled, the thought has a stored
+   to similar neighbours: when edge creation is enabled, the thought has a stored
    embedding, and qualifying neighbours (above `min_similarity`) are found. New
    edges persist the structure in the graph, idempotently (re-runs don't
    duplicate edges).
 5. **Reflect.** Related thoughts *may* be clustered and summarised into
-   [`REFLECTION`](#reflections-meta-consolidation) meta-thoughts — a centroid
-   embedding plus `CONSOLIDATED_FROM` edges back to the members — when reflections
+   [`REFLECTION`](#reflections-meta-consolidation) meta-thoughts (a centroid
+   embedding plus `CONSOLIDATED_FROM` edges back to the members) when reflections
    are enabled and eligible clusters pass the clustering/quality gates. This turns
    a pile of observations into fewer, higher-level memories. (A REFLECTION whose
-   source cluster later leaves the active set — or is hard-deleted — is
+   source cluster later leaves the active set (or is hard-deleted) is
    automatically retired, unless it is pinned or protected, so a stale summary
    can't resurface; see the [orphan sweep](#orphan-sweep).)
 6. **How it shows up in retrieval.** All of this changes future
    [hybrid search](search.md) *mechanically*: the P1 memory ranks higher via the
    priority signal, any new edges feed the opt-in graph signal, and reflections
    let one high-level memory stand in for many raw ones. These are deterministic
-   ranking effects — Engrava makes **no claim that dreaming improves retrieval
+   ranking effects: Engrava makes **no claim that dreaming improves retrieval
    accuracy** on any benchmark (see [Known Limitations](known-limitations.md)).
 
 The rest of this page is the knob-by-knob reference for each phase.
@@ -106,8 +106,8 @@ print(f"Promoted {result.promoted_count} thoughts")
 
 Calling `run_consolidation()` on the extension directly (above) never needs
 the store to know about it. If you instead want `store.consolidate()` to run
-your hand-built extension — the same call site used by an `from_config`-built
-store — wire it on with `attach_dreaming_extension()`:
+your hand-built extension (the same call site used by an `from_config`-built
+store), wire it on with `attach_dreaming_extension()`:
 
 ```python
 store.attach_dreaming_extension(ext)
@@ -116,7 +116,7 @@ result = await store.consolidate(current_cycle=2)
 
 This is the supported way to wire an extension onto a manually built store; it
 does not itself construct or configure a `DreamingExtension`. Calling it again
-replaces whatever was attached before — there is no separate error for a
+replaces whatever was attached before: there is no separate error for a
 second call, and no way to detach through this method. `attach_dreaming_extension()`
 checks the argument against the `runtime_checkable` `DreamingConsolidatorProtocol`
 (which looks for a `run_consolidation` member) and raises `TypeError` if that
@@ -130,7 +130,7 @@ fails only once `consolidate()` actually calls it.
 If you enable dreaming in `engrava.yaml`
 (`extensions.dreaming.enabled: true`) and build the store with
 `SqliteEngravaCore.from_config(...)`, you do **not** need to construct a
-`DreamingExtension` by hand — call `consolidate()` on the store directly:
+`DreamingExtension` by hand: call `consolidate()` on the store directly:
 
 ```python
 from engrava import SqliteEngravaCore
@@ -144,7 +144,7 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 access events (so the [`frequency`](#access-tracking-the-frequency-substrate)
 signal sees the latest access counts this cycle), then runs the configured
 extension. It raises `RuntimeError` if dreaming is not enabled/wired on the
-store (built manually, or `dreaming.enabled` is `false`) — there is no
+store (built manually, or `dreaming.enabled` is `false`): there is no
 extension to run.
 
 `schedule_every_n_cycles` does not start a background scheduler. Applications
@@ -163,15 +163,15 @@ a promotion.
 
 | Gate | Field | Default | Description |
 |------|-------|---------|-------------|
-| Minimum age | `min_age_cycles` | `1` | `current_cycle - created_cycle` must be ≥ this value.  Prevents promoting thoughts that were just created in the same cycle. |
-| Confirmation count | `min_confirmations` | `2` | `confirmation_count` must be ≥ this value.  **Bypassed** when `allow_zero_confirmation` is `True` (the default). |
+| Minimum age | `min_age_cycles` | `1` | `current_cycle - created_cycle` must be >= this value.  Prevents promoting thoughts that were just created in the same cycle. |
+| Confirmation count | `min_confirmations` | `2` | `confirmation_count` must be >= this value.  **Bypassed** when `allow_zero_confirmation` is `True` (the default). |
 | Max promoted | `max_promoted_per_run` | `20` | Cap on the number of promotions per consolidation run. |
 
 ### `allow_zero_confirmation`
 
 When `True` (default), the confirmation gate is skipped entirely.
 This is essential for **single-write batch-ingest** scenarios where
-thoughts are stored once and never confirmed — without this flag,
+thoughts are stored once and never confirmed: without this flag,
 no thought would ever pass the confirmation gate and dreaming would
 be effectively dead.
 
@@ -207,7 +207,7 @@ The remaining caps operate at different stages:
 - `max_promoted_per_run` (default `20`) limits writes in one promotion phase;
 - `max_p1_fraction` (default `0.05`) limits the corpus-wide P1 population;
 - `min_cluster_size` / `max_cluster_size` (defaults `3` / `200`) reject clusters
-  that are too small or too broad — but not symmetrically: `max_cluster_size`
+  that are too small or too broad, but not symmetrically: `max_cluster_size`
   is applied once, to the **raw** cluster, before eligibility filtering; only
   `min_cluster_size` is re-checked afterward, against the eligible member
   count. A raw cluster over `max_cluster_size` is rejected even if filtering
@@ -220,8 +220,8 @@ The remaining caps operate at different stages:
 
 Signals compute a score in `[0.0, 1.0]` for each candidate thought.
 The candidate's promotion score is a weighted sum over the signals
-**active for this run** — an inactive signal's weight is set to zero (see
-below) — and that score is compared against
+**active for this run**; an inactive signal's weight is set to zero (see
+below), and that score is compared against
 `promote_threshold`.
 
 | Signal | Weight | Description |
@@ -231,7 +231,7 @@ below) — and that score is compared against
 | `confirmation` | 0.20 | Ratio of `confirmation_count` to max (5). |
 | `confidence` | 0.15 | Thought's `confidence` field (default 0.5). |
 | `frequency` | 0.20 | Ratio of `access_count` to max (10). |
-| `action_outcome` | 0.15 | Thought's `action_outcome_score` — the mean outcome value over its terminal linked actions (`None` ⇒ contributes `0.0`). |
+| `action_outcome` | 0.15 | Thought's `action_outcome_score`: the mean outcome value over its terminal linked actions (`None` -> contributes `0.0`). |
 
 Which signals are active is decided once per run, over the whole candidate
 pool:
@@ -254,7 +254,7 @@ weights sum to more than 1.0: they are relative priorities, not a probability
 distribution.
 
 Custom signals can be provided via `DreamingSignalProtocol`. `custom_signals` only
-supplies the *callable* for a name — the name itself must also carry a weight in
+supplies the *callable* for a name: the name itself must also carry a weight in
 `config.signals`, or it is never resolved:
 
 ```python
@@ -279,7 +279,7 @@ ext = DreamingExtension(
 ### Access tracking (the `frequency` substrate)
 
 The `frequency` signal scores a thought by its `access_count`. For that to be
-meaningful, reads have to be counted — otherwise `access_count` stays at 0 and
+meaningful, reads have to be counted: otherwise `access_count` stays at 0 and
 `frequency` contributes nothing.
 
 When you build the store via `from_config` with dreaming enabled, retrieval
@@ -288,12 +288,12 @@ paths record access automatically, controlled by
 read path fast, access events are buffered and flushed at the cycle boundary
 rather than written on every read; `store.consolidate()` flushes the buffer
 before scoring so the current cycle sees up-to-date counts. Access tracking is
-deliberately **not** journaled — the counts are regenerable telemetry, not part
+deliberately **not** journaled: the counts are regenerable telemetry, not part
 of the tamper-evident chain (see [Audit Trail](audit-trail.md)).
 
 Set `access_tracking_enabled: false` to stop counting new accesses. With it
 `false`, the `frequency` signal is always dropped and its weight redistributed
-over the remaining active signals — even on a store where candidates already
+over the remaining active signals: even on a store where candidates already
 carry a non-zero `access_count` from before tracking was turned off, since
 `access_tracking_enabled` gates the signal on its own, independent of any
 stored value.
@@ -359,7 +359,7 @@ candidate neighbour (regardless of type).
 ### Edge weight formula
 
 ```
-edge.weight = edge_weight_factor × cosine_similarity
+edge.weight = edge_weight_factor * cosine_similarity
 ```
 
 With the default `edge_weight_factor=0.5` and `min_similarity=0.7`,
@@ -381,12 +381,12 @@ For each candidate C in the fusion pool:
   neighbours = get_edges(C, direction="BOTH", limit=max_neighbors)
   For each (edge, neighbour):
     neighbour_base = candidate_scores.get(neighbour, 0.0)  # 0 if neighbour is off-pool
-    boost[C] += edge.weight × neighbour_base × graph_edge_decay
-final_score[C] += graph_weight × boost[C]
+    boost[C] += edge.weight * neighbour_base * graph_edge_decay
+final_score[C] += graph_weight * boost[C]
 ```
 
 A neighbour outside the fusion pool contributes `0`, not its own fts/vector
-score — only pool members' base scores propagate.
+score: only pool members' base scores propagate.
 
 ### Configuration
 
@@ -511,7 +511,7 @@ higher-order abstraction over a cluster of related thoughts:
 | `priority` | `reflection_default_priority` (`P2` by default) |
 | `source` | `"dreaming:<cluster_hash>"` (hex-16) |
 | `source_type` | `KnowledgeSource.DREAMING` |
-| Edges | `CONSOLIDATED_FROM` → every cluster member |
+| Edges | `CONSOLIDATED_FROM` -> every cluster member |
 
 The v2 content payload preserves the legacy `member_ids`, `keywords`, and
 `cluster_hash` fields and adds:
@@ -533,7 +533,7 @@ payload's `created_at` records the current UTC build time. LLM-generated prose
 summaries belong in downstream extensions, not in the core graph layer.
 
 > **Navigating the lineage.** The `CONSOLIDATED_FROM` edges are queryable
-> through dedicated store helpers — `consolidated_member_ids(reflection_id)`,
+> through dedicated store helpers: `consolidated_member_ids(reflection_id)`,
 > `consolidated_source_statuses(reflection_id)`, and the reverse
 > `reflections_consolidated_from(source_id)`. Use them to walk from a REFLECTION
 > to its sources and back (e.g. for provenance views or orphan detection)
@@ -544,24 +544,24 @@ summaries belong in downstream extensions, not in the core graph layer.
 
 Two algorithms are available via `DreamingGates.cluster_algorithm`:
 
-**`"lpa"` (default) — Label Propagation Algorithm**
+**`"lpa"` (default): Label Propagation Algorithm**
 - Operates over the ASSOCIATED dream-edge graph built in phase 2.
 - Deterministic via seeded PRNG (`seed=42` by default).
-- O(E × iterations), no external dependencies.
+- O(E * iterations), no external dependencies.
 - Works when the graph is dense enough to form communities.
 
-**`"agglomerative"` — cosine-similarity single-linkage**
+**`"agglomerative"`: cosine-similarity single-linkage**
 - Operates over bounded ACTIVE candidates whose thought types are listed in
   `cluster_allowed_types` (default: `OBSERVATION`), independent of graph edges.
 - Intended for sparse-graph / first-run scenarios where LPA finds no clusters.
-- Nodes whose cosine similarity ≥ `cluster_similarity_threshold` are merged
+- Nodes whose cosine similarity >= `cluster_similarity_threshold` are merged
   via Union-Find.
 - Use when you want clustering before dreams have built up a graph.
 
 `clustering_backend` selects the similarity implementation for the
 agglomerative path. `numpy` (default) uses vectorised float32 matrix operations
 and chunks large candidate sets to bound peak matrix memory. `python` uses the
-legacy pure-Python O(n²) loop and is intended only as a debugging escape hatch.
+legacy pure-Python O(n^2) loop and is intended only as a debugging escape hatch.
 It does not change the LPA implementation.
 
 **Cold-start fallback (`cold_start_clustering`, default `false`)**
@@ -577,26 +577,26 @@ to the cosine-similarity agglomerative clustering described above, run
 over the eligible ACTIVE candidate pool. This lets dreaming form
 clusters (and REFLECTIONs) before any dream edges exist.
 
-- **Default is `false`** — the shipped `"lpa"` behaviour is unchanged, and
+- **Default is `false`**: the shipped `"lpa"` behaviour is unchanged, and
   the fallback never alters cluster output when edges are present.
 - The fallback reuses the exact agglomerative path, so its clusters flow
   through the same `min_cluster_size` / `max_cluster_size` size gates and
-  the content-quality gates — nothing bypasses them.
+  the content-quality gates: nothing bypasses them.
 - The candidate pool is bounded by `candidates_limit`, so a large active
   set does not make the fallback unbounded.
 
 ### Idempotence
 
 Before creating a REFLECTION, the extension derives a 16-hex content-hash
-from the sorted, **eligibility-filtered** member IDs — the same subset the
+from the sorted, **eligibility-filtered** member IDs, the same subset the
 metadata-aware eligibility filter above narrows the raw cluster down to, not
-the raw cluster itself — and checks whether any REFLECTION with
+the raw cluster itself, and checks whether any REFLECTION with
 `source = "dreaming:<hash>"` already exists via
 `SELECT ... WHERE thought_type = ? AND source = ? LIMIT 1`. **This is not an
 O(1) index lookup**: the schema indexes `thought(thought_type)` but not
 `thought(source)`, so `EXPLAIN QUERY PLAN` shows the query using
 `idx_thought_type` and then scanning every matching row for the `source`
-filter — O(number of REFLECTIONs) per cluster per run, not O(1). If found, the
+filter: O(number of REFLECTIONs) per cluster per run, not O(1). If found, the
 cluster is skipped. Because
 the hash is over the filtered subset, the same raw cluster scanned under a
 different eligibility configuration can legitimately hash differently and
@@ -609,8 +609,8 @@ duplicate REFLECTIONs.
 
 REFLECTION creation embeds the synthesis text itself (when the store has
 auto-embed configured) before the extension stores its own centroid vector.
-If that embedding attempt fails — a transient provider timeout, a rate
-limit — the extension attempts to delete the reflection thought it had
+If that embedding attempt fails (a transient provider timeout, a rate
+limit), the extension attempts to delete the reflection thought it had
 already inserted, rather than rolling the transaction back; no centroid and
 no `CONSOLIDATED_FROM` edges are created for that cluster, because those
 steps only run after the reflection thought is created successfully. If the
@@ -629,35 +629,35 @@ Two cases retire a REFLECTION, both checked against the same protection rule
 first:
 
 - **All sources left ACTIVE.** Every thought the REFLECTION was consolidated
-  from is now `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`) — the synthesis
+  from is now `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`): the synthesis
   now summarises nothing live.
 - **Every source was hard-deleted.** Deleting a thought cascades its
   `CONSOLIDATED_FROM` edge away with it, so a REFLECTION whose sources were all
   hard-deleted (rather than archived) is left with zero resolvable edges. This
   is retired exactly like the all-non-`ACTIVE` case, but **only** for a
-  REFLECTION dreaming itself created (`source_type` is `DREAMING`) — one with
+  REFLECTION dreaming itself created (`source_type` is `DREAMING`): one with
   no edges that was not created by dreaming (for example built directly
   through the API) is left alone, the same defensive guard that has always
   kept a malformed or legacy zero-edge REFLECTION from being wrongly swept.
 
 **Protection applies here too.** A pinned REFLECTION, or one at a priority in
-`protected_priorities` (default `P1`), is never retired by this sweep — see
-[Protection](memory-hygiene.md#protection--what-never-gets-forgotten). A
+`protected_priorities` (default `P1`), is never retired by this sweep: see
+[Protection](memory-hygiene.md#protection-what-never-gets-forgotten). A
 REFLECTION's priority defaults to `reflection_default_priority` (`P2`), so
 default dreaming is unaffected; pin a synthesis, or raise its priority into the
 protected set, to keep it past this sweep regardless of its source cluster.
 
 **A swept REFLECTION is not Memory Hygiene GC-eligible.** Retiring a
 REFLECTION here is a direct `ACTIVE -> ARCHIVED` flip, not a Memory Hygiene
-archival — it does not stamp `archived_at_cycle` / `archived_at`, and Memory
+archival: it does not stamp `archived_at_cycle` / `archived_at`, and Memory
 Hygiene's GC stage only ever reaps a row *it* archived (selected on
 `archived_at_cycle IS NOT NULL`). A swept REFLECTION therefore stops surfacing
 in search immediately, and is physically removed by any of: an explicit
 `engrava gc`, which keeps it if it is protected unless `--include-pinned` is
 given; an explicit delete, whatever its protection; or TTL cleanup under the
 `delete` strategy, if it carries an expired TTL and is not pinned (protection
-is a hygiene policy, not a TTL exemption) — see
-[Data lifecycle → Running cleanup](data-lifecycle.md#running-cleanup).
+is a hygiene policy, not a TTL exemption): see
+[Data lifecycle: Running cleanup](data-lifecycle.md#running-cleanup).
 
 ### Configuration
 
@@ -680,8 +680,8 @@ extensions:
 
 After clustering, metadata eligibility is applied again to the resolved
 members. The cluster must still contain at least `min_cluster_size` eligible
-members. `max_cluster_size` is **not** re-checked here — it was already
-enforced once, against the raw (pre-filtering) cluster in `_build_clusters` —
+members. `max_cluster_size` is **not** re-checked here: it was already
+enforced once, against the raw (pre-filtering) cluster in `_build_clusters`,
 so an eligible-member count under the cap does not rescue a raw cluster that
 exceeded it, and no upper bound applies to the eligible subset itself.
 
@@ -723,4 +723,4 @@ The cross-cluster boilerplate filter is controlled separately by
 
 ### Querying reflections
 
-See [search.md](search.md) — "Querying reflections" section.
+See [search.md](search.md): "Querying reflections" section.

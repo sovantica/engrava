@@ -92,10 +92,10 @@ exception, twice over.** `graph_expansion_enabled` (default `True`) traverses
 OBSERVATIONs with a propagated score, regardless of what any other edge type
 means. And once a search config sets `graph_weight > 0`, the 1-hop graph
 signal builds adjacency from **every** edge in the pool in both directions,
-type-agnostic — a `CONTESTED_BY` edge boosts a neighbour's score exactly like
+type-agnostic: a `CONTESTED_BY` edge boosts a neighbour's score exactly like
 any other. Both of these are separate from ranking's absence of edge-type
 awareness above: specific edge types do drive specific non-ranking workflow
-behavior elsewhere — an outgoing `DERIVED_FROM` edge marks a thought as
+behavior elsewhere: an outgoing `DERIVED_FROM` edge marks a thought as
 already derived, so `derive_existing()` skips it, and `CONSOLIDATED_FROM`
 edges are what the graph-expansion traversal above and orphan-reflection
 retirement both follow. Neither is general-purpose ontology reasoning; each
@@ -423,7 +423,7 @@ The word *provenance* can refer to different guarantees. Keep them separate:
    policy; Engrava does not verify the external source.
 3. **Mutation provenance.** With journaling enabled, the hash-chain journal
    records explicit thought and edge inserts, updates, and deletes as
-   before/after deltas — not every database mutation: buffered access
+   before/after deltas, not every database mutation: buffered access
    telemetry (`access_count` / `last_accessed_at`) is intentionally
    unjournaled, and a cascaded edge delete (see above) does not get its own
    `DELETE_EDGE` entry. See [Audit Trail](audit-trail.md) for the exact

@@ -1,7 +1,7 @@
 # Engrava documentation
 
 Engrava is an in-process, async Python memory database: one SQLite file and
-no generative-model call in its built-in path — a custom Dreaming signal or
+no generative-model call in its built-in path: a custom Dreaming signal or
 Memory Hygiene hook you register runs whatever code it contains, including a
 call to a generative model. These pages describe the v0.7.0 product
 line. When operating an older release, use the documentation at that

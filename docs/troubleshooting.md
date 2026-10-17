@@ -30,10 +30,10 @@ conn.row_factory = aiosqlite.Row  # required
 ```
 
 `SqliteEngravaCore.from_config(...)` opens the connection for you and sets this
-correctly — the manual snippet above only applies when you construct the store
+correctly: the manual snippet above only applies when you construct the store
 from your own connection.
 
-## `ValueError: '...' is not a valid ThoughtType` (or `Priority`, `EdgeType`, …)
+## `ValueError: '...' is not a valid ThoughtType` (or `Priority`, `EdgeType`, ...)
 
 **Symptom.**
 
@@ -43,8 +43,8 @@ ValueError: 'INSIGHT' is not a valid ThoughtType
 
 **Cause.** A string was passed that is not a member of the enum. The valid
 `ThoughtType` members are `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`,
-`OUTPUT_DRAFT`, and `NOTE` — there is no `INSIGHT`. The same applies to
-`Priority` (`P1`–`P4`), `EdgeType`, `LifecycleStatus`, etc.
+`OUTPUT_DRAFT`, and `NOTE`: there is no `INSIGHT`. The same applies to
+`Priority` (`P1`-`P4`), `EdgeType`, `LifecycleStatus`, etc.
 
 **Fix.** Use a real enum member, ideally the symbol rather than a string literal:
 
@@ -66,15 +66,15 @@ list even though matching thoughts exist.
 ran on fewer signals than you expected. Engrava skips a signal rather than
 erroring when its prerequisite is missing. Work through this checklist:
 
-| If… | then… |
+| If... | then... |
 |---|---|
-| No `embedding_provider` is configured (and you pass no `query_vector`) | the **vector** signal is skipped; the other signals still run when their own conditions hold (FTS, recency, priority and graph each need a positive weight, and recency a reference). A purely semantic query with no shared keywords may find nothing. Passing your own `query_vector` re-enables the vector signal without a provider, for thoughts whose vectors you stored with `store_embedding` — but only with a positive `vector_weight`; at `0.0` the weight itself skips the arm and the vector you passed is never even read. |
-| You pass `query_text` but no provider and no `query_vector` | same as above — there is no vector to compare against. |
-| `fts_weight` or `vector_weight` is `0.0` | that arm is skipped outright, the same as when it is unavailable: its query never runs and it never appears in `backends_used`. With neither arm left (both weights at `0.0`, or one at `0.0` and the other unavailable too), the call falls back to the query-less window — see [search.md](search.md#graceful-degradation) — which does not match the query. |
+| No `embedding_provider` is configured (and you pass no `query_vector`) | the **vector** signal is skipped; the other signals still run when their own conditions hold (FTS, recency, priority and graph each need a positive weight, and recency a reference). A purely semantic query with no shared keywords may find nothing. Passing your own `query_vector` re-enables the vector signal without a provider, for thoughts whose vectors you stored with `store_embedding`, but only with a positive `vector_weight`; at `0.0` the weight itself skips the arm and the vector you passed is never even read. |
+| You pass `query_text` but no provider and no `query_vector` | same as above: there is no vector to compare against. |
+| `fts_weight` or `vector_weight` is `0.0` | that arm is skipped outright, the same as when it is unavailable: its query never runs and it never appears in `backends_used`. With neither arm left (both weights at `0.0`, or one at `0.0` and the other unavailable too), the call falls back to the query-less window (see [search.md](search.md#graceful-degradation)) which does not match the query. |
 | No explicit `current_cycle` or `recency_now`, and no configured `cycle_provider` | the **recency** signal is skipped because no recency reference is available. |
 | `recency_weight` is `0.0` | recency is disabled even when a cycle or transaction-time reference is available. |
-| The query shares no FTS tokens with any thought | FTS legitimately returns nothing — this is a real miss, not a bug. Note a *bare* query is `OR`-matched (any shared word hits), so this is rarer than it looks; if you instead get **too many** hits, you may want strict matching — see below. |
-| You used lowercase `and` / `or` between words | These are **not** FTS5 operators — they are matched as ordinary words (and `OR`-joined like any bare query). Booleans must be **uppercase** (`AND`, `OR`, `NOT`). |
+| The query shares no FTS tokens with any thought | FTS legitimately returns nothing: this is a real miss, not a bug. Note a *bare* query is `OR`-matched (any shared word hits), so this is rarer than it looks; if you instead get **too many** hits, you may want strict matching; see below. |
+| You used lowercase `and` / `or` between words | These are **not** FTS5 operators: they are matched as ordinary words (and `OR`-joined like any bare query). Booleans must be **uppercase** (`AND`, `OR`, `NOT`). |
 
 Inspect which signals actually ran via `HybridSearchResult.backends_used`:
 
@@ -94,12 +94,12 @@ recency mode: pass `current_cycle`, configure a `cycle_provider`, or pass
 **Symptom.** A multi-word `search_fts` query returns documents that contain only
 *some* of the words, not all of them.
 
-**Cause.** A **bare** keyword query is matched with `OR`, by design — a document
+**Cause.** A **bare** keyword query is matched with `OR`, by design: a document
 matches when it shares *any* word, and BM25 ranks the ones sharing the most
 distinctive words first (see [Keyword query syntax](search.md#keyword-query-syntax-fts)).
 This is what lets natural-language questions find relevant answers; it is not a bug.
 
-**Fix.** When you genuinely need every term, use FTS5 expert syntax explicitly —
+**Fix.** When you genuinely need every term, use FTS5 expert syntax explicitly:
 **uppercase** `AND` between the words, or a quoted phrase for an exact sequence:
 
 ```python
@@ -109,11 +109,11 @@ await store.search_fts("python AND asyncio", top_k=10)
 await store.search_fts('"event loop"', top_k=10)
 ```
 
-Lowercase `and`/`or` will **not** work — they are matched as ordinary words.
+Lowercase `and`/`or` will **not** work: they are matched as ordinary words.
 
 ## Pasting a URL, path, or timestamp into search
 
-**Symptom.** You expect a query containing `http://…`, `12:30`, or a Windows path
+**Symptom.** You expect a query containing `http://...`, `12:30`, or a Windows path
 to error or to be interpreted as an FTS column filter.
 
 **Cause / behaviour.** It does neither. Only the real `essence:` and `content:`
@@ -125,7 +125,7 @@ a warning, increments the read-only `fts_match_failure_count` counter, and
 wildcards collapsed to legal prefixes, any exposed `AND`/`OR`/`NOT` phrase-quoted
 so FTS5 cannot read it as an operator), which is always a valid MATCH; the FTS arm
 returns that query's matches (an empty set when the sanitized query matches
-nothing). It does not raise. No action needed — this is the intended robustness —
+nothing). It does not raise. No action needed (this is the intended robustness)
 though a rising `fts_match_failure_count` is how you see it happening. See
 [Keyword query syntax (FTS)](search.md#keyword-query-syntax-fts) and
 [Observability signals](observability.md#observability-signals).
@@ -139,12 +139,12 @@ the word you searched for.
 **Cause.** On `0.6.0`, `restore` inserted records with `INSERT OR REPLACE`, so
 a record that collided with an existing row on a primary key
 or `UNIQUE` constraint made SQLite delete the old row and re-insert it
-internally to resolve the conflict — and because nothing in engrava sets
+internally to resolve the conflict, and because nothing in engrava sets
 `PRAGMA recursive_triggers` (SQLite's default is off), the FTS delete trigger
 never fires for a row removed this way, only the insert trigger for its
 replacement. The old, stale index entry survived, pointing at a rowid the
 `thought` table could later hand to a completely unrelated row (a later
-`--clear` restore, for instance) — at which point a keyword search for the
+`--clear` restore, for instance), at which point a keyword search for the
 original word resolved to that unrelated thought instead.
 
 **Fix.** `restore` can still resolve a collision with `INSERT OR REPLACE`,
@@ -177,16 +177,16 @@ the count at zero. Check them in this order:
 
 1. **The age gate.** A thought is eligible only when
    `current_cycle - created_cycle >= min_age_cycles` (default `1`). If you never
-   advance your cycle counter — every thought stays at the same `current_cycle`
-   you created it in — `0 >= 1` is false and nothing is ever eligible. This is
-   the most common cause. See [Core Concepts → Cycle](concepts.md).
+   advance your cycle counter (every thought stays at the same `current_cycle`
+   you created it in), `0 >= 1` is false and nothing is ever eligible. This is
+   the most common cause. See [Core Concepts: Cycle](concepts.md).
 2. **The confirmation gate.** Unless `allow_zero_confirmation` is `True` (the
    default), `confirmation_count` must be at least `min_confirmations` (default
    `2`). With the flag turned off and no confirmations recorded, nothing passes.
 3. **Eligibility filters.** By default only `OBSERVATION` thoughts are promoted
    (`promote_targets`), and the metadata filters can reject a thought, for
    example the default `excluded_content_types` entry `code`. See
-   [Dreaming → Eligibility filters and corpus caps](dreaming.md#eligibility-filters-and-corpus-caps).
+   [Dreaming: Eligibility filters and corpus caps](dreaming.md#eligibility-filters-and-corpus-caps).
 4. **The promotion threshold.** Even after the stages above pass, a candidate's
    weighted signal score must be **strictly greater than** `promote_threshold`; a
    score exactly equal to it does not promote. Brand-new, unconfirmed,
@@ -227,21 +227,21 @@ either immediately or after a few seconds of retrying.
 
 **Cause / what to expect.** `OpenAICompatibleProvider` retries a request with
 bounded linear backoff (`base_retry_delay_s * attempt_number`) on a
-*transient* failure — a read timeout or network blip, or a transient HTTP
+*transient* failure: a read timeout or network blip, or a transient HTTP
 status (`408`, `409`, `425`, `429`, `500`, `502`, `503`, `504`). Two outcomes:
 
 - **A transient failure that persists across every attempt** is raised as a
   `RuntimeError` once `max_attempts` is exhausted (it never loops forever). If you
-  see this under sustained `429`s, you are being rate-limited — raise
+  see this under sustained `429`s, you are being rate-limited: raise
   `base_retry_delay_s`, lower your ingest concurrency, or batch more slowly.
 - **A non-transient status** (`400`, `401`, `403`, `404`) is surfaced
-  **immediately with no retry** — it indicates a request/auth/model error, not a
+  **immediately with no retry**: it indicates a request/auth/model error, not a
   blip. Check your `api_key`, `base_url`, and `model_name`.
 
 **Fix.** Tune the retry budget on the provider (`max_attempts`, default `3`;
 `base_retry_delay_s`, default `1.0`), or address the underlying cause above. Only
-`OpenAICompatibleProvider` retries — `OllamaProvider` / `HuggingFaceProvider` do
-not. See the [Embeddings guide](guides/embeddings.md#openaicompatibleprovider--openai-or-any-openai-compatible-api).
+`OpenAICompatibleProvider` retries: `OllamaProvider` / `HuggingFaceProvider` do
+not. See the [Embeddings guide](guides/embeddings.md#openaicompatibleprovider-openai-or-any-openai-compatible-api).
 
 ## `EmbeddingModelMismatchError` when opening an existing database
 
@@ -261,11 +261,11 @@ next to the model name; a store built without one records none. Adding,
 changing or removing a prefix is therefore a change to the corpus identity, and
 the vectors already stored were produced under the old one. A change to the
 `query_prefix` alone does not raise this error; it raises
-`EmbeddingQueryPrefixMismatchError` at search time instead — but only when the
+`EmbeddingQueryPrefixMismatchError` at search time instead, but only when the
 query is actually embedded, so a search with a positive `vector_weight`, a
 non-blank query and no explicit `query_vector`. A `0.0` `vector_weight` skips the embedding step
 (and this check) entirely. See
-[Embeddings guide → Asymmetric prefixes](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models).
+[Embeddings guide: Asymmetric prefixes](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models).
 
 **Fix.** Use the same embedding model and `document_prefix` the database was
 created with, or restore a trusted snapshot with a configured provider and
@@ -290,7 +290,7 @@ embeddings unchanged. If the target already contains embeddings, restore also
 requires `--clear`; this prevents old vectors from surviving under the new
 model/dimension/prefix identity.
 
-See [Known Limitations → Embedding Dimension Consistency](known-limitations.md#embedding-dimension-consistency).
+See [Known Limitations: Embedding Dimension Consistency](known-limitations.md#embedding-dimension-consistency).
 
 ## `ReferentialIntegrityError` when creating an edge
 

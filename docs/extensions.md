@@ -47,13 +47,13 @@ class MyHooks(EngravaHooksProtocol):
 > `decay_function` is called once per candidate when an enabled `run_hygiene()`
 > pass reaches archive scoring; its return is clamped to `[0.0, 1.0]`, and a
 > non-finite value fails safe to `1.0`. It is not a search or promotion hook.
-> `on_store` fires as soon as a thought row is inserted — inside `bulk_store`
+> `on_store` fires as soon as a thought row is inserted: inside `bulk_store`
 > that is per item, before the batch's own commit, so it can fire for a row
 > that a later error in the same batch then rolls back. `on_retrieve` only
 > covers reads through `get_thought` and `list_thoughts`; `update_thought`,
 > `restore_thought`, `invalidate_thought`, and the read-back inside
 > `get_or_create` / `upsert_by_hash` do not call it. `score_function` and
-> `mindql_extension_registry()` are reserved and not called by core — and
+> `mindql_extension_registry()` are reserved and not called by core, and
 > MindQL verbs are **not** wired through a manifest passed to the store either;
 > the store uses a manifest only to apply its schema migrations. The one consumer
 > of `mindql_extensions` is the `engrava` CLI, which discovers verbs through
@@ -86,14 +86,14 @@ async with aiosqlite.connect("my.db") as conn:
 If no hooks are provided, `DefaultEngravaHooks` is used. `on_store`,
 `on_retrieve`, and `decay_function` are pass-throughs that return their input
 unchanged. `score_function` is the one exception: it returns a priority-based
-default score (`P1` → `4.0` … `P4` → `1.0`), not a neutral value — harmless
+default score (`P1` maps to `4.0` ... `P4` to `1.0`), not a neutral value: harmless
 today because core never calls it, but not a no-op if you invoke it directly.
 
 ## Custom MindQL Commands
 
 A custom command is an `MindQLExtension`. Its `handler` is an async callable
-that the executor invokes with two positional arguments — a `ReadOnlyAccessor`
-wrapping the store's connection and the parsed argument list — and returns a
+that the executor invokes with two positional arguments (a `ReadOnlyAccessor`
+wrapping the store's connection and the parsed argument list) and returns a
 `list[dict[str, object]]`. The accessor's only capability is `execute()`, which
 runs a single `SELECT` statement; see [Extension Commands](mindql.md#extension-commands)
 for the full read-only contract. The `MindQLExtension` fields are
@@ -162,7 +162,7 @@ configuration surface.
 
 ### Custom Signals
 
-`DreamingSignalProtocol` is a callable protocol — implement `__call__(thought,
+`DreamingSignalProtocol` is a callable protocol: implement `__call__(thought,
 ctx)` returning a score in `[0.0, 1.0]`. There is no `name`/`weight` attribute
 or `score()` method; a signal's weight is set separately in
 `DreamingConfig.signals`, and the instance is wired in via
@@ -219,12 +219,12 @@ The runner sorts files lexicographically and applies them in order:
 
 ```
 my_extension/
-├── __init__.py
-├── hooks.py
-├── manifest.py          # exports MANIFEST
-└── migrations/
-    ├── 001_initial.sql
-    └── 002_add_tags.sql
+|-- __init__.py
+|-- hooks.py
+|-- manifest.py          # exports MANIFEST
++-- migrations/
+    |-- 001_initial.sql
+    +-- 002_add_tags.sql
 ```
 
 Each `.sql` file should contain valid SQLite DDL or DML.  Use
@@ -234,10 +234,10 @@ Each `.sql` file should contain valid SQLite DDL or DML.  Use
 
 Relative paths in `schema_migrations` are resolved in this order:
 
-1. **Absolute path** — used as-is (CI / developer override).
-2. **`manifest.package_root` is set** — joined with `package_root`
+1. **Absolute path**: used as-is (CI / developer override).
+2. **`manifest.package_root` is set**: joined with `package_root`
    (useful for test fixtures or non-installable manifests).
-3. **Default** — resolved via `importlib.resources.files` against the
+3. **Default**: resolved via `importlib.resources.files` against the
    top-level package that contains `hooks_class`.  Works correctly for
    installed wheels, editable installs, and zipapps.
 

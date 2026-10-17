@@ -6,13 +6,13 @@ storage footprint, and a rolling-window search-latency histogram.
 
 `store.metrics()` returns a stable `EngravaMetrics` dataclass with:
 
-- `thoughts` — counts by type and lifecycle status
-- `edges` — counts by edge type
-- `storage` — on-disk footprint for the main SQLite database and WAL
-- `search_latency` — rolling-window p50/p95/p99 search latency
-- `measured` — `True` only when this snapshot came from actually querying the
+- `thoughts`: counts by type and lifecycle status
+- `edges`: counts by edge type
+- `storage`: on-disk footprint for the main SQLite database and WAL
+- `search_latency`: rolling-window p50/p95/p99 search latency
+- `measured`: `True` only when this snapshot came from actually querying the
   store; `False` for the zero-filled placeholder returned when `metrics.enabled`
-  is `False`. Check this before trusting a zero — an unmeasured snapshot and an
+  is `False`. Check this before trusting a zero: an unmeasured snapshot and an
   honestly empty store both read `thoughts.total == 0`.
 
 ## Quick Example
@@ -46,7 +46,7 @@ metrics:
 When `enabled: false`, `store.metrics()` returns a zero-filled snapshot and does
 not issue SQL queries. That snapshot has `measured=False`. Nothing else in the
 snapshot states whether a measurement happened. Every field a caller might read
-instead is a proxy that fails in at least one direction — `storage.db_bytes`
+instead is a proxy that fails in at least one direction: `storage.db_bytes`
 reads `0` for a disabled store and for a measured in-memory one (a freshly
 created, empty file-backed store instead measures a real, nonzero
 `storage.db_bytes` of `180224` bytes as soon as `ensure_schema()` has run, but
@@ -61,7 +61,7 @@ a disabled store and for a measured store that has served no searches.
 deliberate difference: its own `schema_version` is exposed as
 `metrics_schema_version`, alongside a `database_schema_version` field the
 Python snapshot does not carry (the database's `PRAGMA user_version`, read
-separately) — see [Upgrade Guide → 0.6 -> 0.7](upgrade.md#06---07) for why the
+separately): see [Upgrade Guide: 0.6 to 0.7](upgrade.md#06---07) for why the
 CLI output and the `EngravaMetrics` object are no longer key-for-key
 identical.
 
@@ -75,51 +75,51 @@ engrava --db mydata.db --format json info
 - The latency histogram tracks completed public search calls.
 - Nested calls inside `search_hybrid()` are suppressed, so one hybrid search
   contributes one latency sample.
-- This snapshot API tracks only aggregate counts and search latency — not individual events.
+- This snapshot API tracks only aggregate counts and search latency: not individual events.
 
 ## Observability signals
 
 Beyond the aggregate snapshot above, the store exposes two **read-only, monotonic
-counters** as plain properties — `store.fts_match_failure_count` and
+counters** as plain properties: `store.fts_match_failure_count` and
 `store.vector_arm_degradation_count` (no `await`, no SQL; they are **not** part of
 the `metrics()` snapshot). Each starts at `0`, only ever increases over the life of
 a store instance, and resets only when you construct a new store. They surface
 silent, self-healing search-arm degradations so an operator can detect a
 systematic problem; reading them never changes behaviour.
 
-| Counter | Increments when… | What it means |
+| Counter | Increments when... | What it means |
 |---|---|---|
 | `fts_match_failure_count` | a normalized FTS5 `MATCH` raises **before** the sanitizing retry runs | some queries are taking the bare-mode fallback path instead of matching as written. The fallback runs a sanitized query that is a valid MATCH and returns its matches. |
-| `vector_arm_degradation_count` | a **degenerate** query vector (empty, all-zero, or non-finite) makes the vector arm return nothing | some queries are producing bad embeddings, not that the corpus is empty. A **wrong-dimension** query vector is **not** counted here — it raises `VectorDimensionMismatchError` instead (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). Via `search_hybrid`, this only fires when the vector arm actually runs (a positive `vector_weight`); at `0.0` an explicit `query_vector` is neither read nor checked, degenerate or not. A direct `search_similar` call still checks every time, regardless of any `search_hybrid` weight. |
+| `vector_arm_degradation_count` | a **degenerate** query vector (empty, all-zero, or non-finite) makes the vector arm return nothing | some queries are producing bad embeddings, not that the corpus is empty. A **wrong-dimension** query vector is **not** counted here: it raises `VectorDimensionMismatchError` instead (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). Via `search_hybrid`, this only fires when the vector arm actually runs (a positive `vector_weight`); at `0.0` an explicit `query_vector` is neither read nor checked, degenerate or not. A direct `search_similar` call still checks every time, regardless of any `search_hybrid` weight. |
 
 A steadily-growing `fts_match_failure_count` points at a query-construction issue
 in the caller (queries that keep tripping FTS5 syntax); a growing
 `vector_arm_degradation_count` points at an embedding provider returning empty or
-degenerate vectors. Neither is fatal — both are self-healing — but a rising trend
+degenerate vectors. Neither is fatal (both are self-healing), but a rising trend
 is worth an alert.
 
 **FTS query robustness.** The normalizer is built so ordinary text and **valid
 expert syntax** (quoted phrases, `*` prefixes, uppercase `AND`/`OR`/`NOT`,
 `essence:` / `content:` column filters) keep their BM25 ranking and never trip the
-fallback — only a genuinely malformed expression does, and even then the query is
+fallback: only a genuinely malformed expression does, and even then the query is
 retried once through the always-valid bare normalization. See
-[Search → Keyword query syntax](search.md#keyword-query-syntax-fts).
+[Search: Keyword query syntax](search.md#keyword-query-syntax-fts).
 
 ## Production monitoring
 
-`store.metrics()` is a **pull** snapshot — there is no built-in exporter. To
+`store.metrics()` is a **pull** snapshot: there is no built-in exporter. To
 monitor a deployment, scrape the snapshot on an interval and feed the fields into
-your metrics system (Prometheus, OpenTelemetry, StatsD, …).
+your metrics system (Prometheus, OpenTelemetry, StatsD, ...).
 
 ### Exporting the snapshot
 
 The snapshot is a plain dataclass, so mapping it to any client is
-straightforward — but a plain `Gauge` is the wrong tool: it exposes a sample
+straightforward, but a plain `Gauge` is the wrong tool: it exposes a sample
 (`0.0` by default) from the moment it is *registered*, regardless of whether
 it has ever been `.set()`, so any "register once, update on each scrape"
 scheme has a window where a scrape reads a value nobody measured. Use a
 [custom collector](https://prometheus.github.io/client_python/collector/custom/)
-instead — it queries the store fresh on every scrape and yields nothing at
+instead: it queries the store fresh on every scrape and yields nothing at
 all when `measured` is false, so there is no registration window, no stale
 value between ticks, and no separate setup step to get wrong.
 
@@ -129,7 +129,7 @@ of its own. It is the wrong shape for an ASGI application (e.g. one mounting
 `prometheus_client.make_asgi_app()`): there, `collect()` runs on the app's own
 running loop, and this pattern's internal `asyncio.run()` call raises. For an
 ASGI deployment, do the async store read once in your own request handler and
-register a collector over the already-computed metric families instead — its
+register a collector over the already-computed metric families instead: its
 `collect()` then returns that precomputed list synchronously, with nothing
 left for it to await. We do not carry a tested ASGI example here; see the
 comment inside `collect()` below for exactly where and why this shape fails
@@ -199,32 +199,32 @@ The main metric groups on `EngravaMetrics` are `thoughts` (`total`, `by_type`,
 `vec_index_bytes`, `total_bytes`), and `search_latency` (`sample_count`,
 `p50_ms`, `p95_ms`, `p99_ms`, `min_ms`, `max_ms`, `mean_ms`). The snapshot also
 carries `schema_version`, `snapshot_timestamp`, and `measured` for the
-snapshot itself — always check `measured` before trusting the rest.
+snapshot itself: always check `measured` before trusting the rest.
 
 ### Scrape cadence
 
-Treat `metrics()` like any pull endpoint: a **30–60 s** scrape interval is
+Treat `metrics()` like any pull endpoint: a **30-60 s** scrape interval is
 typically plenty. Counts and storage change slowly; the latency histogram is a
 rolling window (`metrics.window_size`, default 1000 samples), so it already
-smooths short spikes. Avoid sub-second scrapes — each call runs a few aggregate
+smooths short spikes. Avoid sub-second scrapes: each call runs a few aggregate
 SQL queries.
 
 ### What to alert on
 
-| Signal | Source field | Alert when… |
+| Signal | Source field | Alert when... |
 |---|---|---|
 | Storage growth | `storage.db_bytes`, `storage.total_bytes` | size approaches your disk budget, or grows unexpectedly fast |
 | WAL not checkpointing | `storage.wal_bytes` | the WAL keeps growing and never shrinks (checkpoints not happening) |
-| Search latency | `search_latency.p95_ms` / `p99_ms` | p95/p99 exceeds your budget — often the sign you've passed the brute-force vector ceiling (see [Performance](performance.md)) |
-| Expired backlog | `count_thoughts(include_expired=True)` − `count_thoughts()` | the number of expired-but-not-cleaned thoughts grows (run `engrava gc --expired`) — see [Data Lifecycle](data-lifecycle.md) |
-| Audit integrity | `store.journal.verify_integrity()` (journaling only) | the chain fails verification (tampering or corruption) — see [Audit Trail](audit-trail.md) |
+| Search latency | `search_latency.p95_ms` / `p99_ms` | p95/p99 exceeds your budget: often the sign you've passed the brute-force vector ceiling (see [Performance](performance.md)) |
+| Expired backlog | `count_thoughts(include_expired=True)` - `count_thoughts()` | the number of expired-but-not-cleaned thoughts grows (run `engrava gc --expired`): see [Data Lifecycle](data-lifecycle.md) |
+| Audit integrity | `store.journal.verify_integrity()` (journaling only) | the chain fails verification (tampering or corruption): see [Audit Trail](audit-trail.md) |
 
 The expired-backlog and audit-integrity signals are **not** in the metrics
-snapshot — compute them from the calls shown above on your own cadence.
+snapshot: compute them from the calls shown above on your own cadence.
 
 `store.journal.verify_integrity()` needs an active writer: with
 `journal.enabled: false`, `store.journal` is `None`. Do **not** report that case
-as healthy — entries written in an earlier session stay in `journal_entry`, so a
+as healthy: entries written in an earlier session stay in `journal_entry`, so a
 store reopened with journaling off still has a chain that can be tampered with
 and still needs verifying. Monitor through `store.verify_journal()`, which audits
 whatever chain is on disk **independent of the current `journal.enabled` state**
@@ -236,7 +236,7 @@ async def journal_ok(store) -> bool:
     return result.valid
 ```
 
-See [Audit Trail → verifying integrity](audit-trail.md#verifying-integrity).
+See [Audit Trail: verifying integrity](audit-trail.md#verifying-integrity).
 
 ### Health check
 
@@ -244,7 +244,7 @@ For a readiness probe you want a call that actually touches the database. Note
 that `metrics()` is **not** reliable for this when metrics are disabled: with
 `metrics.enabled: false`, `store.metrics()` returns a zero-filled snapshot
 **without issuing any SQL**, so it would report healthy even if the database were
-unreadable. Use a lightweight real read instead — `count_thoughts()` always
+unreadable. Use a lightweight real read instead: `count_thoughts()` always
 queries the database (independent of the metrics setting):
 
 ```python
@@ -265,7 +265,7 @@ The library logs through the standard `logging` module under the **`engrava.*`**
 namespace (each module uses `logging.getLogger(__name__)`, e.g.
 `engrava.extensions.dreaming`, `engrava.infrastructure.sqlite.vector_sqlite_vec`,
 `engrava.config`). As a general rule it logs at **`WARNING`** (degraded
-conditions, e.g. sqlite-vec unavailable → numpy fallback), **`INFO`**
+conditions, e.g. sqlite-vec unavailable, so the numpy fallback runs), **`INFO`**
 (dreaming progress), and **`DEBUG`** (detailed internals), and raises failures
 as typed exceptions for the caller to handle rather than logging them.
 `CRITICAL` is never used.
@@ -273,7 +273,7 @@ as typed exceptions for the caller to handle rather than logging them.
 The one departure: when the derived-records extension is enabled
 (`derive.enabled=True`, off by default, and only reachable with a producer
 capability configured) and a derived child's own failed write cannot be
-unwound — quarantining the connection — after its source has already
+unwound (quarantining the connection) after its source has already
 committed, that failure logs at `ERROR` (`derive.on_error="log"`, the default
 for that setting) and then still propagates: a quarantined connection can no
 longer be trusted for the remaining children, so even under the default
@@ -293,12 +293,12 @@ logging.getLogger("engrava").setLevel(logging.WARNING)  # quiet, production defa
 
 The snapshot is deliberately small. It does **not** include:
 
-- **write / mutation counters** or **error counters** — track those at your
+- **write / mutation counters** or **error counters**: track those at your
   application layer (Engrava raises typed exceptions you can count there). The two
   search-arm health counters live as separate store properties, not in the
-  snapshot — see [Observability signals](#observability-signals);
-- **dreaming metrics** — `run_consolidation()` returns a `ConsolidationResult`
+  snapshot: see [Observability signals](#observability-signals);
+- **dreaming metrics**: `run_consolidation()` returns a `ConsolidationResult`
   (promoted / edges / reflections counts) per run; consume that directly;
-- **journal size or per-event audit metrics** — the audit history lives in the
+- **journal size or per-event audit metrics**: the audit history lives in the
   [journal](audit-trail.md) itself, which you query and verify directly, not via
   the metrics snapshot.

@@ -23,15 +23,15 @@ depends on whether the new version changes the schema.
 
 How migrations work: the core schema is versioned by SQLite's `PRAGMA
 user_version`. On the first `ensure_schema()`, Engrava runs each pending
-`vN → vN+1` step in turn (forward-only). **Almost every step is one atomic
+`vN -> vN+1` step in turn (forward-only). **Almost every step is one atomic
 transaction**: its DDL/DML and the `PRAGMA user_version` stamp that marks it
 done run inside a single explicit `BEGIN` / `COMMIT`, so a step that raises
-partway is rolled back in full — the database comes back exactly as it was
+partway is rolled back in full: the database comes back exactly as it was
 before that step began, and the version is never stamped over a partial
 change. The one exception is the step that adds foreign keys to `edge`,
-`embedding` and `action` (`user_version` 11 → 12): it must toggle
+`embedding` and `action` (`user_version` 11 to 12): it must toggle
 `PRAGMA foreign_keys` off and back on around rebuilding those three tables,
-and that pragma is a documented no-op while a transaction is open — a
+and that pragma is a documented no-op while a transaction is open: a
 constraint confirmed unchanged across SQLite versions from 3.31 (2020) through
 current releases. That step commits its three table rebuilds together in
 their own internal transaction, but the step as a whole is not one atomic
@@ -39,7 +39,7 @@ unit: a failure after the rebuilds commit but before the step returns can
 leave some of `edge` / `embedding` / `action` already carrying their foreign
 key while `user_version` is still unstamped.
 
-Every step — atomic or not — is also **idempotent**: it checks its own
+Every step (atomic or not) is also **idempotent**: it checks its own
 postcondition and skips work already done, and `PRAGMA user_version` is
 written and committed only after a step returns successfully. That is what
 makes re-running `ensure_schema()` after any failure safe: for an atomic
@@ -49,12 +49,12 @@ partial foreign-key state the failed attempt left behind and finishes only
 the part that did not already complete. Either way, a step that raises never
 redoes completed work or double-applies anything. Most steps are **additive**
 (new columns, tables, and indexes), but some rebuild a table in place (create
-a new table, copy rows, drop the old, rename) — so the on-disk shape of a
+a new table, copy rows, drop the old, rename), so the on-disk shape of a
 table can change across a migration.
 
 What that means for a rolling deploy:
 
-- **Patch upgrades do not change `user_version`** (e.g. `0.3.0 → 0.3.1`).
+- **Patch upgrades do not change `user_version`** (e.g. `0.3.0 -> 0.3.1`).
   From 0.7.0 onward a release gate enforces this: the pipeline compares the
   core schema stamp against the last released tag and **blocks the PyPI
   publish** when the schema moved on a patch-only bump. Before 0.7.0 it was a
@@ -81,14 +81,14 @@ What that means for a rolling deploy:
 Recommended procedure for a schema-changing (minor) upgrade:
 
 1. **Back up** the database (see [Before You Upgrade](#before-you-upgrade)).
-2. **Quiesce writers** — stop the old workers (or take a brief maintenance
+2. **Quiesce writers**: stop the old workers (or take a brief maintenance
    window) so no old-version process writes during the migration.
-3. **Run the migration once** — let a single new-version process call
+3. **Run the migration once**: let a single new-version process call
    `ensure_schema()` (or run `engrava migrate`) to completion.
 4. **Start the new workers** against the migrated database.
 
 When you are unsure whether a target release changes the schema, treat it as
-schema-changing and follow the quiesce procedure — it is always safe. The
+schema-changing and follow the quiesce procedure: it is always safe. The
 [compatibility matrix](#compatibility-matrix) notes which listed upgrades change
 the schema.
 
@@ -108,7 +108,7 @@ test -f my-data.db &&
 ```
 
 - Create a copy of the SQLite database file before the upgrade. In WAL mode a
-  bare `cp` of just the `.db` can miss data still in the `-wal` file — use
+  bare `cp` of just the `.db` can miss data still in the `-wal` file: use
   `.backup` (above), or copy `my-data.db` together with `my-data.db-wal` and
   `my-data.db-shm`. See [Backup & Recovery](backup-and-recovery.md) for all the
   WAL-safe options.
@@ -128,10 +128,10 @@ engrava --db my-data.db migrate
 - `engrava info` confirms the database is readable and reports current counts.
 - `engrava migrate` is safe to run after upgrade; it re-checks that schema is up to date.
 - `engrava gc` is optional if you want to remove archived or expired data after
-  the upgrade. Note that under SQLite's default `auto_vacuum=NONE`, `gc`
-  deletes rows but does **not** shrink the database file — freed pages return
+  the upgrade. Under SQLite's default `auto_vacuum=NONE`, `gc`
+  deletes rows but does **not** shrink the database file: freed pages return
   to SQLite's free-list. To reclaim file size, run `VACUUM`. See
-  [Data lifecycle → reclaiming disk space](data-lifecycle.md#reclaiming-disk-space).
+  [Data lifecycle: reclaiming disk space](data-lifecycle.md#reclaiming-disk-space).
 
   **If the upgraded install dropped the vector extra, `gc` will refuse rather
   than run.** A database that carries an `embedding_vec` table from an earlier
@@ -139,14 +139,14 @@ engrava --db my-data.db migrate
   about to physically delete stops **before deleting anything** and exits `1`
   with `Install 'engrava[vec]' and retry`, because removing the rows without
   removing their vectors would strand those vectors in the index. The same
-  refusal follows any other reason `sqlite-vec` fails to load — an unsupported
-  build, an OS error, a SQLite error — not only a missing extra. Reinstall as
+  refusal follows any other reason `sqlite-vec` fails to load: an unsupported
+  build, an OS error, a SQLite error, not only a missing extra. Reinstall as
   `pip install 'engrava[vec]'` and retry. `--dry-run` is never refused, and
   neither is a run with nothing to delete; but `gc --expired` under the default
   `ttl.strategy: archive` stops after archiving only when it actually archived
   something, and with no expired rows falls through to the archived-collection
   pass, which *is* refused when there are archived rows to collect. See
-  [CLI reference → `gc`](cli.md#gc).
+  [CLI reference: `gc`](cli.md#gc).
 
 ## If Migration Fails
 
@@ -182,35 +182,35 @@ engrava --db new-old-version.db restore -i backup.snapshot.jsonl
 > *existing* journalled database empties its journal too. Restoring without
 > `--clear` merges in, and if that target's journal is non-empty, refuses any
 > record that collides with an existing row (primary key or `UNIQUE`
-> constraint), rolling the whole restore back — see the [0.6 → 0.7
+> constraint), rolling the whole restore back: see the [0.6 to 0.7
 > notes](#06---07) below if you have a scripted merge restore into a
 > journalled database. `--orphan-journal-entries` allows the merge anyway and
 > restores the prior behaviour, where it can orphan journal entries even when
 > no incoming ID collides with what the journal already describes: a
 > duplicate `(from_thought_id, to_thought_id, edge_type)` triple replaces an
 > existing edge, and replacing a thought cascades to that thought's own
-> edges, embeddings, and actions — neither needs its own ID to collide. The
+> edges, embeddings, and actions: neither needs its own ID to collide. The
 > journal entries describing the earlier row stay behind, and `verify` still
 > reports the chain as **valid**. If you need the audit history preserved,
-> take a physical file backup instead — see [Backup &
+> take a physical file backup instead: see [Backup &
 > Recovery](backup-and-recovery.md).
 
 ## Compatibility Matrix
 
 | From | To | Supported | Notes |
 |---|---|---|---|
-| 0.2.0 | 0.3.0 | Yes | No schema change (`user_version` unchanged). **No `0.2.2` release exists** — `git tag`, `CHANGELOG.md` (whose 0.3.0 entry compares directly against `v0.2.0`), and the upgrade-path CI spec (which pins the immediately-preceding released version, not `0.2.2`) all agree there is no intermediate release; go directly from `0.2.0` to `0.3.0` |
-| 0.3.0 | 0.3.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged) — safe to roll across workers |
-| 0.3.x | 0.4.0 | Yes | **Schema-changing** minor upgrade — adds the valid-time columns (additive, zero data loss). Back up first and follow the [rolling-upgrades](#rolling-upgrades-multiple-workers) note |
-| 0.4.x | 0.5.0 | Yes | **Schema-changing** minor upgrade (`user_version` 14 → 18), although the library API is drop-in. **Breaking for MCP-server users only:** the `engrava[mcp]` extra and the in-engrava `engrava-mcp` command are removed — the server moved to the standalone [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) package (see the 0.4 → 0.5 note) |
-| 0.5.0 | 0.6.0 | Yes | **Schema-changing** minor upgrade (`user_version` 18 → 20), with two additive columns. Default retrieval now excludes archived thoughts, and wrong-dimension query vectors raise a typed error. An edge `decay_multiplier` of `0.0` no longer reads back as `1.0`, and a later update no longer rewrites it to `1.0` — values a 0.5.x update already overwrote stay overwritten. Back up, quiesce shared-store workers, migrate once, and review the [0.5 → 0.6 notes](#05---06) |
-| 0.6.x | 0.7.0 | Yes | **Schema-changing** minor upgrade (`user_version` 20 → 21): every `thought` / `edge` / `action` row gains a `revision INTEGER NOT NULL DEFAULT 0` column, and stored timestamps are rewritten into one canonical UTC form with no instant changed; `EngravaMetrics.schema_version` separately moves `1 → 2`; and `engrava --format json info` loses its `schema_version` key in favor of `metrics_schema_version` + `database_schema_version` (see below). `update_thought`, `restore_thought`, `update_edge` and `update_action` now check and increment `revision` atomically on every guarded write, so a write that lands after another guarded write touched the same row — including from a second connection or process — raises `StaleDataError` instead of silently overwriting; `update_edge` and `update_action` could never raise it before. No public method signature changed. **Behaviour change:** when the resolved recency weight is `0.0` **and** a cognitive-cycle reference (`current_cycle`, explicit or via `cycle_provider`) is present, the query-less fallback path now treats recency as fully off instead of still decaying by cycle — which can change result order for stores with heterogeneous thought priorities. `recency_now` (transaction-time) callers are unaffected; that axis was already correct. Also in this release: three new `EngravaError` subclasses (`WriteContentionError`, `WriteLockTimeoutError`, `DedupLockReentryError`) can now come out of the dedup and guarded-write paths; a new public override seam, `prepare_thought_for_insert()`, restores pre-insert customization that `get_or_create()` / `upsert_by_hash()` had silently stopped routing through an overridden `create_thought()`; `gc --dry-run` now names everything the real run deletes (edges, embeddings, and actions, not only orphaned edges); reconciliation, the vector-index purge and search now resolve a vector through its `thought` row, and `delete_thought` issues its own deletes for a thought's `edge`, `embedding` and `action` rows; a corrupt or truncated database file now makes the CLI exit with an error instead of hanging; and `restore` now refuses an `embedding` row with an empty `owner_type`/`owner_id`, a non-ISO-8601 `created_at`, or a non-positive `dimension` — every such row was already invalid on every prior release, so this only ever rejects a snapshot that already carried a broken record; and a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty now refuses any record that collides with an existing row and rolls the whole restore back instead of replacing it, unless `--orphan-journal-entries` is also given — journaling is opt-in and the CLI never enables it, so this only reaches a target that already has journaling on. Also in this release, the dreaming clustering cohesion gate (`cluster_quality_cohesion_threshold`) now divides by both vectors' norms instead of using a raw dot product, moving the score for most non-unit-vector providers. Review the [0.6 → 0.7 notes](#06---07) |
-| 0.7.0 | 0.7.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged) — safe to roll across workers. Every change is a defect fix, and each one changes what some caller sees: a MindQL extension handler receives a `SELECT`-only accessor instead of the live connection; a MindQL `WHERE` with a dangling `AND`, or nested more than 256 levels deep, raises; `engrava gc` keeps pinned and protected-priority rows unless `--include-pinned` is given, and TTL never expires a pinned row; `top_k` above the per-arm pool returns a full page; a directly constructed store, or one `EngravaManager` builds with neither `base_config` nor `default_search`, applies recency weight `0.1` when given a recency reference; and `EngravaManager` gains `base_config` to build fully configured stores. Review the [0.7.0 → 0.7.1 notes](#070---071) |
+| 0.2.0 | 0.3.0 | Yes | No schema change (`user_version` unchanged). **No `0.2.2` release exists**: `git tag`, `CHANGELOG.md` (whose 0.3.0 entry compares directly against `v0.2.0`), and the upgrade-path CI spec (which pins the immediately-preceding released version, not `0.2.2`) all agree there is no intermediate release; go directly from `0.2.0` to `0.3.0` |
+| 0.3.0 | 0.3.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged): safe to roll across workers |
+| 0.3.x | 0.4.0 | Yes | **Schema-changing** minor upgrade: adds the valid-time columns (additive, zero data loss). Back up first and follow the [rolling-upgrades](#rolling-upgrades-multiple-workers) note |
+| 0.4.x | 0.5.0 | Yes | **Schema-changing** minor upgrade (`user_version` 14 -> 18), although the library API is drop-in. **Breaking for MCP-server users only:** the `engrava[mcp]` extra and the in-engrava `engrava-mcp` command are removed: the server moved to the standalone [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) package (see the 0.4 -> 0.5 note) |
+| 0.5.0 | 0.6.0 | Yes | **Schema-changing** minor upgrade (`user_version` 18 -> 20), with two additive columns. Default retrieval now excludes archived thoughts, and wrong-dimension query vectors raise a typed error. An edge `decay_multiplier` of `0.0` no longer reads back as `1.0`, and a later update no longer rewrites it to `1.0`: values a 0.5.x update already overwrote stay overwritten. Back up, quiesce shared-store workers, migrate once, and review the [0.5 to 0.6 notes](#05---06) |
+| 0.6.x | 0.7.0 | Yes | **Schema-changing** minor upgrade (`user_version` 20 -> 21): every `thought` / `edge` / `action` row gains a `revision INTEGER NOT NULL DEFAULT 0` column, and stored timestamps are rewritten into one canonical UTC form with no instant changed; `EngravaMetrics.schema_version` separately moves `1 -> 2`; and `engrava --format json info` loses its `schema_version` key in favor of `metrics_schema_version` + `database_schema_version` (see below). `update_thought`, `restore_thought`, `update_edge` and `update_action` now check and increment `revision` atomically on every guarded write, so a write that lands after another guarded write touched the same row (including from a second connection or process) raises `StaleDataError` instead of silently overwriting; `update_edge` and `update_action` could never raise it before. No public method signature changed. **Behaviour change:** when the resolved recency weight is `0.0` **and** a cognitive-cycle reference (`current_cycle`, explicit or via `cycle_provider`) is present, the query-less fallback path now treats recency as fully off instead of still decaying by cycle, which can change result order for stores with heterogeneous thought priorities. `recency_now` (transaction-time) callers are unaffected; that axis was already correct. Also in this release: three new `EngravaError` subclasses (`WriteContentionError`, `WriteLockTimeoutError`, `DedupLockReentryError`) can now come out of the dedup and guarded-write paths; a new public override seam, `prepare_thought_for_insert()`, restores pre-insert customization that `get_or_create()` / `upsert_by_hash()` had silently stopped routing through an overridden `create_thought()`; `gc --dry-run` now names everything the real run deletes (edges, embeddings, and actions, not only orphaned edges); reconciliation, the vector-index purge and search now resolve a vector through its `thought` row, and `delete_thought` issues its own deletes for a thought's `edge`, `embedding` and `action` rows; a corrupt or truncated database file now makes the CLI exit with an error instead of hanging; and `restore` now refuses an `embedding` row with an empty `owner_type`/`owner_id`, a non-ISO-8601 `created_at`, or a non-positive `dimension`: every such row was already invalid on every prior release, so this only ever rejects a snapshot that already carried a broken record; and a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty now refuses any record that collides with an existing row and rolls the whole restore back instead of replacing it, unless `--orphan-journal-entries` is also given: journaling is opt-in and the CLI never enables it, so this only reaches a target that already has journaling on. Also in this release, the dreaming clustering cohesion gate (`cluster_quality_cohesion_threshold`) now divides by both vectors' norms instead of using a raw dot product, moving the score for most non-unit-vector providers. Review the [0.6 to 0.7 notes](#06---07) |
+| 0.7.0 | 0.7.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged): safe to roll across workers. Every change is a defect fix, and each one changes what some caller sees: a MindQL extension handler receives a `SELECT`-only accessor instead of the live connection; a MindQL `WHERE` with a dangling `AND`, or nested more than 256 levels deep, raises; `engrava gc` keeps pinned and protected-priority rows unless `--include-pinned` is given, and TTL never expires a pinned row; `top_k` above the per-arm pool returns a full page; a directly constructed store, or one `EngravaManager` builds with neither `base_config` nor `default_search`, applies recency weight `0.1` when given a recency reference; and `EngravaManager` gains `base_config` to build fully configured stores. Review the [0.7.0 to 0.7.1 notes](#070---071) |
 | 0.7.1 | 0.7.2 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged), safe to roll across workers. When a `suspend_auto_commit()` block fails and its rollback fails too, the store is now quarantined before its write lock is released, so a waiting or later operation that reaches the database through it raises `ConnectionQuarantinedError`. A derivation that finds its derived thought or provenance edge already stored no longer leaves the store holding the write lock. numpy is no longer capped below 2.3, and Python 3.14 is supported. Review the [0.7.1 to 0.7.2 notes](#071---072) |
 
 For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 `0.x.*` line do not change the schema and are low-risk; **minor** upgrades
-(`0.X` → `0.(X+1)`) may run schema migrations — back up first and read the
+(`0.X` to `0.(X+1)`) may run schema migrations: back up first and read the
 [rolling-upgrades](#rolling-upgrades-multiple-workers) note below.
 
 ## Version Notes
@@ -221,15 +221,15 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 contribution.**
 
 **Who is affected.** Any caller or config that sets `fts_weight=0.0` or `vector_weight=0.0` on a `search_hybrid()`
-call — directly, or through `recall()` with a `SearchConfig` whose `default_fts_weight` or
+call, directly, or through `recall()` with a `SearchConfig` whose `default_fts_weight` or
 `default_vector_weight` is `0.0`.
 
 **What changed.** The zeroed arm's query used to still run: `search_fts()` or `search_similar()` was still
 called, its hits still entered the candidate set (contributing nothing to the score, but ranked on the other
-signals and occupying a candidate slot), and the arm still appeared in `backends_used` — only the *score* contribution was redistributed
+signals and occupying a candidate slot), and the arm still appeared in `backends_used`: only the *score* contribution was redistributed
 away. Now the arm is skipped outright: its query is never issued, and it never appears in `backends_used`. With
 `vector_weight=0.0` specifically, the query text is also never embedded (no provider call, no query-prefix
-check), and an explicit `query_vector` is neither read nor checked — not for a degenerate value, not for a
+check), and an explicit `query_vector` is neither read nor checked: not for a degenerate value, not for a
 dimension mismatch.
 
 **What you see.** The skipped arm brings no candidates and is gone from `backends_used`. When the other arm is
@@ -239,14 +239,14 @@ positive weight instead of `0.0`.
 
 **Behaviour change: the query-less window now weighs recency like the main path.**
 
-**Who is affected.** Any caller reaching the query-less fallback — no FTS5/vector arm active, including through
-the change above — with a positive `recency_weight`, a recency reference, and an active priority or graph
+**Who is affected.** Any caller reaching the query-less fallback (no FTS5/vector arm active, including through
+the change above) with a positive `recency_weight`, a recency reference, and an active priority or graph
 weight.
 
 **What changed.** The fallback used to add the *raw* recency decay to a row's score before adding the weighted
 priority term, instead of first multiplying the decay by the same redistributed recency weight the main
-(FTS/vector-active) path already applies to its own recency signal. The redistributed weight is `1.0` — no
-change — only when recency is the only active signal there; with priority or graph also active it is smaller, so
+(FTS/vector-active) path already applies to its own recency signal. The redistributed weight is `1.0` (no
+change) only when recency is the only active signal there; with priority or graph also active it is smaller, so
 scores change, and with priority active the ranking order can change too.
 
 **New, additive: a metadata filter on listing, endpoint filters and paging on edges, and three column filters on
@@ -320,15 +320,15 @@ defect fix, but each one changes what some caller sees.
 **Breaking change for MindQL extension authors: a custom command's handler no
 longer receives the live connection.** `MindQLExtension.handler`'s first
 argument used to be the raw `aiosqlite.Connection` the store runs on, which
-let a handler run any SQL through it — including writes, DDL, and `PRAGMA` —
+let a handler run any SQL through it (including writes, DDL, and `PRAGMA`)
 through what was documented as a read-only query language. The handler now
 receives a `ReadOnlyAccessor` wrapping that connection: its only capability is
 `execute()`, which accepts a single `SELECT` statement (the same guard the
 `SELECT` passthrough already enforced) and returns a restricted cursor
-(`fetchone`, `fetchall`, `fetchmany`, async iteration, and `description` — no
+(`fetchone`, `fetchall`, `fetchmany`, async iteration, and `description`: no
 `execute()`-family method, no `connection`). A handler that only reads
-through a single parameterised `SELECT` — the shape every documented example
-already used — works unchanged; a handler that wrote through the connection
+through a single parameterised `SELECT` (the shape every documented example
+already used) works unchanged; a handler that wrote through the connection
 it used to receive now raises `MindQLParseError` (for anything that is not a
 `SELECT`) or `AttributeError` (for a write attempted through the returned
 cursor, which carries no `execute()`-family method either). No schema
@@ -391,7 +391,7 @@ a protected priority (`P1` unless `--config` names an `engrava.yaml` with a
 different `hygiene_policy.protected_priorities`), and reports how many it kept
 for that reason. Pass `--include-pinned` to restore the previous unconditional
 behaviour. `--dry-run` reports both the would-delete and would-keep counts.
-See [Data lifecycle → Running cleanup](data-lifecycle.md#running-cleanup).
+See [Data lifecycle: Running cleanup](data-lifecycle.md#running-cleanup).
 
 **Also in this release:** `gc --expired`'s TTL pass (`cleanup_expired()`,
 reached directly, through the TTL cadence, or through `gc --expired`) now
@@ -404,29 +404,29 @@ TTL and still expires. When
 `--config` names an `engrava.yaml` with `journal.enabled: true`, `gc` (both the
 archived-collection pass and the `--expired` TTL pass) now also journals what
 it deletes or archives, where it previously journaled nothing regardless of
-that setting — see [Audit Trail](audit-trail.md#what-gets-recorded). The
+that setting: see [Audit Trail](audit-trail.md#what-gets-recorded). The
 orphan-REFLECTION sweep that runs during dreaming consolidation and before
 Memory Hygiene's own GC stage now also respects pinning and protected
 priorities, and retires a REFLECTION whose entire source cluster was
-hard-deleted (previously it stayed `ACTIVE` indefinitely in that case) — see
-[Dreaming → Orphan sweep](dreaming.md#orphan-sweep). No public method
+hard-deleted (previously it stayed `ACTIVE` indefinitely in that case): see
+[Dreaming: Orphan sweep](dreaming.md#orphan-sweep). No public method
 signature changed.
 
 **Behaviour change: a directly constructed store (no `SearchConfig`) now
 resolves an omitted `recency_weight` to `0.1`, not `0.0`.** No schema
 migration is involved.
 
-**Who is affected.** Anyone who calls `search_hybrid()` — directly, or
+**Who is affected.** Anyone who calls `search_hybrid()` (directly, or
 through `recall()`, which never passes an explicit `recency_weight` of its
-own — with a recency reference (a cognitive cycle, `current_cycle` explicit
+own) with a recency reference (a cognitive cycle, `current_cycle` explicit
 or via `cycle_provider`, or a transaction-time `recency_now`) on a store
-built `SqliteEngravaCore(conn, ...)` with no `search_config` argument — which includes a store
-`EngravaManager` builds with neither `base_config` nor `default_search` — and
+built `SqliteEngravaCore(conn, ...)` with no `search_config` argument (which includes a store
+`EngravaManager` builds with neither `base_config` nor `default_search`) and
 (for a direct `search_hybrid()` call) does not pass an explicit
 `recency_weight`. That one construction path used to carry
-its own literal (`0.0`) for this default; every other path — a default
+its own literal (`0.0`) for this default; every other path (a default
 `SearchConfig()`, an explicit `SearchConfig(...)`, or `from_config` with no
-override — already resolved it to `0.1`. An explicit per-call
+override) already resolved it to `0.1`. An explicit per-call
 `recency_weight` to `search_hybrid()` still wins, exactly as before. So does
 an explicit `SearchConfig` you built with a different value for that same
 setting. `search_reflections_only()` is **not** affected: it takes no
@@ -435,20 +435,20 @@ recency fallback already resolved to `0.1` before this release.
 
 **What changed.** The two defaults disagreed with each other and with the
 documented default (see [Hybrid Search](search.md#signal-model)). Now every
-construction path reads this weight from the same place — `SearchConfig`'s
-own field default — so an omitted `search:` YAML section and `search: {}`
+construction path reads this weight from the same place (`SearchConfig`'s
+own field default), so an omitted `search:` YAML section and `search: {}`
 resolve identically too. Because recency is active whenever a
 recency reference is present **and** the resolved weight is above `0.0`, a
 direct-constructor store that calls `search_hybrid()` (or `recall()`) with
 `current_cycle`, a `cycle_provider` or `recency_now` now activates the recency signal where it previously
 stayed silent, which can reorder results and change the raw scores
-`HybridSearchResult` reports — the same two kinds of effect
-[the 0.6 -> 0.7 fallback-path change](#06---07) below describes, from the
+`HybridSearchResult` reports: the same two kinds of effect
+[the 0.6 to 0.7 fallback-path change](#06---07) below describes, from the
 opposite direction (recency turning on instead of off).
 
 **What to do.** If you relied on a direct-constructor store ranking without
 recency by default, pass `recency_weight=0.0` per call to `search_hybrid()`
-— `recall()` has no such per-call override — or construct with
+(`recall()` has no such per-call override) or construct with
 `search_config=SearchConfig(default_recency_weight=0.0)` (or the equivalent
 `default_recency_weight: 0.0` in `from_config`'s `search:` section) to keep
 the previous ranking on either method.
@@ -462,7 +462,7 @@ is involved.
 **Who is affected.** Anyone running the dreaming consolidation loop with
 `gates.cluster_quality_enabled` on. Two populations, executed separately:
 
-- Any provider whose vectors are not close to unit length —
+- Any provider whose vectors are not close to unit length:
   `HuggingFaceProvider`, `OllamaProvider`, `OpenAICompatibleProvider`, and
   `CallbackProvider` all return whatever magnitude the remote model or
   user callback produces, and the score can move by a large, provider-
@@ -472,19 +472,19 @@ is involved.
   vector, is not exempt: it moves too, by a smaller amount that is still
   not negligible. Executed: a pair whose components were originally
   rounded to `float32` precision (`0.6000000238418579`,
-  `0.800000011920929` against `[1.0, 0.0]` — the value a `[0.6, 0.8]`
+  `0.800000011920929` against `[1.0, 0.0]`, the value a `[0.6, 0.8]`
   direction normalises to in single precision, once that native
   `float32` output is widened to Python's `float`) scores
   `0.6000000238418579` under the old raw-dot-
-  product formula and `0.6000000095367428` here — a difference of about
+  product formula and `0.6000000095367428` here, a difference of about
   `1.4e-8`. That is roughly a hundred million times the size of a single
   `float64` rounding step, because the source of the discrepancy is not
   `float64` rounding at all: it is the residual imprecision the vector
   already carried from being rounded to `float32` before this function
   ever sees it, which only becomes visible once the norm is recomputed
   in double precision. A `cluster_quality_cohesion_threshold` set
-  anywhere in `(0.6000000095367428, 0.6000000238418579)` — not only a
-  value sitting exactly on one of the two scores — flips this specific
+  anywhere in `(0.6000000095367428, 0.6000000238418579)` (not only a
+  value sitting exactly on one of the two scores) flips this specific
   pair's contribution.
 
 **What changed.** `cluster_cohesion_score()` (backing the
@@ -493,13 +493,13 @@ to compute the mean pairwise **dot product** of member embeddings,
 documented as a cosine similarity on the assumption that every provider's
 vectors are L2-normalised. That assumption held for one shipped provider
 and not the others, so for the rest the gate's score varied with vector
-magnitude, not just direction — two members embedded by the same provider
+magnitude, not just direction: two members embedded by the same provider
 could look "more cohesive" than another pair purely because that provider
 happened to produce longer vectors for them, independent of topical
 similarity. The gate now divides by both vectors' norms
 (`dot(a, b) / (||a|| * ||b||)`), which approximates the cosine similarity
 the documentation and the gate's name have always claimed, for every
-provider — see below for where floating-point arithmetic, not any
+provider: see below for where floating-point arithmetic, not any
 provider's magnitude, still keeps this from being exact.
 
 **Where the fix lives, and why.** Normalisation was added at the gate
@@ -513,7 +513,7 @@ consumer byte-identical to before.
 
 **Zero-length vectors.** A zero vector has no direction, so its cosine
 with anything is undefined. `_pairwise_cosine_similarity` returns `0.0`
-for that pair, deliberately, rather than raising or guessing a value — the
+for that pair, deliberately, rather than raising or guessing a value: the
 conservative choice for a *cohesion* gate, since a zero vector normally
 signals an embedding failure or empty input, and treating it as similar to
 anything would let a broken vector prop up a cluster's score. This is not
@@ -521,23 +521,23 @@ an observable behaviour change by itself: the old raw-dot-product formula
 already produced `0.0` for any pair involving a zero vector too, since a
 dot product against the zero vector is trivially zero regardless of the
 other vector's direction. What changes is that this is now a stated
-policy rather than an accident of the arithmetic — if a future change
+policy rather than an accident of the arithmetic: if a future change
 altered how the non-zero-vector case is computed, the zero-vector case
 would no longer coincidentally agree with it unless someone remembered
 this paragraph.
 
 **Non-finite and overflowing input can now land a cluster on the other
-side of the gate — executed, two directions.** Neither direction was
+side of the gate: executed, two directions.** Neither direction was
 designed; both are accidents of the arithmetic, on the old formula and
 the new one alike, and this release does not attempt to make either side
-"correct" — that is a separate, filed decision. It only documents what
+"correct." That is a separate, filed decision. It only documents what
 actually happens.
 
 - A member vector containing `nan` or `inf`, paired with a member vector
   whose own norm is exactly (or underflows to) zero, now scores `0.0`
   instead of `nan`. Executed: `[nan]` paired with `[0.0]` scored `nan`
   under the old raw-dot-product formula (`nan * 0.0` is `nan`) and
-  scores `0.0` here — the zero-norm check on the *other*, genuinely-zero
+  scores `0.0` here: the zero-norm check on the *other*, genuinely-zero
   vector fires before the `nan` in the first vector is ever examined.
   `[inf]` paired with `[0.0]` does the same, for the same reason (`inf *
   0.0` is also `nan`). Because `nan < cohesion_threshold` is `False` but
@@ -547,11 +547,11 @@ actually happens.
 - An anti-parallel pair whose magnitudes overflow `float64` now scores
   `nan` instead of a signed infinity. Executed: `[1e200]` paired with
   `[-1e200]` scored `-inf` under the old raw-dot-product formula
-  (`1e200 * -1e200` overflows to `-inf` directly) — correctly rejected,
-  since `-inf` is below any threshold — and scores `nan` here, because
+  (`1e200 * -1e200` overflows to `-inf` directly), correctly rejected,
+  since `-inf` is below any threshold, and scores `nan` here, because
   both norms overflow to `inf` and `-inf / inf` is `nan`. Because `nan <
   cohesion_threshold` is `False`, this cluster moves from **rejected**
-  (old formula) to **admitted** (this release) — the opposite direction from
+  (old formula) to **admitted** (this release), the opposite direction from
   the case above.
 - Not every overflowing pair changes: an orthogonal pair whose components
   also overflow (`[1e200, 0.0]` against `[0.0, 1e200]`) scores `0.0`
@@ -559,7 +559,7 @@ actually happens.
   is `0.0 / inf`, not `inf / inf`) and stays rejected either way.
 
 **Your `cluster_quality_cohesion_threshold` was tuned against a different
-function, on every provider — check which direction before assuming a
+function, on every provider: check which direction before assuming a
 regression, even on `SentenceTransformerProvider`.** The default (`0.40`)
 was calibrated on `SentenceTransformerProvider` output; the executed
 `float32`-precision case above (a `~1.4e-8` shift) shows that provider is
@@ -568,34 +568,34 @@ non-normalising provider. For a provider whose vectors are not close to
 unit length, the relationship between the old score and the new one is
 exact: `raw_dot_product = ||a|| * ||b|| * true_cosine`. That means
 the direction of the shift for any one pair depends on **both** the
-product of that pair's norms and the **sign of its cosine** — not on the
+product of that pair's norms and the **sign of its cosine**, not on the
 norm product alone, so different pairs in the same corpus, under the same
 provider, can move in opposite directions:
 
 - `||a|| * ||b|| > 1` (common for a model whose native output is not
   scaled to unit length) **with a positive cosine**: the old score reads
-  higher than the true cosine — reported cohesion **drops** after the
+  higher than the true cosine: reported cohesion **drops** after the
   upgrade (the executed disagreement case below is exactly this shape: an
   old score of `1.5`, outside the `[-1, 1]` range a cosine can even take,
   drops to a true cosine of `~0.29`).
 - `||a|| * ||b|| > 1` **with a negative cosine**: the old score reads
-  lower (more negative) than the true cosine — reported cohesion
+  lower (more negative) than the true cosine: reported cohesion
   **rises** after the upgrade.
 - `||a|| * ||b|| < 1` **with a positive cosine**: the old score reads
-  lower than the true cosine — reported cohesion **rises** after the
+  lower than the true cosine: reported cohesion **rises** after the
   upgrade.
 - `||a|| * ||b|| < 1` **with a negative cosine**: the old score reads
-  higher (less negative) than the true cosine — reported cohesion
+  higher (less negative) than the true cosine: reported cohesion
   **drops** after the upgrade. (Executed: `[0.5, 0]` paired with
   `[-0.5, 0]`, norm product `0.25 < 1`, old score `-0.25`, new score
-  `-1.0` — cohesion drops, not rises, because the pair is negatively
+  `-1.0`: cohesion drops, not rises, because the pair is negatively
   correlated; norm product alone would have predicted a rise.)
 
 A single corpus commonly contains both positively- and negatively-
 correlated pairs, so it can move in both directions at once under one
 provider. Computing your provider's typical vector norms tells you which
 norm-product regime you are in, but not which way any given pair's score
-moves — that also needs the sign of its cosine, which is exactly what
+moves: that also needs the sign of its cosine, which is exactly what
 this change starts to account for.
 
 **What to do.** Re-run your cohesion threshold calibration against the
@@ -604,7 +604,7 @@ provider you are on. On `SentenceTransformerProvider` the shift is small
 (the executed case above moves a `0.6`-ish score by `~1.4e-8`) but not
 zero, so a threshold that happens to sit within that gap can flip; on a
 non-normalising provider the shift can be much larger and does not have
-a single expected direction — do not infer one from typical norms alone,
+a single expected direction: do not infer one from typical norms alone,
 since pairs in your corpus can move oppositely (see above). Separately,
 if any of your embeddings can be `nan`, `inf`, or large enough to
 overflow `float64` when squared, review the non-finite/overflowing
@@ -617,51 +617,51 @@ disables cognitive-cycle recency, including on the query-less fallback path.**
 No schema migration is involved.
 
 **Who is affected.** Two conditions, both required: the resolved
-`recency_weight` is `0.0`, **and** a cognitive-cycle reference is present — an
+`recency_weight` is `0.0`, **and** a cognitive-cycle reference is present: an
 explicit `current_cycle`, or one resolved through a configured
 `cycle_provider`. The resolved weight is `0.0` in three cases: an explicit
 `recency_weight=0.0`; a directly constructed `SqliteEngravaCore` with no
-`SearchConfig` at all, which resolves an *omitted* `recency_weight` to `0.0` —
+`SearchConfig` at all, which resolves an *omitted* `recency_weight` to `0.0`:
 those callers are affected without ever passing the argument, so do not rule
 yourself out just because your code never mentions `recency_weight`; or a
 supplied `SearchConfig` whose `default_recency_weight` is `0.0`. (A default
 `SearchConfig()` and `from_config` with no override both resolve to `0.1`, not
-`0.0` — only construction with no `SearchConfig` object at all defaults to
+`0.0`: only construction with no `SearchConfig` object at all defaults to
 `0.0`, which is exactly why an omitted argument can mean "off" on one
 construction path and "on" on another.) Within that population, the change
-is on the *fallback* path — FTS inactive or skipped, and vector search
+is on the *fallback* path: FTS inactive or skipped, and vector search
 inactive, for that particular query. **Two separate things change there, on
 two separate conditions, and they are not the same population:** result
 *order* changes only on a store where another signal is also active
 (commonly `priority_weight`, which defaults to `0.05`); the raw per-row
 *score* `HybridSearchResult` reports changes regardless of whether any other
-signal is active at all — see the executed, zero-other-signal case below.
+signal is active at all: see the executed, zero-other-signal case below.
 
 **Who is not affected: `recency_now` callers, on both counts, executed.**
 If you use `recency_now` (transaction-time recency) instead of
-`current_cycle`, this change does not reach you — order or score. Executed
+`current_cycle`, this change does not reach you: order or score. Executed
 directly with identical inputs: the `transaction_now` path returns the same
 scores in the same order on 0.6.x and 0.7. A resolved weight of `0.0` with no cognitive-cycle reference
 present at all (no explicit `current_cycle`, no configured `cycle_provider`)
-was likewise already a no-op on both versions — there is no reference for
+was likewise already a no-op on both versions: there is no reference for
 the cycle-decayed score to gate.
 
 **What changed.** On 0.6.x, a resolved `recency_weight` of `0.0` correctly
 kept `'recency'` out of `HybridSearchResult.backends_used`, but the fallback
-path still computed a cycle-decayed score for each row — when a cognitive-cycle
-reference was present — and used it as that row's score ahead of the sort: the
+path still computed a cycle-decayed score for each row (when a cognitive-cycle
+reference was present) and used it as that row's score ahead of the sort: the
 weight gated the label, not the number. On 0.7, the cognitive-cycle axis is
 genuinely inert whenever the resolved weight is `0.0`: every row on this
 path gets a flat `0.0` *recency contribution* to its score, matching the
 transaction-time axis, which was already correct on 0.6.x. The row's
-*total* score is this flat `0.0` only when nothing else contributes to it —
+*total* score is this flat `0.0` only when nothing else contributes to it:
 see the split below for what happens when another signal, such as priority,
 is also active.
 
 **Why this can reorder results, not just shrink a score.** The fallback path
 adds every active signal's contribution and re-sorts. With the recency term no
 longer contributing anything, whichever row has the higher priority boost can
-now win outright — previously, a fresh-but-low-priority row could still beat a
+now win outright: previously, a fresh-but-low-priority row could still beat a
 stale-but-high-priority one on the strength of an undecayed recency score that
 a resolved weight of `0.0` was supposed to have turned off.
 
@@ -670,37 +670,37 @@ Concrete example, on defaults (`current_cycle=100`, `recency_half_life=50`,
 
 | Row | 0.6.x score (leaked recency) | 0.7 score (fixed) |
 |---|---|---|
-| fresh, `Priority.P4` (`updated_cycle=100`) | `1.0` — **won** | `0.0` |
-| stale, `Priority.P2` (`updated_cycle=0`) | `0.85` | `0.6` — **wins now** |
+| fresh, `Priority.P4` (`updated_cycle=100`) | `1.0` (**won**) | `0.0` |
+| stale, `Priority.P2` (`updated_cycle=0`) | `0.85` | `0.6` (**wins now**) |
 
-**The scores themselves change even with no other signal active at all —
+**The scores themselves change even with no other signal active at all:
 order does not, but a reader who trusts the number is still affected.**
 Executed directly (`priority_weight=0.0` too, so nothing else contributes):
 the same two rows above, with every other weight at `0.0`, score `[1.0,
-0.25]` on 0.6.x and `[0.0, 0.0]` on 0.7 — the raw, un-weighted cycle-decayed
+0.25]` on 0.6.x and `[0.0, 0.0]` on 0.7: the raw, un-weighted cycle-decayed
 value the fallback path used to return as each row's score, unconditionally,
 whenever a cognitive-cycle reference was present. Order is unchanged (both
-rows keep the same relative position — `1.0`/`0.25` and `0.0`/`0.0` both rank
+rows keep the same relative position: `1.0`/`0.25` and `0.0`/`0.0` both rank
 the fresher row first), so a caller that only reads relative order is
 unaffected here; a caller that reads, thresholds on, or logs the actual
 `HybridSearchResult` score is affected even with every other signal off,
 because `1.0` and `0.25` are not `0.0` and `0.0`.
 
-**What to do.** If your recency weight resolves to `0.0` — by omitting
+**What to do.** If your recency weight resolves to `0.0` (by omitting
 `recency_weight` on a directly constructed store, by passing it explicitly, or
-through a zero `SearchConfig.default_recency_weight` — **and** you also supply
+through a zero `SearchConfig.default_recency_weight`) **and** you also supply
 a cognitive-cycle reference (an explicit `current_cycle`, or a configured
 `cycle_provider`): re-check result *order* after upgrading on any query that
 has heterogeneous thought priorities, another signal active, and falls
-through to the FTS-inactive/vector-inactive fallback path — it may now favor
+through to the FTS-inactive/vector-inactive fallback path: it may now favor
 priority where it previously favored an unintended recency leak. Separately,
 and regardless of whether another signal is active: re-check any code that
 reads, thresholds on, or logs the raw fallback-path score itself. On 0.7 the
 *recency contribution* to that score is always exactly `0.0` where it used
-to leak a cycle-decayed value — but the score's *total* only drops to `0.0`
+to leak a cycle-decayed value, but the score's *total* only drops to `0.0`
 when nothing else contributes to it (no other active signal, as above);
 otherwise the total keeps whatever other contribution was already part of
-it, unchanged, as the `0.85` → `0.6` stale row in the table shows: its
+it, unchanged, as the `0.85` to `0.6` stale row in the table shows: its
 recency term went to `0.0`, its `0.6` priority contribution did not move.
 If you actually want cycle-decayed ranking, give the resolved
 `recency_weight` a positive value instead of relying on the previous
@@ -708,7 +708,7 @@ behavior. If you use `recency_now` instead of `current_cycle`, none of this
 applies to you.
 
 **Typed break: `EngravaMetrics.schema_version` moves from `Literal[1]` to
-`Literal[2]`.** No *database* migration is involved — this is the metrics
+`Literal[2]`.** No *database* migration is involved: this is the metrics
 snapshot value-object returned by `await store.metrics()`, not the SQLite
 core schema (`PRAGMA user_version`), which is unaffected by this change.
 
@@ -718,8 +718,8 @@ zero-filled placeholder `metrics()` returns when `MetricsConfig.enabled` is
 `False`. Nothing else in the snapshot stated that either way: `storage.db_bytes`
 reads `0` for a disabled store and for a measured in-memory one, and
 `search_latency.sample_count` reads `0` for a disabled store and for a
-measured store that has served no searches — see
-[Observability → Configuration](observability.md#configuration) for the
+measured store that has served no searches: see
+[Observability: Configuration](observability.md#configuration) for the
 measured numbers behind both. Adding a field is a shape change, so the version
 moves with it.
 
@@ -729,8 +729,8 @@ suggests:
 - Code that pattern-matches or asserts on `schema_version == 1` (or the
   `Literal[1]` annotation itself) breaks at type-check time or at runtime,
   whichever it does.
-- Code that **persists** a serialized `EngravaMetrics` snapshot — to a file,
-  a message queue, a metrics store's own history — and later deserializes it
+- Code that **persists** a serialized `EngravaMetrics` snapshot (to a file,
+  a message queue, a metrics store's own history) and later deserializes it
   expecting exactly the old field set is affected too, even though it never
   wrote or checked `schema_version` itself: a snapshot written before this
   upgrade has no `measured` key, and a snapshot written after does.
@@ -738,17 +738,17 @@ suggests:
   info`) and parses its output is affected too, even though it never imports
   `engrava` or the `EngravaMetrics` type at all: the CLI's JSON gains the
   `measured` key right along with the library object. Its `schema_version`
-  key does **not** simply move to `2` the same way — this release removes
+  key does **not** simply move to `2` the same way: this release removes
   that key outright; see the next break below for what replaces it.
 - Code that only reads individual fields (`m.thoughts.total`, `m.storage.db_bytes`,
   etc.) without inspecting `schema_version` is unaffected.
 - A **subclass of `EngravaMetrics`** that appends its own field (nothing in
-  the public API prevents this — the class is not sealed) shifts that field
+  the public API prevents this; the class is not sealed) shifts that field
   one slot further out in its own positional order. A positional call built
   against the subclass's previous field count now silently binds its last
   argument to the new `measured` instead of the subclass's own field, with no
   error either way.
-- A **keyword-based reconstructor or copy adapter** — code that rebuilds an
+- A **keyword-based reconstructor or copy adapter**: code that rebuilds an
   `EngravaMetrics` from the six previously-named fields it knows about
   (`EngravaMetrics(schema_version=..., snapshot_timestamp=..., thoughts=...,
   edges=..., storage=..., search_latency=...)`) now silently produces
@@ -758,29 +758,29 @@ suggests:
   explicitly.
 - A **whole-object validator** that checks `asdict(snapshot)` against an
   expected key set (e.g. `assert set(asdict(m)) == {...}`) now rejects every
-  snapshot over the unexpected `measured` key — without persisting anything,
+  snapshot over the unexpected `measured` key: without persisting anything,
   constructing positionally, checking `schema_version`, or going through the
   CLI, so this is not the same population as any bullet above or below.
 
 **What to do.** Update any `Literal[1]` annotation or `schema_version == 1`
 check to `2`. If you persist snapshots, branch on `schema_version` (or on the
 presence of the `measured` key) when reading old records back, and prefer
-checking `measured` over trusting an all-zero snapshot as a real reading —
-see [Observability → Configuration](observability.md#configuration). If you
+checking `measured` over trusting an all-zero snapshot as a real reading:
+see [Observability: Configuration](observability.md#configuration). If you
 parse `engrava --format json info` output in a script, update it too: it
-gains the new `measured` key, and — separately — its `schema_version` key is
+gains the new `measured` key and, separately, its `schema_version` key is
 gone; see the next break for what replaces it. Also
 review any consumer that constructs `EngravaMetrics` positionally (directly
 or through a subclass), depends on its field order, rebuilds one from named
 keywords, validates its key set, or unpacks `**asdict(snapshot)` into a
-function typed for the old field set — that last case raises an
+function typed for the old field set: that last case raises an
 unexpected-keyword error immediately rather than persisting or silently
 accepting anything, so it is not the same population as the bullets above.
 
 **Typed break: `engrava --format json info` loses its `schema_version` key.**
 `info` used to build its JSON output from `**asdict(metrics)`, so this key
-was always `EngravaMetrics.schema_version` — the metrics snapshot's own
-shape version — never the database's. An operator reading `Schema version:`
+was always `EngravaMetrics.schema_version` (the metrics snapshot's own
+shape version), never the database's. An operator reading `Schema version:`
 in the text output, or `schema_version` in the JSON, had every reason to
 read it as the database's `PRAGMA user_version`; it was not. This release
 fixes that instead of carrying it forward with a new `measured` key
@@ -788,11 +788,11 @@ alongside it.
 
 **What changed.** `engrava --format json info` now reports
 `metrics_schema_version` (what `schema_version` used to mean) and
-`database_schema_version` (the database's stamped `user_version` — the same
+`database_schema_version` (the database's stamped `user_version`, the same
 number [Schema-version checks](cli.md#schema-version-checks) gates on) as two
 separate keys; `schema_version` itself is gone. The text output's `Schema
 version:` line is now `Metrics schema version: 2 (database schema version:
-21)` — both numbers named and shown, never one number under an ambiguous
+21)`: both numbers named and shown, never one number under an ambiguous
 label.
 
 **Who is affected.** Any script that parses `engrava --format json info` and
@@ -806,7 +806,7 @@ that reads other `info` fields (`thoughts`, `edges`, `storage`,
 
 **What to do.** Update `data["schema_version"]` to `data["metrics_schema_version"]`
 if that is what you meant, or to `data["database_schema_version"]` if you were
-actually trying to read the database's own schema version — which is the
+actually trying to read the database's own schema version, which is the
 version [`engrava migrate`](cli.md#migrate) acts on, not the metrics
 snapshot's. Update any text-output grep for `Schema version:` to `Metrics
 schema version:`.
@@ -817,7 +817,7 @@ exported from the package root. No schema change is involved.
 
 **Who is affected.** Anyone whose exception handling names specific engrava
 exception types around one of the guarded write paths under real
-concurrency — **including a caller that also has a broader `EngravaError`
+concurrency, **including a caller that also has a broader `EngravaError`
 (or bare `except Exception`) handler in the same `try`**, since which
 handler actually runs depends on clause **order**, not on which one is more
 specific (see below). The two new types fire in different circumstances and
@@ -825,34 +825,34 @@ are not interchangeable:
 
 - `WriteContentionError` comes only from the dedup probe-and-insert window:
   `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and
-  `bulk_store(deduplicate=True)` per row — sharing the same internal
+  `bulk_store(deduplicate=True)` per row: sharing the same internal
   dedup-insert path `create_thought(deduplicate=True)` uses, not a call to
-  the public `create_thought()` itself — a caller branching on the error's
+  the public `create_thought()` itself: a caller branching on the error's
   `operation` field sees `"create_thought"` from `bulk_store` too (that
   shared path's fixed label), never `"bulk_store"`. `bulk_store`'s whole batch runs
   inside one transaction, so only its *first* row opens this window; every
   later row in the same batch shares the window the first row already holds
   rather than opening its own. It is raised only after `PRAGMA busy_timeout`
   has already waited out ordinary contention on a `BEGIN IMMEDIATE` attempt
-  *and* the store's own bounded retries with backoff are exhausted — so it
+  *and* the store's own bounded retries with backoff are exhausted, so it
   signals genuine, sustained cross-connection contention, not a transient
   collision. On 0.6.x the same contention could instead produce a duplicate
   row (two connections both probing the content hash, both missing, and both
-  inserting) or leak a raw `sqlite3.OperationalError` — a class outside the
-  `EngravaError` hierarchy — depending on timing.
+  inserting) or leak a raw `sqlite3.OperationalError` (a class outside the
+  `EngravaError` hierarchy) depending on timing.
 - `WriteLockTimeoutError` is broader: it comes from the task-reentrant write
   lock now held across every guarded write path's read-validate-write-commit
   span, not only the four dedup methods above. It usually means a task was
   spawned and awaited from inside another task's own `suspend_auto_commit()`
-  window — an out-of-contract deadlock this now ends by raising rather than
-  hanging forever — but it can also mean the acquire-timeout bound is
+  window (an out-of-contract deadlock this now ends by raising rather than
+  hanging forever), but it can also mean the acquire-timeout bound is
   configured too small for a genuinely slow embedding provider, since
   `bulk_store`'s batch embedding call holds the lock for the whole,
   network-bound round trip. The two causes are not distinguishable from the
   exception alone.
 
 **Who is not affected.** A store never used from more than one task or
-connection at a time never exercises `WriteContentionError`'s path — that
+connection at a time never exercises `WriteContentionError`'s path: that
 one requires genuine cross-connection contention. `WriteLockTimeoutError` is
 not fully excluded by single-task use: `write_lock_acquire_timeout_seconds`
 takes no validation, and with a non-positive configured value (`0`, or
@@ -866,8 +866,8 @@ on a single connection.
 **The population that matters most here has two shapes, and the fix differs
 by shape.** Before this release, sustained dedup contention surfaced as a
 raw `sqlite3.OperationalError`, a class **outside** the `EngravaError`
-hierarchy. A caller retrying on that specific type — `except
-sqlite3.OperationalError: retry()` around one of the four methods above —
+hierarchy. A caller retrying on that specific type (`except
+sqlite3.OperationalError: retry()` around one of the four methods above)
 was catching and retrying it directly.
 
 - **A caller with *only* that `sqlite3.OperationalError` handler, and no
@@ -876,19 +876,19 @@ was catching and retrying it directly.
   internally first and raises the unrelated-hierarchy `WriteContentionError`
   instead, and nothing in this caller's `try` matches it. This population's
   contention failure now propagates uncaught.
-- **A caller with *both* a broader handler — `except EngravaError` or a bare
-  `except Exception` — and the `sqlite3.OperationalError` retry handler:**
+- **A caller with *both* a broader handler (`except EngravaError` or a bare
+  `except Exception`) and the `sqlite3.OperationalError` retry handler:**
   Python tries `except` clauses in the order they are written and runs the
-  *first* one that matches — not the most specific one.
+  *first* one that matches, not the most specific one.
   `WriteContentionError` **is** both an `EngravaError` and an `Exception`,
   so whichever broader clause is written first intercepts it before the
   `sqlite3.OperationalError` clause below is ever reached. The retry does
-  not raise and does not run uncaught — it silently never runs at all, and
+  not raise and does not run uncaught: it silently never runs at all, and
   whatever the broader handler does runs in its place. **This is the case
   our own advice, followed literally, would still leave broken if
   incomplete:** adding a `WriteContentionError` handler after an existing
   broader one changes nothing, because the earlier, broader clause still
-  matches first — regardless of whether that broader clause names
+  matches first, regardless of whether that broader clause names
   `EngravaError` or is a bare `except Exception`.
 
 **What changed.** The dedup window now opens with `BEGIN IMMEDIATE` instead
@@ -899,26 +899,26 @@ instance, with a bounded wait rather than an unbounded one.
 
 **What to do.** Add an `except WriteContentionError:` handler around the
 four methods above to retry contention, and **place it before any broader
-handler in the same `try` that could match it — a named `except
+handler in the same `try` that could match it: a named `except
 EngravaError`, or a bare `except Exception`.** Python runs the first
 `except` clause that matches, not the most specific one, and
 `WriteContentionError` is both an `EngravaError` and an `Exception`; either
 one, written earlier, intercepts it and makes a later, more specific clause
-dead code — there is no handler shape for which position stops mattering.
+dead code: there is no handler shape for which position stops mattering.
 Separately: an existing `except sqlite3.OperationalError:` handler left
-exactly where it is does not need reordering relative to a broader handler —
+exactly where it is does not need reordering relative to a broader handler:
 it no longer matches this failure at all (`WriteContentionError` is not a
 `sqlite3.OperationalError`), so it now falls through to whatever broader
 handler is present, in either order. Retrying on `WriteContentionError` is
-safe outright — the transaction never started, so nothing was read or
+safe outright: the transaction never started, so nothing was read or
 written under it. A `WriteLockTimeoutError` from a store with a slow
 embedding provider and large batches may just need a higher
 `write_lock_acquire_timeout_seconds`; one from anywhere else is worth
 checking for a task spawned and awaited from inside a `suspend_auto_commit()`
-window on the same store instance — see
+window on the same store instance: see
 [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang).
 
-**Overriding `create_thought()` no longer runs on three insert paths — override
+**Overriding `create_thought()` no longer runs on three insert paths: override
 `prepare_thought_for_insert()` for that instead.** No schema change.
 
 **What a 0.6 user gets.** On `0.6.x`, `get_or_create()`'s and
@@ -927,7 +927,7 @@ loop, all called the virtual `self.create_thought(...)`, so an override
 sitting on top of the public method ran on all three as well as on direct
 calls. Other paths that write a thought row, such as derived-record children,
 never called it. On the released
-`0.7.0`, none of the three do — `get_or_create()` / `upsert_by_hash()`'s miss
+`0.7.0`, none of the three do: `get_or_create()` / `upsert_by_hash()`'s miss
 branch and `bulk_store()`'s per-item insert all reach internal primitives
 directly, never the public `create_thought()` method, so a `create_thought()`
 override now runs **only** on a direct `create_thought()` call (or through
@@ -936,45 +936,45 @@ was already routed through `_increment_confirmation()`, not `create_thought()`,
 on `0.6.x`, so it is not affected;
 `upsert_by_hash()`'s hit branch calls the separately-overridable
 `update_thought()` instead when a mutable field differs, under locks that
-override can't safely nest into
-— see [Concurrency](concurrency.md#busy-timeout) and
-[Extension hooks §1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch)
+override can't safely nest into:
+  see [Concurrency](concurrency.md#busy-timeout) and
+[Extension hooks section 1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch)
 for what that means for an `update_thought` override.
 
 **What to do.** Move validation or persisted enrichment out of a
-`create_thought()` override and into `prepare_thought_for_insert()` — the one
+`create_thought()` override and into `prepare_thought_for_insert()`, the one
 override point that covers `create_thought`, `get_or_create`, `upsert_by_hash`,
 `bulk_store` and `remember` uniformly, running before the decisive duplicate
-probe and any row write (not before *any* probe — `get_or_create()` /
+probe and any row write (not before *any* probe: `get_or_create()` /
 `upsert_by_hash()` run their own exploratory probe first), with no lock this
 call itself holds. See
-[Extension hooks §1B](extension-hooks.md#1b-pre-insert-preparation-seam) for
+[Extension hooks section 1B](extension-hooks.md#1b-pre-insert-preparation-seam) for
 the full contract, including its exact invocation count per entry point (a
 stable `get_or_create()` / `upsert_by_hash()` hit costs zero seam calls,
 consistent with it never having called `create_thought()` on `0.6.x` either).
-Keep only one canonical implementation — retaining both an old
+Keep only one canonical implementation: retaining both an old
 `create_thought()` override and the new seam risks running your logic twice
 on a direct `create_thought()` call.
 
 **A direct `create_thought(deduplicate=True)` call is not simply unaffected
-either — a miss there used to run the override twice, and now runs it
+either: a miss there used to run the override twice, and now runs it
 once.** On `0.6.x`, `create_thought(deduplicate=True)`'s own miss
-branch re-entered `self.create_thought(thought, deduplicate=False)` — the
-same virtual call an override sits on top of — so a call arriving with
+branch re-entered `self.create_thought(thought, deduplicate=False)` (the
+same virtual call an override sits on top of), so a call arriving with
 `deduplicate=True` reached the override once for the original call and once
 more for that internal recursive re-dispatch. Executed directly, with a
 metadata-stamping override recording each call's own `deduplicate` argument:
 a single `create_thought(deduplicate=True)` miss produced `[True, False]` on
-`v0.6.0` — the override ran twice, each time appending to a persisted counter
-that reached `2`. On the released `0.7.0` it produces `[True]` — the override
+`v0.6.0`: the override ran twice, each time appending to a persisted counter
+that reached `2`. On the released `0.7.0` it produces `[True]`: the override
 runs once, and the same counter reaches `1`. Anyone whose override is not
 idempotent (increments a counter, appends to a log, emits a metric) sees that
 effect halve on this specific call shape; anyone whose override is idempotent
 (sets a fixed value) sees no observable difference here, only on the
 `get_or_create()` / `upsert_by_hash()` / `bulk_store()` paths above.
 
-**Who is not affected.** Anyone calling plain `create_thought()` — with
-`deduplicate` omitted, `False`, or a hit under `deduplicate=True` — sees no
+**Who is not affected.** Anyone calling plain `create_thought()` (with
+`deduplicate` omitted, `False`, or a hit under `deduplicate=True`) sees no
 change: those paths call the override exactly as many times as before. A
 subclass that does not override `create_thought()` has nothing to lose on any
 path; migrating straight to `prepare_thought_for_insert()` (rather than first
@@ -994,12 +994,12 @@ alone.
 above; it applies to a no-op match as to any other `upsert_by_hash()` call.
 
 **A dedup hit's journal entry can no longer be lost while its confirmation
-bump survives — no concurrency required.** No schema change.
+bump survives: no concurrency required.** No schema change.
 
 **Who is affected.** Anyone journaling writes (`journal_enabled=True`) who
 relies on the journal for a complete audit trail, and who deduplicates via
 `create_thought(deduplicate=True)` or `get_or_create` against existing
-content — with or without any concurrency at all; a single task on a single
+content, with or without any concurrency at all; a single task on a single
 connection reaches this. `_increment_confirmation()` (the dedup-hit branch)
 used to commit the `confirmation_count` bump on its own, then append to the
 journal afterward with no further commit of its own. If the connection
@@ -1012,20 +1012,20 @@ directly: a dedup hit followed immediately by closing the connection left
 and its `UPDATE_THOUGHT` entry.
 
 **Who is not affected.** Anyone not journaling (`journal_enabled=False`,
-the default) — there is no journal entry to lose either way. A dedup hit
+the default): there is no journal entry to lose either way. A dedup hit
 followed by any other guarded write on the same store before the connection
 closes was also fine on 0.6.x: that later write's own commit flushed the
 still-pending journal insert along with it.
 
 **What changed.** `_increment_confirmation()` now performs the `UPDATE`, the
-read-back, and the journal append, then commits once at the end — the same
+read-back, and the journal append, then commits once at the end: the same
 single-commit-per-write-path rule this release applies elsewhere (see
 `update_thought`, `upsert_by_hash`, and the other guarded write paths). The
 row and its audit entry are durable together whenever `_increment_confirmation()`
 itself decides when to commit. **It does not decide that inside a caller-owned
 `suspend_auto_commit()` window, and the pair can still come apart there.** If
-the journal append raises — a trigger rejecting the insert is the concrete
-case — and the caller's own code catches that failure before the window's
+the journal append raises (a trigger rejecting the insert is the concrete
+case) and the caller's own code catches that failure before the window's
 body returns, the bump is never rolled back: `_increment_confirmation()`'s own
 `_maybe_commit()` is a no-op inside the window, but the window's own clean
 exit commits the transaction anyway, bump included, with no journal entry for
@@ -1038,38 +1038,38 @@ no-`suspend_auto_commit` gap described above; it does not make the pair
 atomic against a failure the caller catches inside its own deferred-commit
 window.
 
-**What to do.** If you journal and deduplicate, nothing to change — this is
+**What to do.** If you journal and deduplicate, nothing to change: this is
 a fix, not a new obligation. If you have tooling that reconciled a
 0.6.x journal against `confirmation_count` values and treated a missing
 `UPDATE_THOUGHT` entry after a dedup hit as evidence of corruption or
 tampering, it was more likely this gap; that reconciliation logic no longer
 needs to special-case it going forward. If you deduplicate inside your own
 `suspend_auto_commit()` window, do not catch a failure from that call inside
-the window if the bump and its journal entry must stay paired — let it
+the window if the bump and its journal entry must stay paired: let it
 propagate so the window's own rollback undoes the bump too.
 
 **`suspend_auto_commit()` now rolls back on cancellation, and a nested
 window commits and rolls back only at the outermost exit.** No schema
 change. These are two separate fixes to the same context manager, and the
-first one reaches plain, non-nested callers — including an ordinary
-`bulk_store()` call — not only nested usage.
+first one reaches plain, non-nested callers (including an ordinary
+`bulk_store()` call), not only nested usage.
 
 **Who is affected.** Two groups:
 
-- **Anyone whose `suspend_auto_commit()` block can be cancelled — nested or
+- **Anyone whose `suspend_auto_commit()` block can be cancelled, nested or
   not.** This includes a single, non-nested `bulk_store()` call driven under
   `asyncio.wait_for`, a timeout wrapper, or a task group that cancels
   siblings on one member's failure.
 - Code that opens a *nested* `suspend_auto_commit()` window on the same
-  task — one batch method calling into another that also wraps its writes
-  in `suspend_auto_commit()`, on the same store instance — and relies on the
+  task (one batch method calling into another that also wraps its writes
+  in `suspend_auto_commit()`, on the same store instance) and relies on the
   inner call's own exit to commit or roll back anything.
 
 **Who is not affected.** A single, non-nested `suspend_auto_commit()` block
 that runs to completion, or raises an ordinary `Exception`, sees no change:
 it always committed on clean exit and rolled back on an ordinary exception,
 and still does. **It is not unaffected under any `BaseException` that is not
-an `Exception`** — cancellation is the practical case (see below), but
+an `Exception`**: cancellation is the practical case (see below), but
 `SystemExit` and `KeyboardInterrupt` share the identical gap, for the
 identical reason (`except Exception` on 0.6.x, `except BaseException` on
 0.7). Executed directly: a single, non-nested block that ran one write and
@@ -1080,42 +1080,42 @@ rolled the write back cleanly.
 
 **What changed.** On 0.6.x, `suspend_auto_commit()` caught only `Exception`.
 `asyncio.CancelledError` does not derive from `Exception`, so a cancellation
-landing inside the block — nested or not — skipped both the `except` and the
+landing inside the block (nested or not) skipped both the `except` and the
 `else` branch entirely: no rollback ran, `_skip_auto_commit` was still reset
 to `False` in `finally`, and the transaction was left open (`in_transaction`
 stuck `True`) rather than resolved either way. The `finally` reset was not
 conditioned on a *clean* exit either: it ran whether the block below it
-returned normally or raised anything at all — including an ordinary
+returned normally or raised anything at all, including an ordinary
 exception the *caller's own code* went on to catch outside `suspend_auto_commit`
 itself. So a nested inner call whose ordinary exception the outer body
 catches still reset auto-commit for the rest of the outer block on its way
 out, letting a subsequent outer write commit immediately and standalone,
-ahead of anything that happened later — a cancellation included. Layered on
+ahead of anything that happened later, a cancellation included. Layered on
 top of that, a clean inner exit made a separate mistake: its own `else`
 branch committed the whole (still-open, outer-owned) transaction early,
 regardless of nesting. On 0.7, the block catches `BaseException` around the
 yielded body, and nesting is tracked by a depth counter rather than a flag:
-only the **outermost** call's own exit from that body — clean, an ordinary
-exception, or a cancellation of the body — decides whether to commit or roll
+only the **outermost** call's own exit from that body (clean, an ordinary
+exception, or a cancellation of the body) decides whether to commit or roll
 back, unconditionally and at any nesting depth; an inner call's own exit, of
 any kind, only decrements the depth and touches no transaction state. **This
 covers a cancellation of the block's own work, not a cancellation of the
 commit that follows it.** The outermost call's own `commit()` runs in the
-`else` branch, after the guarded body has already returned — outside the
-`except BaseException` that protects the body — on both 0.6.x and 0.7 alike.
+`else` branch, after the guarded body has already returned (outside the
+`except BaseException` that protects the body) on both 0.6.x and 0.7 alike.
 Executed directly: cancelling right as that `commit()` call is completing
 leaves one committed row with `in_transaction` already `False`, on both
 versions; this method has never rolled back a cancellation that lands in
 that specific window.
 
 **What to do.** Do not carry over an assumption from 0.6.x about what a
-nested batch left committed after an inner failure or an outer cancellation
-— on 0.6.x this depended on exactly where in the nested sequence the failure
+nested batch left committed after an inner failure or an outer cancellation:
+on 0.6.x this depended on exactly where in the nested sequence the failure
 landed and on the *kind* of exit each inner call took, not only on whether
 the whole batch ultimately raised. On 0.7, a nested `suspend_auto_commit()`
 batch is atomic at the outermost boundary **only for a failure that actually
-escapes the outermost call's own body** — propagates all the way out of
-every nested level without being caught by intervening application code —
+escapes the outermost call's own body** (propagates all the way out of
+every nested level without being caught by intervening application code),
 in which case nothing commits and the whole batch rolls back, regardless of
 how deep the failure originated. **An inner exception or cancellation that
 your own code catches before it reaches the outermost body does not roll
@@ -1125,7 +1125,7 @@ cancellation caught by the outer body's own `try`/`except`, with the outer
 body then continuing to its own clean exit, left both the inner row and the
 outer row committed. **This also does not cover a cancellation landing after
 the body finishes, while the outermost call's own final `commit()` is in
-flight** — that narrow window is unguarded on both 0.6.x and 0.7, and a
+flight**: that narrow window is unguarded on both 0.6.x and 0.7, and a
 cancellation there can still leave the batch committed. Re-verify any code
 that inspects or manually finishes a connection's transaction state, or that
 assumes a caught inner failure implies a rollback, against this rule rather
@@ -1138,29 +1138,29 @@ window silently drops automatic derivation.** No schema change.
 (`DeriveGates(enabled=True)`) who calls `bulk_store()` from inside their own,
 already-open `suspend_auto_commit()` window on the same store instance.
 `bulk_store()` dispatches derivation itself, locally, right after its own
-inner `suspend_auto_commit()` block exits — gated on `self._skip_auto_commit`
-being `False`, meaning "durable now." On 0.6.x, *any* `suspend_auto_commit`
-exit — inner or outer — reset that flag to `False` unconditionally, so by
+inner `suspend_auto_commit()` block exits (gated on `self._skip_auto_commit`
+being `False`, meaning "durable now"). On 0.6.x, *any* `suspend_auto_commit`
+exit, inner or outer, reset that flag to `False` unconditionally, so by
 the time `bulk_store()`'s own dispatch loop ran, the flag already read
 `False` even though the caller's outer window was still open, and dispatch
 proceeded. On 0.7, the flag is a depth counter that only reaches `0` when
 the **outermost** window closes, so with an outer window still open,
 `bulk_store()`'s dispatch loop correctly sees itself as "not yet durable"
-and skips every dispatch in the loop — **and nothing ever retries them**:
+and skips every dispatch in the loop, **and nothing ever retries them**:
 there is no second pass when the outer window eventually closes. Executed
 directly with a real structural-split producer: a single-thought
 `bulk_store()` call nested inside an outer `suspend_auto_commit()` window
 produced the source thought plus 2 derived children and 2 `DERIVED_FROM`
 edges on 0.6.x-shaped code; on 0.7.0, only the source thought
-persisted — no children, no edges, and no error of any kind.
+persisted: no children, no edges, and no error of any kind.
 
 **Who is not affected.** A `bulk_store()` call made directly, with no
 `suspend_auto_commit()` window open anywhere in the same task's call stack,
-dispatches derivation normally on both versions — this is `bulk_store()`'s
+dispatches derivation normally on both versions: this is `bulk_store()`'s
 ordinary, documented case. **"Not wrapped in an explicit
 `suspend_auto_commit()` call" is not the same condition, and undercounts the
 affected population**: `bulk_store()` always opens its own window
-internally, and an `on_store` hook fires *inside* that window on each row —
+internally, and an `on_store` hook fires *inside* that window on each row,
 so a hook that reacts to a stored thought by calling `bulk_store()` again is
 nesting, exactly as if the caller had wrapped it explicitly, even though the
 hook's own source never mentions `suspend_auto_commit()`. Executed directly,
@@ -1178,7 +1178,7 @@ loop) that was never updated to defer *its* dispatch to that same outermost
 close instead of its own.
 
 **What to do.** Do not call `bulk_store()` from inside your own
-`suspend_auto_commit()` window if you need its automatic derivation — call
+`suspend_auto_commit()` window if you need its automatic derivation: call
 it outside any such window, where its own inner window is the outermost one
 and dispatch fires normally. If you already have code that does this
 nested, its derived records are silently missing on 0.7 with no exception
@@ -1193,26 +1193,26 @@ used its message to decide whether to proceed. **If you approved a `gc` run
 on the strength of the old dry-run wording, you approved deleting more than
 it showed you.**
 
-**Who is not affected.** What `gc` actually deletes has not changed — only
+**Who is not affected.** What `gc` actually deletes has not changed: only
 the dry-run and `--help` text describing it.
 
 **What changed.** The dry run and the command's own help text described `gc`
 as removing archived thoughts and their *orphaned* edges. The real run has
 always done more: it deletes every edge touching an archived thought
 (orphaned or not), that thought's embeddings and its actions, then
-reconciles the vector index. The dry run now says so — "Would delete N
-archived thoughts, plus their edges, embeddings, and actions" — matching the
+reconciles the vector index. The dry run now says so: "Would delete N
+archived thoughts, plus their edges, embeddings, and actions", matching the
 rest of the documentation. **The destructive run's own output did not
 change and still does not say this**: run against a database with one
 archived thought carrying an edge, an embedding, and an action, it prints
-exactly `Collected 1 archived thoughts.` — nothing about the edge, the
+exactly `Collected 1 archived thoughts.`: nothing about the edge, the
 embedding, or the action it also deleted. Only the dry run and the prose
 documentation describe the full set; the real command's own output still
 reports just the thought count.
 
-**What to do.** Re-read [CLI reference → `gc`](cli.md#gc) before your next
+**What to do.** Re-read [CLI reference: `gc`](cli.md#gc) before your next
 collection if edges, embeddings, or actions on an archived thought matter to
-you independently of the thought itself — the old dry run would not have
+you independently of the thought itself: the old dry run would not have
 told you they were going.
 
 **Reconciliation, the vector-index purge and search now resolve a vector through
@@ -1225,12 +1225,12 @@ database on `0.6.0`, deleting a thought (via `delete_thought`, the TTL
 `delete` strategy, or hygiene GC) purged the thought's own vector immediately,
 but the reconcile pass that runs on the next sqlite-vec-enabled open could read
 the still-present `embedding` row as proof the thought was live and put the
-vector back — after which the deleted id could reappear as an ordinary
+vector back, after which the deleted id could reappear as an ordinary
 search-similar candidate. Separately, and regardless of schema version:
 `gc` and `restore` now refuse outright and exit `1` on any database that is
-not exactly on this build's head schema version — but the recovery action
+not exactly on this build's head schema version, but the recovery action
 differs by direction. **Below** head, the refusal names `engrava migrate`.
-**Above** head — a database written by a newer engrava — `engrava migrate`
+**Above** head (a database written by a newer engrava), `engrava migrate`
 cannot help and refuses too (`SchemaVersionError`'s `"newer_than_head"`
 reason); the refusal instead says to upgrade engrava itself before opening
 that database. **If a `gc` that used to run cleanly on an unmigrated
@@ -1243,16 +1243,16 @@ destructive one.
 
 **Who is not affected.** A database already migrated to core-12 or later
 avoided the resurrection path only when the *deleting connection* also had
-`PRAGMA foreign_keys=ON` — the cascade that removes the `embedding` row is a
+`PRAGMA foreign_keys=ON`: the cascade that removes the `embedding` row is a
 per-connection setting, not a property of the schema file. `from_config()`
 sets it explicitly, and so does an ordinary, transaction-free call to
 `ensure_schema()`, including a no-op call against an already-current
-schema — but `PRAGMA foreign_keys` is itself a no-op inside an open
+schema, but `PRAGMA foreign_keys` is itself a no-op inside an open
 transaction, so an `ensure_schema()` call made on a connection that already
 has one open leaves enforcement exactly as it was, silently. A caller
 who instead constructs `SqliteEngravaCore(conn)` directly and skips
-`ensure_schema()` on that connection — plausible against a file a different
-process already migrated — inherits SQLite's foreign-keys-off default, and
+`ensure_schema()` on that connection (plausible against a file a different
+process already migrated) inherits SQLite's foreign-keys-off default, and
 the old, cascade-reliant `delete_thought()` left the `embedding` row behind
 there exactly as it would below core-12. Executed both ways at schema 20: a
 thought and its embedding created and migrated on one connection, then
@@ -1284,12 +1284,12 @@ build's head version.
 **What to do.** Run `engrava migrate` if you have not already, on any
 database below head that you plan to run `gc` or `restore` against. If the
 refusal instead says the database is *newer* than this build's head
-version, `engrava migrate` will not resolve it — that database was written
+version, `engrava migrate` will not resolve it: that database was written
 by a newer engrava, and the fix is to upgrade engrava, not to migrate. If a
 database accumulated dangling `embedding` rows from deletions made
 under an older engrava build, on a schema still below core-12:
 `engrava migrate` purges them as part of the core-12 step. See
-[Known Limitations → Deletion on a database that has not
+[Known Limitations: Deletion on a database that has not
 been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated)
 for the full mechanism.
 
@@ -1298,7 +1298,7 @@ call, with the derived-records seam disabled.** No schema change.
 
 **Who is affected.** Anyone whose `delete_thought()` (or the TTL `delete`
 strategy, or hygiene GC) hits **any failure the store cannot cleanly unwind**
-while deleting a thought's `edge` / `embedding` / `action` rows — not only a
+while deleting a thought's `edge` / `embedding` / `action` rows, not only a
 cancellation. Two distinct, independently-executed triggers both reach the
 same outcome:
 
@@ -1308,23 +1308,23 @@ same outcome:
   success; the store's own unwind (`ROLLBACK TO` the savepoint) then fails
   because the savepoint it targets has already been consumed.
 - **An ordinary, non-cancellation failure that also leaves the unwind unable
-  to complete — no cancellation and no derivation involved at all.**
+  to complete: no cancellation and no derivation involved at all.**
   Executed directly: an `ON DELETE` trigger that vetoes the edge delete with
   `RAISE(ABORT, ...)` makes the initial delete fail with `IntegrityError`. A
   trigger fires on table operations, not on a transaction-control
-  statement, so it cannot itself deny the subsequent `ROLLBACK TO` — the
+  statement, so it cannot itself deny the subsequent `ROLLBACK TO`: the
   mechanism that can is an authorizer callback (`set_authorizer`, on
   `sqlite3.Connection` and on `aiosqlite`'s wrapper of the same hook)
   refusing that statement. Executed directly: the denial surfaces as
   `DatabaseError("not authorized")`. Either way, the store cannot prove
   the deletes were undone. `delete_thought` raises the original
-  `IntegrityError`, exactly as it should — and the *next* guarded call on
+  `IntegrityError`, exactly as it should, and the *next* guarded call on
   that instance raises `ConnectionQuarantinedError`.
 
 Both cases produce `ConnectionQuarantinedError` on the *next* guarded call,
 not on the `delete_thought()` call itself (which raises whatever the
 original failure was). On `0.6.0`, `ConnectionQuarantinedError` was
-reachable only through a failed derived-record compensation rollback — a
+reachable only through a failed derived-record compensation rollback: a
 caller who never enabled that seam had a real reason to treat this error as
 something that could not happen to them.
 
@@ -1337,8 +1337,8 @@ or not.
 GC) gained the explicit child-row deletion described above, wrapped in a
 `SAVEPOINT` whose release sits inside the guarded region, so a failure or
 cancellation delivered while awaiting it reaches the store's unwind. When
-that unwind attempt fails — through a race with a cancellation, or an
-ordinary error that also defeats the `ROLLBACK TO` — it quarantines the
+that unwind attempt fails (through a race with a cancellation, or an
+ordinary error that also defeats the `ROLLBACK TO`), it quarantines the
 connection rather than guessing at a consistent state, as the
 derived-record compensation path does. The two paths (derivation
 compensation, and this one) now share one outcome (`ConnectionQuarantinedError`
@@ -1346,14 +1346,14 @@ on the next guarded call) from independent triggers.
 
 **What to do.** Treat `ConnectionQuarantinedError` as reachable from any
 `delete_thought()`, TTL-delete, or hygiene-GC call whose child-row deletes
-can fail to unwind cleanly — whether from a cancellation racing the
+can fail to unwind cleanly (whether from a cancellation racing the
 savepoint release, an installed trigger's delete veto paired with an
 authorizer denying the follow-on `ROLLBACK TO`, or any other failure that
-leaves the `ROLLBACK TO` itself unable to complete — not only from
+leaves the `ROLLBACK TO` itself unable to complete), not only from
 derived-record-enabled stores. A trigger veto alone is not enough: it fails
 the initial delete, but `ROLLBACK TO` still succeeds unless something else
-— the authorizer, or another unwind failure — also blocks it. On catching
-`ConnectionQuarantinedError`, replace the store instance — it is terminal
+(the authorizer, or another unwind failure) also blocks it. On catching
+`ConnectionQuarantinedError`, replace the store instance: it is terminal
 by design, the same as before this change.
 
 **Child deletion stays atomic with the parent delete.** No schema change.
@@ -1372,8 +1372,8 @@ exercises any of this, on `0.6.0` or `0.7.0` alike.
 
 **What changed, relative to `0.6.0`.**
 
-- **Ordering.** A `BEFORE DELETE ON thought` trigger — including a
-  `WHEN EXISTS (...)` guard that reads a child row — sees the children
+- **Ordering.** A `BEFORE DELETE ON thought` trigger (including a
+  `WHEN EXISTS (...)` guard that reads a child row) sees the children
   present when it fires, exactly as on `0.6.0`: the parent delete, and the
   explicit child deletes that now follow it inside the same savepoint, have
   not run yet.
@@ -1385,13 +1385,13 @@ exercises any of this, on `0.6.0` or `0.7.0` alike.
   below core-12, left these rows orphaned behind a deleted thought.
 - **What `RAISE(IGNORE)` does.** A
   `BEFORE DELETE ON thought BEGIN SELECT RAISE(IGNORE); END` trigger
-  silently suppresses the parent delete — no exception,
-  `delete_thought() == False` — exactly as it would against `0.6.0`'s single
+  silently suppresses the parent delete: no exception,
+  `delete_thought() == False`, exactly as it would against `0.6.0`'s single
   statement, and `0.7.0` reaches the same
   outcome for the children: the store checks, inside the same savepoint and
   immediately before the parent `DELETE`, whether the row existed at all. If
   it did, a delete that still matched zero rows is not treated as "already
-  gone" — the savepoint is rolled back instead of running the child sweep,
+  gone": the savepoint is rolled back instead of running the child sweep,
   so the still-live parent keeps its children. A genuinely nonexistent
   `thought_id` takes the other branch: the child deletes run for that id,
   removing the orphaned `edge`, `embedding`, and `action` rows a schema
@@ -1415,7 +1415,7 @@ exercises any of this, on `0.6.0` or `0.7.0` alike.
   It protects the children when it fires,
   at the same cost as always: an unrelated write earlier in the same
   transaction does not survive either. Do not wrap the call in your own
-  `SAVEPOINT` expecting to rescue that unrelated work — the trigger's own
+  `SAVEPOINT` expecting to rescue that unrelated work: the trigger's own
   rollback removes your savepoint before your `except` block can use it.
 
 **What to do.** If delete-time policy is installed as a
@@ -1423,19 +1423,19 @@ exercises any of this, on `0.6.0` or `0.7.0` alike.
 a `WHEN EXISTS` guard are all handled correctly by the store and need no
 caller-side workaround. An unconditional `RAISE(ROLLBACK, ...)` still trades
 away the whole transaction when it fires, so prefer one of the other three
-forms, or move the check earlier — before calling `delete_thought()` at all
-— if that cost is not acceptable.
+forms, or move the check earlier, before calling `delete_thought()` at all,
+if that cost is not acceptable.
 
-**Connection cleanup on failure and cancellation is fixed — not only in the
+**Connection cleanup on failure and cancellation is fixed: not only in the
 CLI.** No schema change. This reaches every caller of the library, not just
 the CLI: `SqliteEngravaCore.from_config()`, `EngravaManager.get_store()`,
 `close()`, and `close_all()` all changed, and the change is not limited to
 corrupt-file opens.
 
 **Who is affected.** The real axis is not "shutdown", and not cancellation
-either — it is **whether a failure during construction or close reaches a
+either: it is **whether a failure during construction or close reaches a
 cleanup that runs to completion and preserves the original error, whether
-or not a cancellation is involved** — with one residual limit: a *second*
+or not a cancellation is involved**, with one residual limit: a *second*
 cancellation delivered to `_close_quietly` while it is already draining a
 first one can still abandon the close before it completes (see "What
 changed" below). The four cases below all involve an ordinary `Exception`
@@ -1448,13 +1448,13 @@ that residual:
   handling at all, so a `DatabaseError` from a corrupt file raised while the
   code that would have closed the connection sat only on the success path,
   and aiosqlite's connection-worker thread is not a daemon, so the
-  interpreter could not exit — the command printed nothing and never
+  interpreter could not exit: the command printed nothing and never
   returned. A direct `from_config()` or `EngravaManager.get_store()` call
   did not hang on this: at `v0.6.0`, both already wrapped construction in
   `except Exception: await db.close(); raise`, so the same plain
   `DatabaseError` was already caught, the connection already closed, and the
   error already propagated.
-- Anyone whose process can be cancelled while closing a store — **including
+- Anyone whose process can be cancelled while closing a store: **including
   one backed by a perfectly healthy database.** `close()` flushes the
   access-tracking buffer before closing the connection; a cancellation
   landing during that flush used to propagate immediately, skipping the
@@ -1464,16 +1464,16 @@ that residual:
   cancellation while closing one store used to abandon the rest, worker
   threads and all, instead of finishing their closes first.
 - **Anyone whose `from_config()` or `get_store()` call can be cancelled
-  during construction — on a perfectly healthy database, with nothing to do
+  during construction: on a perfectly healthy database, with nothing to do
   with shutdown.** A timeout wrapped around either call (`asyncio.wait_for`,
   a cancelled parent task) can land after the connection opens but before
   construction finishes. Executed directly against both versions: a
-  cancellation raised mid-construction leaves the connection open — `close()`
-  never reached — on 0.6.x-shaped code (`except Exception`, which does not
+  cancellation raised mid-construction leaves the connection open (`close()`
+  never reached) on 0.6.x-shaped code (`except Exception`, which does not
   match `asyncio.CancelledError`); 0.7.0 (`except BaseException`)
   reaches `close()` before re-raising the cancellation.
 - **Anyone whose `from_config()` construction fails with an ordinary error
-  whose own cleanup *also* fails — no cancellation anywhere in it.** On
+  whose own cleanup *also* fails: no cancellation anywhere in it.** On
   0.6.x, construction's `except Exception: await db.close(); raise` let a
   failure in `db.close()` itself replace the original error, because the
   bare `raise` is never reached when the statement before it raises. 0.7.0
@@ -1483,20 +1483,20 @@ that residual:
   `OSError` surfaced the `OSError` on 0.6.x-shaped code and the original
   `ValueError` on 0.7.0. A caller whose error handling branches on
   which exception type it catches, for this exact combination, sees a
-  different type now — on a perfectly healthy database, with no cancellation
+  different type now: on a perfectly healthy database, with no cancellation
   involved at all.
 
 **Who is not affected.** A process whose database file is healthy
-(non-corrupt, non-truncated), whose store lifecycle — construction *and*
-close, whether one store directly or several through `EngravaManager` — is
+(non-corrupt, non-truncated), whose store lifecycle (construction *and*
+close, whether one store directly or several through `EngravaManager`) is
 never reached by a cancellation, **and** whose cleanup never itself fails
 during a construction error, sees no behavior change on that path.
 
 **What changed.** Opening a connection (in the CLI, in `from_config()`, and
 in `EngravaManager`'s service construction) and entering the block that
-guarantees its close are now one step, so a failure while opening —
-including the `sqlite3.DatabaseError` a corrupt or truncated file raises, or
-an `asyncio.CancelledError` reaching that same span — always reaches the
+guarantees its close are now one step, so a failure while opening (including
+the `sqlite3.DatabaseError` a corrupt or truncated file raises, or
+an `asyncio.CancelledError` reaching that same span) always reaches the
 close instead of leaking an unclosed connection. `close()` now defers a
 cancellation arriving during the access-buffer flush until the connection is
 actually closed, rather than letting it skip the close. `close_all()`
@@ -1504,33 +1504,33 @@ finishes closing every remaining store when one of them is cancelled,
 re-raising the cancellation only afterward. Cleanup is also routed through a
 shared `_close_quietly` helper that catches `Exception` and logs it rather
 than raising, so an ordinary close failure during cleanup never replaces
-the original error that triggered the cleanup — on any construction
+the original error that triggered the cleanup: on any construction
 failure, cancelled or not. **A single cancellation landing
-during `_close_quietly`'s own `await conn.close()` — the same suspension
-point this whole change is protecting — no longer aborts the close.**
+during `_close_quietly`'s own `await conn.close()` (the same suspension
+point this whole change is protecting) no longer aborts the close.**
 The close now runs as its own task, shielded from that first
 cancellation; on catching it, `_close_quietly` explicitly awaits the same
-task again — unshielded, but a second throw into that await only happens
-on an explicit second `cancel()` — so the close is held open until it has
+task again, unshielded, but a second throw into that await only happens
+on an explicit second `cancel()`, so the close is held open until it has
 actually completed before the cancellation is allowed to propagate. **A
 second cancellation delivered while that second await is in flight is not
 covered**: an unshielded `await` on a task propagates the awaiting
 coroutine's own cancellation into that task, so this one genuinely
 interrupts `conn.close()` mid-flight, abandons the close, and replaces
-whatever error — including a construction failure the cleanup exists to
-protect — is currently propagating with this new `CancelledError`. The
+whatever error (including a construction failure the cleanup exists to
+protect) is currently propagating with this new `CancelledError`. The
 residual is narrower than before, not gone: it now takes two
 cancellations arriving in that specific window, not one, and it is
 tracked separately, not in scope for this note.
 
 **What to do.** Nothing, unless a script wrapped CLI invocations in its own
-timeout-and-kill logic to work around the old hang — that workaround is no
+timeout-and-kill logic to work around the old hang: that workaround is no
 longer necessary, though it remains harmless. A script that inspected the
 process's exit code will now see an immediate non-zero exit instead of an
 indefinite hang. A library caller that wraps `from_config()`, `get_store()`,
 or a store's `close()` / `close_all()` in a timeout, or whose surrounding
 task can otherwise be cancelled during any of those calls, no longer needs
-its own workaround for a leaked connection worker in the ordinary case —
+its own workaround for a leaked connection worker in the ordinary case:
 construction and close alike now close the connection before a single
 cancellation propagates. **One window survives**: a *second* cancellation
 delivered to the cleanup's own `await conn.close()` while it is already
@@ -1538,17 +1538,17 @@ draining a first one, described above, still escapes before that close
 completes, so the worker can leak there. The exposure is narrowed to that
 double-cancellation window, not removed; reaching it takes two independent
 cancellation requests landing on the same task, not one. **Neither
-`TaskGroup` nor `asyncio.timeout()` does that on its own** — verified by
+`TaskGroup` nor `asyncio.timeout()` does that on its own**: verified by
 reading both directly: `Timeout._on_timeout()` calls `task.cancel()` from a
 single scheduled callback with no reschedule, and `TaskGroup._abort()`
 cancels each child once and then guards itself on its own `_aborting`
 flag, never calling `cancel()` again on a task it has already aborted. A
 task that swallows that one cancellation and keeps running is left
-running, not cancelled a second time — confirmed directly: made to
+running, not cancelled a second time, confirmed directly: made to
 swallow it, a task under either just hangs past the deadline instead of
 being cancelled again. What would actually reach this window is a caller
-that itself issues a second, independent `cancel()` on the same task — a
-manual cancel-then-force-cancel escalation is the shape — but no call
+that itself issues a second, independent `cancel()` on the same task (a
+manual cancel-then-force-cancel escalation is the shape) but no call
 site in this codebase does that, so no example is given here; verify that
 any caller you have in mind genuinely calls `cancel()` twice before
 assuming it is exposed. If your
@@ -1563,28 +1563,28 @@ directly from `engrava`, like every other exception in the reference table.
 The troubleshooting entry documenting the old import failure is gone along
 with it.
 
-**A hook that calls back into dedup no longer deadlocks — a resolved defect,
+**A hook that calls back into dedup no longer deadlocks: a resolved defect,
 in the reader's favour.** No schema change.
 
 **Who is affected.** Anyone whose `on_store` hook (or anything else reached
 during the insert pipeline of `create_thought(deduplicate=True)`,
 `get_or_create()`, or `upsert_by_hash()`) itself awaits one of those same
-three methods on the same store instance, from the same task — a hook that
+three methods on the same store instance, from the same task; a hook that
 records its own enrichment as a separately deduplicated thought is the
-concrete shape. On `0.6.x`, `_dedup_lock` — a plain, non-reentrant
-`asyncio.Lock` — was held for the whole outer call, insert pipeline and
+concrete shape. On `0.6.x`, `_dedup_lock` (a plain, non-reentrant
+`asyncio.Lock`) was held for the whole outer call, insert pipeline and
 `on_store` included, because the miss branch of all three methods recursed
 back into the public `create_thought()` from inside that lock's own `async
 with` block. A same-task re-entry into any of the three then blocked on a
-lock the same task already held and could never release first — an
+lock the same task already held and could never release first: an
 unconditional hang, not a race.
 
 **Executed directly, guarded by a bounded wait so the hang could be observed
 rather than actually blocking forever:** a hook that, on a miss, awaits
 `get_or_create()` against different, already-existing content (so the
 inner call is a hit and does not recurse into the hook again) stalled past
-the bound on each of the three entry points — `create_thought
-(deduplicate=True)`, `get_or_create()`, and `upsert_by_hash()` — on `v0.6.0`.
+the bound on each of the three entry points (`create_thought(deduplicate=True)`,
+`get_or_create()`, and `upsert_by_hash()`) on `v0.6.0`.
 The identical setup completed normally, on all three entry points, on
 `0.7.0`.
 
@@ -1594,20 +1594,20 @@ spawns and awaits hit `_dedup_lock` for the same reason the same-task case
 did. Executed directly, guarded by the same
 bounded wait as above: a hook that spawns a task to await `get_or_create()`
 against different, already-existing content and then awaits that task stalled
-past the bound on all three entry points — `create_thought(deduplicate=True)`,
-`get_or_create()`, and `upsert_by_hash()` — on `v0.6.0`, and completed
+past the bound on all three entry points (`create_thought(deduplicate=True)`,
+`get_or_create()`, and `upsert_by_hash()`) on `v0.6.0`, and completed
 normally on all three on `0.7.0`.
 
 **Who is not affected.** A hook that reaches none of the three dedup entry
-points again on the same store instance — directly, or through a wrapper such
-as `bulk_store(deduplicate=True)` — did not reach `_dedup_lock` a second time,
+points again on the same store instance (directly, or through a wrapper such
+as `bulk_store(deduplicate=True)`) did not reach `_dedup_lock` a second time,
 so it did not hang *on that lock* on `0.6.x`, whether the callback runs on the
 same task or one it spawns and awaits. **Such a hook can
 still fail on `0.7.0`, on a different lock.** `_write_lock` guards writes
 beyond the three dedup methods, and a spawned task gets none of the same-task
 reentrancy that closes the gap above: a hook that spawns a task to call plain
-`create_thought()` — not touching `create_thought(deduplicate=True)`,
-`get_or_create()`, or `upsert_by_hash()` — from inside an enclosing
+`create_thought()` (not touching `create_thought(deduplicate=True)`,
+`get_or_create()`, or `upsert_by_hash()`) from inside an enclosing
 `suspend_auto_commit()` window raises `WriteLockTimeoutError` on `0.7.0`, the
 same residual mechanism the next paragraph describes. Executed directly: that
 hook, armed inside an open `suspend_auto_commit()` window with a short
@@ -1618,30 +1618,30 @@ than completing or hanging past the bound.
 window.** Outside such a window, both `_dedup_lock` and `_write_lock` are
 released before `on_store` runs (see "What changed" below), which is why the
 spawned-task shape above completes on `0.7.0`. The residual risk is that the
-*calling* task already holds `_write_lock` across the whole call — the
-concrete case is an outer `suspend_auto_commit()` window — because a task
+*calling* task already holds `_write_lock` across the whole call (the
+concrete case is an outer `suspend_auto_commit()` window) because a task
 spawned and awaited from inside that window cannot reuse its parent's
 task-reentrant grant, and blocks on the lock its parent task is holding.
 Executed directly on `0.7.0`: the same spawn-and-await hook, driven from
 inside an open `suspend_auto_commit()` window, raised `WriteLockTimeoutError`
-instead of completing — the task-reentrant write-lock hazard documented
+instead of completing: the task-reentrant write-lock hazard documented
 elsewhere in this file. A non-positive `write_lock_acquire_timeout_seconds`
 (`0`, or negative; the setting takes no validation) is a separate risk: a task
 that does not already hold the write lock raises `WriteLockTimeoutError`
-immediately, even against a free lock, with no enclosing window required — the
+immediately, even against a free lock, with no enclosing window required: the
 same gap documented above and in the `flush_access_buffer()` reproduction
 later in this section.
 
 **What changed.** Serialising the dedup probe-and-insert window narrowed
 `_dedup_lock`'s scope to end where the probe-and-insert span ends, before
-`_finish_create_thought()` — and therefore `on_store` — runs, rather than
+`_finish_create_thought()` (and therefore `on_store`) runs, rather than
 wrapping the entire call. This was not aimed at reentrancy; it is a side
 effect of the same restructuring documented above (the miss branch calling
 the internal insertion step directly instead of recursing through the
 public method), which happened to move `on_store` outside the lock's scope
 entirely.
 
-**What to do.** Nothing — this is a fix, not a new obligation. If you
+**What to do.** Nothing: this is a fix, not a new obligation. If you
 previously worked around the hang (routing such a hook's dedup call through
 a separate store instance, or avoiding the recursive call shape entirely),
 the workaround is no longer necessary, though it remains harmless. If a test
@@ -1652,9 +1652,9 @@ was expected to fire), it will no longer fire for this reason.
 it and raise `WriteLockTimeoutError`.** No schema change.
 
 **Who is affected.** Anyone with access tracking enabled
-(`access_tracking_enabled=True`) whose `flush_access_buffer()` call —
-explicit, or the automatic one at a consolidation cycle boundary or on
-`close()` — can run while a different task holds the store's write lock. In
+(`access_tracking_enabled=True`) whose `flush_access_buffer()` call (explicit,
+or the automatic one at a consolidation cycle boundary or on
+`close()`) can run while a different task holds the store's write lock. In
 `v0.6.0` the flush took no lock. It now waits for the lock and raises
 `WriteLockTimeoutError` when it cannot take it within
 `write_lock_acquire_timeout_seconds`. A flush with nothing buffered returns `0`
@@ -1668,7 +1668,7 @@ a call that raises `WriteLockTimeoutError` has taken nothing out of the buffer.
 Executed directly on 0.7.0: one access event buffered, a different
 task holding the write lock open (via its own `suspend_auto_commit()` window)
 for longer than a `write_lock_acquire_timeout_seconds` of `0.2`, then
-`flush_access_buffer()` called — it raised `WriteLockTimeoutError` and the
+`flush_access_buffer()` called: it raised `WriteLockTimeoutError` and the
 event was still buffered; once the window closed, a retry returned `1` and the
 row's `access_count` was `1`. With `write_lock_acquire_timeout_seconds=0`, one
 buffered event and no other task, two consecutive `flush_access_buffer()`
@@ -1682,7 +1682,7 @@ whose other tasks hold long `suspend_auto_commit()` windows. `close()` catches
 and logs a flush failure, so a `close()` whose flush times out on the lock
 writes nothing.
 
-**`restore` now refuses an `embedding` row that is not a valid domain record —
+**`restore` now refuses an `embedding` row that is not a valid domain record:
 not only one whose `model_name`/`dimension` disagree with the target.** No
 schema change.
 
@@ -1691,22 +1691,22 @@ schema change.
 that record's own constraints: a non-empty `owner_type`, a non-empty
 `owner_id`, an ISO-8601 `created_at`, and a `dimension` greater than zero.
 Every one of those constraints already existed in the domain model before
-this change — `store_embedding()` was never able to write a row violating
+this change: `store_embedding()` was never able to write a row violating
 them. The only way a snapshot can carry a row that fails one of them is if it
 already came from a database holding one, and the only way a database can
-hold one is if some earlier restore inserted it without validation — which
+hold one is if some earlier restore inserted it without validation, which
 is exactly the gap this release closes. Checked directly against every
 tagged release `v0.2.0` through `v0.6.0`: none of them validates an
 `embedding` row's content on restore, only its column types, so any of them
 could have written such a row from a sufficiently adversarial or corrupted
 input snapshot, and `snapshot` re-exports whatever is stored without
-re-validating it — so the defect propagates forward through repeated
+re-validating it, so the defect propagates forward through repeated
 restore/snapshot cycles once introduced. A snapshot produced from a database
 that has only ever been written through `store_embedding()` / `create_thought()`
 never contains such a row, on any released version.
 
 **Who is not affected.** Anyone restoring a snapshot whose `embedding` rows
-came from normal use — the vast majority. This does not reject a valid
+came from normal use: the vast majority. This does not reject a valid
 snapshot from an older release; every `embedding` row a supported write path
 can produce already satisfies these constraints today and always has.
 
@@ -1717,22 +1717,22 @@ whatever the snapshot declared, typed but not otherwise checked. It now
 rejects the same four defects `store_embedding()` has always rejected.
 
 **What to do.** If a restore now fails naming an invalid embedding record,
-the flagged row was already invalid — not something this release broke.
+the flagged row was already invalid, not something this release broke.
 Inspect it with `--skip-embeddings` (import everything else, then re-embed
 the affected thoughts yourself) or `--re-embed` (regenerate every vector
 from the target's own provider) instead of the plain vectors; either avoids
 importing the bad row at all. If you must recover the original vector
-first, edit the offending line in the snapshot file directly — it is plain
-JSONL — before restoring.
+first, edit the offending line in the snapshot file directly (it is plain
+JSONL) before restoring.
 
 **The entries above are not a complete inventory of what changed.**
 A reader whose store is subclassed, hooked, wrapped in `suspend_auto_commit()`,
 or driven from more than one task in a combination not covered above should
-test that exact combination directly — treating its absence from this list
+test that exact combination directly: treating its absence from this list
 as a clean bill is not a conclusion this section supports.
 
 **A merge restore into a journalled target can now refuse instead of
-silently replacing data — the journalled-merge collision gate.** No schema
+silently replacing data: the journalled-merge collision gate.** No schema
 change.
 
 **Who is affected.** Anyone who has journaling on (`journal.enabled: true` in
@@ -1741,7 +1741,7 @@ snapshot **without `--clear`** into a target whose `journal_entry` table
 already has rows, where an incoming record collides with one already there
 on a primary key or a `UNIQUE` constraint. The concrete shape is a scripted
 or periodic restore that merges overlapping or repeated snapshots into a
-long-lived journalled store — that restore, run again the way it always was,
+long-lived journalled store: that restore, run again the way it always was,
 now fails instead of completing.
 
 **Executed, on a database with one journalled thought:** restoring that same
@@ -1751,20 +1751,20 @@ database's own snapshot back into itself, with no `--clear` and no override:
 Error: Restore refused: snapshot line 2 collides with an existing row (matching primary key or UNIQUE constraint), and the target's journal_entry table is not empty. Replacing that row would leave the audit trail describing data this merge discarded, while 'engrava verify' kept reporting the chain as valid. Re-run with --orphan-journal-entries to allow the merge and accept that gap, or with --clear to discard the journal along with the data.
 ```
 
-exit code `1`, and nothing from the snapshot is written — the whole restore
+exit code `1`, and nothing from the snapshot is written: the whole restore
 rolls back, not only the colliding line. The identical restore with
 `--orphan-journal-entries` added prints `Restored 1 records from backup.jsonl`
 and exits `0`, matching 0.6.x behaviour exactly.
 
-**Who is not affected.** Anyone who has never enabled journaling — the
-default, and the CLI never turns it on for you — never has a non-empty
+**Who is not affected.** Anyone who has never enabled journaling (the
+default, and the CLI never turns it on for you) never has a non-empty
 `journal_entry` table, so the gate's condition is never met and every restore
 behaves exactly as before. A restore that always passes `--clear` is also
 unaffected: `--clear` empties `journal_entry` before the gate is evaluated,
 so the check sees an empty table and never triggers, the same as it always
 did. And a merge restore whose incoming records never collide with anything
-already in the target — the common case for a snapshot restored into a
-different, disjoint database — sees no refusal either, journalled or not.
+already in the target (the common case for a snapshot restored into a
+different, disjoint database) sees no refusal either, journalled or not.
 
 **What changed.** Before this release, a merge restore inserted every record
 with `INSERT OR REPLACE` unconditionally, so a collision silently replaced
@@ -1774,12 +1774,12 @@ Now, while `journal_entry` is non-empty and neither `--clear` nor
 `--orphan-journal-entries` is given, every incoming record is written with a
 plain `INSERT` instead, so SQLite itself refuses the collision. The gate is
 conservative, not precise: it refuses *any* such collision once a journal
-exists, including one on a row the journal never actually described — it
+exists, including one on a row the journal never actually described: it
 does not try to work out in advance which collisions are safe.
 
 **What to do.** If your restore fails with the message above and you have
-weighed the resulting audit gap — the journal will describe data the merge
-just replaced, though `verify` keeps reporting it as valid — add
+weighed the resulting audit gap (the journal will describe data the merge
+just replaced, though `verify` keeps reporting it as valid), add
 `--orphan-journal-entries` to the same invocation to restore the previous
 behaviour unchanged. If instead the target should be replaced wholesale, use
 `--clear`, which empties the journal along with the data and never hits this
@@ -1789,7 +1789,7 @@ and [Audit Trail](audit-trail.md#backup--retention-note) for the full
 mechanism the override accepts.
 
 **Logger name change: the vector-search backend's logger moved with the module.**
-No schema change, and no behaviour change to search itself — only where its log
+No schema change, and no behaviour change to search itself: only where its log
 records appear.
 
 - `engrava.extensions.vector_sqlite_vec` was re-homed to
@@ -1797,7 +1797,7 @@ records appear.
   an extension); the old import path keeps working via an alias.
 - The module's logger, `logging.getLogger(__name__)`, moved with it: it now
   reports as `engrava.infrastructure.sqlite.vector_sqlite_vec` instead of
-  `engrava.extensions.vector_sqlite_vec`. The alias does not cover this — a
+  `engrava.extensions.vector_sqlite_vec`. The alias does not cover this: a
   logger's name comes from the real module's `__name__`, not the path used to
   import it.
 - **What to do:** update any log-based alerting rule or dashboard filter keyed
@@ -1805,7 +1805,7 @@ records appear.
   appearing with no error or warning.
 
 **A real row-version guard on the four update paths, and a new `revision`
-column behind it.** **Schema change:** `user_version` 20 → 21, additive —
+column behind it.** **Schema change:** `user_version` 20 to 21, additive:
 `thought`, `edge` and `action` each gain `revision INTEGER NOT NULL DEFAULT 0`
 (not `embedding`, which carries no revision of its own). The migration runs
 automatically on the next `ensure_schema()` / factory open; no backfill step
@@ -1813,44 +1813,44 @@ is needed, since the default already gives every pre-existing row `revision =
 0`, identical to a freshly inserted one.
 
 **What changed.** `update_thought` and `restore_thought` already carried a
-version guard, but it compared `updated_cycle` — a cognitive-recency signal
+version guard, but it compared `updated_cycle`: a cognitive-recency signal
 nothing in the store ever advanced on its own, so an ordinary concurrent edit
 passed it silently. That guard now compares and increments `revision`
 instead, and the engine bumps it on every guarded write automatically, with
 no caller action required to arm it. `update_edge` and `update_action` gain
-the same guard for the first time — before this release, neither could ever
+the same guard for the first time: before this release, neither could ever
 raise `StaleDataError` under any circumstance.
 
 **Who is affected.** Anyone relying on the previous silence: a competing edit
-that used to land unnoticed — whether from a second task nested inside a
+that used to land unnoticed (whether from a second task nested inside a
 caller-owned hook on the same store, or, for the first time, from a
-**second connection or process writing the same database file** — now makes
+**second connection or process writing the same database file**) now makes
 the guarded write raise `StaleDataError` instead. Code that never saw a
 conflict because conflicts were invisible needs a retry idiom: re-read the
-row, recompute the intended change, and reissue the call — do not replay the
+row, recompute the intended change, and reissue the call: do not replay the
 original arguments against the stale read. See
 [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror) for
 the full contract.
 
 **What did not change.** No public method gained, lost, or renamed a
-parameter — `revision` is not a field on any domain model and is not
+parameter: `revision` is not a field on any domain model and is not
 returned by `model_dump()` or any read path; it is an internal column the
 guarded `UPDATE` statements alone read and write. There is still no
 caller-supplied expectation to pass (no `expected_revision` argument on any
-method) — a caller cannot yet assert "reject this write unless the row is
+method): a caller cannot yet assert "reject this write unless the row is
 still exactly the one I read"; only the engine's own automatic bump is
 enforced. `create_thought` / `create_edge` / `create_action` are unaffected:
 a newly inserted row simply starts at `revision = 0`.
 
 **Stored timestamps are rewritten into one canonical UTC form.** The same
-`user_version` 20 → 21 migration also rewrites stored timestamp text; it adds no
+`user_version` 20 to 21 migration also rewrites stored timestamp text; it adds no
 column of its own.
 
 **What changed.** Engrava now stores every timestamp it accepts in one form,
 `2026-07-01T00:00:00+00:00`: a value with an offset is converted to UTC, and a
 value without one is read as UTC. On 0.6.x a value without an offset was stored
 exactly as written and compared as text, so `2026-07-01 00:00:00` sorted before
-every `2026-07-01T…` value of the same day, and a basic-format
+every `2026-07-01T...` value of the same day, and a basic-format
 (`20260701T000000`) or week-date (`2026-W27-3`) value sorted after every
 extended value of the same year. An `expires_at` in those forms expired early, or
 not until the next calendar year, and valid-time comparisons could match the
@@ -1932,8 +1932,8 @@ additive steps:
 
 | Step | Change | Existing-row behavior |
 |---|---|---|
-| 18 → 19 | Adds `edge.metadata_json` | Existing edges read back `metadata == {}`. |
-| 19 → 20 | Adds nullable `thought.archived_at` | An older hygiene-archived row has no wall-clock timestamp and fails closed: it is not auto-GC-eligible while the wall-clock restore window is active. |
+| 18 -> 19 | Adds `edge.metadata_json` | Existing edges read back `metadata == {}`. |
+| 19 -> 20 | Adds nullable `thought.archived_at` | An older hygiene-archived row has no wall-clock timestamp and fails closed: it is not auto-GC-eligible while the wall-clock restore window is active. |
 
 Neither step drops a table or rewrites user content. The columns are added
 automatically with a neutral default or `NULL`. A physical pre-upgrade backup is
@@ -1956,10 +1956,10 @@ Review these behavior changes before deployment:
   `vector_arm_degradation_count`.
 - **Custom embedding providers must expose a public `dimension`.**
   `EmbeddingProviderProtocol` has always required it, but nothing checked it at
-  construction and the 0.5 core read it at exactly one site, off the query path
-  — so a provider that kept the value privately (`self._dimension`, no public property)
+  construction and the 0.5 core read it at exactly one site, off the query path,
+  so a provider that kept the value privately (`self._dimension`, no public property)
   worked on 0.5 for as long as nothing called `verify_embedding_model()`, which
-  is that site. 0.6 reads it on **every** vector search, before any comparison —
+  is that site. 0.6 reads it on **every** vector search, before any comparison:
   unless a `sqlite-vec` backend is configured, whose own `vec0` table declares
   the dimension and is consulted first. Such a provider now raises
   `EmbeddingProviderContractError` (an `EngravaError` subclass) naming the
@@ -1981,17 +1981,17 @@ Review these behavior changes before deployment:
   ```
 
   The check is **lazy**: constructing a store with such a provider still
-  succeeds, and a store that never searches by vector — and never calls
-  `verify_embedding_model()` — is unaffected. Call `verify_embedding_model()`
+  succeeds, and a store that never searches by vector (and never calls
+  `verify_embedding_model()`) is unaffected. Call `verify_embedding_model()`
   after construction to fail at startup instead; it raises the same typed error.
-  This is not a contract change — the protocol required the member before 0.6;
+  This is not a contract change: the protocol required the member before 0.6;
   only the point at which it is read, and the error you get, have changed.
 - **An edge stored with `decay_multiplier = 0.0` read back as `1.0` on 0.5.x.**
   The column held the value you wrote, but the decode tested it for truthiness
   and substituted the `1.0` default, so a deliberate `0.0` never survived the
   read. Because `update_edge` rebuilds the whole record from that read and
-  writes every column back, any later change to such an edge — a new `weight`,
-  or an `invalidate_edge` call closing its valid-time interval — persisted `1.0`
+  writes every column back, any later change to such an edge (a new `weight`,
+  or an `invalidate_edge` call closing its valid-time interval) persisted `1.0`
   over the stored `0.0`, unless that same call set `decay_multiplier` itself.
   0.6 decodes the column on presence rather than truthiness, so `0.0` now
   round-trips as written. **Upgrading does not restore a value that was already
@@ -2032,12 +2032,12 @@ startup. The schema migration runs automatically on first open as usual.
 
 | Step | Change | Existing-row behavior |
 |---|---|---|
-| 14 → 15 | Adds the composite `edge(edge_type, to_thought_id)` lookup index | Query-plan improvement only; no row changes. |
-| 15 → 16 | Adds nullable `thought.action_outcome_score` and `idx_action_source_thought` | Existing thoughts have no action-outcome aggregate until linked terminal actions produce one. |
-| 16 → 17 | Adds nullable `thought.provenance` plus session/actor JSON expression indexes | Existing thoughts have no captured provenance. |
-| 17 → 18 | Adds `thought.pinned` and nullable `thought.archived_at_cycle` | Existing thoughts read as `pinned=False`; no row is treated as hygiene-archived. |
+| 14 -> 15 | Adds the composite `edge(edge_type, to_thought_id)` lookup index | Query-plan improvement only; no row changes. |
+| 15 -> 16 | Adds nullable `thought.action_outcome_score` and `idx_action_source_thought` | Existing thoughts have no action-outcome aggregate until linked terminal actions produce one. |
+| 16 -> 17 | Adds nullable `thought.provenance` plus session/actor JSON expression indexes | Existing thoughts have no captured provenance. |
+| 17 -> 18 | Adds `thought.pinned` and nullable `thought.archived_at_cycle` | Existing thoughts read as `pinned=False`; no row is treated as hygiene-archived. |
 
-All four steps run automatically, in order, on first `ensure_schema()` —
+All four steps run automatically, in order, on first `ensure_schema()`:
 each is committed on its own (there is no single transaction spanning all
 four; `user_version` advances one step at a time as each step succeeds). They
 add columns or indexes without dropping or rewriting user content.
@@ -2057,8 +2057,8 @@ in 0.5.0:
 | `engrava-mcp` (installed by engrava) | `engrava-mcp` (installed by the `engrava-mcp` package) |
 | client `mcp.json`: `command: engrava-mcp` | client `mcp.json`: `command: uvx`, `args: ["engrava-mcp"]` |
 
-- **Watch out:** `pip install "engrava[mcp]"` against engrava 0.5 **does not fail**
-  — pip ignores the now-unknown extra and installs bare `engrava`, so you may think
+- **Watch out:** `pip install "engrava[mcp]"` against engrava 0.5 **does not fail**:
+  pip ignores the now-unknown extra and installs bare `engrava`, so you may think
   the server was installed when it was not. Install `engrava-mcp` instead.
 - Update any pinned requirement strings (`engrava[mcp]>=...`) to depend on
   `engrava-mcp`, not just reinstall.
@@ -2076,8 +2076,8 @@ read-only mode).
 
 ### 0.3 -> 0.4
 
-Version 0.4 introduces a second time axis — **valid time** (`valid_from` /
-`valid_until`), the period during which a fact is true in the world — alongside
+Version 0.4 introduces a second time axis: **valid time** (`valid_from` /
+`valid_until`), the period during which a fact is true in the world, alongside
 the existing transaction time (`created_at`). See
 [The Bi-temporal Model](bitemporal.md) for the full feature, the four query
 predicates, and `invalidate`. From an upgrade standpoint, the change is
@@ -2086,9 +2086,9 @@ predicates, and `invalidate`. From an upgrade standpoint, the change is
 **The migration runs on first open, with zero data loss.** The first time a
 0.4 process calls `ensure_schema()` (most apps already do this at startup), the
 core schema steps forward from `user_version = 12` (the 0.3 schema) to
-`user_version = 14` in **two additive steps** (12 → 13 adds the valid-time
-columns and their indexes; 13 → 14 adds the hot-path indexes), each committed
-on its own as it succeeds — not as one shared transaction across both.
+`user_version = 14` in **two additive steps** (12 to 13 adds the valid-time
+columns and their indexes; 13 to 14 adds the hot-path indexes), each committed
+on its own as it succeeds, not as one shared transaction across both.
 `pip install --upgrade engrava` plus your normal startup is all that
 is required:
 
@@ -2099,7 +2099,7 @@ pip install --upgrade engrava
 
 What the migration does:
 
-- **Adds two nullable columns** — `valid_from` and `valid_until` — to both the
+- **Adds two nullable columns** (`valid_from` and `valid_until`) to both the
   `thought` and `edge` tables, plus supporting indexes. Nothing is dropped or
   rewritten beyond adding columns; **no row is lost or modified in content**,
   and the row counts are unchanged.
@@ -2109,21 +2109,21 @@ What the migration does:
   (`NULL`).
 - **Leaves legacy rows and all edges open-from.** A thought with no `created_at`
   (a legacy row) keeps `valid_from = NULL`. **Every existing edge** keeps both
-  bounds `NULL` — the edge table has no calendar timestamp to source a date
+  bounds `NULL`: the edge table has no calendar timestamp to source a date
   from, so the migration honestly leaves them open rather than fabricating one.
 - **Adds four hot-path indexes.** A second additive step creates indexes that
   back the equality filters and the sort column hit on every common read
   (edges by their target thought, a thought's embedding by owner, listing
   thoughts in recency order, and filtering thoughts by type). This is a
-  pure index addition — **no row is read, modified, or removed**, and the row
+  pure index addition: **no row is read, modified, or removed**, and the row
   counts are unchanged. The connection is also opened with `synchronous=NORMAL`
   and `busy_timeout=5000` (a PRAGMA-only change with no on-disk effect). Like
   the valid-time step, it runs automatically on first open with zero data loss.
 
 **Structured (MindQL) queries are unchanged.** A query that uses no temporal
 predicate behaves exactly as it did on 0.3. And because a `NULL` bound is treated
-as an **open interval end** (−∞ / +∞), the open-from rows above still match
-`valid_now` and `valid_at` queries — an un-dated fact is treated as "valid since
+as an **open interval end** (unbounded start or unbounded end), the open-from rows above still match
+`valid_now` and `valid_at` queries: an un-dated fact is treated as "valid since
 the beginning of time", not as "excluded". So adopting valid time is incremental:
 you can start annotating new facts whenever you like, and the old ones keep
 surfacing in temporal queries until you choose to bound them.
@@ -2136,7 +2136,7 @@ keyword/full-text search are not schema changes but do change results:
   contained *every* word) may now return results. This is the intended fix; if you
   relied on strict all-words matching, use uppercase `AND` or a quoted phrase
   explicitly. See [Keyword query syntax](search.md#keyword-query-syntax-fts).
-- Stored embeddings are **not** re-computed by the upgrade — the full-content
+- Stored embeddings are **not** re-computed by the upgrade: the full-content
   embedding fix and the `max_seq_length` fix take effect only when a thought is
   re-written (re-created, or its `essence`/`content` updated), at which point it is
   re-embedded with the corrected input. Existing vectors are untouched until then.
@@ -2152,7 +2152,7 @@ keyword/full-text search are not schema changes but do change results:
 in-tree `engrava[mcp]` extra. As of 0.5 the server moved to its own package,
 [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) (`uvx engrava-mcp`); the
 `engrava[mcp]` extra and the in-engrava `engrava-mcp` command are removed. See the
-0.4 → 0.5 notes below for migration.
+0.4 to 0.5 notes below for migration.
 
 This is a schema-changing minor upgrade, so follow the
 [rolling-upgrades](#rolling-upgrades-multiple-workers) procedure (back up,
@@ -2169,8 +2169,8 @@ against one database file.
 - Extension schema migration tracking is now part of the upgrade path.
 - Upgrade-path CI validates the previous release against a wheel built from
   `HEAD`, not a fixed version pair or an editable checkout. That wheel still
-  carries `HEAD`'s own `pyproject.toml` version — the release pipeline bumps
-  the version later, in its own separate build — so it is not the exact
+  carries `HEAD`'s own `pyproject.toml` version (the release pipeline bumps
+  the version later, in its own separate build), so it is not the exact
   wheel that gets published, only the same source tree.
   `ENGRAVA_UPGRADE_FROM_SPEC` is bumped on every release so the job always
   exercises last-released -> `HEAD`.

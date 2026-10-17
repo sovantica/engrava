@@ -1,12 +1,12 @@
 # The Bi-temporal Model
 
 Engrava can track **two independent time axes** for a fact: *when you stored it*
-and *when it is true in the world*. This page explains the second axis —
-**valid time** — what it is, how it differs from the clocks Engrava already has,
+and *when it is true in the world*. This page explains the second axis
+(**valid time**): what it is, how it differs from the clocks Engrava already has,
 and the small set of opt-in tools that work with it.
 
 > Valid time is **entirely optional**. If you only ever care about "what is true
-> now", you can ignore everything on this page — the defaults already behave the
+> now", you can ignore everything on this page: the defaults already behave the
 > way you want (see [When you don't need valid time](#when-you-dont-need-valid-time)).
 
 ## Two clocks (three, actually)
@@ -25,7 +25,7 @@ questions. Keep them apart:
   fields are caller-settable, though, and an explicit update is not checked
   against the previous value.
 - **Valid time** is about the world, not your database. "The user lived in
-  Berlin from January to June" is a statement about reality — it is true for a
+  Berlin from January to June" is a statement about reality: it is true for a
   window that has nothing to do with when you happened to write it down. You set
   it; Engrava only stores and queries it.
 
@@ -33,13 +33,13 @@ questions. Keep them apart:
 
 The **cycle** (`created_cycle`) is *not* a calendar. It is a monotonically
 increasing integer **you** advance once per agent turn (see
-[Core Concepts → Cycle](concepts.md#cycle-the-agent-clock)). It drives recency
+[Core Concepts: Cycle](concepts.md#cycle-the-agent-clock)). It drives recency
 and dreaming math; it is deliberately wall-clock-independent.
 
 Valid time, by contrast, is an **ISO-8601 calendar timestamp** describing the
 real world. A fact can have a low `created_cycle` (you learned it early in the
 agent's life) yet a `valid_from` far in the future, or vice versa. Never reach
-for the cycle when you mean a date — they are different tools for different jobs.
+for the cycle when you mean a date: they are different tools for different jobs.
 
 ## `valid_from` / `valid_until`: an interval, with open ends
 
@@ -47,26 +47,26 @@ Both `valid_from` and `valid_until` are **nullable ISO-8601 strings** on
 `ThoughtRecord` and `EdgeRecord`. Together they describe the half-open interval
 during which the fact is considered true:
 
-- **`valid_from = None`** — *open lower bound*. The fact is treated as valid
-  **from the beginning of time** (−∞). "We don't know (or don't care) when this
+- **`valid_from = None`**: *open lower bound*. The fact is treated as valid
+  **from the beginning of time** (no lower bound). "We don't know (or don't care) when this
   started; it has always been true as far as we're concerned."
-- **`valid_until = None`** — *open upper bound*. The fact is treated as
-  **still valid, with no known end** (+∞). This is the common case for a fact
+- **`valid_until = None`**: *open upper bound*. The fact is treated as
+  **still valid, with no known end** (no upper bound). This is the common case for a fact
   that is currently true.
-- Both `None` (the default for every newly created record) — the fact is valid
+- Both `None` (the default for every newly created record): the fact is valid
   **for all time** and matches every "is it valid?" query.
 
 > **NULL = open, not unknown-and-excluded.** This is the single most important
 > rule on this page. A NULL bound means the interval extends to infinity on that
-> side, so a row with open bounds *stays visible* to point-in-time queries — it
+> side, so a row with open bounds *stays visible* to point-in-time queries: it
 > is not filtered out. That is what makes adopting valid time incremental: facts
 > you never annotate keep showing up exactly as before.
 
 > **Bounds may not be inverted.** When you set *both* `valid_from` and
-> `valid_until`, the interval must run forwards — `valid_from` at or before
+> `valid_until`, the interval must run forwards: `valid_from` at or before
 > `valid_until`, compared as instants (so offsets are reconciled first). An equal
 > pair (a zero-length, instantaneous fact) is allowed; a strictly inverted pair
-> is rejected on write — construction, the update path, and `invalidate` all
+> is rejected on write: construction, the update path, and `invalidate` all
 > refuse it. Because the invariant lives in the domain model, the store also
 > validates on **read**: a row that became inverted out of band (written by an
 > older build before this check existed, or edited directly in the database file)
@@ -81,16 +81,16 @@ Valid time is queried through four **opt-in** `WHERE` predicates in
 tables (the two record types that carry valid-time columns). A query that uses
 **no** temporal predicate behaves exactly as it did before this feature existed.
 
-| Predicate | Arguments | Matches a row when… | NULL bounds |
+| Predicate | Arguments | Matches a row when... | NULL bounds |
 |---|---|---|---|
 | `valid_now` | none | the interval contains the current instant | tolerant (open bound = always in range) |
 | `valid_at <ts>` | one timestamp | the interval contains `<ts>` | tolerant |
-| `valid_within <start> <end>` | two timestamps | the interval **overlaps** the half-open window `[<start>, <end>)` — not the closed range the arguments might suggest | tolerant |
-| `valid_between <start> <end>` | two timestamps | the interval is **fully contained** in `[<start>, <end>]` | **strict** — open-bound rows are excluded |
+| `valid_within <start> <end>` | two timestamps | the interval **overlaps** the half-open window `[<start>, <end>)`: not the closed range the arguments might suggest | tolerant |
+| `valid_between <start> <end>` | two timestamps | the interval is **fully contained** in `[<start>, <end>]` | **strict**: open-bound rows are excluded |
 
 ### Worked semantics
 
-The first three predicates treat a NULL bound as ±∞, so open-ended facts stay in
+The first three predicates treat a NULL bound as unbounded in either direction, so open-ended facts stay in
 the result. `valid_between` is the deliberate exception: "fully contained"
 cannot be true of an interval that runs to infinity, so it requires **real
 bounds on both ends** and drops any row with a NULL `valid_from` or
@@ -102,10 +102,10 @@ The upper bound is **exclusive** (`valid_until` is the first instant the fact is
 | Query | Result | Why |
 |---|---|---|
 | `valid_at '2026-03-15...'` | match | `2026-03-15` is inside `[Jan 1, Jul 1)` |
-| `valid_at '2026-07-01...'` | no match | upper bound is exclusive — `Jul 1` is already out |
+| `valid_at '2026-07-01...'` | no match | upper bound is exclusive: `Jul 1` is already out |
 | `valid_at '2025-12-01...'` | no match | before `valid_from` |
-| `valid_within '2026-06-01...' '2026-12-01...'` | match | the intervals overlap (Jun–Jul) |
-| `valid_within '2026-07-01...' '2026-12-01...'` | no match | the window's own lower bound sits exactly at the fact's exclusive upper bound — the overlap is half-open on **both** intervals, so a shared boundary instant is not itself an overlap |
+| `valid_within '2026-06-01...' '2026-12-01...'` | match | the intervals overlap (Jun-Jul) |
+| `valid_within '2026-07-01...' '2026-12-01...'` | no match | the window's own lower bound sits exactly at the fact's exclusive upper bound: the overlap is half-open on **both** intervals, so a shared boundary instant is not itself an overlap |
 | `valid_between '2025-01-01...' '2026-12-31...'` | match | `[Jan, Jul)` is fully inside the range |
 | `valid_between '2026-02-01...' '2026-12-31...'` | no match | starts before the range's lower bound |
 
@@ -121,11 +121,11 @@ time in UTC. Upgrading a database written by an earlier version converts its
 stored values once; the [upgrade notes](upgrade.md#06---07) say which values it
 leaves as they are.
 
-And for a fact with an **open** upper bound — valid `[2026-01-01, ∞)`:
+And for a fact with an **open** upper bound, valid `[2026-01-01, infinity)`:
 
 | Query | Result | Why |
 |---|---|---|
-| `valid_now` | match (if now ≥ Jan 2026) | open upper bound = still valid |
+| `valid_now` | match (if now >= Jan 2026) | open upper bound = still valid |
 | `valid_at '2030-01-01...'` | match | open upper bound reaches any future instant |
 | `valid_between '2026-01-01...' '2026-12-31...'` | **no match** | `valid_between` rejects the open `valid_until` |
 
@@ -138,21 +138,21 @@ right one is a modelling decision, not a performance one.
 |---|---|---|
 | Meaning | "This **was** true, and is now superseded." | "This should never have existed." |
 | Effect | Sets `valid_until`; the row stays on file | Removes the row entirely |
-| History | **Preserved** — fully auditable, still retrievable | Gone |
+| History | **Preserved**: fully auditable, still retrievable | Gone |
 | Past queries | A `valid_at` in the still-valid window **still finds it** | Finds nothing |
-| LLM / search | **None** — deterministic, valid-time only | n/a |
+| LLM / search | **None**: deterministic, valid-time only | n/a |
 
 `invalidate_thought(id, valid_until)` simply closes the valid-time interval at
 the instant you pass. It is:
 
-- **deterministic** — it performs no similarity search, no model inference, no
+- **deterministic**: it performs no similarity search, no model inference, no
   automatic discovery of related facts;
-- **idempotent** — calling it twice with the same `valid_until` converges to the
+- **idempotent**: calling it twice with the same `valid_until` converges to the
   same stored value;
-- **non-cascading** — invalidating a thought leaves every connected edge
+- **non-cascading**: invalidating a thought leaves every connected edge
   untouched (invalidate the edges separately with `invalidate_edge` if you need
   to);
-- **not a delete** — the row and its history remain. A point-in-time query for
+- **not a delete**: the row and its history remain. A point-in-time query for
   an instant *before* the new `valid_until` still returns it.
 
 Reach for `invalidate` when reality changed (the user moved cities, a price was
@@ -165,11 +165,11 @@ A `REFLECTION` is created by [dreaming](dreaming.md) from a cluster of member
 thoughts. When dreaming builds one, it derives the reflection's valid-time
 extent from its members rather than leaving it blank:
 
-- `valid_from` becomes the **earliest** member `valid_from` — **unless any
+- `valid_from` becomes the **earliest** member `valid_from`: **unless any
   member has an open (NULL) lower bound**, in which case the reflection's
   `valid_from` is also open (NULL). An interval that summarises something
   open-ended is itself open-ended.
-- `valid_until` becomes the **latest** member `valid_until` — but **only if
+- `valid_until` becomes the **latest** member `valid_until`, but **only if
   every member has a closed upper bound**. If any member is still open, the
   reflection's `valid_until` is open (NULL) too.
 
@@ -343,7 +343,7 @@ asyncio.run(main())
 ### (c) Invalidate a fact, then watch it drop out of `valid_now`
 
 `invalidate_thought` closes the valid-time interval. After invalidation the fact
-no longer matches `valid_now`, but it is **not deleted** — it remains on file and
+no longer matches `valid_now`, but it is **not deleted**: it remains on file and
 a query for an instant before the cut-off still finds it:
 
 ```python
@@ -435,25 +435,25 @@ asyncio.run(main())
 If your application only ever asks "what is true *now*", you do not need to do
 anything. Every record is created with `valid_from = None` and
 `valid_until = None`, which the point-in-time predicates below treat as
-"valid for all time" (`valid_between` is the deliberate exception — see
+"valid for all time" (`valid_between` is the deliberate exception; see
 [The four query predicates](#the-four-query-predicates)), so:
 
 - you never have to set a timestamp,
 - queries that use no temporal predicate are unchanged, and
 - if you *do* later run a `valid_now` / `valid_at` query, your never-annotated
-  facts still match (open bounds are ±∞).
+  facts still match (open bounds are unbounded).
 
-Valid time is a tool for the cases where history matters — auditing what an agent
+Valid time is a tool for the cases where history matters: auditing what an agent
 believed at some past moment, or modelling facts with a real-world lifespan.
 When that is not your problem, ignore it; it imposes no cost and changes no
 existing behaviour.
 
 ## Next
 
-- [MindQL](mindql.md) — the full query language the temporal predicates live in.
-- [Upgrade Guide](upgrade.md) — how an existing database gains the valid-time
+- [MindQL](mindql.md): the full query language the temporal predicates live in.
+- [Upgrade Guide](upgrade.md): how an existing database gains the valid-time
   columns automatically.
-- [Core Concepts](concepts.md) — thoughts, edges, cycles, and the rest of the
+- [Core Concepts](concepts.md): thoughts, edges, cycles, and the rest of the
   model.
-- [Dreaming](dreaming.md) — how reflections (which inherit valid-time extent) are
+- [Dreaming](dreaming.md): how reflections (which inherit valid-time extent) are
   made.

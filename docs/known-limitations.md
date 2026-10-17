@@ -6,15 +6,15 @@ For the consolidated threat and trust-boundary model, see [Security](security.md
 ## Search is unscoped by default (multi-tenant caveat)
 
 `search_hybrid()` / `recall()` / `search_similar()` span the **entire store** by
-default — there is no implicit per-user or per-session boundary. If you keep
+default: there is no implicit per-user or per-session boundary. If you keep
 multiple tenants' thoughts in one database file, an unfiltered search can return
 another tenant's memories.
 
 Two supported ways to isolate:
 
-- **A file per tenant** (the strongest boundary) — one store per tenant, managed
+- **A file per tenant** (the strongest boundary): one store per tenant, managed
   via `EngravaManager`. Isolation is then the file boundary itself.
-- **Scoped retrieval within one file** — pass `filters=` / `visibility=` to
+- **Scoped retrieval within one file**: pass `filters=` / `visibility=` to
   `search_hybrid()` or `recall()` to constrain results to a metadata scope
   (e.g. an owner or session key). The public `search_similar()` and
   `search_fts()` methods do not accept those metadata filters. See
@@ -45,20 +45,20 @@ cognitive-hygiene mechanics it provides, not for an expected accuracy gain. See
 members, but the protocol is **structural**: a store accepts any object passed
 as `embedding_provider=` and only discovers a missing member when it reads one.
 A provider that keeps the dimension privately (`self._dimension`) with no public
-property therefore constructs cleanly and fails later — on the first vector
-search that has to ask the provider — with `EmbeddingProviderContractError`
+property therefore constructs cleanly and fails later (on the first vector
+search that has to ask the provider) with `EmbeddingProviderContractError`
 naming the class and the member. A store whose vector backend is `sqlite-vec`
 takes the dimension from its dimension-typed `vec0` table instead, so that search
 path does not ask the provider for it; `verify_embedding_model()` asks
 regardless.
 
 This is deliberate. Construction does not read the member, and a store that
-never searches by vector — and never calls `verify_embedding_model()` — never
+never searches by vector, and never calls `verify_embedding_model()`, never
 needs it, so failing at construction would reject stores that work today. Call
 `verify_embedding_model()` after construction when you want the failure at
 startup instead.
 
-Note that the requirement is not new: `dimension` has been a required member of
+The requirement is not new: `dimension` has been a required member of
 the protocol since the first public release. See [Upgrade](upgrade.md#05---06).
 
 ## Validity intervals cannot be inverted
@@ -67,15 +67,15 @@ The bi-temporal `valid_from` / `valid_until` bounds on a `ThoughtRecord` or
 `EdgeRecord` describe a forward interval. When **both** bounds are set, engrava
 **rejects** an inverted interval (`valid_from` strictly after `valid_until`):
 
-- **On write** — construction fails with a `ValidationError`; the store's update
+- **On write**: construction fails with a `ValidationError`; the store's update
   path re-validates the whole record, so a change that would invert a stored
   interval is refused; and `invalidate_thought()` / `invalidate_edge()` reject a
   `valid_until` earlier than the record's stored `valid_from`.
-- **On read** — the invariant lives in the domain model, and the store
+- **On read**: the invariant lives in the domain model, and the store
   reconstructs that model whenever it loads a full record (`get_thought()`,
   `list_thoughts()`, `get_edges()` and `list_edges()`). A row that became
-  inverted **out of band** — for example one written by an older engrava build
-  before this validation existed, or edited directly in the database file —
+  inverted **out of band** (for example one written by an older engrava build
+  before this validation existed, or edited directly in the database file)
   therefore raises a `ValidationError` when it is loaded through one of those
   calls, rather than silently returning a corrupt interval. This is a
   deliberate fail-loud choice for a data-integrity fault. Ranked search is the
@@ -90,9 +90,9 @@ Bounds are compared as UTC-normalised instants, so differing offsets are
 reconciled before the check. Two cases are **not** inversions and remain
 accepted:
 
-- **Equal bounds** (`valid_from == valid_until`) — a zero-length interval is a
+- **Equal bounds** (`valid_from == valid_until`): a zero-length interval is a
   legitimate instantaneous fact.
-- **An open bound** (`valid_from` or `valid_until` is `None`) — the interval is
+- **An open bound** (`valid_from` or `valid_until` is `None`): the interval is
   open on that side (see [The bi-temporal model](bitemporal.md)).
 
 There is no way to store a fact "valid from June to March"; express an open-ended
@@ -125,11 +125,11 @@ This has implications:
 - **Connection objects** should not be shared across event loops.
 - **Long-running SQL statements** block the background thread: it runs one call
   at a time, so a slow statement delays every other call on that connection. An
-  open transaction alone does not — while a `suspend_auto_commit()` window sits
+  open transaction alone does not: while a `suspend_auto_commit()` window sits
   idle, other tasks' reads still run. What the window does hold is the store's
   write lock, so a different task's write waits for it, for at most
   `write_lock_acquire_timeout_seconds`, and raises `WriteLockTimeoutError`
-  after that — a long hold can make the waiting write fail instead of complete
+  after that: a long hold can make the waiting write fail instead of complete
   (see [Concurrency](concurrency.md)). Keep transactions short.
 - **WAL mode** is used by default for concurrent read access. Writes are
   serialized by SQLite's single-writer lock.
@@ -144,7 +144,7 @@ Without the `vec` extra, engrava falls back to a brute-force cosine scan done
 with NumPy: cost grows with the eligible embedding population. Run
 `pip install 'engrava[vec]'` to use the compact compiled `vec0` backend
 instead, but note that the pinned sqlite-vec 0.1.x line still performs an
-**exhaustive linear KNN scan** over a tightly packed columnar store — it is
+**exhaustive linear KNN scan** over a tightly packed columnar store: it is
 not an approximate or sub-linear index. Relative latency and memory use
 between the two backends depend on your data and hardware; measure your own
 p95 latency and see
@@ -180,15 +180,15 @@ safety. Engrava's update methods (`update_thought`, `restore_thought`,
 `upsert_by_hash`, `update_edge`, `update_action`) read the row, apply the change
 in memory, then write. Two genuinely concurrent tasks **sharing one store
 instance** are serialised end to end by an in-process write lock, so one
-task's own read-modify-write cannot be corrupted by another's landing mid-way
-— see [Concurrency](concurrency.md#many-async-tasks-one-store). What survives
+task's own read-modify-write cannot be corrupted by another's landing mid-way:
+see [Concurrency](concurrency.md#many-async-tasks-one-store). What survives
 as a real gap is a competing write from **outside** that lock: a same-task
 nested call reached through a caller-owned hook, or a write from a *second
 store on the same database file* (a second connection, or a second process).
 Every core row now carries a `revision` column that every guarded update
 checks and increments atomically, so a competing write landing in either of
-those gaps makes the guard match no row and raises `StaleDataError` — nothing
-of the rejected update is written — rather than silently overwriting. Two
+those gaps makes the guard match no row and raises `StaleDataError` (nothing
+of the rejected update is written) rather than silently overwriting. Two
 writers editing the same field, serialised through that guard, still resolve
 last-write-wins, which is the correct outcome for two genuine edits; what the
 guard removes is a write being torn or lost without any signal at all. See
@@ -196,8 +196,8 @@ guard removes is a write being torn or lost without any signal at all. See
 for the full contract.
 
 **Only one store may write a given database file.** The locks that order
-engrava's own operations live on the store instance, so a second store — in
-another process, or a second connection in this one — is outside all of them.
+engrava's own operations live on the store instance, so a second store (in
+another process, or a second connection in this one) is outside all of them.
 WAL and `busy_timeout` keep the *file* intact under that topology, and the
 `revision` guard above keeps a lost-update race from landing silently; neither
 makes multiple concurrent writers on one file a supported topology.
@@ -205,7 +205,7 @@ makes multiple concurrent writers on one file a supported topology.
 The full contract, the guarantees that do hold, and the idioms that close the
 gap are in [Concurrency](concurrency.md). For multi-service setups via
 `EngravaManager`, each service has its own database file with independent
-locking — that is the supported way to run independent writers.
+locking: that is the supported way to run independent writers.
 
 Separately: if the store ever quarantines its connection
 (an internal safety response to an indeterminate transaction), quarantine
@@ -214,7 +214,7 @@ its journal then fails fast with `ConnectionQuarantinedError`, so no write can
 flush an orphaned transaction. A call that never reaches the database can still
 return, for example a search with an empty query text or a degenerate query
 vector, which returns `[]`. Quarantine does not retract an operation already in
-flight — a reader admitted just before quarantine may complete a possibly-stale
+flight: a reader admitted just before quarantine may complete a possibly-stale
 read on the pre-quarantine connection (never a commit). During quarantine the
 physical connection close is a detached, best-effort cleanup; a permanently-hung
 close is only a pending-task lifecycle nicety, not a safety concern.
@@ -235,12 +235,12 @@ vector backend:
 Engrava also checks the stored model identity (name, dimension and document
 prefix); a mismatch it finds is reported as `EmbeddingModelMismatchError`. The
 model check runs on every embedding write and on every `verify_embedding_model()`
-call on a store that has a provider — not only the first — so it does not stop
+call on a store that has a provider (not only the first), so it does not stop
 comparing after the first write.
 
-A first `store_embedding()` call whose own write fails — a vector whose length
+A first `store_embedding()` call whose own write fails (a vector whose length
 disagrees with the sqlite-vec backend's configured width, or a `thought_id`
-naming no `thought` row — locks nothing: the model identity commits only
+naming no `thought` row) locks nothing: the model identity commits only
 together with that first write actually landing, so a corrected retry on the
 same store is not refused by an identity a failed call left behind.
 
@@ -258,7 +258,7 @@ about the *stored corpus* all sharing one dimension): this is about a single
 **query** vector whose length does not match the store's embedding dimension.
 
 `search_similar()` (and the vector arm of `search_hybrid()`, when that arm
-actually runs — which needs a positive `vector_weight`; at `0.0` an explicit
+actually runs, which needs a positive `vector_weight`; at `0.0` an explicit
 `query_vector` is neither read nor checked, so this section does not apply)
 computes cosine similarity between the query vector and stored embeddings,
 which is only defined when both share a dimension. A wrong-length query
@@ -268,7 +268,7 @@ silently returning an empty result. The check is dimension-only and runs before
 the degeneracy check, so a wrong-length all-zero vector is a dimension error, not
 a [degenerate-vector degradation](observability.md#observability-signals).
 
-> **Behaviour change — catch the typed error.** The wrong-dimension case now
+> **Behaviour change: catch the typed error.** The wrong-dimension case now
 > raises `VectorDimensionMismatchError` (a subclass of `EngravaError`, **not** of
 > `ValueError`). Any caller that previously caught a plain `ValueError` around a
 > vector search must catch `VectorDimensionMismatchError` (or `EngravaError`)
@@ -277,19 +277,19 @@ a [degenerate-vector degradation](observability.md#observability-signals).
 ## Archived thoughts and default retrieval
 
 Archived thoughts (`lifecycle_status = ARCHIVED`) are **excluded from default
-retrieval** on every ranked read — `search_hybrid()`, `recall()`, `search_fts()`,
+retrieval** on every ranked read: `search_hybrid()`, `recall()`, `search_fts()`,
 and `search_similar()`. This is the retrieval side of
-[Forgetting](memory-hygiene.md) — an **opt-in, off-by-default** hygiene loop — but
+[Forgetting](memory-hygiene.md) (an **opt-in, off-by-default** hygiene loop), but
 the exclusion applies to **any** archived row, whether or not that loop is enabled:
 a forgotten (archived) thought stops surfacing without being deleted.
 
 - **Behaviour change:** previously an `ARCHIVED` thought still appeared in search.
-  It no longer does. This also affects the TTL `archive` strategy — a TTL-expired,
+  It no longer does. This also affects the TTL `archive` strategy: a TTL-expired,
   archived thought now drops out of default search too.
 - **Reversible:** `restore_thought()` re-activates a row, and `include_archived=True`
   re-admits archived rows for a single call without restoring them.
 - **Not applied to counts/listing:** `count_thoughts()` and `list_thoughts()` still
-  include archived rows (they are not ranked retrieval) — filter on
+  include archived rows (they are not ranked retrieval): filter on
   `lifecycle_status` yourself if you need them excluded there.
 
 ## Deletion on a database that has not been migrated
@@ -329,13 +329,13 @@ engrava --db engrava.db migrate
 **`engrava gc` refuses instead of running on a database below head.**
 Physically deleting rows through an engine that does not understand the
 schema it is deleting from is how this defect reached a user in the first
-place, so `gc` — and every other built-in command that deletes user data —
+place, so `gc` (and every other built-in command that deletes user data)
 now exits non-zero and names `engrava migrate` rather than proceeding on an
 unmigrated database. A read-only command (the list is under
 [Schema-version checks](cli.md#schema-version-checks), which also names the one
 exception, `recall` under `--config`) is still allowed to run against a behind
-schema — refusing an ordinary read because a
-migration is pending would trade this defect for a worse one — but it warns
+schema: refusing an ordinary read because a
+migration is pending would trade this defect for a worse one, but it warns
 on stderr that the schema is behind rather than staying silent about it.
 
 ## Maximum Database Size

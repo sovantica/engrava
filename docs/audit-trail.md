@@ -1,21 +1,21 @@
 # Audit Trail (hash-chain journal)
 
 Engrava can record changes to your thought-graph in an append-only,
-hash-linked **journal** — a **tamper-evident thought/edge journal** (not a
-whole-database audit). Each entry captures one mutation — insert / update /
+hash-linked **journal**: a **tamper-evident thought/edge journal** (not a
+whole-database audit). Each entry captures one mutation (insert / update /
 delete of a **thought** or **edge**, or an **action `status`/`verification_status`
-transition** — as a before/after delta, cryptographically chained to the previous
+transition**) as a before/after delta, cryptographically chained to the previous
 entry with SHA-256. See [What gets recorded](#what-gets-recorded) for the exact
 scope (embeddings and action *creation* are not covered).
 
 > **Read the [Security model](#security-model--guarantees) before relying on this
 > for compliance.** The chain detects accidental corruption and naive edits, but
-> it is a *keyless* chain stored in the same database file — see the boundary
+> it is a *keyless* chain stored in the same database file: see the boundary
 > below.
 
 ## Enabling the journal
 
-Journaling is **off by default** (zero overhead when disabled — the
+Journaling is **off by default** (zero overhead when disabled: the
 `journal_entry` table exists but is never written to). Turn it on either via
 configuration or the constructor.
 
@@ -52,13 +52,13 @@ async with aiosqlite.connect("engrava.db") as conn:
 ```
 
 `store.journal` returns the `JournalWriter` when journaling is enabled, or
-`None` when it is off — so a quick `if store.journal is not None:` guards any
+`None` when it is off, so a quick `if store.journal is not None:` guards any
 journal-specific code.
 
 ## What gets recorded
 
 When journaling is enabled, the store records a journal entry **automatically**
-on every mutation of a thought or edge — and on an action state-transition — you
+on every mutation of a thought or edge (and on an action state-transition); you
 do not call the journal yourself. The recorded `mutation_type` values are:
 
 | `mutation_type` | When |
@@ -69,40 +69,40 @@ do not call the journal yourself. The recorded `mutation_type` values are:
 | `INSERT_EDGE` | `create_edge()` |
 | `UPDATE_EDGE` | `update_edge()` |
 | `DELETE_EDGE` | `delete_edge()` (only when a row was actually deleted) |
-| `UPDATE_ACTION` | `update_action()` — only when an action's `status` / `verification_status` actually changes |
+| `UPDATE_ACTION` | `update_action()`: only when an action's `status` / `verification_status` actually changes |
 
 > The first six values are members of the `MutationType` enum; `UPDATE_ACTION` is
-> a stored `mutation_type` **string** emitted by `update_action()` — the enum
+> a stored `mutation_type` **string** emitted by `update_action()`: the enum
 > itself is not extended. `mutation_type` is a free-text column, so verification
 > covers the entry regardless.
 
 Each entry's `delta` is a `{"before": ..., "after": ...}` dictionary: inserts
 have `before: null`, deletes have `after: null`, and updates carry both sides.
 
-> **Recorded precisely — what the chain does and does not cover.** The journal
+> **Recorded precisely: what the chain does and does not cover.** The journal
 > covers **thought and edge mutations** (insert / update / delete) and **action
 > state-transitions** (`update_action`). It does **not** record: embeddings
-> (`store_embedding`), **action *creation*** (`create_action` — only an action's
+> (`store_embedding`), **action *creation*** (`create_action`: only an action's
 > later transitions are journaled, not its initial insert), or read-derived
 > access telemetry (`access_count` / `last_accessed_at`, which is regenerable
 > and deliberately outside the chain). So this is a **tamper-evident
-> thought/edge/action-transition journal**, not a whole-database audit — verify
+> thought/edge/action-transition journal**, not a whole-database audit: verify
 > the parts it covers, and do not assume coverage of the embedding or
-> action-creation tables. This also matters for backups — see
+> action-creation tables. This also matters for backups: see
 > [Backup note](#backup--retention-note).
 
 **TTL expiry is recorded.** `cleanup_expired()` (and the auto-cleanup it
 triggers) goes through the same journaled paths, so expiry of a thought is
 captured according to the configured TTL strategy:
 
-- **archive** strategy → an `UPDATE_THOUGHT` entry (the thought's
+- **archive** strategy -> an `UPDATE_THOUGHT` entry (the thought's
   `lifecycle_status` flips to `ARCHIVED` and `expires_at` is cleared; the delta
   carries the before/after).
-- **delete** strategy → a `DELETE_THOUGHT` entry (`after: null`).
+- **delete** strategy -> a `DELETE_THOUGHT` entry (`after: null`).
 
 (The separate `engrava gc` CLI command, which physically purges already-archived
-rows, now also appends its own `DELETE_THOUGHT` entry per row it deletes — in
-the same transaction as the delete — when `--config` names an `engrava.yaml`
+rows, now also appends its own `DELETE_THOUGHT` entry per row it deletes (in
+the same transaction as the delete) when `--config` names an `engrava.yaml`
 with `journal.enabled: true`. Without `--config`, or with journaling disabled,
 nothing is journaled: `gc` builds its own connection and only wires a journal
 writer onto it when told to. `gc --expired`'s TTL pass is journaled the same
@@ -151,13 +151,13 @@ want to recompute a hash independently).
 > **Entry ordering and content are tamper-evident; entry timestamps are not.**
 > Read the canonical string above for what the chain covers: `sequence_number`
 > and `parent_hash` bind each entry's position in the order, and `mutation_type`,
-> `target_id`, and `delta` bind what it says happened — change any of them
+> `target_id`, and `delta` bind what it says happened: change any of them
 > without recomputing the affected hashes and verification fails. `created_at`
 > and `entry_id` are **not** in the hash preimage, so rewriting them changes no
 > hash: a journal whose every `created_at` has been rewritten still verifies as
 > `valid=True`. Treat `created_at` as an informative timestamp, not as evidence
 > of when a mutation happened. This is a property of the current chain format,
-> not a bug with a cheap fix — bringing `created_at` into the preimage changes
+> not a bug with a cheap fix: bringing `created_at` into the preimage changes
 > the expected hash of every entry ever written, so covering it is a
 > chain-format migration or verifier-versioning decision (keeping existing
 > journals verifiable is part of the problem, not a detail after it), never a
@@ -192,10 +192,10 @@ deletions = await store.journal.get_entries(
 
 > **`since=` is a convenience filter, not an audit boundary.** It compares
 > `created_at >= since`, and `created_at` is outside the hash preimage (as is
-> `entry_id` — see [the schema note above](#the-journalentry-schema)). Rewriting
+> `entry_id`: see [the schema note above](#the-journalentry-schema)). Rewriting
 > an entry's `created_at` **across** a window's lower bound can therefore remove
 > it from **or add it to** that window while `verify_journal()` still reports
-> `valid=True` — the two effects compound instead of one catching the other. A
+> `valid=True`: the two effects compound instead of one catching the other. A
 > rewrite that stays inside one particular window leaves membership in that window
 > unchanged, but it still changes the timestamp `get_entries` returns to the
 > caller and may change membership under other lower bounds; because the deciding
@@ -218,7 +218,7 @@ ways to run it, all backed by the same walk:
 |---|---|
 | `store.verify_journal()` | You have a store and want a one-call check. **Verifies the on-disk chain even when journaling is currently disabled** (see below). |
 | `store.journal.verify_integrity()` | You are already holding the `JournalWriter` (only available while journaling is enabled). |
-| [`engrava verify`](cli.md#verify) | From the shell / CI / a pre-backup hook — exit `0` = intact, `1` = broken or missing database. |
+| [`engrava verify`](cli.md#verify) | From the shell / CI / a pre-backup hook: exit `0` = intact, `1` = broken or missing database. |
 
 ```python
 result = await store.verify_journal()
@@ -262,13 +262,13 @@ recomputed. It does **not** provide any of these separate guarantees:
 **Verification is independent of the current `journal.enabled` state.** Entries
 are recorded only while journaling is on, but once written they stay in the
 `journal_entry` table. `store.verify_journal()` (and `engrava verify`) audit
-whatever chain is on disk — so a database that had journaling enabled in an
+whatever chain is on disk, so a database that had journaling enabled in an
 earlier session and reopened with it **off** (`store.journal is None`) is still
 fully auditable. (`store.journal.verify_integrity()` is unavailable in that case
 because `store.journal` is `None`; use `store.verify_journal()`.)
 
 **Run verification on a schedule** (e.g. before each backup, during incident
-response, or as a periodic monitoring check) rather than only ad hoc — that is
+response, or as a periodic monitoring check) rather than only ad hoc: that is
 what turns the chain from a passive structure into an active control.
 
 ### Verifying automatically on open
@@ -277,7 +277,7 @@ Set `journal.verify_on_open: true` to run the walk **once, when the store is
 opened** through `SqliteEngravaCore.from_config(...)`. The check runs after the
 schema is ensured and **raises `JournalIntegrityError`** (a subclass of
 `EngravaError`, carrying `first_invalid_sequence` and `error_message`) instead of
-returning a store when the chain does not verify — a fail-closed startup gate.
+returning a store when the chain does not verify: a fail-closed startup gate.
 
 ```yaml
 journal:
@@ -370,11 +370,11 @@ else:
 
 The journal is a **keyless** SHA-256 integrity chain stored **in the same
 SQLite file** it protects. `verify_integrity()` recomputes each entry's hash
-from that entry's own stored data — there is no secret key, HMAC, signature, or
+from that entry's own stored data: there is no secret key, HMAC, signature, or
 external anchor.
 
 **What it protects against (in scope):** the **ordering and content** of the
-entries still on disk — both are in the hash preimage, so neither can be changed
+entries still on disk: both are in the hash preimage, so neither can be changed
 without breaking the chain unless the affected hashes are recomputed.
 
 That preimage is the five fields joined by `|` with no escaping, an absent field
@@ -385,21 +385,21 @@ fields stay distinguishable because of what they can hold, not because the forma
 separates them. **For the entries the store emits** those grammars settle it:
 `sequence_number` is decimal digits, `mutation_type` is one of seven fixed
 literals, `parent_hash` is a SHA-256 hex digest (empty on the first entry), and
-`delta` is always a JSON object dump — whose quoting rules a caller-chosen
+`delta` is always a JSON object dump, whose quoting rules a caller-chosen
 `target_id` cannot imitate, so no identifier written through the store can move a
 field boundary.
 
 **That guarantee does not extend to arbitrary `JournalWriter.append()` calls.**
 `JournalWriter` is exported, and `append()` does not enforce the `mutation_type`
 vocabulary before hashing, so a caller driving it directly can write two distinct
-entries with one preimage and therefore one hash — `mutation_type="INSERT_THOUGHT"`
+entries with one preimage and therefore one hash: `mutation_type="INSERT_THOUGHT"`
 with `target_id="x|"` collides with `mutation_type="INSERT_THOUGHT|x"` and no
 `target_id`. Exploiting it takes in-process code execution against your own store,
 which is already past the boundary this chain defends; treat the binding as a
 property of the store's own field grammars, not of the encoding.
 
 **A direct `append()` call also sits outside the store's in-process write lock**
-(see [Concurrency](concurrency.md#many-async-tasks-one-store)) — a separate,
+(see [Concurrency](concurrency.md#many-async-tasks-one-store)): a separate,
 non-security concern worth knowing here too: every mutation the store journals
 on your behalf runs the append under the same lock as the write it describes,
 but `JournalWriter` does not hold that lock itself. Appending directly through
@@ -410,12 +410,12 @@ Verification also re-serialises the stored `delta` before hashing it
 (`json.loads` in, `json.dumps(..., sort_keys=True)` out), so what the chain binds
 is the delta's **decoded value**, not its stored bytes: rewriting the blob's key
 order, whitespace, or escaping without changing the value it decodes to verifies
-clean. Nothing the delta *says* can change that way — but do not read a matching
+clean. Nothing the delta *says* can change that way, but do not read a matching
 hash as proof that the stored bytes are the ones originally written.
 
-- **Accidental corruption inside the retained journal rows** — changed hashed
+- **Accidental corruption inside the retained journal rows**: changed hashed
   content or parent linkage makes verification fail.
-- **Naive journal tampering** — someone who edits, deletes from the middle, or
+- **Naive journal tampering**: someone who edits, deletes from the middle, or
   reorders a journal row *without* recomputing the affected chain: the break is
   detected at the first inconsistent entry.
 
@@ -424,8 +424,8 @@ hash as proof that the stored bytes are the ones originally written.
 - **Self-consistent tail removal.** The retained prefix still verifies. An
   external high-water mark or tail anchor is required to prove expected length.
 - **Entry timestamps (`created_at`) and `entry_id`.** Neither is in the hash
-  preimage. Rewriting every `created_at` in the journal — backdating the whole
-  trail — leaves a chain that verifies as `valid=True`. A rewrite that moves an
+  preimage. Rewriting every `created_at` in the journal (backdating the whole
+  trail) leaves a chain that verifies as `valid=True`. A rewrite that moves an
   entry across a `get_entries(since=...)` lower bound also changes that window's
   contents, in either direction: downward hides the entry from the window,
   upward plants it inside one it did not belong to. The filter reads the same
@@ -447,14 +447,14 @@ hash as proof that the stored bytes are the ones originally written.
 If you need genuine, multi-party tamper-evidence, treat the in-file chain as one
 layer and add at least one of:
 
-- **Restrict write access** — store the `.db` on a volume only the trusted
+- **Restrict write access**: store the `.db` on a volume only the trusted
   writer process can modify (OS file permissions / ownership).
-- **Anchor the chain externally** — periodically export the latest
+- **Anchor the chain externally**: periodically export the latest
   `(sequence_number, entry_hash)` to an append-only / WORM store, a signed log,
   or another system out of the writer's control. A later integrity walk plus a
   match against that checkpoint adds the length/tail expectation the in-file
   walk does not possess.
-- **Verify on a schedule** — run `store.verify_journal()` from a separate
+- **Verify on a schedule**: run `store.verify_journal()` from a separate
   monitored process so a detected mismatch raises an alert. This store-level
   entry point also works when journaling is currently disabled.
 
@@ -465,19 +465,19 @@ cryptographic non-repudiation against a file-level adversary.
 ## Backup & retention note
 
 The logical snapshot/restore path (`engrava snapshot` / `engrava restore`)
-covers the thought / edge / embedding / action tables — it does **not** include
+covers the thought / edge / embedding / action tables: it does **not** include
 the `journal_entry` table. A snapshot is therefore **not** a backup of the audit
 trail. What restoring from one leaves the target's journal holding depends on
 how it was restored: a fresh target starts with no journal at all, and `restore
 --clear` empties `journal_entry` along with the data it wipes so the chain does
 not outlive the data it described. A restore without `--clear` merges into the
 target, and if that target's journal is non-empty, a merged-in record that
-collides with an existing row — on a primary key or a `UNIQUE` constraint — is
+collides with an existing row (on a primary key or a `UNIQUE` constraint) is
 refused outright: the whole restore rolls back, so nothing from that snapshot
 is written, not even the records that would have inserted cleanly. This is the
 **journalled-merge collision gate**. Restoring a snapshot back into the
-journalled database it came from — one thought, one matching `INSERT_THOUGHT`
-journal entry — fails with exit code `1` and:
+journalled database it came from (one thought, one matching `INSERT_THOUGHT`
+journal entry) fails with exit code `1` and:
 
 ```text
 Error: Restore refused: snapshot line 2 collides with an existing row (matching primary key or UNIQUE constraint), and the target's journal_entry table is not empty. Replacing that row would leave the audit trail describing data this merge discarded, while 'engrava verify' kept reporting the chain as valid. Re-run with --orphan-journal-entries to allow the merge and accept that gap, or with --clear to discard the journal along with the data.
@@ -485,7 +485,7 @@ Error: Restore refused: snapshot line 2 collides with an existing row (matching 
 
 The gate is conservative, not precise: it refuses *any* such
 collision once a journal exists, including one on a row the journal never
-described anything about — it does not try to work out which collisions are
+described anything about: it does not try to work out which collisions are
 actually dangerous. It never triggers when the target's journal is empty,
 which is the overwhelmingly common case since journalling is opt-in and the
 CLI never enables it itself; an ordinary merge restore into an unjournalled
@@ -500,7 +500,7 @@ core schema, two paths do that: an incoming edge with a fresh `edge_id` but
 the same `(from_thought_id, to_thought_id, edge_type)` triple as a journalled
 edge replaces it through the table's UNIQUE constraint on that triple; and
 replacing a thought whose own ID **does** collide cascades the delete, by
-foreign key, to that thought's edges, embeddings, and actions — rows whose IDs
+foreign key, to that thought's edges, embeddings, and actions: rows whose IDs
 never appeared in the snapshot. An action only has a journal entry to orphan
 once it has been updated at least once: `create_action` writes no journal
 entry, only `update_action` does, so a freshly created action that was never
@@ -513,20 +513,20 @@ trigger that deletes some other row can orphan that row's journal entry on a
 restore insert that collides with nothing the target holds. In every case the
 journal entries describing the earlier row stay behind unchanged; `verify`
 still reports the chain as **valid** even though it no longer matches what the
-database holds — confirmed against the collision above: restoring it under
-`--orphan-journal-entries` still leaves `engrava verify` reporting `Journal
-integrity OK — 1 entries verified.`. `restore --clear` sidesteps all of this
+database holds, confirmed against the collision above: restoring it under
+`--orphan-journal-entries` still leaves `engrava verify` reporting journal
+integrity OK, with 1 entry verified. `restore --clear` sidesteps all of this
 by discarding the journal along with the data it described, rather than
 letting the two disagree. To preserve the journal, back
 up the database file itself (see the upgrade/backup guidance), and note that
 hard-deleting an audited thought still leaves its content in the journal's
-`before`/`after` delta — relevant when handling erasure requests.
+`before`/`after` delta: relevant when handling erasure requests.
 
 ## See also
 
 - The [Enabling the journal](#enabling-the-journal) section above is the
   canonical reference for the `journal.enabled` configuration flag; the general
   [Configuration](configuration.md) guide covers the rest of `engrava.yaml`.
-- [API Reference](api-reference.md) — the broader public API (the journal
+- [API Reference](api-reference.md): the broader public API (the journal
   classes `JournalWriter` / `JournalEntry` / `JournalIntegrityResult` and the
   `MutationType` enum are documented on this page).

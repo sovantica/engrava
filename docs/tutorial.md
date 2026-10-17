@@ -1,25 +1,25 @@
 # Tutorial: a small notes memory
 
 The [Quick Start](quickstart.md) shows the primitives in isolation. This
-tutorial builds one small, real thing end to end — a personal-notes memory you
-can search, link, and consolidate — typing each step yourself. By the end
+tutorial builds one small, real thing end to end (a personal-notes memory you
+can search, link, and consolidate) typing each step yourself. By the end
 you'll have a script that runs.
 
 It uses no external services: embeddings come from a tiny deterministic hash
 function. That keeps the tutorial dependency-free, but a hash carries no meaning.
 The vector arm still produces a score for every note, and those scores still move
-the ranking — they are just a function of the text's hash rather than of what it
+the ranking: they are just a function of the text's hash rather than of what it
 says. So the keyword (FTS5) signal is the only one carrying a real relationship
 to your query, while meaningless vector scores still influence where everything
-lands. Swap in a provider backed by a semantic embedding model — see the
-[Embeddings guide](guides/embeddings.md) — to search by meaning.
+lands. Swap in a provider backed by a semantic embedding model (see the
+[Embeddings guide](guides/embeddings.md)) to search by meaning.
 Read [Core Concepts](concepts.md) first if "thought", "cycle", or "reflection"
 are unfamiliar.
 
 ## 1. Imports and a store
 
 Open an in-memory store with a (toy) embedding provider, so the vector arm of
-hybrid search is wired up end to end. The vectors are hashes, not meanings — see
+hybrid search is wired up end to end. The vectors are hashes, not meanings: see
 the note above:
 
 ```python
@@ -84,7 +84,7 @@ With `auto_embed=True` (step 5) each note is embedded on write.
 
 ## 3. Link related notes
 
-Connect notes that are about the same thing with an `ASSOCIATED` edge — this is
+Connect notes that are about the same thing with an `ASSOCIATED` edge: this is
 what makes the memory a *graph*:
 
 ```python
@@ -177,21 +177,21 @@ Stored 4 notes.
 ```
 
 Of the two notes containing the word `coffee`, only one reaches the top three.
-The other — `"Buy oat milk and coffee beans on the way home."` — never reaches
+The other, `"Buy oat milk and coffee beans on the way home."`, never reaches
 `top_k=3` at all, while a standup note that mentions neither coffee nor espresso
 does. That is the toy `embed` showing, with a positive vector weight (the
 default). Two things combine to produce it:
 
 - Only two notes match the keyword query, and the FTS arm is min-max normalized
-  across its candidates, so the weaker of the two matches is pinned to `0.0` —
+  across its candidates, so the weaker of the two matches is pinned to `0.0`:
   the oat-milk note loses its entire keyword contribution.
 - The hash vectors still score every note, including the two that share no
   words with the query at all, and a sha256 digest has no relation to meaning,
-  so those scores are effectively arbitrary — here they happen to rank the
+  so those scores are effectively arbitrary: here they happen to rank the
   standup note above the oat-milk note. A vector weight of `0.0` turns that arm
   off entirely rather than merely zeroing its contribution: run the same query
   with `vector_weight=0.0` and the standup and espresso notes are not just
-  out-ranked, they are gone — only the two keyword matches come back.
+  out-ranked, they are gone: only the two keyword matches come back.
 
 Swap the toy `embed` for a provider backed by a semantic embedding model (see the
 [Embeddings guide](guides/embeddings.md)) and the vector scores start reflecting
@@ -200,8 +200,8 @@ what the notes say instead of what their digests do.
 That's a working memory: ingest, embed, link, search.
 
 The complete script is also shipped as
-[`examples/notes_memory.py`](https://github.com/sovantica/engrava/blob/main/examples/notes_memory.py)
-— run it directly with `python examples/notes_memory.py`.
+[`examples/notes_memory.py`](https://github.com/sovantica/engrava/blob/main/examples/notes_memory.py):
+run it directly with `python examples/notes_memory.py`.
 
 ## Where to go next
 

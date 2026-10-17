@@ -6,8 +6,8 @@ This document covers all configuration options.
 ## Quick-start profiles
 
 The base install (`pip install engrava`) is light: five direct dependencies,
-no `torch`. Whether a machine-learning model ever loads into *your* process —
-and how much it costs to get there — is decided entirely by which
+no `torch`. Whether a machine-learning model ever loads into *your* process
+(and how much it costs to get there) is decided entirely by which
 **embeddings extra** you install and which provider you point `engrava.yaml`
 at. Nothing below changes an engine default; each profile is an ordinary
 `engrava.yaml`, shipped as a real file under [`examples/`](../examples/) so
@@ -17,11 +17,11 @@ Pick one **before** your first `pip install`, not after:
 
 | Profile | Install | Semantic search | Model runs where | One-time cost |
 |---|---|---|---|---|
-| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert** — no vector arm runs at all | nowhere — no provider configured | none |
+| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert**: no vector arm runs at all | nowhere: no provider configured | none |
 | [`network`](../examples/profile-network-ollama.yaml) | `pip install 'engrava[embeddings-ollama]'` | Works | out of process, in a separately-running Ollama server | none locally; needs Ollama running and the model pulled into it |
 | [`local`](../examples/profile-local.yaml) | `pip install 'engrava[embeddings-local]'` | Works, offline after warm-up | in this process | a large one-time dependency + model download (see below) |
 
-### `lexical` — no embedding provider
+### `lexical`: no embedding provider
 
 ```yaml
 database:
@@ -29,19 +29,19 @@ database:
   wal_mode: true
 ```
 
-No `embeddings:` section at all — that is the whole profile. FTS5/BM25
+No `embeddings:` section at all: that is the whole profile. FTS5/BM25
 keyword search, the edge graph, and MindQL all work exactly as usual, and the
 journal is available (off by default, same as every profile). **Semantic
 search is inert, not degraded**: with no provider configured,
-`search_hybrid()` / `recall()` never run a vector arm — verified against a
+`search_hybrid()` / `recall()` never run a vector arm: verified against a
 live store: `HybridSearchResult.backends_used` comes back as
 `{'fts5', 'priority'}`, never containing `"vector"`, and a query that only a
 vector arm could answer returns nothing, silently, rather than raising. No
-embeddings dependency is installed and no model is ever downloaded — the
+embeddings dependency is installed and no model is ever downloaded: the
 store-open cost is exactly the base install's, not claimed to be zero or
 "instant".
 
-### `network` — Ollama, model out of process
+### `network`: Ollama, model out of process
 
 ```yaml
 database:
@@ -66,28 +66,28 @@ one small package:
 1. [Ollama](https://ollama.com) installed and running, reachable at
    `base_url`.
 2. The model pulled into Ollama once: `ollama pull nomic-embed-text`.
-3. The `engrava[embeddings-ollama]` extra — it declares one direct
+3. The `engrava[embeddings-ollama]` extra: it declares one direct
    dependency, `httpx` (a ~70 KB wheel on PyPI), which brings in its own
    dependencies in turn (for example `httpcore`, `h11`); that is the sole
    cost this profile adds to the Python environment. No model file ever
    touches this process.
 
 Verified against a live Ollama server: `store.recall()` against this exact
-profile returns `backends_used = {'fts5', 'priority', 'vector'}` — the vector
+profile returns `backends_used = {'fts5', 'priority', 'vector'}`: the vector
 arm ran, driven by a real HTTP call to Ollama, not a local model load.
 
 An OpenAI-compatible endpoint (`provider: openai-compatible`, its own
 `base_url`, and a real `api_key`) is a **variant of this same profile**, not
-a separate one — the model still runs outside this process, on the same
-"one HTTP dependency" cost — it is documented here as a variant rather than
+a separate one: the model still runs outside this process, on the same
+"one HTTP dependency" cost. It is documented here as a variant rather than
 as its own profile because a profile with two backends is not one
 reproducible thing.
 
 **What you give up:** this profile needs Ollama reachable at query time.
-There is no offline fallback — if Ollama is down, embedding calls fail; the
+There is no offline fallback: if Ollama is down, embedding calls fail; the
 `local` profile trades that for a large upfront download instead.
 
-### `local` — sentence-transformers, offline after warm-up
+### `local`: sentence-transformers, offline after warm-up
 
 ```yaml
 database:
@@ -123,16 +123,16 @@ knowledge about these libraries:
   `transformers`, `tokenizers`, and `huggingface_hub` on top, so the
   extra's total download exceeds `torch` alone.
 - The model this profile names, `all-MiniLM-L6-v2`, is a **further, separate
-  download** — measured **88 MB** on disk under
+  download**: measured **88 MB** on disk under
   `~/.cache/huggingface/hub` after the first call that uses it.
 
 **What you give up, and what "offline" actually requires.** After the
 dependency install and one warm model load, later `embed()` calls run
-in-process with no network call — but only once two environment variables
+in-process with no network call, but only once two environment variables
 are set: `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`. This was verified
 directly, not assumed: against this exact profile, with the model already
 cached and the network made unreachable, loading the model **still raised**
-with those two variables unset — the underlying `transformers` library
+with those two variables unset: the underlying `transformers` library
 issues a HEAD request checking for a PEFT adapter config on every load,
 cache or not, and does not fall back to the cache silently when that request
 fails. With both variables set, the identical load and query succeeded with
@@ -141,7 +141,7 @@ on this profile being offline.
 
 **What you give up versus `network`:** a large one-time download (and the
 two offline environment variables above) in exchange for never needing a
-reachable service again — the inverse trade from `network`, which needs no
+reachable service again: the inverse trade from `network`, which needs no
 local download but needs Ollama reachable at every query.
 
 #### No NVIDIA GPU: install the CPU-only build
@@ -255,7 +255,7 @@ provider = resolve_embedding_provider(config.embeddings)
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `database.path` | `str` | **required** | Path to the SQLite database file (no default — omitting it raises `ConfigError`) |
+| `database.path` | `str` | **required** | Path to the SQLite database file (no default: omitting it raises `ConfigError`) |
 | `database.wal_mode` | `bool` | `true` | Enable WAL journal mode for concurrent reads |
 
 ### `search`
@@ -273,7 +273,7 @@ whole section is optional.
 | `default_vector_weight` | `float` | `0.55` | Weight for vector similarity score |
 | `default_recency_weight` | `float` | `0.10` | Weight for recency-based score |
 | `default_priority_weight` | `float` | `0.05` | Weight for priority signal |
-| `default_graph_weight` | `float` | `0.0` | Weight for 1-hop graph signal. **`0.0` ⇒ the graph ranking signal is OFF by default** and costs nothing; candidate-pool expansion over `CONSOLIDATED_FROM` edges is controlled separately by `graph_expansion_enabled`, is on by default, and reads those edges only when a reflection ranks among the top candidates. Raise it (or pass `graph_weight=` per call) to opt in. |
+| `default_graph_weight` | `float` | `0.0` | Weight for 1-hop graph signal. **`0.0` -> the graph ranking signal is OFF by default** and costs nothing; candidate-pool expansion over `CONSOLIDATED_FROM` edges is controlled separately by `graph_expansion_enabled`, is on by default, and reads those edges only when a reflection ranks among the top candidates. Raise it (or pass `graph_weight=` per call) to opt in. |
 | `recency_half_life` | `int` | `50` | Cycles for recency score to halve |
 | `recency_now_half_life_seconds` | `int` | `604800` | Wall-clock seconds for transaction-time recency to halve (7 days). Used when a query supplies `recency_now`; per-call override: `recency_now_half_life`. |
 | `priority_boost_p1` | `float` | `1.0` | Score multiplier for P1 thoughts |
@@ -308,20 +308,20 @@ whole section is optional.
 | `vec0_overfetch_factor` | `int` | `4` | Bounded multiplier applied to `top_k` when the sqlite-vec (`vec0`) backend serves `search_similar()`. `vec0` applies its `LIMIT` before expired/retired rows are filtered, so the arm over-fetches then trims to `top_k`. Must be `>= 1`. No effect on the numpy backend. |
 
 Weights are redistributed proportionally when a signal is unavailable
-(e.g. no `current_cycle` → recency skipped). Set any of the five weights to
+(e.g. no `current_cycle` means recency is skipped). Set any of the five weights to
 `0.0` and that signal is disabled entirely, not merely zeroed out: a `0.0`
 `fts_weight` skips the keyword arm (`search_fts` is not called, and `"fts5"`
 never appears in `backends_used`), and a `0.0` `vector_weight` skips the
 vector arm (the query is not embedded, and `"vector"` never appears in
-`backends_used`). With neither arm left — both at `0.0`, or one at `0.0` and
-the other unavailable — the call falls back to the query-less window
+`backends_used`). With neither arm left (both at `0.0`, or one at `0.0` and
+the other unavailable), the call falls back to the query-less window
 described in [search.md](search.md#graceful-degradation), which does not
 match the query text.
 
 > **The graph ranking signal is off by default.** `default_graph_weight` is
 > `0.0`, so a default store runs no graph ranking queries. This is separate from
 > `graph_expansion_enabled` (default `true`), which controls candidate-pool
-> widening over `CONSOLIDATED_FROM` edges — the *ranking* graph signal stays
+> widening over `CONSOLIDATED_FROM` edges: the *ranking* graph signal stays
 > off until you give `default_graph_weight` (or a per-call `graph_weight`) a
 > non-zero value.
 
@@ -350,7 +350,7 @@ behaviour.
   The final no-reference/no-provider case does not raise. On a sufficiently
   large store, `recall()` emits one `DEBUG` breadcrumb per store instance.
 
-- **`default_graph_weight=0.0` ⇒ the graph signal is off.** As noted above, a
+- **`default_graph_weight=0.0` -> the graph signal is off.** As noted above, a
   default store runs no graph ranking queries. Give the weight (or a per-call
   `graph_weight=`) a non-zero value to opt in.
 
@@ -358,7 +358,7 @@ behaviour.
   The `from_config()` / `EngravaManager` factories create tables, indexes, the
   FTS5 virtual table and enable foreign keys for you. If you instead construct
   `SqliteEngravaCore(conn, ...)` directly against a raw connection, you **must**
-  `await store.ensure_schema()` once before use — otherwise the tables (and FK
+  `await store.ensure_schema()` once before use: otherwise the tables (and FK
   enforcement) are absent and the first query fails. `ensure_schema()` is
   idempotent, so calling it on an already-migrated database is a no-op.
 
@@ -366,22 +366,22 @@ behaviour.
   `extensions.vector.backend: sqlite-vec`, the `vec0` backend is used **only if
   the optional `sqlite-vec` package is importable**. If it is absent (or fails
   to load), the store logs a `WARNING` and **transparently falls back to the
-  brute-force numpy cosine arm** — results are identical, but you do not get the
+  brute-force numpy cosine arm**; results are identical, but you do not get the
   `vec0` index. Searches keep working, so a missing extension is easy to miss;
   install the `sqlite-vec` extra (and check for the load warning) if you intend
   to run on the native index.
 
-  **`engrava gc` is the one path that does not fall back — it refuses.** If the
+  **`engrava gc` is the one path that does not fall back: it refuses.** If the
   database already carries an `embedding_vec` table from an earlier run *with*
   the extra, a `gc` pass that is about to physically delete stops before
   deleting anything and exits `1` (`Install 'engrava[vec]' and retry`), because
   removing the rows without removing their vectors would strand those vectors in
   the index. `--dry-run` is never refused, and neither is a run with nothing to
-  delete — but note that `gc --expired` under the default `ttl.strategy: archive`
+  delete, but note that `gc --expired` under the default `ttl.strategy: archive`
   stops after archiving only when it actually archived something, and with no
   expired rows falls through to the archived-collection pass, which *is* refused
   when there are archived rows to collect. See
-  [CLI reference → `gc`](cli.md#gc).
+  [CLI reference: `gc`](cli.md#gc).
 
 ### `embeddings`
 
@@ -393,19 +393,19 @@ vector dimension lives under `extensions.vector.dimension`, not here.
 | `provider` | `str` | `null` | Provider type: `"sentence-transformer"`, `"openai-compatible"`, `"ollama"`, `"huggingface"` |
 | `model` | `str` | `null` | Model name or identifier |
 | `auto_embed` | `bool` | `false` | Auto-embed on `create_thought` / `update_thought` |
-| `require_embedding` | `bool` | `false` | Turn a failure of the provider's embed call into a hard error. With the default `false`, a failure logs a `WARNING` naming the thought and re-raises the provider's own error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). If the call does not own the outermost transaction — nested inside the caller's own `suspend_auto_commit()` window — nothing is durable yet, on any path: that window's exit decides. If the call does own it, the path decides: `create_thought` and `update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` has not — its inserts and the single trailing embed call share one transaction, so the failure rolls the whole batch back. What is left behind is path-specific: `create_thought` leaves no embedding row at all, so the row stays unfindable by vector search; `update_thought` leaves any embedding the row already had in place — if the update committed, that embedding is now stale and the row stays findable by vector search against it, but if the row had no embedding before, it still has none and remains unfindable; a rolled-back standalone `bulk_store` leaves nothing behind. Set `true` to instead raise a typed `EmbeddingGenerationError`, the explicit fail-fast an operator opts into. No effect unless `auto_embed` is on. A derived child's own embedding failure is a separate path: under the default derivation `on_error="log"` gate it is logged and derivation continues instead of raising here |
+| `require_embedding` | `bool` | `false` | Turn a failure of the provider's embed call into a hard error. With the default `false`, a failure logs a `WARNING` naming the thought and re-raises the provider's own error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: that window's exit decides. If the call does own it, the path decides: `create_thought` and `update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` has not: its inserts and the single trailing embed call share one transaction, so the failure rolls the whole batch back. What is left behind is path-specific: `create_thought` leaves no embedding row at all, so the row stays unfindable by vector search; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale and the row stays findable by vector search against it, but if the row had no embedding before, it still has none and remains unfindable; a rolled-back standalone `bulk_store` leaves nothing behind. Set `true` to instead raise a typed `EmbeddingGenerationError`, the explicit fail-fast an operator opts into. No effect unless `auto_embed` is on. A derived child's own embedding failure is a separate path: under the default derivation `on_error="log"` gate it is logged and derivation continues instead of raising here |
 | `device` | `str` | `"cpu"` | Compute device for local providers (`"cpu"`, `"cuda"`) |
 | `batch_size` | `int` | `32` | Batch encoding size for local providers |
 | `base_url` | `str` | `null` | Base URL for remote providers |
 | `api_key` | `str` | `null` | API key for remote providers (supports `${ENV_VAR}`) |
-| `query_prefix` | `str` | `null` | Instruction prefix prepended to a search query before embedding (e.g. `"query: "`). Applies only to `sentence-transformer` / `ollama` / `huggingface`; `openai-compatible` ignores it. Empty/`null` is a literal passthrough — byte-identical to no prefixing |
+| `query_prefix` | `str` | `null` | Instruction prefix prepended to a search query before embedding (e.g. `"query: "`). Applies only to `sentence-transformer` / `ollama` / `huggingface`; `openai-compatible` ignores it. Empty/`null` is a literal passthrough: byte-identical to no prefixing |
 | `document_prefix` | `str` | `null` | Instruction prefix prepended to a stored thought before embedding (e.g. `"passage: "`). Same provider scope and passthrough guarantee as `query_prefix`. Changing this on an existing store changes every stored vector and requires a deliberate re-embed (the store raises rather than silently re-embedding) |
 
 > **Asymmetric prefixes are opt-in and for instruction-tuned models only.** Models
 > like E5, BGE, GTE, and Ollama's `nomic-embed-text` are trained with mandatory
 > role instructions (`"query: "` on the query, `"passage: "` on the document) and
 > retrieve worse when run without them. Leave both prefixes empty (the default) for
-> OpenAI and other symmetric models — the empty path is byte-identical to prior
+> OpenAI and other symmetric models: the empty path is byte-identical to prior
 > behaviour, and no existing store needs migrating. See
 > [the embeddings guide](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models)
 > for the full re-embed policy.
@@ -426,7 +426,7 @@ operations.
 | `promote_threshold` | `float` | `0.7` | Promotion requires a redistributed weighted score strictly greater than this value. |
 | `signals` | `map[str, float]` | see below | Relative promotion-signal weights. A partial YAML map merges onto the defaults. Which signals are active in a run, and how their weights are combined, is described in [Signals](dreaming.md#signals). |
 | `candidates_limit` | `int` | `200` | Limit for the ACTIVE promotion pool and each agglomerative type query. The LPA path reads the existing dream-edge graph rather than applying this as a graph-edge cap. |
-| `clustering_backend` | `"numpy" \| "python"` | `"numpy"` | Similarity backend for agglomerative clustering. `numpy` uses vectorised/chunked float32 matrix operations; `python` is the much slower O(n²) debugging fallback. |
+| `clustering_backend` | `"numpy" \| "python"` | `"numpy"` | Similarity backend for agglomerative clustering. `numpy` uses vectorised/chunked float32 matrix operations; `python` is the much slower O(n^2) debugging fallback. |
 | `top_keyphrases_count` | `int` | `3` | Number of TF-IDF keyphrases written to each v2 REFLECTION payload. |
 | `top_member_excerpts_count` | `int` | `5` | Number of priority/recency-ordered member excerpts written to a REFLECTION. |
 | `member_excerpt_max_chars` | `int` | `150` | Per-excerpt character cap, including a truncation suffix. |
@@ -507,14 +507,14 @@ shared `data_dir` as `<name>.db`).
 |-----|------|---------|-------------|
 | `data_dir` | `str` | **required** | Directory holding the per-service `<name>.db` files |
 | `default_service` | `str` | `"main"` | Default service name when `--service` is omitted |
-| `configs` | `dict` | `{}` | Map of service name → per-service config |
+| `configs` | `dict` | `{}` | Map of service name -> per-service config |
 
 Each service entry under `configs` supports a single optional override (there
-is no per-service `db_path` — the file is derived as `<data_dir>/<name>.db`):
+is no per-service `db_path`: the file is derived as `<data_dir>/<name>.db`):
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `embeddings` | `dict` | — | Per-service embedding-provider override (same shape as the top-level `embeddings` section) |
+| `embeddings` | `dict` | none | Per-service embedding-provider override (same shape as the top-level `embeddings` section) |
 
 The restore CLI passes the top-level `embeddings` section as `default_embeddings`
 only when `--re-embed` is set; a plain `restore` (no re-embed) constructs
@@ -560,28 +560,28 @@ ttl:
 
 ### `hygiene_policy`
 
-The rule-based [Memory Hygiene](memory-hygiene.md) forgetting loop — built-in
+The rule-based [Memory Hygiene](memory-hygiene.md) forgetting loop (built-in
 scoring makes no LLM calls; a configured custom `on_retrieve` or
-`decay_function` hook can — archives cold, low-value thoughts and, separately
-opt-in, garbage-collects them after a restore window. **Absent or
+`decay_function` hook can) archives cold, low-value thoughts and, separately
+opt-in, garbage-collects them after a restore window. **When absent or
 `enabled: false` (the
-default) ⇒ the loop never runs and no read/write path changes.** Distinct from
+default), the loop never runs and no read/write path changes.** Distinct from
 [`ttl`](#ttl): TTL expires by wall-clock `expires_at`; hygiene forgets by a
 signal-derived keep-score.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `enabled` | `bool` | `false` | Master switch. When `false`, the forgetting loop is entirely inert. |
-| `eviction_threshold` | `float` | `0.20` | Archive a thought when its eviction-score (keep-score × decay) is below this. A deliberately low bar. |
+| `eviction_threshold` | `float` | `0.20` | Archive a thought when its eviction-score (keep-score * decay) is below this. A deliberately low bar. |
 | `protected_priorities` | `list[str]` | `["P1"]` | Priorities never auto-archived or auto-GC'd. Set to `[]` for more aggressive hygiene. (Pinning is the hard never-forget marker.) |
 | `signal_weights` | `map[str, float]` | see below | Keep-score weights over the reusable signals. A partial map merges onto the defaults. |
-| `check_every_n_cycles` | `int` | `1` | Cadence for the convenience pass from `consolidate()` only — an explicit `run_hygiene` bypasses it. |
-| `max_evictions_per_run` | `int` | `100` | Caps **each** stage per run (≤ N archived and ≤ N GC'd). Does not cap the orphan-reflection sweep that runs before GC, which is uncapped and counted separately. |
+| `check_every_n_cycles` | `int` | `1` | Cadence for the convenience pass from `consolidate()` only: an explicit `run_hygiene` bypasses it. |
+| `max_evictions_per_run` | `int` | `100` | Caps **each** stage per run (<= N archived and <= N GC'd). Does not cap the orphan-reflection sweep that runs before GC, which is uncapped and counted separately. |
 | `auto_gc_enabled` | `bool` | `false` | Whether Stage 2 (physical delete) runs. Enabling hygiene never implicitly enables deletion. |
 | `gc_min_archive_age_cycles` | `int` | `10` | Cycle restore window: a hygiene-archived thought is GC-eligible only after this many cycles. `0` makes this window always pass (disabled), symmetric with `gc_restore_window_seconds: 0`. |
 | `gc_restore_window_seconds` | `int` | `2592000` | Wall-clock restore window (seconds), required **in addition to** the cycle window, before GC may delete a hygiene-archived thought. Default `2592000` (30 days). `0` disables the wall-clock window (cycle-only). |
-| `min_inactivity_age_seconds` | `int` | `604800` | Minimum wall-clock inactivity (seconds) before a thought is archivable — a cold-start guard measured from last contact. Default `604800` (7 days). `0` disables the gate. |
-| `dry_run` | `bool` | `false` | Preview mode — compute the would-archive set (returned with reasons) without mutating the database or journaling. Candidate collection and scoring still run, so a configured `on_retrieve` or `decay_function` hook still executes. |
+| `min_inactivity_age_seconds` | `int` | `604800` | Minimum wall-clock inactivity (seconds) before a thought is archivable: a cold-start guard measured from last contact. Default `604800` (7 days). `0` disables the gate. |
+| `dry_run` | `bool` | `false` | Preview mode: compute the would-archive set (returned with reasons) without mutating the database or journaling. Candidate collection and scoring still run, so a configured `on_retrieve` or `decay_function` hook still executes. |
 
 Default `signal_weights`: `recency 0.30`, `frequency 0.25`, `confirmation 0.20`,
 `confidence 0.15`, `staleness 0.10`. (`confidence` contributes to the keep-score
@@ -607,7 +607,7 @@ hygiene_policy:
   dry_run: false                     # set true to preview without mutating
 ```
 
-> Garbage collection here is cognitive hygiene, not compliance deletion — it is
+> Garbage collection here is cognitive hygiene, not compliance deletion: it is
 > best-effort and offers no deletion guarantee. See
 > [Memory Hygiene](memory-hygiene.md) and
 > [Data lifecycle](data-lifecycle.md) for the full mechanics.
@@ -643,8 +643,8 @@ Ingest-layer behaviour (content-hash deduplication).
 | `deduplication_enabled` | `bool` | `true` | Whether ingest pipelines should pass `deduplicate=True` so identical `content` collapses into one thought (bumping `confirmation_count`) instead of a duplicate row |
 
 > Note: this flag advises ingest-layer callers; the persistence-layer
-> `create_thought` still defaults to `deduplicate=False` — see
-> [Recipes → Deduplicate repeated facts](recipes/index.md).
+> `create_thought` still defaults to `deduplicate=False`: see
+> [Recipes: Deduplicate repeated facts](recipes/index.md).
 
 ### `derive`
 
@@ -680,7 +680,7 @@ hooks:
   class: "my_package.hooks.MyHooks"
 ```
 
-The path is split on the final dot (`module.path` + `ClassName`) — this is a
+The path is split on the final dot (`module.path` + `ClassName`): this is a
 plain dotted path, **not** the `module.path:ATTRIBUTE` colon form used by
 [`manifests.paths`](#manifests) below.
 
@@ -733,10 +733,10 @@ async with await EngravaManager.from_config(config.services) as mgr:
 ```
 
 Passing `config.services` (a bare `ServicesConfig`) wires only the per-service
-`embeddings` override, the PRAGMAs, and the vector backend — every store this
+`embeddings` override, the PRAGMAs, and the vector backend: every store this
 builds behaves exactly like one from an older `engrava` release. To apply the
-*rest* of `engrava.yaml` to every service as well — the journal, hygiene
-policy, TTL, hooks, dreaming, and `require_embedding` — pass the whole
+*rest* of `engrava.yaml` to every service as well (the journal, hygiene
+policy, TTL, hooks, dreaming, and `require_embedding`), pass the whole
 `config` instead: `EngravaManager.from_config(config)`. Either form requires
 `config.services` to be set; passing `config` additionally carries everything
 else `config` holds through to each service's store, the same way a

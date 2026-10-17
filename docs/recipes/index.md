@@ -83,7 +83,7 @@ async def search_in_session(store, query, session_id, cycle, want=5):
 ```
 
 > For *hard* isolation between users/tenants (separate databases rather than a
-> shared one with a metadata tag), use [`EngravaManager`](../api-reference.md) —
+> shared one with a metadata tag), use [`EngravaManager`](../api-reference.md):
 > one `<name>.db` per service. That trades cross-tenant search for strong
 > isolation; the metadata approach keeps one searchable store. `filters=` is a
 > query refinement, not access control: a caller can omit or forge it.
@@ -91,7 +91,7 @@ async def search_in_session(store, query, session_id, cycle, want=5):
 ## Set a TTL on transient memories
 
 Give a thought an expiry, then expire due thoughts. The default strategy is
-`archive` (soft — marks `ARCHIVED`); switch to `delete` for hard removal:
+`archive` (soft, marks `ARCHIVED`); switch to `delete` for hard removal:
 
 ```python
 # expire this thought one hour from now
@@ -102,7 +102,7 @@ result = await store.cleanup_expired()
 print(f"{result.expired_count} thoughts expired via '{result.strategy_applied}'")
 ```
 
-A store-wide default TTL and the archive-vs-delete strategy are set in config —
+A store-wide default TTL and the archive-vs-delete strategy are set in config:
 see the [`ttl` configuration](../configuration.md). A thought the `archive`
 strategy archives stays on disk until it is deleted: by `engrava gc`, which keeps
 pinned and protected-priority rows unless `--include-pinned` is given, or by an
@@ -120,7 +120,7 @@ again = await store.create_thought(same_fact, deduplicate=True)
 ```
 
 The growing `confirmation_count` is also a reliability signal dreaming uses (a
-fact re-confirmed many times ranks as more trustworthy) — see
+fact re-confirmed many times ranks as more trustworthy); see
 [Core Concepts](../concepts.md#reliability-confidence-vs-confirmation_count).
 
 ## Run consolidation on a schedule
@@ -138,7 +138,7 @@ if cycle % 20 == 0:
     print(f"consolidation: promoted {result.promoted_count}")
 ```
 
-A fresh store has little to consolidate — REFLECTIONs emerge as memories
+A fresh store has little to consolidate: REFLECTIONs emerge as memories
 accumulate and repeat. See [Dreaming](../dreaming.md) for the cadence and knobs.
 
 ## Inspect what changed (audit trail)
@@ -155,8 +155,8 @@ for entry in history:
 ## Record a tool result / action
 
 If your agent *does* things (calls a tool, sends a message), record each as an
-`ActionRecord` linked to the thought that prompted it, so what the agent did —
-and whether it worked — is part of memory:
+`ActionRecord` linked to the thought that prompted it, so what the agent did
+(and whether it worked) is part of memory:
 
 ```python
 import uuid
@@ -190,7 +190,7 @@ actions = await store.get_actions(prompting_thought_id)
 
 ## Restore the cycle counter after a restart
 
-The cycle is the agent's logical clock and Engrava does **not** persist it — on
+The cycle is the agent's logical clock and Engrava does **not** persist it: on
 startup, seed it from the store's high-water mark so it keeps increasing.
 `max_cycle()` reads the highest cycle across **thoughts and edges**, so an edge
 created later than any thought is not missed:
@@ -199,7 +199,7 @@ created later than any thought is not missed:
 cycle = await store.max_cycle()            # resume from the stored high-water mark
 ```
 
-It returns `0` for an empty store — and also for a store whose records are all
+It returns `0` for an empty store, and also for a store whose records are all
 stamped cycle `0`, so a writer that never advanced the clock has nothing to
 recover.
 
@@ -210,7 +210,7 @@ still runs).
 
 ## Next
 
-- [Building a memory-backed agent](../guides/agent-memory.md) — these recipes assembled into a loop.
-- [Tutorial](../tutorial.md) — build a small notes memory from scratch.
-- [Core Concepts](../concepts.md) — the model behind the snippets.
-- [Hybrid Search](../search.md) · [Dreaming](../dreaming.md) · [Configuration](../configuration.md).
+- [Building a memory-backed agent](../guides/agent-memory.md): these recipes assembled into a loop.
+- [Tutorial](../tutorial.md): build a small notes memory from scratch.
+- [Core Concepts](../concepts.md): the model behind the snippets.
+- [Hybrid Search](../search.md), [Dreaming](../dreaming.md), [Configuration](../configuration.md).

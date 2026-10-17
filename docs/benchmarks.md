@@ -88,14 +88,14 @@ release heading. Both measurements used:
 The Engrava revision differs by column: the v0.5.0 column used v0.5.0
 revision `88b535b`, and the v0.6.0 column now reports the candidate at
 `2918e38`. The 2026-07-23 run had
-measured a **provisional** candidate at `1033a2e`, twenty `src/` commits earlier —
-including two in the dreaming path the binding measurements exercise — so those
+measured a **provisional** candidate at `1033a2e`, twenty `src/` commits earlier
+(including two in the dreaming path the binding measurements exercise), so those
 numbers were superseded before the tag rather than wrong when taken.
 
 **All four binding values are unchanged between the two candidate revisions.**
 That is the substantive result of the re-measurement: those twenty commits moved
-none of them. It is not a performance comparison — wall times across separate
-runs are not comparable — and the byte-identity claim recorded for the earlier
+none of them. It is not a performance comparison (wall times across separate
+runs are not comparable), and the byte-identity claim recorded for the earlier
 pair is not restated here, because the reports were not compared byte for byte
 this time.
 
