@@ -215,7 +215,7 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 
 ## Version Notes
 
-### 0.7.1 -> 0.8.0
+### 0.7.2 -> 0.8.0
 
 **Behaviour change: a zero `fts_weight` or `vector_weight` now skips that arm entirely, not just its score
 contribution.**
