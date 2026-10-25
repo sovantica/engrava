@@ -89,9 +89,9 @@ RE_EXPORTS = frozenset(
 )
 
 #: Private seams other code reaches directly, even though they are not part
-#: of the public (non-underscore) surface: Sova calls ``_probe_fts``;
+#: of the public (non-underscore) surface: a downstream package calls ``_probe_fts``;
 #: ``_row_to_thought`` and ``prepare_thought_for_insert`` are documented
-#: subclass seams; engrava-pro calls ``_configure_vector_backend``. A moved
+#: subclass seams; another downstream package calls ``_configure_vector_backend``. A moved
 #: private method gets no shim (no facade delegate at all), so these four are
 #: pinned here precisely because nothing else would catch their removal.
 _PRIVATE_SEAMS = frozenset(
