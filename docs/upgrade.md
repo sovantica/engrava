@@ -290,7 +290,7 @@ rolls back the outermost transaction. If that rollback failed too, 0.7.1 release
 transaction state unknown, and a write already waiting on the lock, or any later write, could commit the abandoned
 writes together with its own. 0.7.2 quarantines the store before it releases the lock: the waiting write, and every
 later operation that reaches the database through that store, raises `ConnectionQuarantinedError`; a call that
-returns without touching the database, such as a search with an empty query, returns as before. The body's
+returns without touching the database, such as `search_fts()` with an empty query, returns as before. The body's
 exception still reaches the caller, with the rollback error as its `__cause__`. If the rollback was cancelled, the
 cancellation propagates instead. A rollback that succeeds behaves as before.
 
