@@ -69,7 +69,13 @@ value, still wins over the table.
   term stops competing with it. The compiled `filters=` / `visibility=`
   predicate is applied in-query and archived thoughts stay excluded unless
   `include_archived` is set, so this path enforces the same eligibility as
-  the FTS and vector arms.
+  the FTS and vector arms. The rows a call excludes are removed in that query,
+  before the window is cut, so they cannot take a slot from an eligible row
+  below them: a REFLECTION that is not `ACTIVE` is never a candidate (not even
+  with `include_archived`), and `include_reflections=False` removes every
+  REFLECTION, `ACTIVE` ones included. The window keeps its size and its order;
+  this is eligibility before the window, not a promise of `top_k` results once
+  collapse and the reflection cap have run.
 - That same query-less window serves whenever **both** the FTS and vector arms
   are out, even if recency survives: recency stays active only with a reference
   **and** a recency weight above `0.0`. The window is then ordered and scored

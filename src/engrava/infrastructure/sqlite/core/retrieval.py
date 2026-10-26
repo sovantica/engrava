@@ -1424,6 +1424,7 @@ class RetrievalEngine:
         transaction_half_life_seconds: float = 0.0,
         filter_clause: tuple[str, list[object]] | None = None,
         include_archived: bool = False,
+        include_reflections: bool = True,
     ) -> list[tuple[str, float]]:
         """Fallback results when neither FTS nor vector search is usable.
 
@@ -1445,6 +1446,13 @@ class RetrievalEngine:
         ``include_archived`` mirrors the arms' escape hatch: unless it is set,
         archived thoughts are excluded from this query-less window too, so the
         all-signals-off fallback honours the archived-exclusion invariant.
+
+        Every row a call excludes is removed in the query, before ``LIMIT``, so
+        it cannot take a slot of the bounded window from an eligible row below
+        it. That covers the REFLECTION freshness floor (a REFLECTION that is
+        not ``ACTIVE`` is never a candidate, ``include_archived`` or not) and
+        ``include_reflections=False`` (no REFLECTION is a candidate). The
+        window's size and order are unchanged.
         """
         clauses = ["(expires_at IS NULL OR expires_at > ?)"]
         params: list[object] = [datetime.datetime.now(datetime.UTC).isoformat()]
@@ -1454,6 +1462,15 @@ class RetrievalEngine:
             params.extend(filter_params)
         if not include_archived:
             clauses.append(f"lifecycle_status != '{LifecycleStatus.ARCHIVED.value}'")
+        # The REFLECTION freshness floor, applied to the window itself: the
+        # same rule the FTS and vector arms enforce, independent of the
+        # archive clause above (opting in to archived thoughts never admits an
+        # archived REFLECTION).
+        clauses.append("(thought_type != ? OR lifecycle_status = ?)")
+        params.extend([ThoughtType.REFLECTION.value, LifecycleStatus.ACTIVE.value])
+        if not include_reflections:
+            clauses.append("thought_type != ?")
+            params.append(ThoughtType.REFLECTION.value)
         where = " AND ".join(clauses)
         params.append(top_k)
         # Pre-order the truncation window by the active recency axis so the
@@ -1472,8 +1489,9 @@ class RetrievalEngine:
             params,
         )
         rows = await cursor.fetchall()
-        # Apply the REFLECTION freshness floor consistently with the FTS and
-        # vector paths: a retired REFLECTION must not surface here either.
+        # The query already applied the REFLECTION freshness floor; checking it
+        # again keeps a retired REFLECTION off this path whatever the query
+        # admits, as on the FTS and vector paths.
         live = [
             row
             for row in rows
@@ -2056,6 +2074,7 @@ class RetrievalEngine:
                 transaction_half_life_seconds=resolved_recency_now_half_life,
                 filter_clause=filter_clause_plain,
                 include_archived=include_archived,
+                include_reflections=include_reflections,
             )
             if recency_active:
                 # Weigh this query-less window's recency term by the same
