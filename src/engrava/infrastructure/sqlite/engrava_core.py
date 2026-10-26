@@ -6884,8 +6884,8 @@ class SqliteEngravaCore:
                         )
                         if self._journal is not None and before_row is not None:
                             before = self._row_to_thought(before_row)
-                            after = before.evolve(
-                                lifecycle_status=LifecycleStatus.ARCHIVED.value,
+                            after = before._evolve_unchecked(  # noqa: SLF001 - archival variant
+                                lifecycle_status=LifecycleStatus.ARCHIVED,
                                 expires_at=None,
                                 archived_at_cycle=None,
                                 archived_at=None,
@@ -10211,8 +10211,10 @@ class SqliteEngravaCore:
         — **no new mutation type** — with the forgetting rationale nested in the
         delta under ``eviction_reason`` so the decision is reconstructable and
         stays ``verify_journal``-covered. The journal ``after`` is reconstructed
-        with the string lifecycle value (as TTL archival does) so its ``evolve``
-        skips the state-machine check.
+        with :meth:`ThoughtRecord._evolve_unchecked` (as TTL archival does),
+        which skips the state-machine check: the archival SQL has already
+        written the row, and a ``CREATED`` thought is archivable here though the
+        transition table does not let it move to ``ARCHIVED``.
 
         Args:
             to_archive: The eviction reasons chosen by
@@ -10308,8 +10310,8 @@ class SqliteEngravaCore:
                 continue
             archived += 1
             if self._journal is not None:
-                after = before.evolve(
-                    lifecycle_status=LifecycleStatus.ARCHIVED.value,
+                after = before._evolve_unchecked(  # noqa: SLF001 - archival variant
+                    lifecycle_status=LifecycleStatus.ARCHIVED,
                     expires_at=None,
                     archived_at_cycle=current_cycle,
                     archived_at=archived_at_iso,

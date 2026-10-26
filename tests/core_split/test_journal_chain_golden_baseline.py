@@ -1,9 +1,9 @@
 """Journal hash-chain golden, captured at the base before any collaborator move.
 
 Runs one deterministic scripted sequence -- create, update, a TTL expiry
-through ``cleanup_expired``, ``run_hygiene`` under a fixed policy, an explicit
-archive, a restore, and a delete -- against a frozen wall clock and a static
-cycle provider, then records each journal entry's ``mutation_type`` and
+through ``cleanup_expired``, ``run_hygiene`` under a fixed policy, an update that
+requests no field change, a restore, and a delete -- against a frozen wall clock and a
+static cycle provider, then records each journal entry's ``mutation_type`` and
 ``entry_hash``.
 
 ``JournalWriter.compute_hash`` deliberately excludes ``entry_id`` (a random
@@ -104,8 +104,10 @@ async def _run_scripted_sequence() -> list[dict[str, object]]:
     )
     # run_hygiene with a fixed policy (current_cycle omitted -> the static provider)
     await store.run_hygiene(now=_NOW)
-    # explicit archive
-    await store.update_thought("t-create", lifecycle_status=LifecycleStatus.ARCHIVED.value)
+    # an update that requests no field change: the hygiene run above already archived
+    # "t-create", and restating its status would raise, so the status is omitted; the
+    # write still stamps ``updated_at``, bumps the revision and journals
+    await store.update_thought("t-create")
     # restore (current_cycle omitted -> the static provider)
     await store.restore_thought("t-create")
     # delete

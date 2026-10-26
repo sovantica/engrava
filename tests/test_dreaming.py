@@ -292,10 +292,6 @@ class TestRunConsolidation:
             await store.create_thought(qualifying)
             await store.create_thought(not_qualifying)
 
-            # Activate both
-            await store.update_thought("t-qualify", lifecycle_status="ACTIVE")
-            await store.update_thought("t-young", lifecycle_status="ACTIVE")
-
             cfg = DreamingConfig(
                 enabled=True,
                 promote_threshold=0.4,
@@ -341,7 +337,6 @@ class TestRunConsolidation:
                     confidence=0.9,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"t-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -399,7 +394,6 @@ class TestRunConsolidation:
                 confidence=0.7,
             )
             await store.create_thought(t)
-            await store.update_thought("t-scored", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(enabled=True, promote_threshold=0.99)
             ext = DreamingExtension(config=cfg)
@@ -439,7 +433,6 @@ class TestGateBypass:
                 confidence=0.9,
             )
             await store.create_thought(t)
-            await store.update_thought("t-zero-conf", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -479,7 +472,6 @@ class TestGateBypass:
                 confidence=0.9,
             )
             await store.create_thought(t)
-            await store.update_thought("t-too-young", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -535,7 +527,6 @@ class TestSingleWriteScenario:
                     confidence=0.7,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"batch-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -574,7 +565,6 @@ class TestSingleWriteScenario:
                     confidence=0.8,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"fresh-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,

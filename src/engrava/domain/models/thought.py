@@ -12,7 +12,15 @@ from __future__ import annotations
 import datetime
 from typing import Final, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import TypeAliasType
 
 from engrava.domain.enums import (
@@ -43,6 +51,33 @@ THOUGHT_TIMESTAMP_FIELDS: Final = (
     "valid_until",
     "archived_at",
 )
+
+
+#: Validates a value the way the ``ThoughtRecord.lifecycle_status`` field does, so
+#: ``evolve`` reads a status given by name as the member the record would store.
+_LIFECYCLE_STATUS_ADAPTER: Final = TypeAdapter(LifecycleStatus)
+
+
+def _as_lifecycle_status(value: object) -> LifecycleStatus | None:
+    """Return the member ``value`` names, or ``None`` when the field rejects it.
+
+    Accepts exactly what the ``lifecycle_status`` field accepts: a member, its
+    name as ``str``, ``bytes`` or ``bytearray``, and any other value the field
+    validator coerces to a member.
+
+    Args:
+        value: The target a caller passed for the lifecycle status.
+
+    Returns:
+        The member, or ``None`` when the field would reject ``value``. The
+        caller then leaves ``value`` as given, so model validation raises the
+        field's own ``ValidationError``.
+
+    """
+    try:
+        return _LIFECYCLE_STATUS_ADAPTER.validate_python(value)
+    except ValidationError:
+        return None
 
 
 def _restates_timestamp(candidate: object, stored: str) -> bool:
@@ -314,7 +349,11 @@ class ThoughtRecord(BaseModel):
     def evolve(self, **changes: object) -> Self:
         """Create a new ThoughtRecord with specified fields changed.
 
-        Validates lifecycle transitions when lifecycle_status is changed.
+        Validates lifecycle transitions when lifecycle_status is changed.  A
+        status given by name (``"DONE"``, ``b"DONE"``) is read as the member
+        the field would store and checked like the member; restating the
+        current status is not a transition and is refused too.  A value the
+        field rejects raises the field's ``ValidationError`` unchanged.
         Automatically sets ``updated_at`` to the current UTC time unless
         the caller provides an explicit value.  ``created_at`` is
         immutable — attempting to change it raises ``ValueError``.  Passing
@@ -331,11 +370,58 @@ class ThoughtRecord(BaseModel):
         Raises:
             InvalidTransitionError: If lifecycle_status change is invalid.
             ValueError: If caller attempts to change ``created_at``.
+            pydantic.ValidationError: If a changed field fails validation,
+                including a ``lifecycle_status`` that is not a member or the
+                name of one.
 
         Examples:
             >>> new_thought = thought.evolve(
             ...     lifecycle_status=LifecycleStatus.ACTIVE, updated_cycle=1
             ... )
+
+        """
+        return self._evolve(changes, check_transition=True)
+
+    def _evolve_unchecked(self, **changes: object) -> Self:
+        """Do what :meth:`evolve` does, without the lifecycle transition check.
+
+        For the store's archival paths, which archive rows (for example
+        ``CREATED``) that the transition table does not let move to
+        ``ARCHIVED``, when they build the journal's ``after`` image of a write
+        already made in SQL.  Everything else is :meth:`evolve`'s: the
+        ``created_at`` guard, the ``updated_at`` stamp and model validation.
+
+        Args:
+            **changes: Fields to override in the new instance.
+
+        Returns:
+            A new ThoughtRecord with the specified changes applied.
+
+        Raises:
+            ValueError: If caller attempts to change ``created_at``.
+            pydantic.ValidationError: If a changed field fails validation.
+
+        """
+        return self._evolve(changes, check_transition=False)
+
+    def _evolve(self, changes: dict[str, object], *, check_transition: bool) -> Self:
+        """Apply ``changes``; the one body behind :meth:`evolve` and ``_evolve_unchecked``.
+
+        Args:
+            changes: Fields to override. Updated in place with the member for a
+                ``lifecycle_status`` the field accepts and with the
+                ``updated_at`` stamp.
+            check_transition: Whether a lifecycle change must be an allowed
+                transition from the current status.
+
+        Returns:
+            A new ThoughtRecord with the changes applied.
+
+        Raises:
+            InvalidTransitionError: If ``check_transition`` and the lifecycle
+                change is not an allowed transition.
+            ValueError: If caller attempts to change ``created_at``.
+            pydantic.ValidationError: If a changed field fails validation.
 
         """
         if "created_at" in changes and self.created_at is not None:
@@ -347,13 +433,15 @@ class ThoughtRecord(BaseModel):
                 )
                 raise ValueError(msg)
         if "lifecycle_status" in changes:
-            target = changes["lifecycle_status"]
-            if isinstance(target, LifecycleStatus) and not self.can_transition_to(target):
-                raise InvalidTransitionError(
-                    entity_type="LifecycleStatus",
-                    current_state=self.lifecycle_status.value,
-                    target_state=target.value,
-                )
+            target = _as_lifecycle_status(changes["lifecycle_status"])
+            if target is not None:
+                if check_transition and not self.can_transition_to(target):
+                    raise InvalidTransitionError(
+                        entity_type="LifecycleStatus",
+                        current_state=self.lifecycle_status.value,
+                        target_state=target.value,
+                    )
+                changes["lifecycle_status"] = target
         if "updated_at" not in changes:
             changes["updated_at"] = datetime.datetime.now(datetime.UTC).isoformat()
         current_data = self.model_dump()

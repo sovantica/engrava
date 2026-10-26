@@ -812,7 +812,7 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 | `EngravaError` | `Exception` | Base for all engrava errors |
 | `ThoughtNotFoundError` | `EngravaError` | Thought ID not found |
 | `StaleDataError` | `EngravaError` | The guarded update matched no row: another guarded write bumped the row's `revision`, or deleted the row, before this write. Raised by `update_thought` / `restore_thought` / `update_edge` / `update_action` (on a real change) / `upsert_by_hash`. Nothing of the update was applied. Not a general staleness check (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)) |
-| `InvalidTransitionError` | `EngravaError` | Invalid lifecycle state transition |
+| `InvalidTransitionError` | `EngravaError` | Invalid lifecycle or action status transition |
 | `ReferentialIntegrityError` | `EngravaError` | `create_edge` named an endpoint (`from_thought_id` or `to_thought_id`) that is not an existing thought |
 | `DuplicateEdgeError` | `EngravaError` | The directed `(from_thought_id, to_thought_id, edge_type)` relationship already exists |
 | `ReadOnlyViolationError` | `EngravaError` | Write attempt on read-only store |

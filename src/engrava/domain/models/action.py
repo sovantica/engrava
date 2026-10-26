@@ -2,10 +2,38 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Final
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from engrava.domain.enums import ActionStatus, ActionType, VerificationStatus
 from engrava.domain.exceptions import InvalidTransitionError
+
+#: Validates a value the way the ``ActionRecord.status`` field does, so ``evolve``
+#: reads a status given by name as the member the record would store.
+_ACTION_STATUS_ADAPTER: Final = TypeAdapter(ActionStatus)
+
+
+def _as_action_status(value: object) -> ActionStatus | None:
+    """Return the member ``value`` names, or ``None`` when the field rejects it.
+
+    Accepts exactly what the ``status`` field accepts: a member, its name as
+    ``str``, ``bytes`` or ``bytearray``, and any other value the field
+    validator coerces to a member.
+
+    Args:
+        value: The target a caller passed for the action status.
+
+    Returns:
+        The member, or ``None`` when the field would reject ``value``. The
+        caller then leaves ``value`` as given, so model validation raises the
+        field's own ``ValidationError``.
+
+    """
+    try:
+        return _ACTION_STATUS_ADAPTER.validate_python(value)
+    except ValidationError:
+        return None
 
 
 class ActionRecord(BaseModel):
@@ -66,7 +94,11 @@ class ActionRecord(BaseModel):
     def evolve(self, **changes: object) -> ActionRecord:
         """Create a new ActionRecord with specified fields changed.
 
-        Validates status transitions when status is changed.
+        Validates status transitions when status is changed.  A status given by
+        name (``"CONFIRMED"``, ``b"CONFIRMED"``) is read as the member the field
+        would store and checked like the member; restating the current status is
+        not a transition and is refused too.  A value the field rejects raises
+        the field's ``ValidationError`` unchanged.
 
         Args:
             **changes: Fields to override in the new instance.
@@ -76,16 +108,20 @@ class ActionRecord(BaseModel):
 
         Raises:
             InvalidTransitionError: If status change is invalid.
+            pydantic.ValidationError: If a changed field fails validation,
+                including a ``status`` that is not a member or the name of one.
 
         """
         if "status" in changes:
-            target = changes["status"]
-            if isinstance(target, ActionStatus) and not self.can_transition_to(target):
-                raise InvalidTransitionError(
-                    entity_type="ActionStatus",
-                    current_state=self.status.value,
-                    target_state=target.value,
-                )
+            target = _as_action_status(changes["status"])
+            if target is not None:
+                if not self.can_transition_to(target):
+                    raise InvalidTransitionError(
+                        entity_type="ActionStatus",
+                        current_state=self.status.value,
+                        target_state=target.value,
+                    )
+                changes["status"] = target
         current_data = self.model_dump()
         current_data.update(changes)
         return ActionRecord.model_validate(current_data)

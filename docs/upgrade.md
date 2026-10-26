@@ -281,6 +281,23 @@ this upgrade; later runs are deterministic (no longer query-plan-dependent) eith
 `list_edges()` and depends on tied rows keeping their previous relative order, re-check it against the new,
 explicit order.
 
+**Behaviour change: a lifecycle or action status given as a string is now checked like the enum.**
+
+**Who is affected.** Direct Python callers of `evolve()` on a `ThoughtRecord` or `ActionRecord`, or of
+`update_thought()` or `update_action()`, that pass a status as a `str` or `bytes` instead of a `LifecycleStatus`
+or `ActionStatus` member. The MCP tools already declared the enum and enforced the check, so they are unchanged.
+
+**What changed.** The state-machine check used to run only when the target was an enum member, so a status
+given by name skipped it: a `DONE` thought took `lifecycle_status="ACTIVE"`, a `PLANNED` action took
+`status="CONFIRMED"`. Now the name is read as the member the field would store, and the change goes through the
+same check. An illegal change raises `InvalidTransitionError` where it used to be stored, and a rejected call
+writes nothing. Restating the current status as a string raises too, on both models' `evolve()` and through
+`update_thought()`, as it already did for the enum; `update_action()` keeps ignoring a status that equals the
+stored one. A value the field rejects (for example `"done"`) still raises a `ValidationError` on the status field.
+
+**What you see.** A call that used to store an illegal status now raises. Pass a legal next status, and leave
+the status out of a change that does not move it.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.
