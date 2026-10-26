@@ -90,7 +90,7 @@ dev = [
     # measure" — each bump is its own controlled upgrade: run
     # ``ruff check --select ALL``, dispose of every new finding, then move
     # the pin.
-    "ruff==0.16.10",
+    "ruff==0.17.2",
     "types-PyYAML>=6.0",
     # Synthetic benchmark suite needs a real embedding provider in CI
     # to exercise the OFF/ON evaluator path.  Pinned to the same
@@ -151,6 +151,14 @@ ignore = [
     # the header policy the day it matters is cheaper than 250 headers today.
     "CPY001",
 ]
+
+[tool.ruff.lint.flake8-import-conventions]
+# ruff 0.17 added `datetime = dt` to the default aliases, which flags every
+# plain `import datetime` in this tree. The project keeps the plain import,
+# so the defaults are restated here without that entry. Restating them also
+# means a later ruff that adds another default alias does not apply it here
+# until this list is updated by hand.
+aliases = { altair = "alt", holoviews = "hv", matplotlib = "mpl", "matplotlib.pyplot" = "plt", networkx = "nx", numpy = "np", "numpy.typing" = "npt", pandas = "pd", panel = "pn", "plotly.express" = "px", polars = "pl", pyarrow = "pa", seaborn = "sns", tensorflow = "tf", tkinter = "tk", "xml.etree.ElementTree" = "ET" }
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "D", "SLF001", "PT011", "B017", "FBT", "PLC0415", "ARG001", "ARG002"]
