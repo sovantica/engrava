@@ -433,6 +433,18 @@ shared memory to a component that should never mutate it: e.g. a sub-agent or
 worker whose job is only to look things up. Delegated reads suppress access
 tracking, so they do not stage deferred access-count mutations.
 
+Every application write the store offers raises `ReadOnlyViolationError`,
+whether or not a protocol declares it. That includes `invalidate_thought`,
+`invalidate_edge`, `run_hygiene`, `consolidate`, `retire_orphan_reflections`
+and `flush_access_buffer`, each of which takes the same arguments as on the
+store. `execute_mindql(query)` works: it runs on the wrapped store like any
+other read, with access tracking suppressed. Passing a non-empty `extensions`
+map raises `ReadOnlyViolationError` before anything runs, because extension
+handlers are caller code the view cannot vouch for; omitted, `None` and `{}`
+are all accepted. The setup and ownership methods (`close`, `ensure_schema`,
+`from_config`, `verify_embedding_model`, `suspend_auto_commit` and
+`verify_journal`) are not part of the view at all.
+
 The guarantee is **behavioural, not structural**. `ReadOnlyEngrava` implements
 the narrower `EngravaReadProtocol`, but also exposes signature-compatible write
 methods whose only behaviour is to raise. Because `EngravaCoreProtocol` is a
@@ -858,7 +870,10 @@ The non-mutating capability shared by the writable store and
 retrieval, `recall`, metrics, and `max_cycle`. Read-only retrieval suppresses
 the concrete SQLite store's optional access-frequency instrumentation.
 `ReadOnlyEngrava` declares and type-checks against this read-side protocol. Its
-compatibility write methods are blocked and raise `ReadOnlyViolationError`.
+compatibility write methods are blocked and raise `ReadOnlyViolationError`. The
+guarded `execute_mindql` forward lies outside this protocol: the view offers it
+(without extensions), but `EngravaReadProtocol` does not declare it, so code
+typed against the protocol cannot call it.
 
 ### `EngravaCoreProtocol`
 

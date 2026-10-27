@@ -358,6 +358,21 @@ row keeps the snapshot's revision.
 **What you see.** A restored row's `revision` can be higher than the one in the snapshot file. Nothing else in a
 restore's output changes.
 
+**Behaviour change: `ReadOnlyEngrava` rejects every store write with `ReadOnlyViolationError`, and forwards
+`execute_mindql` without extensions.**
+
+**Who is affected.** Code that calls `invalidate_thought()`, `invalidate_edge()`, `run_hygiene()`, `consolidate()`,
+`retire_orphan_reflections()` or `flush_access_buffer()` on a `ReadOnlyEngrava`, or `execute_mindql()` on one.
+
+**What changed.** Those six calls used to raise `AttributeError`, because the view only blocked the writes that
+`EngravaCoreProtocol` declares. They now raise `ReadOnlyViolationError` naming the method, take the same arguments
+as on the store, and never reach the wrapped store. `execute_mindql()` used to raise `AttributeError` too. It now
+runs on the wrapped store with access tracking suppressed, as long as `extensions` is omitted, `None` or empty. A
+non-empty `extensions` map raises `ReadOnlyViolationError` before anything runs.
+
+**What to do.** Nothing, unless you caught `AttributeError` from one of those calls: catch
+`ReadOnlyViolationError` instead.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

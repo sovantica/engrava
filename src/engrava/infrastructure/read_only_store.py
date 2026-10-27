@@ -17,6 +17,24 @@ must exist precisely so a write call binds and then raises the typed error
 instead of an ``AttributeError``.  What makes the view read-only is that every
 write *raises* at call time, not that the names are absent.
 
+The view rejects every application write the store offers, whether or not the
+protocols declare it: besides the core protocol's writes it blocks
+:meth:`invalidate_thought`, :meth:`invalidate_edge`, :meth:`run_hygiene`,
+:meth:`consolidate`, :meth:`retire_orphan_reflections` and
+:meth:`flush_access_buffer`.  The one forwarded method that lies outside the
+read protocol is :meth:`execute_mindql`, and it is forwarded only without
+extension commands: a non-empty ``extensions`` map is arbitrary caller code the
+view cannot vouch for, so it is refused.  The two sets of names beyond the
+protocols are declared below as ``_WRITES_BEYOND_THE_CORE_PROTOCOL`` and
+``_READS_BEYOND_THE_READ_PROTOCOL``.
+
+Setup and ownership are not part of the view at all: ``close``,
+``ensure_schema``, ``from_config``, ``verify_embedding_model``,
+``suspend_auto_commit`` and ``verify_journal`` are not exposed, and calling one
+raises ``AttributeError``.  ``verify_embedding_model`` writes the embedding
+identity on first use; it is a setup step, not an application write, and stays
+with the code that owns the store.
+
 Access-tracking policy:
     Some retrieval methods on a concrete backend (e.g. ``get_thought`` and the
     hybrid-search paths on ``SqliteEngravaCore``) buffer a deferred, best-effort
@@ -33,13 +51,14 @@ Access-tracking policy:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, NoReturn, Protocol, cast, runtime_checkable
 
 from engrava.domain.exceptions import ReadOnlyViolationError
 from engrava.domain.protocols.engrava_read import EngravaReadProtocol
 
 if TYPE_CHECKING:
     import contextlib
+    import datetime
     from collections.abc import Sequence
 
     from engrava.domain.enums import (
@@ -55,6 +74,31 @@ if TYPE_CHECKING:
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
+    from engrava.domain.protocols.hooks import MindQLExtension
+    from engrava.mindql.executor import MindQLResult
+    from engrava.mindql.parser import MindQLQuery
+
+# Public store methods that neither ``EngravaCoreProtocol`` nor
+# ``EngravaReadProtocol`` declares, and how the view treats each.  The protocols
+# stay as they are -- adding members would change ``isinstance`` and type-checking
+# for every structural implementer, and three of these are cognitive-layer
+# methods the core protocol excludes by design -- so the classification lives
+# here, next to the code that enforces it, and the tests read it.
+#
+# Writes the view blocks beyond the core protocol's.
+_WRITES_BEYOND_THE_CORE_PROTOCOL: frozenset[str] = frozenset(
+    {
+        "invalidate_thought",
+        "invalidate_edge",
+        "run_hygiene",
+        "consolidate",
+        "retire_orphan_reflections",
+        "flush_access_buffer",
+    }
+)
+
+# Guarded reads the view forwards beyond the read protocol's.
+_READS_BEYOND_THE_READ_PROTOCOL: frozenset[str] = frozenset({"execute_mindql"})
 
 
 @runtime_checkable
@@ -74,6 +118,48 @@ class _SuppressibleReadStore(EngravaReadProtocol, Protocol):
         ...
 
 
+class _MindQLStore(Protocol):
+    """The slice of a store that executes a parsed MindQL query.
+
+    Private and narrower than the constructor's requirement on purpose: the
+    constructor accepts any :class:`_SuppressibleReadStore`, which does not
+    declare ``execute_mindql``, so :meth:`ReadOnlyEngrava.execute_mindql`
+    narrows the wrapped store to this protocol at the call.  Every store accepted
+    before is still accepted; an extension-free call on one without
+    ``execute_mindql`` raises the ``AttributeError`` a direct call would.
+    """
+
+    async def execute_mindql(
+        self,
+        query: MindQLQuery,
+        *,
+        extensions: dict[str, MindQLExtension] | None = None,
+    ) -> MindQLResult:
+        """Execute an already-parsed MindQL query."""
+        ...
+
+
+def _extension_commands_refused() -> ReadOnlyViolationError:
+    """Build the refusal for an ``execute_mindql`` call that carries extensions.
+
+    The error is a plain :class:`~engrava.domain.exceptions.ReadOnlyViolationError`
+    naming ``execute_mindql``; its message additionally says why, because the
+    operation name alone would read as if every MindQL query were refused.
+
+    Returns:
+        The error to raise.
+
+    """
+    operation = "execute_mindql"
+    error = ReadOnlyViolationError(operation)
+    error.message = (
+        f"{error.message} (extension commands are refused on a read-only view; "
+        "call without extensions)"
+    )
+    error.args = (error.message,)
+    return error
+
+
 class ReadOnlyEngrava(EngravaReadProtocol):
     """Write-blocking view that enforces read-only access to an Engrava store.
 
@@ -89,6 +175,12 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     Reads are delegated inside the wrapped store's ``suppress_access_tracking``
     block, so a read through this view never stages an access-frequency write.
     The constructor requires a store that offers that capability.
+
+    Every application write the wrapped store offers is rejected, including the
+    ones neither protocol declares (``invalidate_thought``, ``invalidate_edge``,
+    ``run_hygiene``, ``consolidate``, ``retire_orphan_reflections`` and
+    ``flush_access_buffer``).  ``execute_mindql`` is forwarded as a guarded read
+    when called without extension commands and refused when called with any.
 
     Args:
         inner: The Engrava store to wrap.  Must expose the
@@ -496,6 +588,44 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         async with self._reading():
             return await self._inner.get_actions(thought_id)
 
+    async def execute_mindql(
+        self,
+        query: MindQLQuery,
+        *,
+        extensions: dict[str, MindQLExtension] | None = None,
+    ) -> MindQLResult:
+        """Execute an already-parsed MindQL query (guarded read).
+
+        A plain MindQL query is a read, so without extension commands it is
+        forwarded to the wrapped store inside its ``suppress_access_tracking``
+        block, with ``query`` and ``extensions`` passed through as given.  An
+        omitted, ``None`` or empty ``extensions`` map carries no extension
+        command and is forwarded.  A non-empty map is refused before anything
+        runs: its handlers are arbitrary caller code, and the view cannot vouch
+        that they never write.
+
+        The wrapped store only has to meet the constructor's requirement, which
+        does not include this method.  If it lacks ``execute_mindql``, an
+        extension-free call raises the ``AttributeError`` that calling it on
+        the store directly raises.
+
+        Args:
+            query: A parsed MindQL query.
+            extensions: Must be omitted, ``None`` or empty.
+
+        Returns:
+            The wrapped store's ``MindQLResult``.
+
+        Raises:
+            ReadOnlyViolationError: If ``extensions`` is non-empty.
+
+        """
+        if extensions:
+            raise _extension_commands_refused()
+        store = cast("_MindQLStore", self._inner)
+        async with self._reading():
+            return await store.execute_mindql(query, extensions=extensions)
+
     # ── Write operations (blocked) ───────────────────────────────────
     #
     # Each blocker keeps the wrapped store's real parameter names (not
@@ -758,4 +888,96 @@ class ReadOnlyEngrava(EngravaReadProtocol):
 
         """
         msg = "derive_existing"
+        raise ReadOnlyViolationError(msg)
+
+    async def invalidate_thought(
+        self,
+        thought_id: str,  # noqa: ARG002
+        valid_until: str,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        Closing a thought's valid-time interval rewrites the stored thought, so
+        it is a write even though the row is kept.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "invalidate_thought"
+        raise ReadOnlyViolationError(msg)
+
+    async def invalidate_edge(
+        self,
+        edge_id: str,  # noqa: ARG002
+        valid_until: str,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "invalidate_edge"
+        raise ReadOnlyViolationError(msg)
+
+    async def run_hygiene(
+        self,
+        *,
+        current_cycle: int | None = None,  # noqa: ARG002
+        now: datetime.datetime | None = None,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        A hygiene pass archives thoughts, collects garbage and sweeps orphaned
+        reflections, so it is a write.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "run_hygiene"
+        raise ReadOnlyViolationError(msg)
+
+    async def consolidate(
+        self,
+        *,
+        current_cycle: int | None = None,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        A consolidation cycle flushes pending access telemetry, may run a
+        hygiene pass and runs the dreaming extension, so it is a write.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "consolidate"
+        raise ReadOnlyViolationError(msg)
+
+    async def retire_orphan_reflections(self) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        Retiring a reflection changes its lifecycle status.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "retire_orphan_reflections"
+        raise ReadOnlyViolationError(msg)
+
+    async def flush_access_buffer(self) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        Flushing applies buffered access events to ``access_count`` and
+        ``last_accessed_at``, so it is a write even though it targets telemetry
+        rather than content.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "flush_access_buffer"
         raise ReadOnlyViolationError(msg)
