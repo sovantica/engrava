@@ -512,7 +512,7 @@ class TestConfirmationCounter:
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
     ) -> None:
-        """The bump moves the count and the stamp, and nothing else in the row.
+        """The bump moves the count and nothing else in the row.
 
         The blast-radius half is asserted over every column; the count value is
         what makes the bump relative rather than absolute.
@@ -533,7 +533,7 @@ class TestConfirmationCounter:
 
         after = dict(await _row(db, "thought", "thought_id", "t-1"))
         changed = {key for key in before if before[key] != after[key]}
-        assert changed == {"confirmation_count", "updated_at"}
+        assert changed == {"confirmation_count"}
         assert after["confirmation_count"] == 2
 
     async def test_returned_record_carries_the_persisted_count(

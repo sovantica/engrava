@@ -298,6 +298,49 @@ stored one. A value the field rejects (for example `"done"`) still raises a `Val
 **What you see.** A call that used to store an illegal status now raises. Pass a legal next status, and leave
 the status out of a change that does not move it.
 
+**Behaviour change: `update_thought()` and `update_edge()` refuse the engine-owned fields, and `confirm_thought()`
+records a confirmation.**
+
+**Who is affected.** Any caller that passes `confirmation_count`, `access_count`, `last_accessed_at` or
+`action_outcome_score` to `update_thought()` or `update_edge()`. The usual case is
+`update_thought(id, confirmation_count=n + 1)`, the "your own logic" path the guides used to mention.
+
+**What changed.** The engine owns those four fields: confirmations are recorded by deduplication hits and by
+`confirm_thought()`, accesses by `record_access()` and retrieval, and `action_outcome_score` is derived from the
+thought's actions. A call that names any of them now raises `EngineOwnedFieldError` before anything is read or
+written, whatever the value (even one equal to the stored value), so a refused call changes and journals nothing.
+`update_thought()` used to store such a value and bump the revision; `update_edge()` used to accept it and drop it
+silently, because an edge has none of these fields. `updated_at` stays caller-settable, and creating a record
+with these fields set is unchanged. `ReadOnlyEngrava` blocks the new `confirm_thought()` like every other write,
+and `EngravaCoreProtocol` declares it, so a custom store written against that protocol needs the method to keep
+passing `isinstance(store, EngravaCoreProtocol)`.
+
+**What to do.** Replace `update_thought(id, confirmation_count=n + 1)` with `confirm_thought(id)`, which adds
+exactly one to the stored count and returns the stored record. There is no caller replacement for the access
+fields (they are engine telemetry) or for `action_outcome_score` (it is derived): drop them from the call.
+
+**Behaviour change: deduplication hits and `confirm_thought()` no longer refresh `updated_at`.**
+
+**Who is affected.** Any caller that reads `updated_at` as "the last time this thought was seen", and any store that
+deduplicates and uses transaction-time recency or the hygiene minimum-inactivity gate.
+
+**What changed.** A confirmation used to overwrite `updated_at` without bumping `revision`, which could replace a
+value the caller had set. It now writes `confirmation_count` only. Two effects follow:
+
+- Opt-in transaction-time recency (`search_hybrid(..., recency_now=...)`, and the query-less window that orders by
+  `COALESCE(updated_at, created_at)`): a thought that is seen again no longer ranks fresher.
+- The hygiene minimum-inactivity gate (measured from `last_accessed_at`, then `updated_at`, then `created_at`): a
+  never-read thought that keeps being confirmed is no longer protected by those confirmations.
+
+Cycle-based recency, the default, is unaffected, because confirmations never wrote `updated_cycle`. Hygiene's
+keep-score still counts confirmations through its default `confirmation` signal.
+
+**What to do.** Nothing, unless you relied on one of those two effects. An edit with `update_thought()` refreshes a
+thought for transaction-time recency, which reads `updated_at`. Recording an access with `record_access()` protects
+the thought from hygiene archival while that contact is recent, because the inactivity gate reads `last_accessed_at`
+first; an edit protects it only for a thought that has never been read, because `updated_at` is consulted only while
+`last_accessed_at` is empty. An access alone does not refresh transaction-time recency.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

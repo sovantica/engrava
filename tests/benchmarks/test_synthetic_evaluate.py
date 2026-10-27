@@ -392,6 +392,11 @@ class TestOffOnPair:
 # and the correct response to it firing here is a deliberate update to this
 # baseline, not a silenced test.
 #
+# Extended with EngineOwnedFieldError: a deliberate core export, raised by
+# update_thought() and update_edge() when a call names an engine-owned field
+# (confirmation_count, access_count, last_accessed_at or action_outcome_score).
+# Not benchmark code.
+#
 # Extended with ReadOnlyAccessor and ReadOnlyCursor: deliberate core exports,
 # the types a MindQL extension handler receives instead of the live
 # connection. Not benchmark code.
@@ -440,6 +445,7 @@ _ALL_BASELINE = frozenset(
         "EmbeddingProviderProtocol",
         "EmbeddingQueryPrefixMismatchError",
         "EmbeddingRecord",
+        "EngineOwnedFieldError",
         "EngravaConfig",
         "EngravaCoreProtocol",
         "EngravaError",

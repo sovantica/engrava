@@ -193,7 +193,7 @@ clarification task. See [Evidence and conflicts](evidence-and-conflicts.md).
 ### Confirmation
 
 `confirmation_count`: a counter of deduplication hash hits (grows via
-`deduplicate=True`) or your own logic; Engrava does not establish that a hit is
+`deduplicate=True`) or `confirm_thought()`; Engrava does not establish that a hit is
 an independent re-encounter. Distinct from `confidence`, a belief-strength you
 assign that may be supplied at creation and changed later. Dreaming reads them
 as separate signals. See

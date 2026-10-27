@@ -378,7 +378,7 @@ feed dreaming as separate signals:
   this?"
 - **`confirmation_count`**: a counter that grows on a deduplication hash hit
   via `deduplicate=True` on `create_thought` (identical content bumps the
-  count), or via your own logic. Engrava counts the hits; it does not
+  count), or via `confirm_thought()`. Engrava counts the hits; it does not
   establish that they are independent re-encounters. "How many times has a
   matching write recurred?"
 

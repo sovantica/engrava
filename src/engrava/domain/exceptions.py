@@ -97,6 +97,41 @@ class StaleDataError(EngravaError):
         )
 
 
+class EngineOwnedFieldError(EngravaError):
+    """Raised when an update names a field the engine owns.
+
+    ``update_thought`` and ``update_edge`` refuse ``confirmation_count``,
+    ``access_count``, ``last_accessed_at`` and ``action_outcome_score``. The
+    engine maintains those columns itself: confirmations are recorded by
+    ``confirm_thought`` (or by a deduplication hit), accesses by
+    ``record_access`` and retrieval, and ``action_outcome_score`` is derived
+    from the thought's actions. The refusal is about the call's arguments, so
+    it is raised before anything is read or written, whatever the value
+    (even one equal to the stored value), and nothing of the call is applied.
+
+    Recover by dropping the named fields from the call. To record a
+    confirmation, call ``confirm_thought`` instead of passing
+    ``confirmation_count``.
+
+    Args:
+        entity_type: Type of entity the update targeted (``'ThoughtRecord'``
+            or ``'EdgeRecord'``).
+        fields: The engine-owned field names the call passed. Stored as a
+            sorted tuple.
+
+    """
+
+    def __init__(self, entity_type: str, fields: tuple[str, ...]) -> None:
+        self.entity_type = entity_type
+        self.fields = tuple(sorted(fields))
+        message = f"{entity_type} fields owned by the engine cannot be updated: " + ", ".join(
+            self.fields
+        )
+        if entity_type == "ThoughtRecord" and "confirmation_count" in self.fields:
+            message += "; use confirm_thought() to record a confirmation"
+        super().__init__(message)
+
+
 class ReadOnlyViolationError(EngravaError):
     """Raised when a write operation is attempted on a read-only store.
 

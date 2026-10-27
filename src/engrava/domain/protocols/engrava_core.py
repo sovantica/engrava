@@ -210,6 +210,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         read-modify-write and is not atomic: two writers naming the *same* field
         lose one of the two writes, and the guard does not report it.
 
+        ``confirmation_count``, ``access_count``, ``last_accessed_at`` and
+        ``action_outcome_score`` are engine-owned and are refused, whatever the
+        value; record a confirmation with :meth:`confirm_thought` instead.
+
         Args:
             thought_id: UUID of the thought to update.
             **changes: Fields to update.
@@ -218,6 +222,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             The updated thought record.
 
         Raises:
+            EngineOwnedFieldError: If ``changes`` names an engine-owned field.
+                Raised before anything is read or written.
             ThoughtNotFoundError: If the thought does not exist when the call
                 starts.
             StaleDataError: If the guarded write matches no row — another writer
@@ -296,6 +302,27 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """
         ...
 
+    async def confirm_thought(self, thought_id: str) -> ThoughtRecord:
+        """Record one confirmation of a thought.
+
+        Increments ``confirmation_count`` by 1, exactly what a deduplication
+        hit records, and returns the stored record. It does not bump
+        ``revision`` and does not write ``updated_at``. One call records one
+        confirmation.
+
+        Args:
+            thought_id: UUID of the thought to confirm.
+
+        Returns:
+            The stored thought record, with the incremented
+            ``confirmation_count``.
+
+        Raises:
+            ThoughtNotFoundError: If the thought does not exist.
+
+        """
+        ...
+
     async def create_edge(self, edge: EdgeRecord) -> EdgeRecord:
         """Persist a new edge record.
 
@@ -311,6 +338,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
     async def update_edge(self, edge_id: str, **changes: object) -> EdgeRecord:
         """Update an edge by its ID.
 
+        ``confirmation_count``, ``access_count``, ``last_accessed_at`` and
+        ``action_outcome_score`` are engine-owned and are refused, whatever the
+        value.
+
         Args:
             edge_id: UUID of the edge to update.
             **changes: Fields to update.
@@ -319,6 +350,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             The updated edge record.
 
         Raises:
+            EngineOwnedFieldError: If ``changes`` names an engine-owned field.
+                Raised before anything is read or written.
             ValueError: If the edge does not exist.
 
         """

@@ -184,10 +184,11 @@ direct `append()` call as unmediated use of the connection.
   case only ever raised if the competing writer happened to stamp a cycle
   explicitly, and the second case never raised at all (see [Multiple stores,
   one database file](#multiple-stores-one-database-file)).
-- **A deduplication sighting counts.** `create_thought(deduplicate=True)` and
-  `get_or_create()` bump `confirmation_count` **relative to what is stored**
-  (`confirmation_count + 1`, evaluated by SQLite), so a bump made by another
-  writer since the row was read is added to, never overwritten.
+- **A deduplication sighting counts.** `create_thought(deduplicate=True)`,
+  `get_or_create()` and `confirm_thought()` bump `confirmation_count`
+  **relative to what is stored** (`confirmation_count + 1`, evaluated by
+  SQLite), so a bump made by another writer since the row was read is added to,
+  never overwritten. None of these paths refreshes `updated_at` or bumps `revision`.
 - **Deduplication is serialised against itself, and now against every other
   guarded write too.** `create_thought(deduplicate=True)`, `get_or_create()`
   and `upsert_by_hash()` share an internal `asyncio.Lock` covering the whole

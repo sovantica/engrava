@@ -66,6 +66,7 @@ from engrava.domain.exceptions import (
     EmbeddingModelMismatchError,
     EmbeddingProviderContractError,
     EmbeddingQueryPrefixMismatchError,
+    EngineOwnedFieldError,
     InvalidTransitionError,
     JournalIntegrityError,
     ReferentialIntegrityError,
@@ -233,7 +234,7 @@ from engrava.infrastructure.sqlite.hygiene import (
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Sequence
+    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from engrava.config import (
@@ -642,6 +643,38 @@ _ORPHAN_SWEEP_PAGE_SIZE = 500
 _TERMINAL_ACTION_STATUSES: frozenset[ActionStatus] = frozenset(
     {ActionStatus.CONFIRMED, ActionStatus.FAILED}
 )
+
+#: Field names the engine owns: ``update_thought`` and ``update_edge`` refuse
+#: them with :class:`~engrava.domain.exceptions.EngineOwnedFieldError`.
+#: Confirmations are recorded by :meth:`SqliteEngravaCore.confirm_thought` (or
+#: a deduplication hit), accesses by ``record_access`` and the retrieval paths,
+#: and ``action_outcome_score`` is recomputed from the thought's actions. The
+#: store's own writers use their own SQL, so none of them goes through the
+#: update methods this guards.
+_ENGINE_OWNED_FIELDS: Final[frozenset[str]] = frozenset(
+    {"confirmation_count", "access_count", "last_accessed_at", "action_outcome_score"}
+)
+
+
+def _refuse_engine_owned_fields(entity_type: str, changes: Mapping[str, object]) -> None:
+    """Refuse an update whose arguments name an engine-owned field.
+
+    The check reads only the names in ``changes``, never their values, so it
+    holds for a value equal to the stored one too.
+
+    Args:
+        entity_type: ``"ThoughtRecord"`` or ``"EdgeRecord"``, carried onto the
+            error.
+        changes: The keyword arguments the update call received.
+
+    Raises:
+        EngineOwnedFieldError: If ``changes`` names any engine-owned field.
+
+    """
+    owned = _ENGINE_OWNED_FIELDS.intersection(changes)
+    if owned:
+        raise EngineOwnedFieldError(entity_type=entity_type, fields=tuple(sorted(owned)))
+
 
 #: Outcome value contributed by a CONFIRMED action, keyed by its verification
 #: status. A CONFIRMED action that verification later contradicts (FAILED)
@@ -3926,7 +3959,8 @@ class SqliteEngravaCore:
         ``update_action``, ``cleanup_expired``, ``_insert_derived_row``,
         ``_insert_derived_edge``, ``_ensure_embedding_model_lock``) or a named
         caller's (``_increment_confirmation`` via ``_create_thought_with_dedup``
-        / ``get_or_create``; ``run_hygiene`` holds it directly). ``upsert_by_hash``
+        / ``get_or_create`` / ``confirm_thought``; ``run_hygiene`` holds it
+        directly). ``upsert_by_hash``
         reaches this method only via ``update_thought``'s own call on its
         matched-and-changed branch — its unchanged-match branch writes nothing
         and does not call this method at all. This method never acquires the
@@ -4277,19 +4311,22 @@ class SqliteEngravaCore:
         self,
         existing: ThoughtRecord,
     ) -> ThoughtRecord:
-        """Bump ``confirmation_count`` + ``updated_at`` for an existing thought.
+        """Bump ``confirmation_count`` for an existing thought.
 
         **Write-lock classification: under the lock via callers, not its own
-        body.** Called only from ``_create_thought_with_dedup`` and
-        ``get_or_create``, both of which hold ``_write_lock`` for their whole
-        dedup window.
+        body.** Called only from ``_create_thought_with_dedup``,
+        ``get_or_create`` and :meth:`confirm_thought`, all of which hold
+        ``_write_lock`` for their whole window.
 
-        Implements the dedup-hit branch of ``create_thought``.  The bump is
+        Implements the dedup-hit branch of ``create_thought`` and the write
+        of :meth:`confirm_thought`.  The bump is
         **relative** — ``confirmation_count = confirmation_count + 1``
         evaluated by SQLite against the stored row — so a confirmation
         recorded by another writer since ``existing`` was read is counted
         too, instead of being overwritten by an absolute value derived from
-        a stale read.  ``updated_at`` is refreshed to the current UTC time.
+        a stale read.  ``updated_at`` is not written and ``revision`` is not
+        bumped: a confirmation is engine telemetry, not an edit of the
+        record, so a caller-set ``updated_at`` survives it.
         The row is read back so the returned record and the journal ``after``
         image carry the count that is actually stored.
 
@@ -4315,22 +4352,19 @@ class SqliteEngravaCore:
             existing: The thought already in the database.
 
         Returns:
-            The stored thought, with the incremented ``confirmation_count``
-            and refreshed ``updated_at``.
+            The stored thought, with the incremented ``confirmation_count``.
 
         Raises:
             ThoughtNotFoundError: If the row disappeared between the
-                content-hash probe and this bump, so no confirmation was
+                read of ``existing`` and this bump, so no confirmation was
                 recorded.
 
         """
-        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
-
         async with self._write_readback_savepoint("increment_confirmation", begin="IMMEDIATE"):
             cursor = await self._db.execute(
-                "UPDATE thought SET confirmation_count = confirmation_count + 1, "
-                "updated_at = ? WHERE thought_id = ?",
-                (now_iso, existing.thought_id),
+                "UPDATE thought SET confirmation_count = confirmation_count + 1 "
+                "WHERE thought_id = ?",
+                (existing.thought_id,),
             )
             if cursor.rowcount == 0:
                 raise ThoughtNotFoundError(existing.thought_id)
@@ -4354,10 +4388,11 @@ class SqliteEngravaCore:
         # Write-lock classification: under _write_lock via callers, not its
         # own body -- reached only from _serialize_dedup_probe, itself only
         # called from _create_thought_with_dedup / get_or_create /
-        # upsert_by_hash, all three of which hold _write_lock for their whole
-        # dedup window. (This method's own name coincidentally contains the
-        # substring "_write_lock" -- it does not touch that attribute; it
-        # implements the *separate*, cross-connection BEGIN IMMEDIATE lock.)
+        # upsert_by_hash / confirm_thought, all four of which hold _write_lock
+        # for their whole window. (This method's own name coincidentally
+        # contains the substring "_write_lock" -- it does not touch that
+        # attribute; it implements the *separate*, cross-connection BEGIN
+        # IMMEDIATE lock.)
         """Open the dedup probe-and-insert window with ``BEGIN IMMEDIATE``.
 
         Issued in place of letting the probe's ``SELECT`` open an implicit
@@ -4408,7 +4443,7 @@ class SqliteEngravaCore:
     @contextlib.asynccontextmanager
     async def _serialize_dedup_probe(self, *, operation: str) -> AsyncIterator[None]:
         # Write-lock classification: under _write_lock via callers, not its
-        # own body -- see _begin_dedup_write_lock's note; the same three
+        # own body -- see _begin_dedup_write_lock's note; the same four
         # callers hold _write_lock around this method's whole window too.
         """Take the cross-connection write lock for a probe-and-row window.
 
@@ -4426,7 +4461,8 @@ class SqliteEngravaCore:
 
         **This method commits nothing, on any path.** Whoever
         actually does the write — :meth:`_insert_new_thought_row`,
-        :meth:`_increment_confirmation`, :meth:`update_thought` (via
+        :meth:`_increment_confirmation` (also reached from
+        :meth:`confirm_thought`), :meth:`update_thought` (via
         ``upsert_by_hash``'s matched-row path) — commits its own work, in the
         same call, after everything that call itself needs durable (including
         its own journal append — see each of those methods for why the
@@ -4461,6 +4497,7 @@ class SqliteEngravaCore:
         take that lock until this window has closed. See
         ``docs/concurrency.md`` ("What is guaranteed" under "Many async
         tasks, one store") for the caller-facing statement.
+        :meth:`confirm_thought` holds it too.
 
         **Known residual gap.** If a caller already holds an open transaction
         on this connection through means this store does not control — a raw
@@ -4471,10 +4508,11 @@ class SqliteEngravaCore:
         so there is no way to acquire the *cross-connection* write lock up
         front in that case. The window then falls back to whatever atomicity
         the caller's own transaction provides — it still gets the in-process
-        :attr:`_write_lock` and ``_dedup_lock`` (the caller of this method
-        holds both already), so a *different task on this instance* still
-        cannot land inside the window; only the cross-connection ordering is
-        unavailable here. This is not something ``bulk_store`` or
+        :attr:`_write_lock` (every caller of this method holds it already)
+        and, for the dedup callers, ``_dedup_lock`` (:meth:`confirm_thought`
+        takes the write lock alone), so a *different task on this instance*
+        still cannot land inside the window; only the cross-connection
+        ordering is unavailable here. This is not something ``bulk_store`` or
         ``suspend_auto_commit`` trigger (neither issues a bare ``BEGIN`` with
         no write): it can only happen through direct, unmediated use of the
         underlying connection, which is outside what this store manages.
@@ -4832,17 +4870,17 @@ class SqliteEngravaCore:
             deduplicate: When True, check for an existing thought with
                 identical ``content`` (via the indexed SHA-256
                 ``content_hash`` column).  If a match is found, that
-                thought's ``confirmation_count`` is incremented, its
-                ``updated_at`` is refreshed, and the updated record is
-                returned without inserting a new row.  When False
-                (default) a new thought is always inserted, exactly
-                matching the pre-deduplication behaviour.
+                thought's ``confirmation_count`` is incremented (its
+                ``updated_at`` and ``revision`` are left alone) and the
+                updated record is returned without inserting a new row.
+                When False (default) a new thought is always inserted,
+                exactly matching the pre-deduplication behaviour.
 
         Returns:
             The persisted thought record (with timestamps populated).
             When ``deduplicate=True`` collides with an existing thought,
             returns the existing record with bumped
-            ``confirmation_count`` and ``updated_at``.
+            ``confirmation_count``.
 
         Provenance capture (opt-in, untrusted hint):
             When ``thought.provenance`` is set, its typed, bounded fields are
@@ -5156,7 +5194,7 @@ class SqliteEngravaCore:
 
         * **Hit** — a thought with that hash already exists: it is returned
           with ``created=False``. No new row is inserted; its
-          ``confirmation_count`` is bumped and ``updated_at`` refreshed,
+          ``confirmation_count`` is bumped and ``updated_at`` is left alone,
           identical to ``create_thought(deduplicate=True)`` so the two APIs
           stay consistent. **The pre-insert seam
           (:meth:`prepare_thought_for_insert`) does not run on this branch**
@@ -5304,7 +5342,7 @@ class SqliteEngravaCore:
 
         * ``create_thought(deduplicate=True)`` treats a hash hit as a *sighting*
           of already-known content — it returns the stored record unchanged
-          apart from bumping ``confirmation_count`` (and ``updated_at``), and
+          apart from bumping ``confirmation_count``, and
           discards the incoming record's other fields.
         * ``upsert_by_hash`` treats a hash hit as a *newer version of the same
           content* — it overwrites the stored row's mutable fields
@@ -7049,6 +7087,16 @@ class SqliteEngravaCore:
         unaffected: only this call's write is undone, not the caller's
         earlier ones.
 
+        **Engine-owned fields are refused.** ``confirmation_count``,
+        ``access_count``, ``last_accessed_at`` and ``action_outcome_score`` are
+        maintained by the engine, so a ``changes`` that names any of them raises
+        :class:`~engrava.domain.exceptions.EngineOwnedFieldError`, whatever the
+        value. The refusal is about the call's arguments, so it is raised
+        before anything else: before the connection check, the write lock, the
+        row read and every other validation, with nothing read, written or
+        journaled. Use :meth:`confirm_thought` to record a confirmation.
+        ``updated_at`` stays caller-settable.
+
         Args:
             thought_id: UUID of the thought to update.
             **changes: Fields to update.
@@ -7057,6 +7105,9 @@ class SqliteEngravaCore:
             The stored thought record, as persisted by this update.
 
         Raises:
+            EngineOwnedFieldError: If ``changes`` names ``confirmation_count``,
+                ``access_count``, ``last_accessed_at`` or
+                ``action_outcome_score``.
             ThoughtNotFoundError: If the thought does not exist when the call
                 starts, or if the row was deleted before the write could be read
                 back.
@@ -7075,6 +7126,7 @@ class SqliteEngravaCore:
             ConnectionQuarantinedError: When the connection has been quarantined.
 
         """
+        _refuse_engine_owned_fields("ThoughtRecord", changes)
         self._ensure_connection_usable()
         async with self._write_lock:
             current_row = await self._get_thought_row(thought_id)
@@ -7784,6 +7836,13 @@ class SqliteEngravaCore:
         be reported as though this call had updated it, when it had written
         nothing at all.
 
+        **Engine-owned fields are refused**, as in :meth:`update_thought`: a
+        ``changes`` that names ``confirmation_count``, ``access_count``,
+        ``last_accessed_at`` or ``action_outcome_score`` raises
+        :class:`~engrava.domain.exceptions.EngineOwnedFieldError` before the
+        write lock, the row read and ``model_validate``, whatever the value and
+        whether or not the edge exists. Nothing is read, written or journaled.
+
         Args:
             edge_id: UUID of the edge to update.
             **changes: Fields to update.
@@ -7792,6 +7851,9 @@ class SqliteEngravaCore:
             The stored edge record, as persisted by this update.
 
         Raises:
+            EngineOwnedFieldError: If ``changes`` names ``confirmation_count``,
+                ``access_count``, ``last_accessed_at`` or
+                ``action_outcome_score``.
             ValueError: If the edge does not exist at the initial read, or if
                 the merged ``metadata`` violates the shared metadata contract
                 (a non-scalar / list value, a non-finite float, or a
@@ -7806,6 +7868,7 @@ class SqliteEngravaCore:
                 the connection reported lock contention.
 
         """
+        _refuse_engine_owned_fields("EdgeRecord", changes)
         async with self._write_lock:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought / cleanup_expired.
@@ -9667,6 +9730,60 @@ class SqliteEngravaCore:
             if cursor.rowcount == 0:
                 raise ThoughtNotFoundError(thought_id)
             await self._maybe_commit()
+
+    async def confirm_thought(self, thought_id: str) -> ThoughtRecord:
+        """Record one confirmation of a thought.
+
+        Increments ``confirmation_count`` by 1 and returns the stored record,
+        read back after the write. This is exactly what a deduplication hit
+        records (``create_thought(deduplicate=True)``, ``remember``,
+        ``get_or_create``, ``bulk_store``), made callable on its own: the
+        replacement for passing ``confirmation_count`` to
+        :meth:`update_thought`, which refuses it. One call records one
+        confirmation; a caller who means two calls twice.
+
+        The bump is **relative** (``confirmation_count = confirmation_count +
+        1`` evaluated by SQLite against the stored row), so a confirmation
+        recorded by another writer since this call read the row is counted too.
+        A confirmation is engine telemetry, not an edit of the record: it does
+        not bump ``revision``, does not write ``updated_at`` or
+        ``updated_cycle``, and leaves ``lifecycle_status`` and ``valid_until``
+        alone. A thought in any lifecycle status can be confirmed, as a
+        deduplication hit matches a row whatever its status. The call
+        invokes none of ``prepare_thought_for_insert``, ``on_store`` or the
+        derivation dispatch, as it has no record to prepare.
+
+        The read and the write are one critical section: the call holds
+        ``_write_lock`` and opens the write transaction (``BEGIN IMMEDIATE``)
+        before it reads the row, so the journal ``before`` image is read inside
+        the transaction that writes the ``UPDATE``. When journaling is
+        enabled, one ``UPDATE_THOUGHT`` entry is appended whose ``before`` and
+        ``after`` images differ only in ``confirmation_count``. Inside
+        :meth:`suspend_auto_commit` nothing is committed here and the window's
+        exit decides.
+
+        Args:
+            thought_id: UUID of the thought to confirm.
+
+        Returns:
+            The stored thought record, with the incremented
+            ``confirmation_count``.
+
+        Raises:
+            ThoughtNotFoundError: If the thought does not exist, at the read or
+                at the write. Nothing is written or journaled.
+            WriteContentionError: When the cross-connection write lock could
+                not be acquired after retrying (see
+                :meth:`_begin_dedup_write_lock`).
+            ConnectionQuarantinedError: When the connection has been quarantined.
+
+        """
+        self._ensure_connection_usable()
+        async with self._write_lock, self._serialize_dedup_probe(operation="confirm_thought"):
+            row = await self._get_thought_row(thought_id)
+            if row is None:
+                raise ThoughtNotFoundError(thought_id)
+            return await self._increment_confirmation(self._row_to_thought(row))
 
     def _buffer_accesses(self, thought_ids: list[str]) -> None:
         """Buffer access events for retrieved thoughts (no DB write).

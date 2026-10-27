@@ -73,10 +73,10 @@ Keep these reliability signals distinct:
 
 - `confidence` is the caller's nullable `0.0-1.0` estimate for one thought;
 - `confirmation_count` counts successful deduplication hash hits when the
-  caller opts into deduplication, or confirmations maintained by caller logic;
-  Engrava does not establish that those hits are independent re-encounters,
-  and, per the stale-hash caveat above, a hit's own `content_hash` can lag the
-  row's current `content`; and
+  caller opts into deduplication, or confirmations recorded with
+  `confirm_thought()`; Engrava does not establish that those hits are
+  independent re-encounters, and, per the stale-hash caveat above, a hit's own
+  `content_hash` can lag the row's current `content`; and
 - `EdgeRecord.weight` is the caller's strength for the relationship, not a
   probability that either endpoint is true.
 

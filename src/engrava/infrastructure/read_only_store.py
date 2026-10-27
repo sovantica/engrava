@@ -661,6 +661,19 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "record_access"
         raise ReadOnlyViolationError(msg)
 
+    async def confirm_thought(self, thought_id: str) -> NoReturn:  # noqa: ARG002
+        """Blocked: read-only contexts do not allow writes.
+
+        Recording a confirmation mutates ``confirmation_count``, so it is a
+        write even though it targets telemetry rather than content.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "confirm_thought"
+        raise ReadOnlyViolationError(msg)
+
     async def create_edge(self, edge: EdgeRecord) -> NoReturn:  # noqa: ARG002
         """Blocked: read-only contexts do not allow writes.
 

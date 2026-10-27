@@ -49,7 +49,7 @@ Walking the journey:
    normal write path. Dreaming does nothing yet.
 2. **Confirm.** As the same knowledge recurs, its `confirmation_count` rises:
    automatically when you write with `deduplicate=True` (identical content
-   collapses and bumps the count), or via your own logic. This is *evidence the
+   collapses and bumps the count), or via `confirm_thought()`. This is *evidence the
    memory matters*, and it feeds dreaming's confirmation signal. (Distinct from
    `confidence`, the static belief-strength you set: see
    [Core Concepts](concepts.md#reliability-confidence-vs-confirmation_count).)

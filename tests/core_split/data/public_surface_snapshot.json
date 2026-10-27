@@ -32,6 +32,10 @@
       "kind": "coroutine function",
       "signature": "(self) -> 'None'"
     },
+    "confirm_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'ThoughtRecord'"
+    },
     "consolidate": {
       "kind": "coroutine function",
       "signature": "(self, *, current_cycle: 'int | None' = None) -> 'ConsolidationResult'"
@@ -256,6 +260,7 @@
     "_DedupLock",
     "_DeleteAtomicResult",
     "_DerivationOutcome",
+    "_ENGINE_OWNED_FIELDS",
     "_FK_RECREATE_TARGET_VERSION",
     "_FOREIGN_KEY_CONSTRAINT_ERRORCODE",
     "_FTS_BOOLEAN_OPERATORS",
@@ -326,6 +331,7 @@
     "_provider_dimension",
     "_query_is_expert_syntax",
     "_query_vector_is_degenerate",
+    "_refuse_engine_owned_fields",
     "_retain_ranked_by_unit",
     "_role_prefixes",
     "_row_to_action",
