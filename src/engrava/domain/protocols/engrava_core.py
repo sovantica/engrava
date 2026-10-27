@@ -324,14 +324,30 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """
         ...
 
-    async def delete_thought(self, thought_id: str) -> bool:
+    async def delete_thought(
+        self, thought_id: str, *, expected_revision: RevisionToken | None = None
+    ) -> bool:
         """Delete a thought by its ID.
 
         Args:
             thought_id: UUID of the thought to delete.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this thought. The delete is refused if the thought changed, or
+                is gone, since that read. ``None`` (the default) leaves the
+                call exactly as it was.
 
         Returns:
-            True if the thought was deleted, False if not found.
+            True if the thought was deleted. False if it was not found (without
+            ``expected_revision`` only), or if a trigger vetoed the delete
+            (with ``expected_revision``, only while the thought is still at
+            the token's revision and the restore epoch is unchanged).
+
+        Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call. Raised before anything is read.
+            StaleDataError: With ``expected_revision``, if the thought is absent
+                or its revision or restore epoch is not the token's. Nothing is
+                deleted when it is raised.
 
         """
         ...
@@ -430,14 +446,30 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """
         ...
 
-    async def delete_edge(self, edge_id: str) -> bool:
+    async def delete_edge(
+        self, edge_id: str, *, expected_revision: RevisionToken | None = None
+    ) -> bool:
         """Delete an edge by its ID.
 
         Args:
             edge_id: UUID of the edge to delete.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this edge. The delete is refused if the edge changed, or is
+                gone, since that read. ``None`` (the default) leaves the call
+                exactly as it was.
 
         Returns:
-            True if the edge was deleted, False if not found.
+            True if the edge was deleted. False if it was not found (without
+            ``expected_revision`` only), or if a trigger vetoed the delete
+            (with ``expected_revision``, only while the edge is still at the
+            token's revision and the restore epoch is unchanged).
+
+        Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call. Raised before anything is read.
+            StaleDataError: With ``expected_revision``, if the edge is absent
+                or its revision or restore epoch is not the token's. Nothing is
+                deleted when it is raised.
 
         """
         ...

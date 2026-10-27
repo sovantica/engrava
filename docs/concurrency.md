@@ -500,7 +500,8 @@ Edges and actions work the same way. `get_edge_versioned(edge_id)` and
 `update_action` take the token back as the keyword-only `expected_revision`.
 These are the first single-id reads for an edge and an action (`get_edges`,
 `list_edges` and `get_actions` return lists). Like those, they run no retrieval
-hook and buffer no access.
+hook and buffer no access. `delete_thought` and `delete_edge` take the token as
+well, as a conditional delete (below).
 
 The token is opaque. Do not parse it, compare it or build one: its encoding
 belongs to the engine and may change in a later release. It names one row (its
@@ -562,6 +563,32 @@ the candidate is returned unchanged when the token is current, and refused
 with `StaleDataError` when it is stale: a no-op under a stale token is not a
 success.
 
+**A conditional delete.** `delete_thought` and `delete_edge` take the same
+keyword-only `expected_revision` (a token from `get_thought_versioned` for a
+thought, from `get_edge_versioned` for an edge). The row is then deleted only if
+it is still the version the token names. The call reads the row and the restore
+epoch in one statement inside the transaction it holds, whether or not
+journaling is on, and the `DELETE` itself repeats the `revision` and the epoch
+in its `WHERE` clause, so a write that lands after that read is refused too.
+The order is the one above for the arguments: a token that cannot belong to the
+call raises `InvalidRevisionTokenError` before anything is read or opened.
+Then **an absent row is stale, not `False`**: the row you hold is gone, so the
+call raises `StaleDataError`, deletes nothing, and for a thought does not sweep
+orphaned child rows. A row that changed, or a restore since the read, raises
+`StaleDataError` the same way. Without a token nothing changes: deleting an
+absent id still returns `False` and still sweeps, as it always did.
+
+One outcome is not an error. If a `BEFORE DELETE` trigger vetoes the delete
+(`RAISE(IGNORE)`) while the row is still at the token's revision and epoch,
+nothing moved and the token is still valid, so "read again and retry" could
+never succeed. The call returns `False`, as an unconditional delete does for a
+veto, with nothing deleted and the trigger's own writes undone.
+
+A refused delete ends a transaction the call opened and leaves a
+`suspend_auto_commit()` window as it found it, like the writes above. The TTL
+`delete` strategy and memory-hygiene collection delete without a token, exactly
+as before.
+
 **What invalidates a token.** Any guarded write to the thought bumps its
 `revision` and makes the held token stale, and so do the archive paths:
 hygiene archival, TTL archival (`cleanup_expired`) and
@@ -584,7 +611,8 @@ edge (`delete_edge`), or a thought, which deletes the edges it is an endpoint of
 and the actions linked to it, leaves the token naming nothing: the next write
 raises the not-found error it always raised for an absent row (`ValueError` for
 an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
-lands after the write's own read of the row. `engrava restore` into the same database
+lands after the write's own read of the row. A conditional delete given that
+token raises `StaleDataError` instead, as above. `engrava restore` into the same database
 makes these tokens stale through the epoch exactly as it does for a thought, and
 the guarded `UPDATE` of `update_edge` and `update_action` holds the epoch in the
 same statement too.
@@ -593,9 +621,10 @@ A database file copied back from a backup is not a restore the engine sees: its
 epoch is the backup's, so a token issued after the backup can validate against
 older content. Only `engrava restore` advances the epoch.
 
-A refusal leaves a `suspend_auto_commit()` window as it found it: the early
-refusals open no transaction of their own, and `upsert_by_hash` ends the probe
-transaction it opened before raising. An exception that escapes the window
+A refusal leaves a `suspend_auto_commit()` window as it found it: an update's
+early refusal opens no transaction of its own, `upsert_by_hash` ends the probe
+transaction it opened before raising, and a conditional delete rolls back only
+a transaction it opened itself. An exception that escapes the window
 rolls the whole window back, as ever; one you catch inside it keeps the
 window's earlier writes.
 

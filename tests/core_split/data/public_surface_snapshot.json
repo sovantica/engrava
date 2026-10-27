@@ -66,11 +66,11 @@
     },
     "delete_edge": {
       "kind": "coroutine function",
-      "signature": "(self, edge_id: 'str') -> 'bool'"
+      "signature": "(self, edge_id: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'bool'"
     },
     "delete_thought": {
       "kind": "coroutine function",
-      "signature": "(self, thought_id: 'str') -> 'bool'"
+      "signature": "(self, thought_id: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'bool'"
     },
     "derive_existing": {
       "kind": "coroutine function",
@@ -271,6 +271,7 @@
     "_DERIVED_THOUGHT_NAMESPACE",
     "_DedupLock",
     "_DeleteAtomicResult",
+    "_DeleteExpectation",
     "_DerivationOutcome",
     "_ENGINE_OWNED_FIELDS",
     "_FK_RECREATE_TARGET_VERSION",

@@ -94,6 +94,15 @@ class StaleDataError(EngravaError):
     the stored row would have refused. A token that is malformed, or belongs
     to another entity, raises :class:`InvalidRevisionTokenError` instead.
 
+    A conditional delete (``delete_thought`` or ``delete_edge`` given an
+    ``expected_revision``) raises it when the row is gone, has changed, or the
+    restore epoch moved since the token was issued: with a token an absent row
+    is stale, not ``False``. Nothing is deleted when it is raised. A trigger
+    that vetoes such a delete is not stale only while the row is still at the
+    token's revision and the restore epoch is unchanged: then nothing moved and
+    the delete returns ``False`` as an unconditional one does. A veto after
+    which either has changed is stale.
+
     Args:
         entity_type: Type of entity (e.g., 'ThoughtRecord').
         entity_id: Identifier of the entity.

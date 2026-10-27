@@ -407,6 +407,15 @@ declares the keyword on `update_edge()` and `update_action()`. A subclass that o
 `update_action()` should accept `expected_revision` and pass it on. See
 [the caller-held token](concurrency.md#the-caller-held-token).
 
+**New: a delete can be made conditional on the caller's token.** `delete_thought()` and `delete_edge()` take the same
+keyword-only `expected_revision`, with a token from `get_thought_versioned()` or `get_edge_versioned()`. The delete
+raises `StaleDataError` if the row is gone, changed since the read, or was replaced by an `engrava restore` (an absent
+row is stale there, not `False`). A trigger that vetoes the delete returns `False` as before, but only while the row is
+still at the token's revision and the restore epoch is unchanged. Without the keyword nothing changes, including the
+delete of an absent id and the TTL and hygiene deletes. `EngravaCoreProtocol` declares the keyword on both methods, so
+a subclass that overrides either delete should accept `expected_revision` and pass it on. See
+[the caller-held token](concurrency.md#the-caller-held-token).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

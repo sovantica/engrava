@@ -827,8 +827,16 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "cleanup_expired"
         raise ReadOnlyViolationError(msg)
 
-    async def delete_thought(self, thought_id: str) -> NoReturn:  # noqa: ARG002
+    async def delete_thought(
+        self,
+        thought_id: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
+    ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
+
+        The wrapped store's keyword is accepted so a pass-through call raises a
+        coherent ``ReadOnlyViolationError`` rather than an opaque ``TypeError``.
 
         Raises:
             ReadOnlyViolationError: Always.
@@ -891,8 +899,16 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "update_edge"
         raise ReadOnlyViolationError(msg)
 
-    async def delete_edge(self, edge_id: str) -> NoReturn:  # noqa: ARG002
+    async def delete_edge(
+        self,
+        edge_id: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
+    ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
+
+        The wrapped store's keyword is accepted so a pass-through call raises a
+        coherent ``ReadOnlyViolationError`` rather than an opaque ``TypeError``.
 
         Raises:
             ReadOnlyViolationError: Always.

@@ -348,6 +348,27 @@ class _DeleteAtomicResult:
     wrote_anything: bool
 
 
+class _DeleteExpectation(NamedTuple):
+    """What a conditional delete requires of the row at the moment it deletes.
+
+    Built from the caller's token and the fingerprint the call's own early read
+    fetched, and put into the ``DELETE``'s ``WHERE`` clause: by
+    :meth:`SqliteEngravaCore._delete_thought_atomic` for a thought, by
+    :meth:`SqliteEngravaCore.delete_edge` for an edge. An unconditional delete
+    passes none.
+
+    Attributes:
+        revision: The ``revision`` the token names.
+        epoch_fingerprint: The lossless fingerprint of the restore epoch the
+            early read saw (see
+            :data:`~engrava.infrastructure.sqlite.core.restore_epoch.RESTORE_EPOCH_FINGERPRINT_SQL`).
+
+    """
+
+    revision: int
+    epoch_fingerprint: str
+
+
 @dataclass(frozen=True)
 class _HygieneGcOutcome:
     """Outcome of :meth:`SqliteEngravaCore._hygiene_gc`, for ``run_hygiene``'s finalization.
@@ -4298,6 +4319,47 @@ class SqliteEngravaCore:
             )
         return read.row, read.fingerprint
 
+    async def _read_thought_row_for_delete(
+        self, thought_id: str, expectation: DecodedRevisionToken
+    ) -> tuple[aiosqlite.Row, str]:
+        """Read the thought row a conditional delete starts from, applying the early check.
+
+        Unlike a conditional update, a conditional delete has no
+        ``ThoughtNotFoundError``: the caller holds a token for a row, and a row
+        that is gone is a row that moved, so an absent thought is stale too.
+        The row and the restore epoch come from one statement, read inside the
+        transaction the delete itself opened (or the caller's own), so the
+        journal's before image and the epoch fingerprint bound into the
+        ``DELETE`` are the ones the check was made on. The read happens whether
+        journaling is on or not.
+
+        Args:
+            thought_id: UUID of the thought.
+            expectation: The decoded ``expected_revision``.
+
+        Returns:
+            The raw row, and the fingerprint of the stored epoch the read saw.
+
+        Raises:
+            StaleDataError: If the thought is absent, or the token's epoch or
+                revision is not the current one.
+            MalformedRestoreEpochError: If the thought exists and the stored
+                restore epoch is not a non-negative integer.
+
+        """
+        read = await self._get_thought_row_versioned(thought_id)
+        if (
+            read is None
+            or expectation.epoch != read.epoch
+            or expectation.revision != int(read.row["revision"])
+        ):
+            raise StaleDataError(
+                entity_type="ThoughtRecord",
+                entity_id=thought_id,
+                expected_version=expectation.revision,
+            )
+        return read.row, read.fingerprint
+
     def _thought_write_guard(
         self, thought_id: str, revision: int, epoch_fingerprint: str | None
     ) -> tuple[str, tuple[object, ...]]:
@@ -8092,7 +8154,9 @@ class SqliteEngravaCore:
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
 
-    async def delete_thought(self, thought_id: str) -> bool:
+    async def delete_thought(
+        self, thought_id: str, *, expected_revision: RevisionToken | None = None
+    ) -> bool:
         """Delete a thought by its ID.
 
         **The write lock is taken before the journal before-image and the
@@ -8103,27 +8167,70 @@ class SqliteEngravaCore:
         then does this call read the before-image and the rowid the delete
         depends on — instead of a snapshot taken before that wait, which
         could carry a since-superseded before-image or target a since-freed
-        rowid. There is no ``revision`` guard here to preserve either way: a
-        delete has nothing to compare a stale read against, only a row to
-        remove, so reading fresh is a pure correctness improvement, not a
-        contract change. A failure while reading either value rolls back a
-        transaction this call itself opened, never a caller's, via
+        rowid. Without ``expected_revision`` there is no ``revision`` guard
+        here to preserve either way: a delete then has nothing to compare a
+        stale read against, only a row to remove, so reading fresh is a pure
+        correctness improvement, not a contract change. A failure while
+        reading either value rolls back a transaction this call itself
+        opened, never a caller's, via
         :meth:`_rollback_self_opened_transaction`.
+
+        **A token held across calls (opt-in).** ``expected_revision`` takes
+        the token a :meth:`get_thought_versioned` read returned. The delete
+        then removes the thought only if it is still the version that token
+        names: the row and the restore epoch are read in one statement inside
+        the transaction this call holds (whether journaling is on or not), and
+        the ``DELETE`` itself repeats the ``revision`` and the epoch in its
+        ``WHERE`` clause. The order of refusals is fixed: a token that cannot
+        belong to this call
+        (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`) is
+        refused before anything is read or opened; then a thought that is
+        absent, or whose ``revision`` or restore epoch is not the token's,
+        raises :class:`~engrava.domain.exceptions.StaleDataError`. **With an
+        expectation an absent thought is stale, not ``False``:** the row the
+        caller holds is gone. Nothing is deleted, swept for orphaned children
+        or journaled when a delete is refused, and a transaction this call
+        opened is rolled back (a caller's own is left as it was). The one
+        outcome that is not an error is a ``BEFORE DELETE`` trigger vetoing
+        the delete (``RAISE(IGNORE)``) while the thought is still at the
+        token's revision and epoch: nothing moved and the token is still
+        valid, so ``StaleDataError`` ("read again and retry") could never
+        succeed; the call returns ``False``, as an unconditional delete does.
+        Without ``expected_revision`` nothing changes: the call behaves
+        exactly as described above, and so do the TTL ``delete`` strategy and
+        hygiene GC, which delete without an expectation.
 
         Args:
             thought_id: UUID of the thought to delete.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for this thought. ``None``
+                (the default) leaves the call exactly as it was.
 
         Returns:
-            True if the thought row was deleted. False if it was not found,
-            or if it was found but the delete removed nothing (a
-            ``RAISE(IGNORE)`` trigger, for one) — this call reports
-            both cases identically, since either way there is nothing to
-            purge or journal.
+            True if the thought row was deleted. False if it was not found
+            (without ``expected_revision`` only), or if it was found but the
+            delete removed nothing (a ``RAISE(IGNORE)`` trigger, for one;
+            with ``expected_revision``, only while the thought is still at
+            the token's revision and the restore epoch is unchanged). This
+            call reports both cases identically, since either way there is
+            nothing to purge or journal.
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
+            StaleDataError: With ``expected_revision``, if the thought is
+                absent or its ``revision`` or restore epoch is not the
+                token's, at the initial read or when the guarded ``DELETE``
+                runs (a stored epoch that turns malformed after the initial
+                read is stale too). Nothing is deleted when it is raised.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                thought exists and the stored restore epoch is not a
+                non-negative integer at the initial read.
             ConnectionQuarantinedError: When the connection has been quarantined.
 
         """
+        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
         self._ensure_connection_usable()
         async with self._write_lock:
             # Sampled before anything below touches the connection — see
@@ -8145,9 +8252,25 @@ class SqliteEngravaCore:
                 if opened_transaction:
                     await self._db.execute("BEGIN IMMEDIATE")
 
-                before_row = (
-                    await self._get_thought_row(thought_id) if self._journal is not None else None
-                )
+                delete_expectation: _DeleteExpectation | None = None
+                if expectation is None:
+                    before_row = (
+                        await self._get_thought_row(thought_id)
+                        if self._journal is not None
+                        else None
+                    )
+                else:
+                    # An expectation reads the row and the epoch whether or
+                    # not journaling is on, in this transaction, and refuses
+                    # an absent or moved row here -- before anything is
+                    # captured, deleted, swept or journaled. The same read is
+                    # the journal's before image.
+                    before_row, epoch_fingerprint = await self._read_thought_row_for_delete(
+                        thought_id, expectation
+                    )
+                    delete_expectation = _DeleteExpectation(
+                        revision=expectation.revision, epoch_fingerprint=epoch_fingerprint
+                    )
 
                 # Capture the embedding rowid *before* the delete removes the
                 # row: the vec0 vector table is not reachable by the
@@ -8183,7 +8306,9 @@ class SqliteEngravaCore:
                 # sees one already open (`opened_transaction` is `False`
                 # there) and correctly leaves that to this `except`.
                 async with self._write_readback_savepoint("delete_thought", begin="IMMEDIATE"):
-                    result = await self._delete_thought_atomic(thought_id)
+                    result = await self._delete_thought_atomic(
+                        thought_id, expectation=delete_expectation
+                    )
                     deleted = result.deleted
 
                     if deleted:
@@ -8864,37 +8989,211 @@ class SqliteEngravaCore:
         rows = await cursor.fetchall()
         return [_row_to_edge(r) for r in rows]
 
-    async def delete_edge(self, edge_id: str) -> bool:
+    async def _read_edge_row_for_delete(
+        self, edge_id: str, expectation: DecodedRevisionToken
+    ) -> tuple[dict[str, object], str]:
+        """Read the edge row a conditional delete starts from, applying the early check.
+
+        The edge counterpart of :meth:`_read_thought_row_for_delete`: the row
+        and the restore epoch come from one statement, read inside the
+        transaction the delete holds, whether journaling is on or not, and an
+        absent edge is stale, not "not found". The epoch columns ride along
+        under private names and are dropped from the returned row, so the
+        journal's before image is the edge row and nothing else.
+
+        Args:
+            edge_id: UUID of the edge.
+            expectation: The decoded ``expected_revision``.
+
+        Returns:
+            The edge row as a mapping, and the fingerprint of the stored epoch
+            the read saw (to be bound into the guarded ``DELETE``).
+
+        Raises:
+            StaleDataError: If the edge is absent, or the token's epoch or
+                revision is not the current one.
+            MalformedRestoreEpochError: If the edge exists and the stored
+                restore epoch is not a non-negative integer.
+
+        """
+        read = await self._get_row_versioned("edge", edge_id)
+        if read is None:
+            raise StaleDataError(
+                entity_type="EdgeRecord",
+                entity_id=edge_id,
+                expected_version=expectation.revision,
+            )
+        self._require_current_version(
+            expectation, read, entity_type="EdgeRecord", entity_id=edge_id
+        )
+        row = read.row
+        before = {name: row[name] for name in row.keys() if not name.startswith("_epoch_")}  # noqa: SIM118 -- a sqlite3.Row, not a dict
+        return before, read.fingerprint
+
+    def _edge_delete_guard(
+        self, edge_id: str, expectation: _DeleteExpectation | None
+    ) -> tuple[str, tuple[object, ...]]:
+        """Build the ``WHERE`` clause of an edge ``DELETE``, with its parameters.
+
+        Without an expectation this is the row identity alone, exactly as the
+        delete has always been. With one, the same statement also requires the
+        ``revision`` the token names and the stored restore epoch's
+        fingerprint, so a restore (or any change to the stored value, a
+        malformed one included) that commits after the early check makes the
+        guard match nothing.
+
+        Args:
+            edge_id: UUID of the edge.
+            expectation: The revision and epoch fingerprint a conditional
+                delete requires, or ``None``.
+
+        Returns:
+            The ``WHERE`` clause and the parameters for its placeholders.
+
+        """
+        if expectation is None:
+            return "edge_id = ?", (edge_id,)
+        return (
+            f"edge_id = ? AND revision = ? AND {RESTORE_EPOCH_FINGERPRINT_SQL} = ?",
+            (
+                edge_id,
+                expectation.revision,
+                RESTORE_EPOCH_METADATA_KEY,
+                expectation.epoch_fingerprint,
+            ),
+        )
+
+    async def _refuse_an_edge_that_moved(
+        self,
+        edge_id: str,
+        guard: str,
+        guard_params: tuple[object, ...],
+        expectation: _DeleteExpectation | None,
+        *,
+        deleted: bool,
+    ) -> bool:
+        """Tell an edge that moved from a trigger veto, after a guarded ``DELETE`` removed nothing.
+
+        The edge counterpart of :meth:`_refuse_a_thought_that_moved`. Returns
+        ``False`` at once for an unconditional delete and for one that removed
+        a row. Otherwise it asks whether the very predicate the ``DELETE`` used
+        still matches a row: if it does, nothing moved and a trigger vetoed
+        the delete, and this returns ``True``; if it does not, the edge is gone
+        or its ``revision`` or restore epoch changed, and the caller's token is
+        stale. Asked inside the delete's savepoint, before anything is rolled
+        back, so the answer is about the state the guard saw.
+
+        Args:
+            edge_id: UUID of the edge.
+            guard: The ``WHERE`` clause the ``DELETE`` used.
+            guard_params: The parameters for its placeholders.
+            expectation: What the conditional delete required, or ``None`` for
+                an unconditional delete.
+            deleted: Whether the ``DELETE`` removed a row.
+
+        Returns:
+            ``True`` when a conditional delete removed nothing and the guard
+            still matches, which is a trigger veto: the caller undoes the
+            trigger's writes. ``False`` otherwise.
+
+        Raises:
+            StaleDataError: If no row matches the guard any more.
+
+        """
+        if expectation is None or deleted:
+            return False
+        cursor = await self._db.execute(
+            f"SELECT 1 FROM edge WHERE {guard}",  # noqa: S608 -- the guard is SQL this module builds; every value is bound
+            guard_params,
+        )
+        if await cursor.fetchone() is None:
+            raise StaleDataError(
+                entity_type="EdgeRecord",
+                entity_id=edge_id,
+                expected_version=expectation.revision,
+            )
+        return True
+
+    async def delete_edge(
+        self, edge_id: str, *, expected_revision: RevisionToken | None = None
+    ) -> bool:
         """Delete an edge by its ID.
 
         **The write lock is taken before the before-image is read, not
         after.** This call opens its own ``BEGIN IMMEDIATE`` first (unless a
         transaction is already open), so a concurrent holder of the write
         lock is waited out first, and only then does this call read the
-        before-image the journal records — instead of a snapshot taken
+        before-image the journal records, instead of a snapshot taken
         before that wait, which could carry a since-superseded before-image.
-        There is no ``revision`` guard here to preserve: a delete has
-        nothing to compare a stale read against, only a row to remove, so
-        reading fresh is a pure correctness improvement. A failure while
-        reading the before-image rolls back a transaction this call itself
-        opened, never a caller's, via
+        Without ``expected_revision`` there is no ``revision`` guard here to
+        preserve: a delete then has nothing to compare a stale read against,
+        only a row to remove, so reading fresh is a pure correctness
+        improvement. A failure while reading the before-image rolls back a
+        transaction this call itself opened, never a caller's, via
         :meth:`_rollback_self_opened_transaction`.
 
         **The delete and its journal entry are then a further failure-atomic
         unit**, via :meth:`_write_readback_savepoint`. This call commits
         only when its own ``DELETE`` actually removed a row; on a missing
         id, or on a failure reading the before-image, it rolls back only a
-        transaction it opened itself, exactly like :meth:`delete_thought` —
+        transaction it opened itself, exactly like :meth:`delete_thought`;
         it never commits a caller's already-open transaction for a call that
         deleted nothing.
 
+        **A token held across calls (opt-in).** ``expected_revision`` is a
+        token for this edge: the edge is deleted only if it is still the
+        version that token names. The row and the restore epoch are read in
+        one statement inside the transaction this call holds (whether
+        journaling is on or not), and the ``DELETE`` itself repeats the
+        ``revision`` and the epoch in its ``WHERE`` clause. The order of
+        refusals is fixed: a token that cannot belong to this call
+        (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`) is
+        refused before anything is read or opened; then an edge that is
+        absent, or whose ``revision`` or restore epoch is not the token's,
+        raises :class:`~engrava.domain.exceptions.StaleDataError`. **With an
+        expectation an absent edge is stale, not ``False``:** the row the
+        caller holds is gone. Nothing is deleted or journaled when a delete
+        is refused, and a transaction this call opened is rolled back (a
+        caller's own is left as it was). The one outcome that is not an error
+        is a ``BEFORE DELETE`` trigger vetoing the delete (``RAISE(IGNORE)``)
+        while the edge is still at the token's revision and epoch: nothing
+        moved and the token is still valid, so ``StaleDataError`` ("read
+        again and retry") could never succeed; the call returns ``False``, as
+        an unconditional delete does. Without ``expected_revision`` nothing
+        changes.
+
         Args:
             edge_id: UUID of the edge to delete.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_edge_versioned` for this edge. ``None`` (the
+                default) leaves the call exactly as it was.
 
         Returns:
-            True if the edge was deleted, False if not found.
+            True if the edge was deleted. False if it was not found (without
+            ``expected_revision`` only), or if a trigger vetoed the delete
+            (with ``expected_revision``, only while the edge is still at the
+            token's revision and the restore epoch is unchanged; the trigger's
+            own writes are undone).
+
+        Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
+            StaleDataError: With ``expected_revision``, if the edge is absent
+                or its ``revision`` or restore epoch is not the token's, at
+                the initial read or when the guarded ``DELETE`` runs (a stored
+                epoch that turns malformed after the initial read is stale
+                too). Nothing is deleted when it is raised.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                edge exists and the stored restore epoch is not a
+                non-negative integer at the initial read.
+            ConnectionQuarantinedError: With ``expected_revision``, when the
+                connection has been quarantined (checked before the lock).
 
         """
+        expectation = self._decode_entity_token(expected_revision, entity="edge", entity_id=edge_id)
+        if expectation is not None:
+            self._ensure_connection_usable()
         async with self._write_lock:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought.
@@ -8909,15 +9208,44 @@ class SqliteEngravaCore:
                 if opened_transaction:
                     await self._db.execute("BEGIN IMMEDIATE")
 
-                before_row = (
-                    await self._get_edge_row(edge_id) if self._journal is not None else None
-                )
+                before_row: aiosqlite.Row | dict[str, object] | None
+                delete_expectation: _DeleteExpectation | None = None
+                if expectation is None:
+                    before_row = (
+                        await self._get_edge_row(edge_id) if self._journal is not None else None
+                    )
+                else:
+                    # An expectation reads the row and the epoch whether or
+                    # not journaling is on, in this transaction, and refuses
+                    # an absent or moved row here, before anything is
+                    # deleted or journaled. The same read is the journal's
+                    # before image.
+                    before_row, epoch_fingerprint = await self._read_edge_row_for_delete(
+                        edge_id, expectation
+                    )
+                    delete_expectation = _DeleteExpectation(
+                        revision=expectation.revision, epoch_fingerprint=epoch_fingerprint
+                    )
+                guard, guard_params = self._edge_delete_guard(edge_id, delete_expectation)
 
                 async with self._write_readback_savepoint("delete_edge", begin="IMMEDIATE"):
                     cursor = await self._db.execute(
-                        "DELETE FROM edge WHERE edge_id = ?", (edge_id,)
+                        f"DELETE FROM edge WHERE {guard}",  # noqa: S608 -- the guard is SQL this module builds; every value is bound
+                        guard_params,
                     )
                     deleted = cursor.rowcount > 0
+                    # Asked inside this savepoint, before anything is rolled
+                    # back, so it sees the state the guard saw.
+                    vetoed = await self._refuse_an_edge_that_moved(
+                        edge_id, guard, guard_params, delete_expectation, deleted=deleted
+                    )
+                    if vetoed:
+                        # A confirmed veto: undo what the trigger wrote before
+                        # the savepoint is released, as _delete_thought_atomic
+                        # does. Inside a caller's transaction the release alone
+                        # would leave the trigger's rows in it for the caller's
+                        # commit.
+                        await self._db.execute("ROLLBACK TO delete_edge")
 
                     if deleted and self._journal is not None and before_row is not None:
                         await self._journal.append(
@@ -9694,7 +10022,83 @@ class SqliteEngravaCore:
         # decides when any of it becomes durable.
         return wrote_anything
 
-    async def _delete_thought_atomic(self, thought_id: str) -> _DeleteAtomicResult:
+    def _thought_delete_guard(
+        self, thought_id: str, expectation: _DeleteExpectation | None
+    ) -> tuple[str, tuple[object, ...]]:
+        """Build the ``WHERE`` clause of the parent ``DELETE``, with its parameters.
+
+        Without an expectation this is the row identity alone, exactly as the
+        delete has always been. With one, the clause is the one a guarded
+        thought write uses: the identity, the ``revision`` the token names and
+        the stored restore epoch's fingerprint.
+
+        Args:
+            thought_id: UUID of the thought.
+            expectation: The revision and epoch fingerprint a conditional
+                delete requires, or ``None``.
+
+        Returns:
+            The ``WHERE`` clause and the parameters for its placeholders.
+
+        """
+        if expectation is None:
+            return "thought_id = ?", (thought_id,)
+        return self._thought_write_guard(
+            thought_id, expectation.revision, expectation.epoch_fingerprint
+        )
+
+    async def _refuse_a_thought_that_moved(
+        self,
+        thought_id: str,
+        guard: str,
+        guard_params: tuple[object, ...],
+        expectation: _DeleteExpectation | None,
+        *,
+        deleted: bool,
+    ) -> None:
+        """Tell a row that moved from a trigger veto, after a guarded ``DELETE`` removed nothing.
+
+        Returns at once for an unconditional delete and for one that removed a
+        row. Otherwise the question is whether the very predicate the
+        ``DELETE`` used still matches a row. If it does, nothing moved and the
+        token is still valid, so a trigger vetoed the delete and this returns.
+        If it does not, the row is gone or its ``revision`` or restore epoch
+        changed, and the caller's token is stale.
+
+        The caller asks this inside the delete's savepoint and before it rolls
+        that savepoint back or sweeps children, so the answer is about the
+        state the guard saw. After a rollback to the savepoint, a write that
+        made the guard miss (made on this connection, by a trigger or a seam)
+        would be undone, and the mismatch would look like a veto.
+
+        Args:
+            thought_id: UUID of the thought.
+            guard: The ``WHERE`` clause the ``DELETE`` used.
+            guard_params: The parameters for its placeholders.
+            expectation: What the conditional delete required, or ``None`` for
+                an unconditional delete.
+            deleted: Whether the ``DELETE`` removed a row.
+
+        Raises:
+            StaleDataError: If no row matches the guard any more.
+
+        """
+        if expectation is None or deleted:
+            return
+        cursor = await self._db.execute(
+            f"SELECT 1 FROM thought WHERE {guard}",  # noqa: S608 -- the guard is SQL this module builds; every value is bound
+            guard_params,
+        )
+        if await cursor.fetchone() is None:
+            raise StaleDataError(
+                entity_type="ThoughtRecord",
+                entity_id=thought_id,
+                expected_version=expectation.revision,
+            )
+
+    async def _delete_thought_atomic(
+        self, thought_id: str, *, expectation: _DeleteExpectation | None = None
+    ) -> _DeleteAtomicResult:
         """Delete a thought and its children inside one savepoint.
 
         The parent delete comes first, inside the savepoint that also covers
@@ -9722,6 +10126,20 @@ class SqliteEngravaCore:
           the row and its children are as they were, and ``deleted`` is
           ``False``. A transaction this call opened is rolled back as well.
 
+        With an ``expectation`` (a conditional ``delete_thought``) the parent
+        ``DELETE`` also requires the row's ``revision`` and the stored restore
+        epoch to be what the caller's token named, so a row that moved after
+        the caller's early check is not deleted. When that ``DELETE`` removes
+        no row, the same predicate is evaluated once more, still inside this
+        savepoint and before anything is rolled back or swept, so it sees the
+        state the guard saw: if it no longer matches (the row is gone, or its
+        ``revision`` or epoch moved) the call raises
+        :class:`~engrava.domain.exceptions.StaleDataError`; if it still
+        matches, nothing moved and a trigger vetoed the delete, which is
+        reported exactly as an unconditional veto is (the third outcome above).
+        A refusal never reaches the child sweep. Callers that delete without
+        an expectation pass none and see the behaviour above, unchanged.
+
         Quarantine and cancellation handling wrap
         :meth:`_delete_thought_children_explicit`'s rather than duplicating
         it: if that call already quarantined the connection while unwinding
@@ -9738,6 +10156,9 @@ class SqliteEngravaCore:
         Args:
             thought_id: UUID of the thought to delete, along with its
                 edge / embedding / action rows.
+            expectation: Keyword-only. The revision and epoch fingerprint a
+                conditional delete requires of the row, or ``None`` (the
+                default) for an unconditional delete.
 
         Returns:
             A :class:`_DeleteAtomicResult`. Its ``deleted`` is ``True`` if a
@@ -9755,6 +10176,11 @@ class SqliteEngravaCore:
             this ``True``.
 
         Raises:
+            StaleDataError: With an ``expectation``, when the parent
+                ``DELETE`` removed no row and the row is absent or its
+                ``revision`` or restore epoch is no longer the expected one.
+                Nothing is deleted or swept, and this savepoint is unwound
+                first.
             aiosqlite.Error: Propagated from the parent delete or any of the
                 three child deletes (e.g. a trigger that raises), once this
                 savepoint's own unwind (if one was needed) has completed.
@@ -9780,11 +10206,19 @@ class SqliteEngravaCore:
             )
             existed_before = await existence_cursor.fetchone() is not None
 
+            guard, guard_params = self._thought_delete_guard(thought_id, expectation)
             changes_before = self._db.total_changes
             cursor = await self._db.execute(
-                "DELETE FROM thought WHERE thought_id = ?", (thought_id,)
+                f"DELETE FROM thought WHERE {guard}",  # noqa: S608 -- the guard is SQL this module builds; every value is bound
+                guard_params,
             )
             deleted = cursor.rowcount > 0
+
+            # Asked here, inside this savepoint and before the rollback or the
+            # sweep below -- see the helper for why that placement.
+            await self._refuse_a_thought_that_moved(
+                thought_id, guard, guard_params, expectation, deleted=deleted
+            )
 
             if deleted or not existed_before:
                 # Either the parent delete actually succeeded, or
