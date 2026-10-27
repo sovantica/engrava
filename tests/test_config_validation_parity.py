@@ -1021,8 +1021,8 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
         "what one restore did -- records imported and journal entries discarded"
     ),
     "engrava.cli.main.StreamInsertResult": (
-        "one record-stream insert's outcome -- rows written and any embedding rowids it "
-        "replaced, not settings"
+        "one record-stream insert's outcome -- rows written, any embedding rowids it "
+        "replaced and the restore epoch its snapshot header carried, not settings"
     ),
     "engrava.cli.store_resolution.ResolvedStore": (
         "a resolution outcome -- which database an invocation picked and why, not settings"

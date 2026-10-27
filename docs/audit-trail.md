@@ -489,7 +489,7 @@ described anything about: it does not try to work out which collisions are
 actually dangerous. It never triggers when the target's journal is empty,
 which is the overwhelmingly common case since journalling is opt-in and the
 CLI never enables it itself; an ordinary merge restore into an unjournalled
-target is exactly as before.
+target is never refused by this gate.
 
 Pass `--orphan-journal-entries` to allow the merge anyway, accepting that the
 journal may end up describing data the merge just discarded. Under that

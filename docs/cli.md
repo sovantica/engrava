@@ -628,6 +628,14 @@ and backfills it. Because SQLite must load the virtual-table module before it ca
 remove that table safely, install `engrava[vec]` before clearing a database that
 already contains a persisted sqlite-vec index.
 
+Every restore raises the target's restore epoch (a counter in `_metadata`, also
+recorded in the snapshot header) to one above both its own value and the
+snapshot's. A thought, edge or action the target held when the restore began
+comes back with a revision above the one it had, on a merge and under `--clear`
+alike. The first copy of any other row keeps the snapshot's revision, and a
+later copy of the same id in the same snapshot goes above the copy restored
+before it. See [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore).
+
 `--service` resolves exactly as for [`snapshot`](#service-resolution): an explicit
 `--service NAME` targets that service even without a services config (its database
 resolves in the services `data_dir`, or the **parent directory of `--db`** when no

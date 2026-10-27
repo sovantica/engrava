@@ -29,13 +29,28 @@ engrava --db fresh.db   restore  -i backup.jsonl   # import into a fresh db
 The snapshot is JSONL: a metadata header line, then one record per
 thought / edge / embedding / action. The export reads the metadata header and
 all four tables inside one read transaction opened before the first read
-(`src/engrava/cli/main.py:1466`), so the snapshot is a consistent point-in-time
-view rather than four independent scans that a concurrent writer could
-interleave with. It writes that content to a temporary file next to `-o` and
-publishes it there only once the read transaction has closed successfully, so
-a write that fails part-way never disturbs an existing file at `-o`: see
+(`_export_db_to_jsonl` in `src/engrava/cli/main.py`), so the snapshot is a
+consistent point-in-time view rather than four independent scans that a
+concurrent writer could interleave with. It writes that content to a temporary
+file next to `-o` and publishes it there only once the read transaction has
+closed successfully, so a write that fails part-way never disturbs an existing
+file at `-o`: see
 [CLI Reference](cli.md#snapshot) for the full guarantee and the `-wal`/`-shm`
 output restriction.
+
+The header also carries the **restore epoch**: a counter kept in the database's
+`_metadata` table that only `restore` advances. It is `0` for a database that
+no restore has written into. A restore raises the target's epoch to one above
+both its own value and the one in the snapshot's header, so the epoch never
+moves backwards. A snapshot from 0.7.x has no such field; restoring one
+advances the target's epoch the same way.
+
+A restore also keeps revisions moving forward. A thought, edge or action the
+target held when the restore began comes back with a revision above the one it
+had, on a merge and under `--clear` alike: a thought the target held at
+revision 7 comes back at 8 from a snapshot that recorded 2. The first copy of
+any other row keeps the snapshot's revision, and a later copy of the same id in
+the same snapshot goes above the copy restored before it.
 
 > **A snapshot does NOT include the audit journal.** The `journal_entry` table
 > (the tamper-evident hash chain) is **not** exported by `engrava snapshot`, and
@@ -64,7 +79,7 @@ output restriction.
 >   work out which collisions are actually dangerous. It never triggers when
 >   the target's journal is empty, which is the ordinary case: journaling is
 >   opt-in and the CLI never turns it on itself, so a merge restore into a
->   database that has never enabled it behaves exactly as it always has.
+>   database that has never enabled it is never refused by this gate.
 >
 >   **`--orphan-journal-entries`** allows the merge anyway, and restores that
 >   prior behaviour: the merged-in records are inserted directly and are not
@@ -187,8 +202,9 @@ alter the statements that run.
 
 What restore does **not** do is vouch for the *content* of a snapshot from
 someone else. The thought text, metadata, and other values are restored
-verbatim, so a snapshot obtained from an untrusted third party is untrusted data
-in your database: treat it with the same caution as any external import.
+verbatim (the revision is the exception, as described above), so a snapshot
+obtained from an untrusted third party is untrusted data in your database:
+treat it with the same caution as any external import.
 Restore a snapshot you trust the origin of; if you must ingest an external one,
 review it first. Restore also assumes the file is **not being modified while it
 runs**; point it at a completed backup, not a snapshot that is still being

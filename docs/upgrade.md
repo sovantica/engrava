@@ -341,6 +341,23 @@ the thought from hygiene archival while that contact is recent, because the inac
 first; an edit protects it only for a thought that has never been read, because `updated_at` is consulted only while
 `last_accessed_at` is empty. An access alone does not refresh transaction-time recency.
 
+**Behaviour change: a snapshot records a restore epoch, and a restore can store a higher revision than the
+snapshot holds.**
+
+**Who is affected.** Anyone who runs `engrava snapshot` and `engrava restore`, reads a snapshot's header, or
+compares a restored row's `revision` with the value in the snapshot file.
+
+**What changed.** A snapshot's metadata header gains a `restore_epoch` field: a counter kept in the database's
+`_metadata` table, `0` until a restore has written into the database. Every `engrava restore` raises the target's
+epoch to one above both its own value and the snapshot's. A 0.7.x restore ignores the new field, and a 0.7.x
+snapshot, which lacks it, restores as before and advances the epoch like any other. The schema version does not
+change. A restore also writes revisions above the target's: a thought, edge or action the target held when the
+restore began, and a repeated copy of an id within one snapshot, come back above the earlier revision. Any other
+row keeps the snapshot's revision.
+
+**What you see.** A restored row's `revision` can be higher than the one in the snapshot file. Nothing else in a
+restore's output changes.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

@@ -26,7 +26,7 @@ import secrets
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +50,11 @@ from engrava.config import (
 from engrava.config_validation import ConfigError
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
 from engrava.domain.protocols.hooks import MindQLExtension
+from engrava.infrastructure.sqlite.core.restore_epoch import (
+    RESTORE_EPOCH_METADATA_KEY,
+    MalformedRestoreEpochError,
+    read_restore_epoch,
+)
 from engrava.infrastructure.sqlite.engrava_core import (
     CORE_SCHEMA_HEAD_VERSION,
     SqliteEngravaCore,
@@ -101,6 +106,21 @@ _CORE_TABLES_DELETE_ORDER: tuple[CoreTable, ...] = (
     CoreTable.EDGE,
     CoreTable.THOUGHT,
 )
+
+# The tables whose rows carry a ``revision``, each with its primary-key column.
+# ``embedding`` is absent on purpose: an embedding carries no revision. Both the
+# table and the column identifier written into SQL come from this mapping, never
+# from snapshot data.
+_REVISION_KEY_COLUMN: dict[CoreTable, str] = {
+    CoreTable.THOUGHT: "thought_id",
+    CoreTable.EDGE: "edge_id",
+    CoreTable.ACTION: "action_id",
+}
+
+# The transaction-local table that holds the revision floor a restore writes
+# above (see `_capture_revision_floor`). It lives in the TEMP schema, so it is
+# private to the restore's connection and a rollback removes it.
+_REVISION_FLOOR_TABLE = "temp._restore_revision_floor"
 
 # The journal is deliberately not a CoreTable member: that enum is the
 # allow-list of tables a *snapshot* may contain (see
@@ -1306,10 +1326,11 @@ def _publish_atomic_replacement(tmp_path: Path, out: Path) -> None:
 async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN401
     """Build the ``{"_type": "metadata", ...}`` header record for a snapshot.
 
-    Reads the stamped schema version and, if present, the embedding-model
-    lock (name + dimension). Called from inside the same read transaction
-    :func:`_export_db_to_jsonl` opens for its table scans, so this header
-    describes the same database state the four table streams do.
+    Reads the stamped schema version, the embedding-model lock (name +
+    dimension) when present, and the restore epoch (always written; ``0`` for
+    a database no restore has touched). Called from inside the same read
+    transaction :func:`_export_db_to_jsonl` opens for its table scans, so this
+    header describes the same database state the four table streams do.
 
     Args:
         conn: Open aiosqlite connection, inside an open read transaction.
@@ -1346,7 +1367,53 @@ async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN40
         meta_record["embedding_model_name"] = model_name
     if dimension is not None:
         meta_record["embedding_dimension"] = dimension
+    meta_record["restore_epoch"] = await _snapshot_restore_epoch(conn)
     return meta_record
+
+
+async def _snapshot_restore_epoch(conn: Any) -> int:  # noqa: ANN401
+    """Read the restore epoch a snapshot header records.
+
+    Read outside the broad ``except`` in :func:`_snapshot_metadata_record`, so a
+    malformed stored value fails the snapshot instead of being dropped from the
+    header. A database with no ``_metadata`` table at all has never been
+    restored into and reads ``0``.
+
+    Args:
+        conn: Open aiosqlite connection, inside an open read transaction.
+
+    Returns:
+        The stored restore epoch, or ``0`` when there is none.
+
+    Raises:
+        click.ClickException: If the stored epoch is not a non-negative integer.
+
+    """
+    cursor = await conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_metadata'"
+    )
+    if await cursor.fetchone() is None:
+        return 0
+    return await _read_restore_epoch(conn)
+
+
+async def _read_restore_epoch(conn: Any) -> int:  # noqa: ANN401
+    """Read the restore epoch, reporting a malformed stored value as a command error.
+
+    Args:
+        conn: Open aiosqlite connection.
+
+    Returns:
+        The stored restore epoch, or ``0`` when the key is absent.
+
+    Raises:
+        click.ClickException: If the stored epoch is not a non-negative integer.
+
+    """
+    try:
+        return await read_restore_epoch(conn)
+    except MalformedRestoreEpochError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 _SELECT_ALL_CORE_TABLE_SQL: dict[CoreTable, str] = {
@@ -2807,6 +2874,103 @@ async def _insert_record_tracking_replacement(
     await _insert_record_under_gate(conn, record, plain_insert=plain_insert)
 
 
+async def _capture_revision_floor(conn: aiosqlite.Connection) -> None:
+    """Record the revision of every thought, edge and action the target holds.
+
+    The floor is the revision a restored row has to go above. It is captured
+    once, right after the restore's ``BEGIN`` and before any write (``--clear``
+    included), because a lookup just before each insert would be too late: a
+    thought replaced earlier in the same snapshot cascades away its edges and
+    actions, so their revisions are gone by the time their own records arrive.
+
+    The floor is an indexed TEMP table filled in SQL, since its size follows the
+    whole target rather than the snapshot. Created inside the restore's
+    transaction, it is removed by a rollback, and
+    :func:`_drop_revision_floor` removes it before a commit.
+
+    Args:
+        conn: Restore connection with an active transaction.
+
+    """
+    await conn.execute(
+        f"CREATE TABLE {_REVISION_FLOOR_TABLE} ("
+        "table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision INTEGER NOT NULL, "
+        "PRIMARY KEY (table_name, row_key)) WITHOUT ROWID"
+    )
+    for table, key_column in _REVISION_KEY_COLUMN.items():
+        await conn.execute(
+            f"INSERT INTO {_REVISION_FLOOR_TABLE} (table_name, row_key, revision) "  # noqa: S608
+            f"SELECT '{table.value}', {key_column}, revision FROM {table.value}"
+        )
+
+
+async def _drop_revision_floor(conn: aiosqlite.Connection) -> None:
+    """Drop the revision floor so a long-lived connection keeps no residue.
+
+    Args:
+        conn: Restore connection with an active transaction.
+
+    """
+    await conn.execute(f"DROP TABLE {_REVISION_FLOOR_TABLE}")
+
+
+async def _insert_record_above_revision_floor(
+    conn: aiosqlite.Connection,
+    record: TableRecord,
+    *,
+    plain_insert: bool,
+    replaced_rowids: set[int],
+) -> None:
+    """Insert one record, with a revision above the floor when the target held its id.
+
+    For a thought, edge or action the floor holds, the inserted revision is
+    ``max(snapshot revision or 0, floor + 1)``. Any other record keeps the
+    snapshot's revision, or the column default when the snapshot has none.
+    After the insert the floor for that id becomes the revision just stored, so
+    a later copy of the same id in the same snapshot goes above this one.
+
+    Args:
+        conn: Open aiosqlite connection (inside the caller's transaction).
+        record: A validated core-table record about to be inserted.
+        plain_insert: See :func:`_insert_record`.
+        replaced_rowids: See :func:`_insert_record_tracking_replacement`.
+
+    Raises:
+        click.ClickException: If ``plain_insert`` is set and the record
+            collides on a primary key or ``UNIQUE`` constraint.
+
+    """
+    table = record.spec.table
+    key_column = _REVISION_KEY_COLUMN.get(table)
+    if key_column is None:  # an embedding: it carries no revision
+        await _insert_record_tracking_replacement(
+            conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
+        )
+        return
+    key = record.data[key_column]  # required, non-null, validated at parse
+    cursor = await conn.execute(
+        f"SELECT revision FROM {_REVISION_FLOOR_TABLE} WHERE table_name = ? AND row_key = ?",  # noqa: S608
+        (table.value, key),
+    )
+    floor_row = await cursor.fetchone()
+    if floor_row is not None:
+        snapshot_revision = record.data.get("revision")
+        revision = max(
+            snapshot_revision if isinstance(snapshot_revision, int) else 0, floor_row[0] + 1
+        )
+        record = replace(record, data={**record.data, "revision": revision})
+    await _insert_record_tracking_replacement(
+        conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
+    )
+    # Read back from the table rather than computed: a record with no revision
+    # takes the column default, which is the table's to name.
+    await conn.execute(
+        f"INSERT OR REPLACE INTO {_REVISION_FLOOR_TABLE} (table_name, row_key, revision) "  # noqa: S608
+        f"SELECT ?, {key_column}, revision FROM {table.value} WHERE {key_column} = ?",
+        (table.value, key),
+    )
+
+
 def _journal_gate_collision_error(line_number: int) -> click.ClickException:
     """Describe a refused collision under the journalled-merge collision gate.
 
@@ -2840,11 +3004,15 @@ class StreamInsertResult:
             ``thought`` that owned them -- collected so the caller can refresh
             any persisted vec0 entry still keyed to one of them. Empty for
             the overwhelmingly common restore that replaces nothing.
+        snapshot_restore_epoch: The restore epoch the snapshot's header
+            records, ``0`` when the snapshot has no header or its header
+            lacks the key.
 
     """
 
     total_records: int
     replaced_embedding_rowids: frozenset[int]
+    snapshot_restore_epoch: int
 
 
 async def _stream_insert(
@@ -2898,8 +3066,9 @@ async def _stream_insert(
             than silently replacing (or cascade-deleting) the existing row.
 
     Returns:
-        The total records written and the ``embedding`` rowids this pass
-        replaced (see :class:`StreamInsertResult`).
+        The total records written, the ``embedding`` rowids this pass
+        replaced and the snapshot header's restore epoch (see
+        :class:`StreamInsertResult`).
 
     Raises:
         click.ClickException: On a malformed record, an invalid value, an
@@ -2914,6 +3083,7 @@ async def _stream_insert(
     reembedded = 0
     reembed_batch: list[str] = []
     replaced_rowids: set[int] = set()
+    snapshot_restore_epoch = 0
 
     (
         identity_reference,
@@ -2926,6 +3096,7 @@ async def _stream_insert(
     for line_number, line in _iter_snapshot_lines(input_path):
         record = parse_snapshot_record(line, line_number=line_number)
         if isinstance(record, MetadataRecord):
+            snapshot_restore_epoch = max(snapshot_restore_epoch, record.restore_epoch or 0)
             continue
         if not isinstance(record, TableRecord):
             continue
@@ -2940,7 +3111,7 @@ async def _stream_insert(
                 width_reference_label,
             )
 
-        await _insert_record_tracking_replacement(
+        await _insert_record_above_revision_floor(
             conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
         )
         total += 1
@@ -2967,7 +3138,9 @@ async def _stream_insert(
         conn, may_adopt_identity=may_adopt_identity, identity_reference=identity_reference
     )
     return StreamInsertResult(
-        total_records=total, replaced_embedding_rowids=frozenset(replaced_rowids)
+        total_records=total,
+        replaced_embedding_rowids=frozenset(replaced_rowids),
+        snapshot_restore_epoch=snapshot_restore_epoch,
     )
 
 
@@ -2994,8 +3167,8 @@ async def _journal_entry_has_rows(conn: aiosqlite.Connection) -> bool:
     Scopes the journalled-merge collision gate in :func:`_import_records_to_db`:
     journalling is opt-in and the CLI never enables it itself, so the
     overwhelmingly common restore target has an empty ``journal_entry`` and
-    this returns ``False``, leaving the merge behaviour exactly as it always
-    was.
+    this returns ``False``, so no collision is refused and a colliding row is
+    replaced, as an ordinary merge always did.
 
     Args:
         conn: Restore connection with an active transaction.
@@ -3070,11 +3243,23 @@ async def _import_records_to_db(
     precise: it refuses *any* such collision once a journal exists, including
     one on a row the journal never described, and ``orphan_journal_entries``
     exists for a caller who has weighed that and wants the merge anyway --
-    which restores exactly the unconditional ``INSERT OR REPLACE`` behaviour
+    which restores the unconditional ``INSERT OR REPLACE`` collision policy
     described above. The gate never applies when ``journal_entry`` is empty,
     which is the overwhelmingly common case since journalling is opt-in and
-    the CLI never enables it itself -- that restore's merge behaviour is
-    unchanged.
+    the CLI never enables it itself -- that restore refuses no collision. The
+    gate decides the collision policy only; the revision rule below applies on
+    every path.
+
+    Every restore also advances the **restore epoch** (``_metadata`` key
+    ``restore_epoch``) inside this same transaction, to one above both the
+    target's epoch (read right after ``BEGIN``) and the epoch the snapshot
+    header records, so it never moves backwards. The epoch write is not
+    journalled, and a restore that fails anywhere -- a malformed stored epoch
+    included -- writes none.
+
+    A thought, edge or action the target held when the restore began comes back
+    with a revision above the one it had, whatever path the restore takes (see
+    :func:`_capture_revision_floor` and :func:`_insert_record_above_revision_floor`).
 
     Args:
         conn: Open aiosqlite connection with schema applied.
@@ -3101,8 +3286,9 @@ async def _import_records_to_db(
 
     Raises:
         click.ClickException: On a malformed snapshot record, an invalid value,
-            an embedding-model mismatch without an override flag, or a
-            collision refused by the journalled-merge collision gate. The
+            an embedding-model mismatch without an override flag, a
+            collision refused by the journalled-merge collision gate, or a
+            stored restore epoch that is not a non-negative integer. The
             transaction is rolled back before the error propagates; a
             failure in that rollback itself is logged and does not replace
             the error above -- see :func:`_rollback_quietly`.
@@ -3115,6 +3301,10 @@ async def _import_records_to_db(
     # implicit-transaction default).
     await conn.execute("BEGIN")
     try:
+        # Both read before any write: the epoch the restore will advance, and
+        # the revisions it will have to write above.
+        target_epoch = await _read_restore_epoch(conn)
+        await _capture_revision_floor(conn)
         if re_embed:
             await _assert_reembed_target_is_safe(conn, clear=clear)
         if clear or re_embed:
@@ -3157,6 +3347,19 @@ async def _import_records_to_db(
         # never survive a restore, including one that inherits damage already
         # present in the target.
         await _rebuild_fts_index_for_restore(conn)
+        # Not journalled: the journal records entity mutations. Written in this
+        # transaction, so the rows and the epoch land together or not at all. The
+        # transaction is deferred; another writer that changes the epoch after the
+        # read above makes this write fail (SQLite refuses to upgrade a stale read
+        # snapshot) and the whole restore rolls back, so no increment is lost.
+        await conn.execute(
+            "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
+            (
+                RESTORE_EPOCH_METADATA_KEY,
+                str(max(target_epoch, stream_result.snapshot_restore_epoch) + 1),
+            ),
+        )
+        await _drop_revision_floor(conn)
         await conn.commit()
     except BaseException:
         # Any validation or insert failure -- or a failure in the commit
