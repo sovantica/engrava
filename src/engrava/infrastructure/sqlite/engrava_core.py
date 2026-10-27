@@ -3975,13 +3975,66 @@ class SqliteEngravaCore:
         instance-wide :attr:`_skip_auto_commit_depth`.
 
         Raises:
-            ConnectionQuarantinedError: When the connection has been quarantined
-                (already, or by this call's own failed-commit recovery).
+            ConnectionQuarantinedError: When the connection was already
+                quarantined before this call.
+            BaseException: Whatever :meth:`_commit_or_recover` raises when the
+                ``COMMIT`` fails; its docstring says which failure wins. When its
+                recovery quarantines the connection, the next call raises
+                ``ConnectionQuarantinedError``.
 
         """
         self._ensure_connection_usable()
         if not self._skip_auto_commit and not _SUPPRESS_NESTED_AUTO_COMMIT.get():
             await self._commit_or_recover()
+
+    async def _commit_if_written(self, *, wrote_anything: bool, opened_transaction: bool) -> None:
+        """Commit what a write call wrote, else close only a transaction it opened.
+
+        The shared finalization of a guarded write that may turn out to have
+        written nothing (a conflict-as-reuse insert, a delete that matched no
+        row, a flush of stale ids, a cleanup or hygiene pass whose candidates
+        were all vetoed). The caller keeps its own computation of
+        ``wrote_anything``; this method decides only what to do with it.
+
+        **A call commits only what it wrote.** When ``wrote_anything`` is true
+        the commit goes through :meth:`_maybe_commit`, so it is still deferred
+        inside a :meth:`suspend_auto_commit` window and still recovers through
+        :meth:`_commit_or_recover` when the ``COMMIT`` itself fails. When it is
+        false there is nothing of this call's own to make durable, and a commit
+        would durably apply whatever unrelated work the caller already had
+        pending on the connection.
+
+        **A call closes only a transaction it opened.** With nothing written,
+        the transaction is rolled back -- never committed -- but only when the
+        call itself opened it (``opened_transaction``, sampled by the caller
+        before it touched the connection) and one is still open. A transaction
+        the caller already held when the call started is left exactly as it
+        was, inside or outside a :meth:`suspend_auto_commit` window. Both
+        conditions are needed: ``opened_transaction`` alone does not say the
+        transaction is still open, because an earlier step may already have
+        ended it.
+
+        The connection is read from ``self._db`` at call time, never cached:
+        the slot is replaced when the connection is quarantined. No error
+        handling is added. A failing commit is recovered inside
+        :meth:`_maybe_commit`, and a failing rollback or a cancellation
+        propagates unchanged. Call it under the write lock, as the last step of
+        the write.
+
+        Args:
+            wrote_anything: Whether this call wrote anything that must be made
+                durable.
+            opened_transaction: Whether this call, not its caller, opened the
+                transaction it is finishing.
+
+        Raises:
+            ConnectionQuarantinedError: When the connection has been quarantined.
+
+        """
+        if wrote_anything:
+            await self._maybe_commit()
+        elif opened_transaction and self._db.in_transaction:
+            await self._db.rollback()
 
     # ------------------------------------------------------------------
     # Row -> Domain mappers (template methods — override in subclasses)
@@ -6445,14 +6498,10 @@ class SqliteEngravaCore:
                         target_id=child.thought_id,
                         delta={"before": None, "after": child.model_dump(mode="json")},
                     )
-            if inserted:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Conflict-as-reuse: nothing was written, so there is nothing
-                # of this call's own to commit. Close only a transaction this
-                # call itself opened, never one a caller already held -- see
-                # delete_thought / cleanup_expired for the same reasoning.
-                await self._db.rollback()
+            # Conflict-as-reuse leaves `inserted` False: nothing was written.
+            await self._commit_if_written(
+                wrote_anything=inserted, opened_transaction=opened_transaction
+            )
             return inserted
 
     async def _insert_derived_edge(
@@ -6547,14 +6596,10 @@ class SqliteEngravaCore:
                         target_id=edge.edge_id,
                         delta={"before": None, "after": edge.model_dump(mode="json")},
                     )
-            if inserted:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Conflict-as-reuse: nothing was written, so there is nothing
-                # of this call's own to commit. Close only a transaction this
-                # call itself opened, never one a caller already held -- see
-                # delete_thought / cleanup_expired for the same reasoning.
-                await self._db.rollback()
+            # Conflict-as-reuse leaves `inserted` False: nothing was written.
+            await self._commit_if_written(
+                wrote_anything=inserted, opened_transaction=opened_transaction
+            )
 
     async def _batch_embed_thoughts(self, inserted: list[ThoughtRecord]) -> None:
         """Embed the freshly-inserted thoughts of a batch in one provider call.
@@ -6982,15 +7027,11 @@ class SqliteEngravaCore:
                                 },
                             )
 
-            if wrote_anything:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Every DELETE-strategy candidate was vetoed (or there simply
-                # were none) — nothing in this batch was actually written, so
-                # there is nothing of this call's own to commit. Close only a
-                # transaction this call itself opened, never one a caller
-                # already held — see delete_thought for the same reasoning.
-                await self._db.rollback()
+            # `wrote_anything` stays False when every DELETE-strategy candidate
+            # was vetoed (or there simply were none).
+            await self._commit_if_written(
+                wrote_anything=wrote_anything, opened_transaction=opened_transaction
+            )
 
         return CleanupResult(
             expired_count=len(expired_ids),
@@ -7664,25 +7705,16 @@ class SqliteEngravaCore:
                 )
                 raise
 
-            if result.wrote_anything:
-                # A real write happened, so commit it. ``deleted`` alone would
-                # miss the orphan-sweep-only case (see _DeleteAtomicResult).
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Nothing was written at all — the id never matched a row and
-                # there was nothing orphaned to sweep, or a trigger vetoed the
-                # delete — so this call has nothing of its own to make
-                # durable. `_delete_thought_atomic` already ends a transaction
-                # *it* opened on the veto path; this closes the "never
-                # existed, nothing to sweep" path, where that method leaves
-                # its own self-opened, still-empty transaction open for this
-                # call to close. Either way, only a transaction this call
-                # itself opened is ended here, and always with a rollback — a
-                # transaction the caller already held when this call started
-                # (``opened_transaction`` is ``False``) is never touched: a
-                # commit would durably apply the caller's own unrelated
-                # pending work, which this call was never asked to do.
-                await self._db.rollback()
+            # ``result.wrote_anything``, not ``deleted`` alone: that would miss
+            # the orphan-sweep-only case (see _DeleteAtomicResult). It is False
+            # when the id never matched a row and there was nothing orphaned
+            # to sweep, or a trigger vetoed the delete. `_delete_thought_atomic`
+            # already ends a transaction *it* opened on the veto path; the
+            # "never existed, nothing to sweep" path leaves its own self-opened,
+            # still-empty transaction open for the helper below to close.
+            await self._commit_if_written(
+                wrote_anything=result.wrote_anything, opened_transaction=opened_transaction
+            )
         return deleted
 
     # ------------------------------------------------------------------
@@ -7947,15 +7979,12 @@ class SqliteEngravaCore:
             # landed, not merely whether either was attempted.
             wrote_anything = self._db.total_changes > changes_before
 
-            if wrote_anything:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Truly nothing was written (no column changed, no journal
-                # entry) — the read-back savepoint above may still have opened
-                # an otherwise-empty transaction. Close only that one, and
-                # only with a rollback: a transaction the caller already held
-                # is left exactly as it was.
-                await self._db.rollback()
+            # When nothing was written (no column changed, no journal entry)
+            # the read-back savepoint above may still have opened an
+            # otherwise-empty transaction.
+            await self._commit_if_written(
+                wrote_anything=wrote_anything, opened_transaction=opened_transaction
+            )
         return persisted
 
     async def _read_back_edge(self, edge_id: str) -> EdgeRecord:
@@ -8159,14 +8188,11 @@ class SqliteEngravaCore:
                 )
                 raise
 
-            if deleted:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Nothing was written — the id never matched a row — so this
-                # call has nothing of its own to make durable. Close only a
-                # transaction this call itself opened, never one a caller
-                # already held: see delete_thought for the same reasoning.
-                await self._db.rollback()
+            # `deleted` is False when the id never matched a row: nothing was
+            # written.
+            await self._commit_if_written(
+                wrote_anything=deleted, opened_transaction=opened_transaction
+            )
         return deleted
 
     async def list_edges(
@@ -9876,14 +9902,9 @@ class SqliteEngravaCore:
             # into a single ``executemany`` rowcount, so this is exact, not an
             # approximation: 0 here means not one entry in the batch matched a
             # still-existing thought, i.e. this call wrote nothing.
-            if cursor.rowcount > 0:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Every id in the batch was stale — nothing was written, so
-                # there is nothing of this call's own to commit. Close only a
-                # transaction this call itself opened; a caller's own open
-                # transaction is left untouched.
-                await self._db.rollback()
+            await self._commit_if_written(
+                wrote_anything=cursor.rowcount > 0, opened_transaction=opened_transaction
+            )
         logger.debug(
             "flushed access buffer: %d entries drained in one batch "
             "(not necessarily the number of rows updated — a deleted "
@@ -10138,13 +10159,9 @@ class SqliteEngravaCore:
             wrote_anything = (
                 archived_count > 0 or gc_count > 0 or retired_count > 0 or gc_wrote_anything
             )
-            if wrote_anything:
-                await self._maybe_commit()
-            elif opened_transaction and self._db.in_transaction:
-                # Nothing this pass made survived -- close only a transaction
-                # this call itself opened, never one a caller already held:
-                # see delete_thought for the same reasoning.
-                await self._db.rollback()
+            await self._commit_if_written(
+                wrote_anything=wrote_anything, opened_transaction=opened_transaction
+            )
 
         return HygieneResult(
             archived_count=archived_count,
