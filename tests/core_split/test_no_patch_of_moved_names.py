@@ -7,8 +7,8 @@ instead -- a plain ``from <collaborator module> import <name>`` with no
 through whatever object they are given, so a stale test that still targets
 the wrong module would silently patch a *re-exported binding*, not the
 object the moved code actually reads -- the patch would appear to succeed
-and then do nothing live code observes. Two distinct ways to get this wrong
-exist, and this file catches both:
+and then do nothing live code observes. Three distinct ways to get this wrong
+exist, and this file catches all three:
 
 * ``MOVED_NAMES`` -- a name moved out of ``engrava_core.py`` that nothing in
   the facade reads anymore (only the collaborator's own module globals do).
@@ -34,6 +34,16 @@ exist, and this file catches both:
   ``collapse`` helper itself -- but only from test-only code no ``src`` path
   reaches, so a patch through ``core.collapse`` still misses the engine and
   stays rejected.
+* ``FACADE_AND_COLLABORATOR_READ_NAMES`` -- a name defined in a helper module
+  that both the facade and a collaborator read, each through its own import:
+  ``_SUPPRESS_NESTED_AUTO_COMMIT`` (``core._task_flags``; read by the
+  facade's ``_maybe_commit`` and by ``lifecycle``) and ``_build_update_sql``
+  (``core.update_sql``; read by the facade's three update writers and by
+  ``lifecycle``). A patch through ``engrava_core`` reaches the facade's
+  readers and a patch through ``lifecycle`` reaches the collaborator's, which
+  is what a test aimed at that module wants (a binding a module reads through
+  its own globals stays patchable there), so neither is rejected. A patch
+  through the defining helper module reaches no reader at all, so that one is.
 
 This is a **static, exact-literal-only** check: it parses every test module
 with ``ast`` and flags a ``monkeypatch.setattr`` / ``patch`` / ``patch.object``
@@ -58,6 +68,8 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+
+import pytest
 
 #: Names a collaborator extraction has moved out of ``engrava_core.py``'s own
 #: namespace, with no facade read left behind. Grows by one extraction's
@@ -101,6 +113,16 @@ MOVED_NAMES = frozenset(
         "_MIN_RECENCY_SCORE",
         "_VEC0_OVERFETCH_CAP",
         "_SQLITE_MAX_VARS",
+        # core/lifecycle.py -- one dataclass, one constant and five functions,
+        # read only by the service's own methods in that same module (the
+        # facade's stubs delegate, so the facade reads none of them).
+        "_HygieneGcOutcome",
+        "_ORPHAN_SWEEP_PAGE_SIZE",
+        "_split_expired_by_pinned",
+        "_clamp_decay",
+        "_hygiene_protected",
+        "_ensure_utc",
+        "_hygiene_inactive_enough",
     }
 )
 
@@ -136,11 +158,29 @@ COLLABORATOR_READ_NAMES = frozenset(
     }
 )
 
+#: Names defined in a helper module that both the facade and a collaborator
+#: read, each through its own import. A patch through ``engrava_core`` reaches
+#: the facade's readers and a patch through ``core.lifecycle`` reaches the
+#: collaborator's, so neither is rejected (a binding a module reads through
+#: its own globals stays patchable there). A patch through the defining helper
+#: module reaches no reader at all, and is rejected.
+FACADE_AND_COLLABORATOR_READ_NAMES = frozenset(
+    {
+        # core/_task_flags.py -- run_hygiene (lifecycle.py) sets it; the
+        # facade's _maybe_commit reads it.
+        "_SUPPRESS_NESTED_AUTO_COMMIT",
+        # core/update_sql.py -- read by the facade's update_thought,
+        # update_edge and update_action, and by lifecycle.py's restore_thought.
+        "_build_update_sql",
+    }
+)
+
 _ENGRAVA_CORE_MODULE = "engrava.infrastructure.sqlite.engrava_core"
-#: The helper modules a ``COLLABORATOR_READ_NAMES`` name's code can live in.
-#: A patch that targets one of these misses every real (collaborator) reader,
-#: exactly as a patch of a ``MOVED_NAMES`` name through ``engrava_core``
-#: misses the collaborator's own read.
+#: The helper modules a ``COLLABORATOR_READ_NAMES`` or
+#: ``FACADE_AND_COLLABORATOR_READ_NAMES`` name's code can live in. A patch that
+#: targets one of these misses every real (collaborator) reader, exactly as a
+#: patch of a ``MOVED_NAMES`` name through ``engrava_core`` misses the
+#: collaborator's own read.
 _HELPER_MODULES = frozenset(
     {
         "engrava.infrastructure.sqlite.core.fts_query",
@@ -148,6 +188,7 @@ _HELPER_MODULES = frozenset(
         "engrava.infrastructure.sqlite.core.collapse",
         "engrava.infrastructure.sqlite.core.embedding_roles",
         "engrava.infrastructure.sqlite.core._task_flags",
+        "engrava.infrastructure.sqlite.core.update_sql",
     }
 )
 _TESTS_ROOT = Path(__file__).parent.parent
@@ -221,13 +262,17 @@ def _module_role(module_dotted: str) -> frozenset[str]:
 def _name_violates(roles: frozenset[str], name: str) -> bool:
     """Return whether patching *name* through a module carrying any of *roles* misses its read.
 
-    ``engrava_core`` misses **both** name sets: a ``MOVED_NAMES`` name (the
-    collaborator no longer reads it through the facade) and a
-    ``COLLABORATOR_READ_NAMES`` name (no facade method has read one of these
-    since the method that did moved away too -- only a collaborator module
-    reads it now, through its own import). ``helper`` misses a
-    ``COLLABORATOR_READ_NAMES`` name (the helper module merely defines it;
-    the collaborator that imports it is the one real reader).
+    One rule per name set. A ``MOVED_NAMES`` name: ``engrava_core`` misses it
+    (the collaborator no longer reads it through the facade). A
+    ``COLLABORATOR_READ_NAMES`` name: ``engrava_core`` misses it (no facade
+    method has read one of these since the method that did moved away too --
+    only a collaborator module reads it now, through its own import), and so
+    does ``helper`` (the helper module merely defines it; the collaborator
+    that imports it is the one real reader). A
+    ``FACADE_AND_COLLABORATOR_READ_NAMES`` name: ``helper`` misses it (the
+    helper merely defines it; the facade and the collaborator each read their
+    own import), but ``engrava_core`` and ``core.lifecycle`` do not, since
+    each reaches that module's own readers.
 
     A ``MOVED_NAMES`` name patched through the module that defines it is not
     checked. Such a patch reaches the defining module's own reads, but not a
@@ -247,19 +292,23 @@ def _name_violates(roles: frozenset[str], name: str) -> bool:
     """
     if "engrava_core" in roles and (name in MOVED_NAMES or name in COLLABORATOR_READ_NAMES):
         return True
-    return "helper" in roles and name in COLLABORATOR_READ_NAMES
+    return "helper" in roles and (
+        name in COLLABORATOR_READ_NAMES or name in FACADE_AND_COLLABORATOR_READ_NAMES
+    )
 
 
 def _moved_name_violations(path: Path) -> list[tuple[int, str]]:
     """Return every ``(lineno, target)`` patch of a name through the wrong module in *path*.
 
-    Three wrong-target checks over two name sets, all literal-target-only
+    Four wrong-target checks over three name sets, all literal-target-only
     (see module docstring): a ``MOVED_NAMES`` name patched through
     ``engrava_core`` (misses the collaborator); a ``COLLABORATOR_READ_NAMES``
     name patched through ``engrava_core`` (no facade method reads one of
-    these either, now that the method that did moved away); and a
+    these either, now that the method that did moved away); a
     ``COLLABORATOR_READ_NAMES`` name patched through one of the helper
-    modules (misses every collaborator reader).
+    modules (misses every collaborator reader); and a
+    ``FACADE_AND_COLLABORATOR_READ_NAMES`` name patched through one of the
+    helper modules (misses the facade's reader and the collaborator's alike).
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     alias_role_sets: dict[str, set[str]] = {}
@@ -411,3 +460,135 @@ def test_collaborator_read_name_patched_through_engrava_core_is_rejected(tmp_pat
     assert "engrava.infrastructure.sqlite.engrava_core._normalize_fts_query" in targets
     assert any(t.endswith("_SUPPRESS_SEARCH_METRICS") for t in targets)
     assert any(t.endswith("core_mod._normalize_fts_query") for t in targets)
+
+
+#: The seven names ``core/lifecycle.py`` defines, as ``MOVED_NAMES`` lists them.
+_LIFECYCLE_MOVED_NAMES = (
+    "_HygieneGcOutcome",
+    "_ORPHAN_SWEEP_PAGE_SIZE",
+    "_split_expired_by_pinned",
+    "_clamp_decay",
+    "_hygiene_protected",
+    "_ensure_utc",
+    "_hygiene_inactive_enough",
+)
+
+#: Each ``FACADE_AND_COLLABORATOR_READ_NAMES`` name, with the helper module that defines it.
+_SHARED_HELPER_NAMES = (
+    ("_SUPPRESS_NESTED_AUTO_COMMIT", "_task_flags"),
+    ("_build_update_sql", "update_sql"),
+)
+
+_CORE_PREFIX = "engrava.infrastructure.sqlite"
+
+
+def _planted_violations(tmp_path: Path, source: str) -> list[tuple[int, str]]:
+    """Write *source* as a synthetic test module and return what the scanner flags in it."""
+    synthetic = tmp_path / "test_synthetic_planted_patch.py"
+    synthetic.write_text(source, encoding="utf-8")
+    return _moved_name_violations(synthetic)
+
+
+def test_the_moved_names_list_holds_every_lifecycle_name() -> None:
+    """The seven names ``core/lifecycle.py`` defines are in ``MOVED_NAMES``."""
+    assert set(_LIFECYCLE_MOVED_NAMES) <= MOVED_NAMES
+    assert {name for name, _ in _SHARED_HELPER_NAMES} == FACADE_AND_COLLABORATOR_READ_NAMES
+
+
+@pytest.mark.parametrize("name", _LIFECYCLE_MOVED_NAMES)
+def test_a_lifecycle_name_patched_through_engrava_core_is_rejected(
+    tmp_path: Path, name: str
+) -> None:
+    """A moved lifecycle name patched through ``engrava_core`` misses ``LifecycleService``.
+
+    Two literal shapes per name, as the scanner reads them: a dotted string
+    target, and an aliased module reference plus a literal attribute name.
+    """
+    source = (
+        "def test_string_target(monkeypatch):\n"
+        f'    monkeypatch.setattr("{_CORE_PREFIX}.engrava_core.{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_alias_target(monkeypatch):\n"
+        f"    import {_CORE_PREFIX}.engrava_core as core_mod\n"
+        f'    monkeypatch.setattr(core_mod, "{name}", None)\n'
+    )
+
+    violations = _planted_violations(tmp_path, source)
+
+    assert [target for _, target in violations] == [
+        f"{_CORE_PREFIX}.engrava_core.{name}",
+        f"core_mod.{name}",
+    ]
+
+
+@pytest.mark.parametrize("name", _LIFECYCLE_MOVED_NAMES)
+def test_a_lifecycle_name_patched_through_lifecycle_is_accepted(tmp_path: Path, name: str) -> None:
+    """The patch the moved tests need, through ``core.lifecycle``, is not rejected."""
+    source = (
+        "def test_string_target(monkeypatch):\n"
+        f'    monkeypatch.setattr("{_CORE_PREFIX}.core.lifecycle.{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_alias_target(monkeypatch):\n"
+        f"    import {_CORE_PREFIX}.core.lifecycle as lifecycle_mod\n"
+        f'    monkeypatch.setattr(lifecycle_mod, "{name}", None)\n'
+    )
+
+    assert _planted_violations(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(("name", "helper"), _SHARED_HELPER_NAMES)
+def test_a_shared_helper_name_patched_through_its_helper_is_rejected(
+    tmp_path: Path, name: str, helper: str
+) -> None:
+    """A name the facade and ``LifecycleService`` both read, patched where neither looks.
+
+    The defining helper module is read by neither, so a patch through it
+    does nothing either reader sees. Two literal shapes per name: a dotted
+    string target, and an aliased module reference plus a literal attribute.
+    """
+    source = (
+        "def test_string_target(monkeypatch):\n"
+        f'    monkeypatch.setattr("{_CORE_PREFIX}.core.{helper}.{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_alias_target(monkeypatch):\n"
+        f"    import {_CORE_PREFIX}.core.{helper} as helper_mod\n"
+        f'    monkeypatch.setattr(helper_mod, "{name}", None)\n'
+    )
+
+    violations = _planted_violations(tmp_path, source)
+
+    assert [target for _, target in violations] == [
+        f"{_CORE_PREFIX}.core.{helper}.{name}",
+        f"helper_mod.{name}",
+    ]
+
+
+@pytest.mark.parametrize(("name", "helper"), _SHARED_HELPER_NAMES)
+def test_a_shared_helper_name_patched_through_a_reader_is_accepted(
+    tmp_path: Path, name: str, helper: str
+) -> None:
+    """A patch through ``engrava_core`` or ``core.lifecycle`` reaches that module's own readers."""
+    del helper
+    source = (
+        "def test_facade_string_target(monkeypatch):\n"
+        f'    monkeypatch.setattr("{_CORE_PREFIX}.engrava_core.{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_facade_alias_target(monkeypatch):\n"
+        f"    import {_CORE_PREFIX}.engrava_core as core_mod\n"
+        f'    monkeypatch.setattr(core_mod, "{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_collaborator_string_target(monkeypatch):\n"
+        f'    monkeypatch.setattr("{_CORE_PREFIX}.core.lifecycle.{name}", None)\n'
+        "\n"
+        "\n"
+        "def test_collaborator_alias_target(monkeypatch):\n"
+        f"    import {_CORE_PREFIX}.core.lifecycle as lifecycle_mod\n"
+        f'    monkeypatch.setattr(lifecycle_mod, "{name}", None)\n'
+    )
+
+    assert _planted_violations(tmp_path, source) == []

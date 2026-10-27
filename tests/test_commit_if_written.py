@@ -4,9 +4,11 @@
 every guarded write that can turn out to have written nothing:
 ``_insert_derived_row``, ``_insert_derived_edge``, ``cleanup_expired``,
 ``delete_thought``, ``update_edge``, ``delete_edge``, ``flush_access_buffer``
-and ``run_hygiene``. It commits through ``_maybe_commit`` when the call wrote
-something, and otherwise rolls back only a transaction the call itself opened
-and that is still open.
+and ``run_hygiene``. (The bodies of ``cleanup_expired`` and ``run_hygiene`` live
+in ``LifecycleService``, which reaches the helper as
+``self._core._commit_if_written``.) It commits through ``_maybe_commit`` when
+the call wrote something, and otherwise rolls back only a transaction the call
+itself opened and that is still open.
 
 Two things are pinned here:
 
@@ -14,9 +16,10 @@ Two things are pinned here:
   rolls back, what it leaves alone, which connection it reads, and that every
   failure and cancellation reaches the caller as the same exception object;
 * the shape of the eight call sites, with an ``ast`` check over
-  ``engrava_core.py`` that rejects a partial extraction or a restored inline
-  copy, and a set of synthetic sources that shows the checker accepts a
-  reformatting and rejects each of those.
+  ``engrava_core.py`` (six sites) and ``core/lifecycle.py`` (the two moved
+  ones) that rejects a partial extraction or a restored inline copy, and a set
+  of synthetic sources that shows the checker accepts a reformatting and
+  rejects each of those.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import pytest
 
 from engrava import SqliteEngravaCore
 from engrava.infrastructure.sqlite import engrava_core as core_module
+from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -372,11 +376,12 @@ class TestFailuresPropagateUnchanged:
 
 
 # ---------------------------------------------------------------------------
-# 3. The shape of the eight call sites (static check over engrava_core.py)
+# 3. The shape of the eight call sites (static check over engrava_core.py and lifecycle.py)
 # ---------------------------------------------------------------------------
 
 _HELPER = "_commit_if_written"
 _CLASS = "SqliteEngravaCore"
+_SERVICE_CLASS = "LifecycleService"
 
 #: The eight finalization sites, each with the expression it passes as
 #: ``wrote_anything``. The expression is the site's own computation of whether
@@ -391,6 +396,11 @@ _SITES: dict[str, str] = {
     "flush_access_buffer": "cursor.rowcount > 0",
     "run_hygiene": "wrote_anything",
 }
+
+#: The two sites whose body moved to ``LifecycleService``. The facade keeps a
+#: delegating stub for each, so the helper call is read from the service, where
+#: the receiver is ``self._core``.
+_MOVED_SITES = frozenset({"cleanup_expired", "run_hygiene"})
 
 #: Attribute names a finalization site must not use directly any more.
 _FORBIDDEN_AT_A_SITE = frozenset({"_maybe_commit", "rollback", "commit"})
@@ -412,15 +422,27 @@ def _is_call_of(node: ast.AST, attribute: str) -> bool:
     )
 
 
-def _is_helper_call(node: ast.AST) -> bool:
-    """Whether *node* is ``self._commit_if_written(...)``."""
-    return (
+def _is_helper_call(node: ast.AST, *, through_core: bool = False) -> bool:
+    """Whether *node* is ``self._commit_if_written(...)``.
+
+    With *through_core* it is ``self._core._commit_if_written(...)`` instead,
+    the receiver a collaborator reaches the facade's helper through.
+    """
+    if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == _HELPER
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "self"
-    )
+    ):
+        return False
+    receiver = node.func.value
+    if through_core:
+        return (
+            isinstance(receiver, ast.Attribute)
+            and receiver.attr == "_core"
+            and isinstance(receiver.value, ast.Name)
+            and receiver.value.id == "self"
+        )
+    return isinstance(receiver, ast.Name) and receiver.id == "self"
 
 
 def _expression_dump(source: str) -> str:
@@ -428,15 +450,21 @@ def _expression_dump(source: str) -> str:
     return ast.dump(ast.parse(source, mode="eval").body)
 
 
-def _methods_of_the_core(tree: ast.Module) -> dict[str, _FunctionNode]:
-    """The methods defined directly in the core class body, by name."""
-    core = next(
-        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == _CLASS
+def _methods_of_the_class(tree: ast.Module, class_name: str) -> dict[str, _FunctionNode]:
+    """The methods defined directly in the body of class *class_name*, by name."""
+    cls = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name
     )
-    return {node.name: node for node in core.body if isinstance(node, _FunctionNode)}
+    return {node.name: node for node in cls.body if isinstance(node, _FunctionNode)}
 
 
-def _site_violations(source: str, sites: dict[str, str]) -> list[str]:
+def _site_violations(
+    source: str,
+    sites: dict[str, str],
+    *,
+    class_name: str = _CLASS,
+    through_core: bool = False,
+) -> list[str]:
     """Every way a finalization site in *source* is not one awaited helper call.
 
     A site is correct when its method holds exactly one ``await
@@ -444,11 +472,13 @@ def _site_violations(source: str, sites: dict[str, str]) -> list[str]:
     through a branch, loop or ``try``; the call passes two keyword arguments,
     ``wrote_anything`` (the site's own expression) and ``opened_transaction``
     (the site's own local of that name); and the method names neither
-    ``_maybe_commit``, ``commit`` nor ``rollback`` anywhere else.
+    ``_maybe_commit``, ``commit`` nor ``rollback`` anywhere else. The methods
+    are looked up in class *class_name*; with *through_core* the helper is
+    called on ``self._core`` (a collaborator's receiver) instead of ``self``.
     """
     tree = ast.parse(source)
     parents = _parents(tree)
-    methods = _methods_of_the_core(tree)
+    methods = _methods_of_the_class(tree, class_name)
     violations: list[str] = []
     for name, expected_wrote in sites.items():
         method = methods.get(name)
@@ -460,7 +490,9 @@ def _site_violations(source: str, sites: dict[str, str]) -> list[str]:
             for node in ast.walk(method)
             if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_AT_A_SITE
         )
-        calls = [node for node in ast.walk(method) if _is_helper_call(node)]
+        calls = [
+            node for node in ast.walk(method) if _is_helper_call(node, through_core=through_core)
+        ]
         if len(calls) != 1:
             violations.append(f"{name}: {len(calls)} helper calls, expected exactly 1")
             continue
@@ -548,16 +580,39 @@ def _core_source() -> str:
     return Path(core_module.__file__).read_text(encoding="utf-8")
 
 
+def _lifecycle_source() -> str:
+    """The text of ``core/lifecycle.py`` as imported."""
+    return Path(lifecycle_module.__file__).read_text(encoding="utf-8")
+
+
 class TestEverySiteCallsTheHelper:
-    """The real ``engrava_core.py``: eight sites, one helper."""
+    """The real ``engrava_core.py`` and ``core/lifecycle.py``: eight sites, one helper."""
 
     def test_each_of_the_eight_sites_is_one_awaited_helper_call(self) -> None:
-        assert _site_violations(_core_source(), _SITES) == []
+        facade_sites = {name: expr for name, expr in _SITES.items() if name not in _MOVED_SITES}
+        moved_sites = {name: expr for name, expr in _SITES.items() if name in _MOVED_SITES}
+        assert len(facade_sites) == 6
+        assert len(moved_sites) == 2
+
+        assert _site_violations(_core_source(), facade_sites) == []
+        assert (
+            _site_violations(
+                _lifecycle_source(), moved_sites, class_name=_SERVICE_CLASS, through_core=True
+            )
+            == []
+        )
+
+    def test_the_facade_stubs_of_the_moved_sites_hold_no_finalization_of_their_own(self) -> None:
+        """A stub that kept an inline commit or its own helper call would finalize twice."""
+        for name in sorted(_MOVED_SITES):
+            violations = _site_violations(_core_source(), {name: _SITES[name]})
+            assert violations == [f"{name}: 0 helper calls, expected exactly 1"], violations
 
     def test_the_helper_is_the_only_function_pairing_a_commit_with_a_conditional_rollback(
         self,
     ) -> None:
         assert _functions_pairing_a_commit_with_a_conditional_rollback(_core_source()) == {_HELPER}
+        assert _functions_pairing_a_commit_with_a_conditional_rollback(_lifecycle_source()) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -567,11 +622,11 @@ class TestEverySiteCallsTheHelper:
 _SYNTHETIC_SITES = {"write_it": "rows > 0"}
 
 
-def _core_with_a_method_body(body: str) -> str:
-    """A minimal core class whose ``write_it`` method has *body*."""
+def _core_with_a_method_body(body: str, class_name: str = _CLASS) -> str:
+    """A minimal class (the core, by default) whose ``write_it`` method has *body*."""
     method = textwrap.indent(textwrap.dedent(body).strip("\n"), " " * 8)
     return (
-        f"class {_CLASS}:\n"
+        f"class {class_name}:\n"
         "    async def write_it(self):\n"
         "        opened_transaction = not self._db.in_transaction\n"
         "        rows = 1\n"
@@ -742,6 +797,57 @@ class TestTheSiteCheckerDiscriminates:
         assert _site_violations(source, {"another_method": "rows"}) == [
             "another_method: method not found"
         ]
+
+
+class TestTheSiteCheckerReadsTheCollaboratorReceiver:
+    """A collaborator reaches the helper as ``self._core._commit_if_written``."""
+
+    @pytest.mark.parametrize("body", _ACCEPTED_BODIES.values(), ids=_ACCEPTED_BODIES.keys())
+    def test_accepts_the_same_reformattings_through_the_core(self, body: str) -> None:
+        source = _core_with_a_method_body(
+            body.replace("self._commit_if_written", "self._core._commit_if_written"),
+            _SERVICE_CLASS,
+        )
+        assert (
+            _site_violations(source, _SYNTHETIC_SITES, class_name=_SERVICE_CLASS, through_core=True)
+            == []
+        )
+
+    def test_rejects_the_facade_receiver_in_a_collaborator(self) -> None:
+        source = _core_with_a_method_body(_ACCEPTED_BODIES["one line"], _SERVICE_CLASS)
+        violations = _site_violations(
+            source, _SYNTHETIC_SITES, class_name=_SERVICE_CLASS, through_core=True
+        )
+        assert violations == ["write_it: 0 helper calls, expected exactly 1"]
+
+    def test_rejects_an_inline_copy_reached_through_the_core(self) -> None:
+        source = _core_with_a_method_body(
+            """
+            await self._core._commit_if_written(
+                wrote_anything=rows > 0, opened_transaction=opened_transaction
+            )
+            await self._core._maybe_commit()
+            """,
+            _SERVICE_CLASS,
+        )
+        violations = _site_violations(
+            source, _SYNTHETIC_SITES, class_name=_SERVICE_CLASS, through_core=True
+        )
+        assert any("uses ._maybe_commit" in violation for violation in violations), violations
+
+    def test_rejects_another_wrote_anything_expression_through_the_core(self) -> None:
+        source = _core_with_a_method_body(
+            """
+            await self._core._commit_if_written(
+                wrote_anything=rows >= 0, opened_transaction=opened_transaction
+            )
+            """,
+            _SERVICE_CLASS,
+        )
+        violations = _site_violations(
+            source, _SYNTHETIC_SITES, class_name=_SERVICE_CLASS, through_core=True
+        )
+        assert any("wrote_anything is not" in violation for violation in violations), violations
 
 
 _HELPER_ONLY = """

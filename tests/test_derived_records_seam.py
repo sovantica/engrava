@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 import aiosqlite
 import pytest
 
+import engrava.infrastructure.sqlite.core.lifecycle as lifecycle_module
 import engrava.infrastructure.sqlite.engrava_core as core_module
 from engrava import (
     ConnectionQuarantinedError,
@@ -972,14 +973,50 @@ async def test_restore_thought_never_dispatches_derivation(
     assert producer.calls == calls_before == 1
 
 
+def _dispatch_derivation_call_sites(core_source: str, lifecycle_source: str) -> int:
+    """Count the derivation dispatches in the facade and in the lifecycle collaborator.
+
+    The facade calls ``self._dispatch_derivation``; the collaborator, which
+    holds the restore path, would reach it as ``self._core._dispatch_derivation``.
+    """
+    return core_source.count("await self._dispatch_derivation(") + lifecycle_source.count(
+        "await self._core._dispatch_derivation("
+    )
+
+
 def test_dispatch_derivation_has_exactly_two_call_sites() -> None:
     """Derivation is dispatched only from create_thought and the bulk post-commit loop.
 
     Guards against a re-materialization path (import / restore / replay / journal
-    recovery) accidentally gaining a derivation dispatch.
+    recovery) accidentally gaining a derivation dispatch. ``restore_thought``'s
+    body lives in ``core/lifecycle.py``, so both modules are counted.
     """
     core_source = Path(core_module.__file__).read_text(encoding="utf-8")
+    lifecycle_source = Path(lifecycle_module.__file__).read_text(encoding="utf-8")
+    assert _dispatch_derivation_call_sites(core_source, lifecycle_source) == 2
+    # Both modules are read: the facade holds the two real sites, the collaborator none.
     assert core_source.count("await self._dispatch_derivation(") == 2
+    assert lifecycle_source.count("await self._core._dispatch_derivation(") == 0
+
+
+def test_a_dispatch_planted_in_the_lifecycle_module_fails_the_census() -> None:
+    """A dispatch added to the collaborator (a restore path, say) changes the count.
+
+    Without counting ``lifecycle.py`` such a dispatch would pass unseen, because
+    the facade's own two sites would still be the only ones the census read.
+    """
+    core_source = Path(core_module.__file__).read_text(encoding="utf-8")
+    lifecycle_source = Path(lifecycle_module.__file__).read_text(encoding="utf-8")
+    planted = lifecycle_source.replace(
+        "    async def restore_thought(",
+        "    async def _planted(self) -> None:\n"
+        "        await self._core._dispatch_derivation(None)\n"
+        "\n"
+        "    async def restore_thought(",
+        1,
+    )
+    assert planted != lifecycle_source
+    assert _dispatch_derivation_call_sites(core_source, planted) == 3
 
 
 # ---------------------------------------------------------------------------

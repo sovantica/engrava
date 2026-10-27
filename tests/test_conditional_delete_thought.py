@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import engrava.infrastructure.sqlite.core.lifecycle as lifecycle_module
 import engrava.infrastructure.sqlite.engrava_core as engrava_core_module
 from engrava import SqliteEngravaCore, StaleDataError
 from tests._conditional_delete_support import ThoughtTarget, action, statement_log
@@ -146,18 +147,20 @@ class TestTheVectorEntry:
 
 class TestTheOtherCallersOfTheHelperAreUnchanged:
     def test_no_caller_other_than_delete_thought_passes_anything_but_the_id(self) -> None:
-        tree = ast.parse(inspect.getsource(engrava_core_module))
         callers: dict[str, list[ast.Call]] = {}
-        for function in ast.walk(tree):
-            if not isinstance(function, ast.AsyncFunctionDef | ast.FunctionDef):
-                continue
-            for node in ast.walk(function):
-                if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "_delete_thought_atomic"
-                ):
-                    callers.setdefault(function.name, []).append(node)
+        # The TTL strategy and hygiene GC bodies live in the lifecycle collaborator.
+        for module in (engrava_core_module, lifecycle_module):
+            tree = ast.parse(inspect.getsource(module))
+            for function in ast.walk(tree):
+                if not isinstance(function, ast.AsyncFunctionDef | ast.FunctionDef):
+                    continue
+                for node in ast.walk(function):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "_delete_thought_atomic"
+                    ):
+                        callers.setdefault(function.name, []).append(node)
 
         assert {"delete_thought", "cleanup_expired", "_hygiene_gc"} <= set(callers)
         for name, calls in callers.items():

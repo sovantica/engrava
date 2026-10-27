@@ -43,6 +43,7 @@ import engrava._composition as composition_root
 import engrava.domain.dreaming as inward_dreaming
 import engrava.domain.protocols.dreaming as dreaming_protocols
 import engrava.extensions.dreaming as dreaming_extension
+import engrava.infrastructure.sqlite.core.lifecycle as sqlite_lifecycle
 import engrava.infrastructure.sqlite.engrava_core as sqlite_core
 import engrava.infrastructure.sqlite.hygiene as sqlite_hygiene
 from engrava.config import DreamingConfig
@@ -122,7 +123,7 @@ def test_dreaming_extension_has_no_sqlite_dependency() -> None:
 
 
 def test_sqlite_modules_do_not_import_dreaming_implementation() -> None:
-    for module in (sqlite_core, sqlite_hygiene):
+    for module in (sqlite_core, sqlite_lifecycle, sqlite_hygiene):
         imports = _import_targets(module)
         assert not any(target.startswith("engrava.extensions.dreaming") for target in imports)
     core_source = _module_path(sqlite_core).read_text(encoding="utf-8")

@@ -85,6 +85,18 @@ RE_EXPORTS = frozenset(
         "_MIN_RECENCY_SCORE",
         "_VEC0_OVERFETCH_CAP",
         "_SQLITE_MAX_VARS",
+        # core/lifecycle.py
+        "_HygieneGcOutcome",
+        "_ORPHAN_SWEEP_PAGE_SIZE",
+        "_split_expired_by_pinned",
+        "_clamp_decay",
+        "_hygiene_protected",
+        "_ensure_utc",
+        "_hygiene_inactive_enough",
+        # core/_task_flags.py
+        "_SUPPRESS_NESTED_AUTO_COMMIT",
+        # core/update_sql.py
+        "_build_update_sql",
     }
 )
 

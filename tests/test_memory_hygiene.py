@@ -49,7 +49,7 @@ from engrava import (
 from engrava.config import ConfigError, _parse_hygiene
 from engrava.domain.enums import EdgeType, KnowledgeSource
 from engrava.domain.models.edge import EdgeRecord
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
 from engrava.infrastructure.sqlite.engrava_core import (
     _clamp_decay,
     _ensure_utc,
@@ -63,6 +63,7 @@ from engrava.infrastructure.sqlite.hygiene import (
     compute_active_hygiene_weights,
     has_active_usage_signal,
 )
+from tests._token_support import spy_on
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -880,15 +881,22 @@ class TestKeepScoreAndEviction:
         if cold).
         """
         # One-row pages force the full ACTIVE pool to be walked page by page.
-        monkeypatch.setattr(engrava_core, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
+        monkeypatch.setattr(lifecycle_module, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
         policy = _forgetful_policy(eviction_threshold=1.0)
         s = await _make_store(policy)
+        list_calls = spy_on(s, "list_thoughts")
         try:
             for i in range(5):
                 await s.create_thought(_thought(f"t{i}", updated_cycle=0, action_outcome_score=0.0))
             result = await s.run_hygiene(current_cycle=1000)
             assert result.candidates_evaluated == 5
             assert result.archived_count == 5
+            # The patch reached the scan: it read one-row pages, and read past the
+            # first. With the real page size every read starts at offset 0 and asks
+            # for 500 rows, so a patch that missed its target turns this red.
+            reads = [(kwargs["limit"], kwargs["offset"]) for _, kwargs in list_calls]
+            assert {limit for limit, _ in reads} == {1}
+            assert any(offset > 0 for _, offset in reads)
         finally:
             await s._db.close()
 
@@ -1066,7 +1074,9 @@ class TestProtection:
                 for thought_id in ("pinned_late", "unpinned")
             ]
             now = datetime.datetime.now(datetime.UTC)
-            archived = await s._hygiene_archive(reasons, policy=policy, current_cycle=1000, now=now)
+            archived = await s._lifecycle._hygiene_archive(
+                reasons, policy=policy, current_cycle=1000, now=now
+            )
             assert await _raw_lifecycle(s, "pinned_late") == "ACTIVE"
             assert await _raw_lifecycle(s, "unpinned") == "ARCHIVED"
             assert archived == 1
@@ -2383,7 +2393,7 @@ class TestMinimumInactivityAgeGate:
                     threshold=policy.eviction_threshold,
                 )
 
-            archived = await s._hygiene_archive(
+            archived = await s._lifecycle._hygiene_archive(
                 [_reason("read_late"), _reason("stays_cold")],
                 policy=policy,
                 current_cycle=1,
@@ -2471,7 +2481,9 @@ class TestMinimumInactivityAgeGate:
                 decay_multiplier=1.0,
                 threshold=policy.eviction_threshold,
             )
-            archived = await s._hygiene_archive([reason], policy=policy, current_cycle=1, now=_NOW)
+            archived = await s._lifecycle._hygiene_archive(
+                [reason], policy=policy, current_cycle=1, now=_NOW
+            )
             # Python re-check passes (stale row is aged); the SQL WHERE excludes the
             # actually-fresh row -> nothing archived.
             assert archived == 0
@@ -3164,7 +3176,7 @@ class TestGcEligibilityGuardsAreStructurallyPinned:
 
         s._db.execute = spy_execute  # type: ignore[method-assign]
         try:
-            await s._hygiene_gc_eligible(policy=policy, current_cycle=1000, now=_NOW)
+            await s._lifecycle._hygiene_gc_eligible(policy=policy, current_cycle=1000, now=_NOW)
             gc_sql = next(sql for sql in captured if "archived_at_cycle" in sql)
 
             # Cycle-axis guard: IS NOT NULL immediately precedes its comparison,

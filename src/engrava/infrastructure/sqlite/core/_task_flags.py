@@ -19,3 +19,16 @@ _SUPPRESS_SEARCH_METRICS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "engrava_suppress_search_metrics",
     default=False,
 )
+
+#: Task-local suppression for a nested write's own auto-commit, read only by
+#: :meth:`SqliteEngravaCore._maybe_commit`. ``run_hygiene`` sets this for the
+#: duration of its archive+GC unit so a nested public write it makes itself
+#: (``retire_orphan_reflections`` -> ``update_thought``) does not end that
+#: unit early with its own commit. Deliberately **not** the instance-wide
+#: ``_skip_auto_commit_depth``: that counter is shared by every task on the
+#: store, so raising it for the length of a hygiene pass would make an
+#: unrelated task's guarded write see a foreign window as its own.
+_SUPPRESS_NESTED_AUTO_COMMIT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "engrava_suppress_nested_auto_commit",
+    default=False,
+)

@@ -34,7 +34,8 @@ from engrava.domain.enums import (
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
+from tests._token_support import spy_on
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -536,8 +537,8 @@ class TestSweepCoversAllActiveReflections:
         """
         # Force single-row pagination so two REFLECTIONs span two pages. The
         # sweep is store-owned (retire_orphan_reflections), so the page-size
-        # constant lives on the core module.
-        monkeypatch.setattr(engrava_core, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
+        # constant lives in the lifecycle module.
+        monkeypatch.setattr(lifecycle_module, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
 
         # Most-recently-updated REFLECTION with a live source (first DESC page).
         await store.create_thought(_reflection_record("r-fresh", updated_cycle=10))
@@ -562,9 +563,23 @@ class TestSweepCoversAllActiveReflections:
                 ),
             )
         )
+        list_calls = spy_on(store, "list_thoughts")
         result = await ext.run_consolidation(store, current_cycle=11)
 
         # Raw read-back: the orphan retired, the one with a live source stayed.
         assert result.orphans_retired == 1
         assert await _raw_lifecycle(store, "r-orphan") == "ARCHIVED"
         assert await _raw_lifecycle(store, "r-fresh") == "ACTIVE"
+
+        # The patch reached the sweep: its REFLECTION listing read one-row pages,
+        # and read past the first. With the real page size every read starts at
+        # offset 0 and asks for 500 rows, so a patch that missed its target
+        # turns this red.
+        sweep_reads = [
+            (kwargs["limit"], kwargs["offset"])
+            for _, kwargs in list_calls
+            if kwargs.get("thought_type") == ThoughtType.REFLECTION.value
+            and kwargs.get("lifecycle_status") == LifecycleStatus.ACTIVE.value
+        ]
+        assert {limit for limit, _ in sweep_reads} == {1}
+        assert any(offset > 0 for _, offset in sweep_reads)

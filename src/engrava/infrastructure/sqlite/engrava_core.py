@@ -41,7 +41,6 @@ from engrava.config_validation import (
 from engrava.domain.dreaming import (
     CENTROID_MODEL_NAME,
     ConsolidationResult,
-    DreamingContext,
     compute_centroid,
 )
 from engrava.domain.enums import (
@@ -68,7 +67,6 @@ from engrava.domain.exceptions import (
     EmbeddingQueryPrefixMismatchError,
     EngineOwnedFieldError,
     InvalidRevisionTokenError,
-    InvalidTransitionError,
     JournalIntegrityError,
     ReferentialIntegrityError,
     SourceThoughtNotFoundError,
@@ -82,12 +80,6 @@ from engrava.domain.models._revision_token import (
     decode_revision_token,
     encode_revision_token,
 )
-from engrava.domain.models._temporal import (
-    canonical_timestamp,
-    parse_iso8601_to_utc,
-    validate_interval_ordering,
-    validate_iso8601_nullable,
-)
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.embedding import EmbeddingRecord
@@ -95,7 +87,7 @@ from engrava.domain.models.filters import compile_effective_predicate
 from engrava.domain.models.journal import JournalIntegrityResult
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
-from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
+from engrava.domain.models.ttl import CleanupResult
 from engrava.domain.models.versioned import Versioned
 from engrava.domain.protocols.derived_records import (
     DeriveContext,
@@ -112,6 +104,7 @@ from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevoca
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
 )
+from engrava.infrastructure.sqlite.core._task_flags import _SUPPRESS_NESTED_AUTO_COMMIT
 from engrava.infrastructure.sqlite.core._task_flags import (
     _SUPPRESS_SEARCH_METRICS as _SUPPRESS_SEARCH_METRICS,  # noqa: PLC0414
 )
@@ -165,6 +158,28 @@ from engrava.infrastructure.sqlite.core.fts_query import (
 )
 from engrava.infrastructure.sqlite.core.fts_query import (
     _strip_fts_boundary_punctuation as _strip_fts_boundary_punctuation,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _ORPHAN_SWEEP_PAGE_SIZE as _ORPHAN_SWEEP_PAGE_SIZE,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import LifecycleService
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _clamp_decay as _clamp_decay,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _ensure_utc as _ensure_utc,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _hygiene_inactive_enough as _hygiene_inactive_enough,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _hygiene_protected as _hygiene_protected,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _HygieneGcOutcome as _HygieneGcOutcome,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.lifecycle import (
+    _split_expired_by_pinned as _split_expired_by_pinned,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.core.metrics import (
     _LatencyRingBuffer as _LatencyRingBuffer,  # noqa: PLC0414
@@ -237,17 +252,14 @@ from engrava.infrastructure.sqlite.core.scoring import (
 from engrava.infrastructure.sqlite.core.scoring import (
     _sort_scored_descending as _sort_scored_descending,  # noqa: PLC0414
 )
+from engrava.infrastructure.sqlite.core.update_sql import _build_update_sql
 from engrava.infrastructure.sqlite.hygiene import (
-    EvictionReason,
     HygieneResult,
-    compute_active_hygiene_weights,
-    compute_keep_score,
-    has_active_usage_signal,
 )
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
     from engrava.config import (
@@ -367,39 +379,6 @@ class _DeleteExpectation(NamedTuple):
 
     revision: int
     epoch_fingerprint: str
-
-
-@dataclass(frozen=True)
-class _HygieneGcOutcome:
-    """Outcome of :meth:`SqliteEngravaCore._hygiene_gc`, for ``run_hygiene``'s finalization.
-
-    ``run_hygiene`` decides whether its archive+GC unit has a surviving write
-    to commit from signals the stages report themselves — never from
-    ``self._db.total_changes``, which is monotonic and still counts a write a
-    savepoint later undid (see ``run_hygiene``'s own docstring). This carries
-    the two signals :meth:`_hygiene_gc` alone can report, beyond the plain
-    count already in :class:`~engrava.infrastructure.sqlite.hygiene.HygieneResult`.
-
-    Attributes:
-        gc_count: The number of thoughts physically deleted this stage —
-            identical to the value ``run_hygiene`` puts on the public
-            ``HygieneResult``.
-        retired_count: How many orphan REFLECTIONs
-            ``retire_orphan_reflections`` retired before any delete ran. A
-            retirement is its own surviving write even when every GC
-            candidate that follows it is vetoed or absent (``gc_count == 0``).
-        wrote_anything: Whether any GC candidate's own
-            :meth:`SqliteEngravaCore._delete_thought_atomic` call reported
-            ``wrote_anything`` — its orphan-sweep case, which can be ``True``
-            even for a candidate this stage does not count in ``gc_count``
-            (``deleted`` is ``False``). Tracked the same way
-            ``cleanup_expired`` already tracks it across its own delete loop.
-
-    """
-
-    gc_count: int
-    retired_count: int
-    wrote_anything: bool
 
 
 #: Fixed namespaces for the deterministic identities the derived-records seam
@@ -661,16 +640,6 @@ class _QuarantinedConnection:
         """
         raise ConnectionQuarantinedError(self._reason)
 
-
-#: Page size for the full-table paginated scans that must inspect *every*
-#: matching row rather than relying on a single capped page: the
-#: orphan-REFLECTION sweep (:meth:`SqliteEngravaCore.retire_orphan_reflections`,
-#: contract "for each ACTIVE REFLECTION") and the Memory Hygiene candidate scan
-#: (:meth:`SqliteEngravaCore._hygiene_candidates`, which must score the whole
-#: ACTIVE/CREATED pool so the coldest thoughts — not an arbitrary page — are the
-#: ones selected under the per-run cap). Exposed as a module constant so tests
-#: can shrink it to exercise the multi-page path on small synthetic inputs.
-_ORPHAN_SWEEP_PAGE_SIZE = 500
 
 #: Terminal action statuses — the only statuses that contribute to a thought's
 #: ``action_outcome_score`` aggregate. Non-terminal statuses (PLANNED,
@@ -1015,20 +984,6 @@ def _provider_dimension(provider: EmbeddingProviderProtocol) -> int:
             provider_class=type(provider).__name__,
             member="dimension",
         ) from exc
-
-
-#: Task-local suppression for a nested write's own auto-commit, read only by
-#: :meth:`SqliteEngravaCore._maybe_commit`. ``run_hygiene`` sets this for the
-#: duration of its archive+GC unit so a nested public write it makes itself
-#: (``retire_orphan_reflections`` -> ``update_thought``) does not end that
-#: unit early with its own commit. Deliberately **not** the instance-wide
-#: ``_skip_auto_commit_depth``: that counter is shared by every task on the
-#: store, so raising it for the length of a hygiene pass would make an
-#: unrelated task's guarded write see a foreign window as its own.
-_SUPPRESS_NESTED_AUTO_COMMIT: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "engrava_suppress_nested_auto_commit",
-    default=False,
-)
 
 
 #: Default hard cap on the number of *distinct* thought ids the in-process
@@ -1752,6 +1707,7 @@ class SqliteEngravaCore:
         self._metrics = MetricsCollector(self)
         self._migrator = CoreSchemaMigrator(self)
         self._retrieval = RetrievalEngine(self)
+        self._lifecycle = LifecycleService(self)
         self._operation_count: int = 0
         self._manifests: tuple[ExtensionManifest, ...] = tuple(manifests)
         # Serialises the dedup ``check existing -> INSERT or UPDATE``
@@ -7316,151 +7272,9 @@ class SqliteEngravaCore:
                 read or written in that case.
 
         """
-        # A caller's ``now`` is compared as TEXT against canonical stored
-        # ``expires_at`` values, so it is put into the same canonical UTC form
-        # first -- otherwise a space separator, basic format, a week date or an
-        # offset would select rows by string order instead of by instant.
-        now = (
-            datetime.datetime.now(datetime.UTC).isoformat()
-            if now is None
-            else canonical_timestamp(now)
-        )
-
-        strategy = CleanupStrategy(self._ttl_strategy)
-
-        async with self._write_lock:
-            # Sampled before anything below touches the connection, mirroring
-            # delete_thought / _delete_thought_atomic: whether this call is the
-            # one that opened the transaction it may need to close below.
-            opened_transaction = not self._db.in_transaction
-            # Whether *anything* in this batch actually wrote — not merely
-            # whether a candidate existed, and not just whether
-            # ``_delete_thought_atomic`` reported ``deleted``: its "id never
-            # existed" branch can still sweep real orphaned children (see
-            # _DeleteAtomicResult), which is a write this batch must still
-            # commit even though that one candidate reports ``deleted=False``.
-            wrote_anything = False
-
-            # The candidate read is inside the same critical section as the
-            # writes below: a concurrent task extending a thought's
-            # `expires_at`, or a suspended transaction exposing a value it then
-            # rolls back, could otherwise land between this read and the write
-            # that acts on it, and this call would archive or delete a row that
-            # is no longer actually expired -- caller data loss, not merely a
-            # stale read.
-            cursor = await self._db.execute(
-                "SELECT thought_id, pinned FROM thought "
-                "WHERE expires_at IS NOT NULL AND expires_at <= ?",
-                (now,),
-            )
-            expired_rows = await cursor.fetchall()
-            expired_ids, pinned_kept_count = _split_expired_by_pinned(
-                expired_rows, exclude_id=exclude_id
-            )
-
-            # The whole batch is one failure-atomic unit, via
-            # _write_readback_savepoint (see update_thought for what that
-            # protects against): a failed or cancelled journal append on any
-            # one candidate unwinds every write this call has made so far in
-            # the batch, not just that candidate's own -- a partial batch
-            # commit on a later, unrelated write would otherwise publish some
-            # candidates' mutations without the journal entries that document
-            # them. This loop makes no nested public write of its own (each
-            # candidate's own commit is deferred to the single
-            # ``wrote_anything`` / ``opened_transaction`` finalization below,
-            # unchanged), so nothing inside it can end the unit early.
-            # ``_delete_thought_atomic`` nests inside this unit unchanged: this
-            # block already opens the transaction (when one is not already
-            # open) before the first candidate runs, so that call's own
-            # `opened_transaction` sample sees one already open and never ends
-            # it on the veto path itself.
-            async with self._write_readback_savepoint("cleanup_expired", begin="IMMEDIATE"):
-                for tid in expired_ids:
-                    if strategy is CleanupStrategy.ARCHIVE:
-                        before_row = (
-                            await self._get_thought_row(tid) if self._journal is not None else None
-                        )
-                        changes_before = self._db.total_changes
-                        await self._db.execute(
-                            "UPDATE thought SET lifecycle_status = ?, expires_at = NULL, "
-                            "archived_at_cycle = NULL, archived_at = NULL, "
-                            "revision = revision + 1 "
-                            "WHERE thought_id = ?",
-                            (LifecycleStatus.ARCHIVED.value, tid),
-                        )
-                        if self._journal is not None and before_row is not None:
-                            before = self._row_to_thought(before_row)
-                            after = before._evolve_unchecked(  # noqa: SLF001 - archival variant
-                                lifecycle_status=LifecycleStatus.ARCHIVED,
-                                expires_at=None,
-                                archived_at_cycle=None,
-                                archived_at=None,
-                            )
-                            await self._journal.append(
-                                mutation_type="UPDATE_THOUGHT",
-                                target_id=tid,
-                                delta={
-                                    "before": before.model_dump(mode="json"),
-                                    "after": after.model_dump(mode="json"),
-                                },
-                            )
-                        # Sampled last, after the journal append -- not right
-                        # after the UPDATE. Not unconditionally ``True`` either:
-                        # a ``BEFORE UPDATE`` trigger can veto the archive with
-                        # ``RAISE(IGNORE)``, which leaves its own rowcount (and
-                        # any naive "the UPDATE ran" assumption) saying a write
-                        # happened when the row was left untouched -- and a
-                        # comparison taken right there would also miss that the
-                        # journal append below it is a real row insert of its
-                        # own, on a genuinely vetoed archive, that a comparison
-                        # taken before it can never see. Reading `total_changes`
-                        # only now, after everything this iteration could have
-                        # written, is what closes both gaps at once.
-                        wrote_anything = (self._db.total_changes > changes_before) or wrote_anything
-                    else:
-                        # DELETE strategy.
-                        before_row = (
-                            await self._get_thought_row(tid) if self._journal is not None else None
-                        )
-                        # Capture the embedding rowid before the delete drops the
-                        # embedding row; the vec0 vector is not FK-reachable and
-                        # would otherwise linger as a ghost.
-                        vec_rowid = await self._embedding_rowid_for_thought(tid)
-                        # Parent delete and explicit child deletes under one
-                        # savepoint — see _delete_thought_atomic for why. Its return
-                        # value must be honoured, not ignored: a RAISE(IGNORE)
-                        # trigger (or any future silent veto) reports False, and
-                        # a purge or journal append for a parent that still
-                        # exists would purge a live vector and record false
-                        # history.
-                        result = await self._delete_thought_atomic(tid)
-                        wrote_anything = result.wrote_anything or wrote_anything
-                        if not result.deleted:
-                            continue
-                        await self._purge_orphan_vector(vec_rowid)
-                        if self._journal is not None and before_row is not None:
-                            await self._journal.append(
-                                mutation_type="DELETE_THOUGHT",
-                                target_id=tid,
-                                delta={
-                                    "before": self._row_to_thought(before_row).model_dump(
-                                        mode="json",
-                                    ),
-                                    "after": None,
-                                },
-                            )
-
-            # `wrote_anything` stays False when every DELETE-strategy candidate
-            # was vetoed (or there simply were none).
-            await self._commit_if_written(
-                wrote_anything=wrote_anything, opened_transaction=opened_transaction
-            )
-
-        return CleanupResult(
-            expired_count=len(expired_ids),
-            strategy_applied=strategy.value,
-            timestamp=now,
-            pinned_kept_count=pinned_kept_count,
+        return await self._lifecycle.cleanup_expired(
+            now=now,
+            exclude_id=exclude_id,
         )
 
     async def _maybe_auto_cleanup(self, *, exclude_id: str | None = None) -> None:
@@ -7824,63 +7638,11 @@ class SqliteEngravaCore:
                 the connection reported lock contention.
 
         """
-        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
-        async with self._write_lock:
-            current_row, epoch_fingerprint = await self._read_thought_row_for_write(
-                thought_id, expectation
-            )
-            current = self._row_to_thought(current_row)
-
-            if current.lifecycle_status is not LifecycleStatus.ARCHIVED:
-                raise InvalidTransitionError(
-                    entity_type="LifecycleStatus",
-                    current_state=current.lifecycle_status.value,
-                    target_state=LifecycleStatus.ACTIVE.value,
-                )
-
-            guarded_revision = int(current_row["revision"])
-            # Pass the enum (not its value) so ``evolve`` runs the state-machine
-            # transition check — the ARCHIVED -> ACTIVE edge is what makes the
-            # archive reversible.
-            changes: dict[str, object] = {
-                "lifecycle_status": LifecycleStatus.ACTIVE,
-                "archived_at_cycle": None,
-                "archived_at": None,
-            }
-            if current_cycle is not None:
-                changes["updated_cycle"] = current_cycle
-            updated = current.evolve(**changes)
-
-            columns = self._thought_update_columns(current, updated)
-            guard, guard_params = self._thought_write_guard(
-                thought_id, guarded_revision, epoch_fingerprint
-            )
-            async with self._write_readback_savepoint("restore_thought_readback", begin="DEFERRED"):
-                cursor = await self._execute_revision_guarded_write(
-                    _build_update_sql("thought", columns, guard, bump_column="revision"),
-                    (*columns.values(), *guard_params),
-                    operation="restore_thought",
-                )
-                if cursor.rowcount == 0:
-                    raise StaleDataError(
-                        entity_type="ThoughtRecord",
-                        entity_id=thought_id,
-                        expected_version=guarded_revision,
-                    )
-
-                persisted = await self._read_back_thought(thought_id)
-
-                if self._journal is not None:
-                    await self._journal.append(
-                        mutation_type="UPDATE_THOUGHT",
-                        target_id=thought_id,
-                        delta={
-                            "before": current.model_dump(mode="json"),
-                            "after": persisted.model_dump(mode="json"),
-                        },
-                    )
-            await self._maybe_commit()
-        return persisted
+        return await self._lifecycle.restore_thought(
+            thought_id=thought_id,
+            current_cycle=current_cycle,
+            expected_revision=expected_revision,
+        )
 
     async def invalidate_thought(
         self,
@@ -7944,18 +7706,10 @@ class SqliteEngravaCore:
                 stored restore epoch is not a non-negative integer.
 
         """
-        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
-        normalized = validate_iso8601_nullable(valid_until)
-        existing_row, _ = await self._read_thought_row_for_write(thought_id, expectation)
-        # Guard the mutation path explicitly: the invalidate write closes an
-        # existing interval, so a caller cannot depend on the model validator
-        # firing only at construction time. Reject a ``valid_until`` that would
-        # invert the stored interval before the row is updated.
-        validate_interval_ordering(existing_row["valid_from"], normalized)
-        if expected_revision is None:
-            return await self.update_thought(thought_id, valid_until=normalized)
-        return await self.update_thought(
-            thought_id, valid_until=normalized, expected_revision=expected_revision
+        return await self._lifecycle.invalidate_thought(
+            thought_id=thought_id,
+            valid_until=valid_until,
+            expected_revision=expected_revision,
         )
 
     async def list_thoughts(  # noqa: C901
@@ -8882,18 +8636,10 @@ class SqliteEngravaCore:
                 the connection reported lock contention.
 
         """
-        expectation = self._decode_entity_token(expected_revision, entity="edge", entity_id=edge_id)
-        normalized = validate_iso8601_nullable(valid_until)
-        existing_row, _ = await self._read_edge_row_for_write(edge_id, expectation)
-        # Guard the mutation path explicitly: the invalidate write closes an
-        # existing interval, so a caller cannot depend on the model validator
-        # firing only at construction time. Reject a ``valid_until`` that would
-        # invert the stored interval before the row is updated.
-        validate_interval_ordering(existing_row["valid_from"], normalized)
-        if expected_revision is None:
-            return await self.update_edge(edge_id, valid_until=normalized)
-        return await self.update_edge(
-            edge_id, valid_until=normalized, expected_revision=expected_revision
+        return await self._lifecycle.invalidate_edge(
+            edge_id=edge_id,
+            valid_until=valid_until,
+            expected_revision=expected_revision,
         )
 
     async def get_edge_versioned(self, edge_id: str) -> Versioned[EdgeRecord] | None:
@@ -11206,657 +10952,10 @@ class SqliteEngravaCore:
                 recovery inside its archive+GC unit).
 
         """
-        policy = self._hygiene_policy
-        if policy is None:
-            msg = (
-                "run_hygiene() requires a hygiene policy: build the store via "
-                "from_config with a hygiene_policy section (or pass hygiene_policy=...)."
-            )
-            raise RuntimeError(msg)
-
-        if not policy.enabled:
-            # ``enabled`` is a hard master switch: a disabled policy never forgets,
-            # even on an explicit ``run_hygiene()`` call — the fail-safe direction
-            # for a data-deleting loop. To preview or run, set ``enabled=True``
-            # (and ``dry_run=True`` for a non-mutating preview).
-            return HygieneResult()
-
-        # A real pass is about to run, so a cycle is now required. Resolved after
-        # the no-op guards above (a disabled/absent policy needs no cycle) and
-        # never invented — ``0`` would make every record look equally fresh.
-        current_cycle = self._require_current_cycle(current_cycle, operation="run_hygiene()")
-
-        # The minimum-inactivity-age gate is measured against a single wall-clock
-        # instant for the whole run (never ``datetime.now`` per thought) so the
-        # archive set is internally consistent and, when ``now`` is injected,
-        # deterministic. An injected ``now`` is normalised to UTC — a naive value
-        # is treated as UTC (the domain's naive-as-UTC convention) and an aware
-        # non-UTC value is converted — so both the Python age subtraction and the
-        # write-time SQL cutoff (a lexicographic compare against UTC-normalised
-        # timestamps) stay correct.
-        now = datetime.datetime.now(datetime.UTC) if now is None else _ensure_utc(now)
-
-        candidates = await self._hygiene_candidates()
-        ctx = DreamingContext(current_cycle=current_cycle, total_thoughts=len(candidates))
-        active_weights, flat_signals = compute_active_hygiene_weights(
-            policy.signal_weights,
-            candidates,
+        return await self._lifecycle.run_hygiene(
             current_cycle=current_cycle,
-            access_tracking_enabled=self._access_tracking_enabled,
+            now=now,
         )
-        has_active_signal = any(weight > 0.0 for weight in active_weights.values())
-        # Access-gate (cold-start guard): without any usage-history signal in the
-        # pool, "cold" is indistinguishable from "ingested early", so recency of
-        # cycle must not drive eviction alone — archive nothing this run.
-        has_usage_signal = has_active_usage_signal(
-            candidates,
-            current_cycle=current_cycle,
-            access_tracking_enabled=self._access_tracking_enabled,
-        )
-
-        # All-flat fail-safe: an uninformative keep-score must never drive
-        # eviction, so archive nothing (but a GC stage may still reap already
-        # hygiene-archived thoughts whose restore window has elapsed).
-        would_evict: list[EvictionReason] = []
-        if has_active_signal and has_usage_signal:
-            would_evict = self._select_archive_candidates(
-                candidates,
-                ctx=ctx,
-                active_weights=active_weights,
-                policy=policy,
-                now=now,
-                decay_multipliers=await self._hygiene_decay_multipliers(
-                    candidates,
-                    current_cycle=current_cycle,
-                ),
-            )
-
-        if policy.dry_run:
-            return HygieneResult(
-                archived_count=0,
-                gc_count=0,
-                candidates_evaluated=len(candidates),
-                dry_run=True,
-                would_evict=would_evict,
-                flat_signals=flat_signals,
-            )
-
-        # Archive + GC share one failure-atomic unit, not just one critical
-        # section: both stages' guarded writes run under `_write_lock` (so a
-        # different task's guarded write cannot land between the archive
-        # stage's last write and the GC stage's first), and both run inside
-        # one `_write_readback_savepoint` unit, so a failed or cancelled
-        # journal append anywhere in either stage unwinds every write the
-        # pass has made so far -- not just the write it failed on. A nested
-        # public write inside that unit -- `retire_orphan_reflections` writes
-        # through `update_thought`, whose own `_maybe_commit()` commits --
-        # would otherwise release the unit's savepoint right along with it;
-        # suppressing nested commits for the unit's duration (task-locally,
-        # via `_SUPPRESS_NESTED_AUTO_COMMIT` -- see that ContextVar's
-        # docstring for why not the instance-wide `_skip_auto_commit_depth`)
-        # keeps the whole pass inside the one savepoint instead.
-        async with self._write_lock:
-            # Sampled before the unit below touches the connection, mirroring
-            # delete_thought / cleanup_expired / delete_edge: whether this
-            # call is the one that opened the transaction it may need to
-            # close once the unit exits cleanly with nothing to commit.
-            opened_transaction = not self._db.in_transaction
-
-            gc_count = 0
-            retired_count = 0
-            gc_wrote_anything = False
-            async with self._write_readback_savepoint("run_hygiene", begin="IMMEDIATE"):
-                suppress_token = _SUPPRESS_NESTED_AUTO_COMMIT.set(True)
-                try:
-                    archived_count = await self._hygiene_archive(
-                        would_evict, policy=policy, current_cycle=current_cycle, now=now
-                    )
-
-                    if policy.auto_gc_enabled:
-                        gc_outcome = await self._hygiene_gc(
-                            policy=policy, current_cycle=current_cycle, now=now
-                        )
-                        gc_count = gc_outcome.gc_count
-                        retired_count = gc_outcome.retired_count
-                        gc_wrote_anything = gc_outcome.wrote_anything
-                finally:
-                    # Reset before the exception (if any) leaves this block,
-                    # so a nested write made by the *unwind* itself (there is
-                    # none today, but the invariant is the unit's, not this
-                    # call's) never sees a stale suppression left behind.
-                    _SUPPRESS_NESTED_AUTO_COMMIT.reset(suppress_token)
-
-            # Finalization is decided by what survived, reported by the
-            # stages themselves -- never by `self._db.total_changes`, which
-            # is monotonic and still counts a write a savepoint later undid.
-            # Concretely: a GC candidate silently vetoed by a `BEFORE DELETE`
-            # trigger that writes an audit row and then `RAISE(IGNORE)`s
-            # advances `total_changes` for that audit insert even though
-            # `_delete_thought_atomic` rolls it back and reports
-            # `wrote_anything=False` -- a `total_changes`-keyed finalization
-            # would misread that as a surviving write and commit a caller's
-            # unrelated pending work along with it.
-            wrote_anything = (
-                archived_count > 0 or gc_count > 0 or retired_count > 0 or gc_wrote_anything
-            )
-            await self._commit_if_written(
-                wrote_anything=wrote_anything, opened_transaction=opened_transaction
-            )
-
-        return HygieneResult(
-            archived_count=archived_count,
-            gc_count=gc_count,
-            candidates_evaluated=len(candidates),
-            dry_run=False,
-            would_evict=[],
-            flat_signals=flat_signals,
-        )
-
-    async def _hygiene_candidates(self) -> list[ThoughtRecord]:
-        """Collect the eviction candidate pool: every ACTIVE and CREATED thought.
-
-        Already-ARCHIVED and DONE thoughts are outside the candidate set (they
-        are not re-processed). The per-run cap bounds the *archived* set, not
-        the *considered* set, so that the coldest thoughts (not an arbitrary
-        page) are the ones selected.
-        Both eligible lifecycles are walked one page at a time (mirroring the
-        orphan-reflection sweep) so no candidate is missed regardless of store
-        size. The frequency signal is not fed by these internal scans (access
-        tracking is suppressed for hygiene's own reads by the caller when
-        appropriate).
-
-        Returns:
-            The candidate thoughts (ACTIVE then CREATED), each pool fully
-            enumerated.
-
-        """
-        candidates: list[ThoughtRecord] = []
-        for lifecycle in (LifecycleStatus.ACTIVE, LifecycleStatus.CREATED):
-            offset = 0
-            while True:
-                page = await self.list_thoughts(
-                    lifecycle_status=lifecycle.value,
-                    limit=_ORPHAN_SWEEP_PAGE_SIZE,
-                    offset=offset,
-                )
-                candidates.extend(page)
-                if len(page) < _ORPHAN_SWEEP_PAGE_SIZE:
-                    break
-                offset += _ORPHAN_SWEEP_PAGE_SIZE
-        return candidates
-
-    async def _hygiene_decay_multipliers(
-        self,
-        candidates: list[ThoughtRecord],
-        *,
-        current_cycle: int,
-    ) -> dict[str, float]:
-        """Resolve the clamped decay multiplier for each candidate.
-
-        The hygiene eviction score is ``decay_function``'s **only** call-site
-        (it is never wired into search / ranking / promotion). Its return is
-        clamped to ``[0.0, 1.0]`` and a non-finite value (``NaN`` / ``±inf``)
-        is treated as ``1.0`` (no decay).
-
-        Args:
-            candidates: The candidate pool.
-            current_cycle: The current cycle (elapsed cycles are measured from
-                each thought's ``updated_cycle``).
-
-        Returns:
-            A mapping of ``thought_id`` to its clamped decay multiplier.
-
-        """
-        multipliers: dict[str, float] = {}
-        for thought in candidates:
-            elapsed = max(0, current_cycle - thought.updated_cycle)
-            raw = await self._hooks.decay_function(thought, elapsed)
-            multipliers[thought.thought_id] = _clamp_decay(raw)
-        return multipliers
-
-    def _select_archive_candidates(
-        self,
-        candidates: list[ThoughtRecord],
-        *,
-        ctx: DreamingContext,
-        active_weights: dict[str, float],
-        policy: HygienePolicyConfig,
-        now: datetime.datetime,
-        decay_multipliers: dict[str, float],
-    ) -> list[EvictionReason]:
-        """Score candidates and pick the deterministic, capped archive set.
-
-        For each candidate not excluded below, computes ``keep_score`` (weighted
-        sum over the active signals) and ``eviction_score = keep_score * decay``,
-        and keeps those strictly below ``eviction_threshold``. The survivors are
-        ordered ``eviction_score ASC, updated_cycle ASC, thought_id ASC``
-        (lowest-value, oldest, id tiebreak) and truncated to
-        ``max_evictions_per_run`` — a stable set for a given store + config +
-        cycle.
-
-        Protected thoughts (``pinned`` or a priority in ``protected_priorities``)
-        and thoughts inside the minimum-inactivity-age window
-        (:func:`_hygiene_inactive_enough`) are excluded up front and never scored
-        into the archive set.
-
-        Args:
-            candidates: The candidate pool.
-            ctx: The scoring context.
-            active_weights: The redistributed per-signal weights for this run.
-            policy: The active hygiene policy.
-            now: The run's wall-clock instant for the minimum-inactivity-age gate.
-            decay_multipliers: Per-thought clamped decay multipliers.
-
-        Returns:
-            The ordered, capped list of :class:`EvictionReason` for the thoughts
-            to archive.
-
-        """
-        scored: list[tuple[float, int, str, EvictionReason]] = []
-        for thought in candidates:
-            if _hygiene_protected(thought, policy):
-                continue
-            if not _hygiene_inactive_enough(thought, policy, now):
-                # Minimum-inactivity-age gate: a thought contacted within the last
-                # ``min_inactivity_age_seconds`` (or with no known last-contact
-                # time) is protected, exactly like a pinned / protected-priority row.
-                continue
-            keep_score, per_signal = compute_keep_score(thought, ctx, active_weights)
-            decay = decay_multipliers[thought.thought_id]
-            eviction_score = keep_score * decay
-            if eviction_score >= policy.eviction_threshold:
-                continue
-            reason = EvictionReason(
-                thought_id=thought.thought_id,
-                keep_score=keep_score,
-                eviction_score=eviction_score,
-                decay_multiplier=decay,
-                threshold=policy.eviction_threshold,
-                signals=per_signal,
-            )
-            scored.append((eviction_score, thought.updated_cycle, thought.thought_id, reason))
-
-        scored.sort(key=lambda item: (item[0], item[1], item[2]))
-        return [reason for *_, reason in scored[: policy.max_evictions_per_run]]
-
-    async def _hygiene_archive(
-        self,
-        to_archive: list[EvictionReason],
-        *,
-        policy: HygienePolicyConfig,
-        current_cycle: int,
-        now: datetime.datetime,
-    ) -> int:
-        """Archive the selected thoughts (Stage 1 — reversible, journaled).
-
-        **Write-lock classification: under the lock via its caller.** Called
-        only from ``run_hygiene``, which holds ``_write_lock`` around both
-        this call and ``_hygiene_gc``'s.
-
-        Flips each thought ``* -> ARCHIVED`` via the existing archive mechanism
-        — a **direct lifecycle write**, exactly as TTL archival does in
-        :meth:`cleanup_expired` (an ``UPDATE`` of ``lifecycle_status`` /
-        ``expires_at``, not an ``evolve`` transition). Using the direct write is
-        deliberate: it lets a ``CREATED`` thought be archived even though the
-        lifecycle state machine only permits ``CREATED -> ACTIVE`` (hygiene's
-        eligible candidate set is ACTIVE **and** CREATED), matching how TTL archival flips
-        any expired row regardless of its current state. The write also stamps
-        ``archived_at_cycle = current_cycle`` and the wall-clock
-        ``archived_at = now`` (the two hygiene-archival markers, cleared together
-        on restore) and clears ``expires_at`` so the thought is no longer subject
-        to TTL. The hygiene loop is the only archival flow that *stamps*
-        ``archived_at`` (and ``archived_at_cycle``): TTL archival
-        (:meth:`cleanup_expired`) actively clears both back to ``NULL``, and a
-        never-hygiene-archived row keeps them ``NULL``, so ``archived_at_cycle IS
-        NOT NULL`` marks exactly a row whose *current* archival was performed by
-        hygiene. Like every model field, both markers are still writable through a
-        raw :meth:`update_thought`; that low-level path does not manage them, so
-        prefer :meth:`restore_thought` / the hygiene and TTL flows.
-
-        **The write also bumps ``revision``, but does not enforce it.** Hygiene
-        must not be defeated by a caller holding a stale read — it archives
-        unconditionally (subject only to the predicate guard above, which is
-        about *protection*, not staleness) — but a caller's own token for this
-        row must not survive an archival it did not cause, since the row's
-        lifecycle just changed underneath it. Bumping (without checking)
-        ``revision`` achieves both at once.
-
-        The mutation is recorded as an ordinary ``UPDATE_THOUGHT`` journal entry
-        — **no new mutation type** — with the forgetting rationale nested in the
-        delta under ``eviction_reason`` so the decision is reconstructable and
-        stays ``verify_journal``-covered. The journal ``after`` is reconstructed
-        with :meth:`ThoughtRecord._evolve_unchecked` (as TTL archival does),
-        which skips the state-machine check: the archival SQL has already
-        written the row, and a ``CREATED`` thought is archivable here though the
-        transition table does not let it move to ``ARCHIVED``.
-
-        Args:
-            to_archive: The eviction reasons chosen by
-                :meth:`_select_archive_candidates`, already ordered and capped.
-            policy: The active hygiene policy — used for the write-time protection
-                and minimum-inactivity-age re-checks (a thought pinned /
-                re-prioritised / read after selection).
-            current_cycle: The cycle stamped into ``archived_at_cycle``.
-            now: The run's wall-clock instant — used both for the
-                minimum-inactivity-age re-check (the same instant selection used)
-                and as the value stamped into ``archived_at`` (``now.isoformat()``,
-                a UTC-normalised ISO-8601 string) so the GC stage can compare it
-                lexicographically against its cutoff.
-
-        Returns:
-            The number of thoughts actually archived.
-
-        """
-        # Wall-clock cutoff for the atomic write-time inactivity guard: a row is
-        # archivable only if its last contact (COALESCE ladder) is at or before
-        # this instant. Computed once — ``now`` and the policy are fixed for the
-        # run. ``None`` when the gate is disabled (``min_inactivity_age_seconds``
-        # of ``0``), mirroring :func:`_hygiene_inactive_enough`.
-        inactivity_cutoff_iso: str | None = None
-        if policy.min_inactivity_age_seconds > 0:
-            inactivity_cutoff_iso = (
-                now - datetime.timedelta(seconds=policy.min_inactivity_age_seconds)
-            ).isoformat()
-
-        # The wall-clock archival stamp, written once for the whole run: a
-        # UTC-normalised ISO-8601 string (``now`` is UTC-aware) so the GC stage
-        # can compare ``archived_at`` lexicographically against its cutoff.
-        archived_at_iso = now.isoformat()
-
-        archived = 0
-        for reason in to_archive:
-            before_row = await self._get_thought_row(reason.thought_id)
-            if before_row is None:
-                continue
-            before = self._row_to_thought(before_row)
-            if (
-                _hygiene_protected(before, policy)
-                or not _hygiene_inactive_enough(before, policy, now)
-                or before.lifecycle_status
-                not in (
-                    LifecycleStatus.ACTIVE,
-                    LifecycleStatus.CREATED,
-                )
-            ):
-                # Time-of-check re-check on the freshly re-fetched row: a thought
-                # pinned, raised to a protected priority, *read* between selection
-                # and here (its ``last_accessed_at`` bumped back inside the
-                # inactivity window), or already transitioned is skipped. The
-                # UPDATE below re-asserts the protection/lifecycle predicate
-                # atomically; the inactivity guard is enforced here on the fresh row.
-                continue
-            # Predicate-guarded write: the WHERE re-checks candidate lifecycle +
-            # unprotected + inactive-enough at write time, so even a pin /
-            # re-prioritise / read (``last_accessed_at`` bump) landing between the
-            # check above and this UPDATE cannot archive a now-protected thought
-            # (closes the TOCTOU fully; ``rowcount == 0`` ⇒ raced, skip).
-            update_params: list[object] = [
-                LifecycleStatus.ARCHIVED.value,
-                current_cycle,
-                archived_at_iso,
-                reason.thought_id,
-                LifecycleStatus.ACTIVE.value,
-                LifecycleStatus.CREATED.value,
-            ]
-            priority_guard = ""
-            if policy.protected_priorities:
-                placeholders = ", ".join("?" for _ in policy.protected_priorities)
-                priority_guard = f" AND priority NOT IN ({placeholders})"
-                update_params.extend(policy.protected_priorities)
-            inactivity_guard = ""
-            if inactivity_cutoff_iso is not None:
-                # Same lexicographic ordering of UTC-normalised ISO-8601 the model
-                # relies on for TEXT time comparisons. All-NULL COALESCE is NULL,
-                # so ``NULL <= ?`` is untrue and the row is skipped — the fail-closed
-                # branch, consistent with the Python re-check above.
-                inactivity_guard = " AND COALESCE(last_accessed_at, updated_at, created_at) <= ?"
-                update_params.append(inactivity_cutoff_iso)
-            cursor = await self._db.execute(
-                "UPDATE thought SET lifecycle_status = ?, "  # noqa: S608 - interpolation is only ``?`` placeholders
-                "expires_at = NULL, archived_at_cycle = ?, archived_at = ?, "
-                "revision = revision + 1 "
-                "WHERE thought_id = ? AND lifecycle_status IN (?, ?) AND pinned = 0"
-                + priority_guard
-                + inactivity_guard,
-                update_params,
-            )
-            if cursor.rowcount <= 0:
-                continue
-            archived += 1
-            if self._journal is not None:
-                after = before._evolve_unchecked(  # noqa: SLF001 - archival variant
-                    lifecycle_status=LifecycleStatus.ARCHIVED,
-                    expires_at=None,
-                    archived_at_cycle=current_cycle,
-                    archived_at=archived_at_iso,
-                )
-                await self._journal.append(
-                    mutation_type="UPDATE_THOUGHT",
-                    target_id=reason.thought_id,
-                    delta={
-                        "before": before.model_dump(mode="json"),
-                        "after": after.model_dump(mode="json"),
-                        "eviction_reason": reason.to_delta(),
-                    },
-                )
-        return archived
-
-    async def _hygiene_gc(
-        self,
-        *,
-        policy: HygienePolicyConfig,
-        current_cycle: int,
-        now: datetime.datetime,
-    ) -> _HygieneGcOutcome:
-        """Physically delete hygiene-archived thoughts past both restore windows.
-
-        **Write-lock classification: under the lock via its caller.** Called
-        only from ``run_hygiene``, which holds ``_write_lock`` around both
-        ``_hygiene_archive``'s call and this one. Its own call to
-        ``retire_orphan_reflections`` (which writes via ``update_thought``)
-        is reentrant-safe on the same task for the same reason.
-
-        **Reports what it did, not just the delete count.** ``run_hygiene``
-        decides whether its unit has anything to commit from what actually
-        survived, not from a per-call count alone — a retirement can be the
-        only surviving write in an otherwise-empty pass, and a vetoed
-        delete's own trigger-driven write must not count even though
-        ``self._db.total_changes`` would still show it. The returned
-        :class:`_HygieneGcOutcome` carries the retirement count and the
-        per-candidate ``wrote_anything`` signal alongside the delete count for
-        exactly that decision; ``run_hygiene`` still reports only the delete
-        count on the public :class:`~engrava.infrastructure.sqlite.hygiene.HygieneResult`.
-
-        Stage 2 — runs only when ``auto_gc_enabled``. A thought is GC-eligible
-        only when it was archived **by hygiene** (``archived_at_cycle IS NOT
-        NULL``), **both** restore windows have elapsed — the cycle window
-        (``current_cycle - archived_at_cycle >= gc_min_archive_age_cycles``)
-        **and** the wall-clock window
-        (``archived_at <= now - gc_restore_window_seconds``) — and it is not
-        protected (``pinned`` or a protected priority). The eligible set is
-        ordered ``archived_at_cycle ASC, thought_id ASC`` (oldest-archived first)
-        and truncated to ``max_evictions_per_run``.
-
-        Deletion order per thought is **orphan-reflection sweep -> cascade delete
-        -> vec0 vector purge**: the sweep retires any REFLECTION whose entire
-        source cluster would become non-live so no dangling ``CONSOLIDATED_FROM``
-        synthesis is left, the cascade drops FK-reachable edges / embeddings /
-        actions, and the vec0 vector (outside the FK) is purged explicitly. The
-        delete is recorded as an ordinary ``DELETE_THOUGHT`` journal entry with a
-        full ``before`` snapshot — GC reclaims the live working set, it does not
-        erase the content from the append-only journal.
-
-        Args:
-            policy: The active hygiene policy (windows, cap, protected priorities).
-            current_cycle: The current cycle (drives the cycle-window check).
-            now: The run's wall-clock instant (drives the wall-clock-window
-                cutoff), injected once per run so the eligible set is
-                deterministic.
-
-        Returns:
-            A :class:`_HygieneGcOutcome` with the number of thoughts
-            physically deleted, the number of orphan REFLECTIONs retired, and
-            whether any candidate's own delete wrote something even where it
-            did not count toward the delete total.
-
-        """
-        eligible = await self._hygiene_gc_eligible(
-            policy=policy, current_cycle=current_cycle, now=now
-        )
-        if not eligible:
-            return _HygieneGcOutcome(gc_count=0, retired_count=0, wrote_anything=False)
-
-        # Retire orphan REFLECTIONs *before* any delete so a synthesis never
-        # outlives its whole source cluster with a dangling edge.
-        retired_count = await self.retire_orphan_reflections()
-
-        gc_count = 0
-        wrote_anything = False
-        for thought in eligible:
-            before_row = await self._get_thought_row(thought.thought_id)
-            if before_row is None:
-                continue
-            vec_rowid = await self._embedding_rowid_for_thought(thought.thought_id)
-            # Parent delete and explicit child deletes under one savepoint —
-            # see _delete_thought_atomic for why. Its own ``wrote_anything``
-            # is folded in unconditionally (mirroring cleanup_expired's
-            # DELETE-strategy loop), not gated on ``deleted``: a candidate a
-            # trigger silently vetoes reports ``wrote_anything=False`` here
-            # (its own savepoint rolled the veto's own writes back too), but
-            # a future orphan-sweep-only case reporting ``True`` here must
-            # still count as a surviving write for run_hygiene's own
-            # finalization, even though it does not advance ``gc_count``.
-            result = await self._delete_thought_atomic(thought.thought_id)
-            wrote_anything = result.wrote_anything or wrote_anything
-            if not result.deleted:
-                continue
-            await self._purge_orphan_vector(vec_rowid)
-            gc_count += 1
-            if self._journal is not None:
-                await self._journal.append(
-                    mutation_type="DELETE_THOUGHT",
-                    target_id=thought.thought_id,
-                    delta={
-                        "before": self._row_to_thought(before_row).model_dump(mode="json"),
-                        "after": None,
-                        "eviction_reason": {
-                            "mechanism": "hygiene",
-                            "stage": "gc",
-                            "archived_at_cycle": thought.archived_at_cycle,
-                            "gc_min_archive_age_cycles": policy.gc_min_archive_age_cycles,
-                            "archived_at": thought.archived_at,
-                            "gc_restore_window_seconds": policy.gc_restore_window_seconds,
-                        },
-                    },
-                )
-        return _HygieneGcOutcome(
-            gc_count=gc_count, retired_count=retired_count, wrote_anything=wrote_anything
-        )
-
-    async def _hygiene_gc_eligible(
-        self,
-        *,
-        policy: HygienePolicyConfig,
-        current_cycle: int,
-        now: datetime.datetime,
-    ) -> list[ThoughtRecord]:
-        """Resolve the deterministic, capped GC-eligible set.
-
-        Selects ARCHIVED thoughts that hygiene archived (``archived_at_cycle IS
-        NOT NULL``) for which **both** restore windows have elapsed, excluding
-        protected thoughts, ordered ``archived_at_cycle ASC, thought_id ASC`` and
-        capped at ``max_evictions_per_run``:
-
-        * **Cycle window** — ``archived_at_cycle <= current_cycle -
-          gc_min_archive_age_cycles`` (computed off the explicit
-          ``archived_at_cycle`` column, so a thought archived by any other path,
-          whose ``archived_at_cycle`` is ``NULL``, is structurally excluded).
-        * **Wall-clock window** — when ``gc_restore_window_seconds > 0``, the row
-          must additionally satisfy ``archived_at IS NOT NULL AND archived_at <=
-          now - gc_restore_window_seconds`` (a lexicographic ISO-8601 compare,
-          valid on the UTC-normalised timestamps this module writes). This
-          predicate **fails closed** for a hygiene-archived row with
-          ``archived_at IS NULL`` (archived before the column existed): its
-          real-time age is unknowable, so the irreversible stage never reaps it.
-          Setting ``gc_restore_window_seconds = 0`` omits this predicate entirely
-          (cycle-only, backward-compatible with the pre-wall-clock behaviour).
-
-        Requiring the **additional** window can only ever *shrink* the eligible
-        **candidate** pool (the monotone-safe property): before the cap, the set
-        of rows passing both windows is a subset of the ``gc_restore_window_seconds
-        = 0`` (cycle-only) candidate set. When ``max_evictions_per_run`` does not
-        bind, the returned set is likewise a subset. Under a **binding** cap the
-        deterministic ``ORDER BY … LIMIT`` top-N may instead reap a *different*
-        genuinely-eligible row (one that a freed young/legacy slot lets surface) —
-        a benign rate-limit reshuffle, never a row that fails either window. The
-        per-candidate safety invariant (nothing is reaped that is not past both
-        windows) always holds; the whole-set subset relation holds when the cap is
-        non-binding, exactly mirroring the archive-stage minimum-inactivity gate.
-
-        Args:
-            policy: The active hygiene policy.
-            current_cycle: The current cycle (drives the cycle window).
-            now: The run's wall-clock instant (drives the wall-clock window
-                cutoff). A timezone-aware UTC ``datetime``.
-
-        Returns:
-            The GC-eligible thoughts in delete order.
-
-        """
-        max_archived_cycle = current_cycle - policy.gc_min_archive_age_cycles
-        # Exclude protected rows in SQL so the LIMIT is spent on genuinely
-        # reap-eligible thoughts — a protected hygiene-archived row (archived,
-        # then later pinned / raised to a protected priority) must not consume a
-        # cap slot and starve younger eligible rows. The Python re-check below
-        # stays as defence-in-depth.
-        params: list[object] = [LifecycleStatus.ARCHIVED.value, max_archived_cycle]
-        # Cycle-axis restore window. ``archived_at_cycle`` is set by the hygiene
-        # archive stage only, so ``archived_at_cycle IS NOT NULL`` is redundant
-        # against ordinary data — the comparison beside it already rejects a
-        # NULL row. It stays explicit because it is what keeps a TTL- or
-        # manually-archived row (``archived_at_cycle IS NULL``) excluded if the
-        # comparison is ever rewritten into a NULL-tolerant form (e.g.
-        # ``COALESCE(archived_at_cycle, 0) <= ?``), which the method's contract
-        # forbids reaping.
-        # Wall-clock restore window (in addition to the cycle window). When
-        # disabled (``gc_restore_window_seconds == 0``) the predicate is omitted,
-        # so a hygiene-archived row with ``archived_at IS NULL`` stays cycle-only
-        # eligible (the pre-wall-clock behaviour the operator opted back into);
-        # when active, ``archived_at IS NOT NULL`` makes a NULL-stamped legacy row
-        # fail closed.
-        wall_clock_clause = ""
-        if policy.gc_restore_window_seconds > 0:
-            max_archived_at_iso = (
-                now - datetime.timedelta(seconds=policy.gc_restore_window_seconds)
-            ).isoformat()
-            wall_clock_clause = "  AND archived_at IS NOT NULL AND archived_at <= ? "
-            params.append(max_archived_at_iso)
-        priority_clause = ""
-        if policy.protected_priorities:
-            placeholders = ", ".join("?" for _ in policy.protected_priorities)
-            priority_clause = f"  AND priority NOT IN ({placeholders}) "
-            params.extend(policy.protected_priorities)
-        params.append(policy.max_evictions_per_run)
-        cursor = await self._db.execute(
-            "SELECT * FROM thought "  # noqa: S608 - interpolation is only ``?`` placeholders
-            "WHERE lifecycle_status = ? "
-            "  AND archived_at_cycle IS NOT NULL "
-            "  AND archived_at_cycle <= ? "
-            "  AND pinned = 0 "
-            f"{wall_clock_clause}"
-            f"{priority_clause}"
-            "ORDER BY archived_at_cycle ASC, thought_id ASC "
-            "LIMIT ?",
-            params,
-        )
-        rows = await cursor.fetchall()
-        eligible: list[ThoughtRecord] = []
-        for row in rows:
-            thought = self._row_to_thought(row)
-            if _hygiene_protected(thought, policy):
-                continue
-            eligible.append(thought)
-        return eligible
 
     async def retire_orphan_reflections(self) -> int:
         """Retire REFLECTIONs whose entire source cluster has left ACTIVE.
@@ -11939,102 +11038,7 @@ class SqliteEngravaCore:
             The number of REFLECTIONs retired during this sweep.
 
         """
-        policy = self._hygiene_policy
-        if policy is None:
-            # Deferred import: the config module imports this one, so a
-            # module-scope import would be circular (mirrors the same pattern
-            # in __init__ for the same reason).
-            from engrava.config import (  # noqa: PLC0415
-                HygienePolicyConfig as _HygienePolicyConfig,
-            )
-
-            policy = _HygienePolicyConfig()
-
-        # Phase 1 — collect EVERY ACTIVE REFLECTION id by paginating the full
-        # set. Done before any mutation so the ACTIVE filter stays stable and
-        # offsets do not drift (see the collect-then-retire note above).
-        candidate_ids: list[str] = []
-        seen: set[str] = set()
-        offset = 0
-        while True:
-            page = await self.list_thoughts(
-                thought_type=ThoughtType.REFLECTION.value,
-                lifecycle_status=LifecycleStatus.ACTIVE.value,
-                limit=_ORPHAN_SWEEP_PAGE_SIZE,
-                offset=offset,
-            )
-            for reflection in page:
-                if reflection.thought_id not in seen:
-                    seen.add(reflection.thought_id)
-                    candidate_ids.append(reflection.thought_id)
-            if len(page) < _ORPHAN_SWEEP_PAGE_SIZE:
-                # Short (or empty) page -> the full set has been read.
-                break
-            offset += _ORPHAN_SWEEP_PAGE_SIZE
-
-        # Phase 2 — retire orphans. Safe to mutate now that the full candidate
-        # set is materialised.
-        retired = 0
-        for reflection_id in candidate_ids:
-            if await self._is_retirable_orphan(reflection_id, policy):
-                await self.update_thought(
-                    reflection_id,
-                    lifecycle_status=LifecycleStatus.ARCHIVED,
-                )
-                retired += 1
-
-        return retired
-
-    async def _is_retirable_orphan(self, reflection_id: str, policy: HygienePolicyConfig) -> bool:
-        """Decide whether one candidate REFLECTION should be retired right now.
-
-        Split out of :meth:`retire_orphan_reflections` to keep that method's
-        own branch count within the linter's complexity budget while
-        preserving every check it documents: the 100%-non-ACTIVE rule, the
-        dreaming-sourced deleted-edges rule, and the protection check -- see
-        that method's docstring for the full rationale of each.
-
-        Args:
-            reflection_id: The candidate REFLECTION id.
-            policy: The active hygiene policy (for the protection check).
-
-        Returns:
-            ``True`` if this candidate should be retired now.
-
-        """
-        source_statuses = await self.consolidated_source_statuses(reflection_id)
-
-        if source_statuses:
-            # Require 100% of the resolvable sources to be non-ACTIVE. The
-            # common case (still has an ACTIVE source) exits here on a single
-            # read, with no extra row fetch.
-            if any(status == LifecycleStatus.ACTIVE.value for status in source_statuses):
-                return False
-            row = await self._get_thought_row(reflection_id)
-            if row is None:
-                # Retired or deleted by a concurrent task since Phase 1.
-                return False
-            thought = self._row_to_thought(row)
-        else:
-            # No resolvable CONSOLIDATED_FROM edge. The row is fetched here
-            # (rather than deferred) because ``source_type`` itself decides
-            # orphaned-ness in this branch -- see the deleted-sources guard
-            # in the caller's docstring.
-            row = await self._get_thought_row(reflection_id)
-            if row is None:
-                return False
-            thought = self._row_to_thought(row)
-            if thought.source_type != KnowledgeSource.DREAMING:
-                # Not dreaming-sourced -- left alone, as a zero-edge
-                # all-non-ACTIVE rule would otherwise wrongly retire a
-                # caller-created REFLECTION too.
-                return False
-
-        # Re-fetched row (not the Phase 1 listing) so a pin or priority raise
-        # that landed after Phase 1 is still honoured at the moment this
-        # candidate is actually acted on -- the same re-check discipline the
-        # hygiene archive/GC stages apply at their own write time.
-        return not _hygiene_protected(thought, policy)
+        return await self._lifecycle.retire_orphan_reflections()
 
     def attach_dreaming_extension(self, extension: DreamingConsolidatorProtocol) -> None:
         """Wire a Dreaming consolidator onto this store.
@@ -12709,44 +11713,6 @@ def _edge_to_core_columns(edge: EdgeRecord) -> dict[str, object]:
     }
 
 
-def _build_update_sql(
-    table: str,
-    columns: Iterable[str],
-    guard: str,
-    *,
-    bump_column: str | None = None,
-) -> str:
-    """Compose an UPDATE that assigns exactly ``columns``, optionally bumping a counter.
-
-    Every update in the store writes a subset of its table's columns — the ones
-    the operation owns — so the statement is shaped per call instead of being a
-    frozen whole-record string. The table name, the column names and the guard
-    are internal literals; every *value* is bound as a parameter.
-
-    Args:
-        table: Target table name.
-        columns: Column names to assign, each bound to a ``?`` placeholder, in
-            the order their values are passed.
-        guard: The WHERE clause, its own placeholders included.
-        bump_column: When given, an additional ``{bump_column} = {bump_column}
-            + 1`` assignment is appended — a self-referential increment, not a
-            bound value, which is why it is a separate parameter rather than
-            one more entry in ``columns`` (which always binds a caller-supplied
-            value). Used for the ``revision`` guard: the row's own current
-            value is incremented in the same atomic statement that checks it,
-            never read-then-written as two steps.
-
-    Returns:
-        The composed UPDATE statement.
-
-    """
-    assignments = ", ".join(f"{name} = ?" for name in columns)
-    if bump_column is not None:
-        bump_assignment = f"{bump_column} = {bump_column} + 1"
-        assignments = f"{assignments}, {bump_assignment}" if assignments else bump_assignment
-    return f"UPDATE {table} SET {assignments} WHERE {guard}"  # noqa: S608 -- table/columns/guard are internal literals; all values are bound
-
-
 def _row_to_action(row: aiosqlite.Row) -> ActionRecord:
     """Map a SQLite row to an ActionRecord domain model.
 
@@ -12818,145 +11784,6 @@ def _decode_consolidated(raw: str | None) -> list[str] | None:
         return None
     result: list[str] = json.loads(raw)
     return result
-
-
-def _split_expired_by_pinned(
-    expired_rows: Iterable[aiosqlite.Row], *, exclude_id: str | None
-) -> tuple[list[str], int]:
-    """Split a TTL-expired row set into the ids to act on and a pinned-kept count.
-
-    A pinned row is the durable never-forget marker: it is excluded from the
-    batch entirely (neither archived nor deleted) and tallied separately so
-    the caller can see it was kept, not silently dropped. The excluded id
-    (just-written protection) is not counted either way.
-
-    Args:
-        expired_rows: Rows with ``thought_id`` and ``pinned`` columns, as
-            returned by :meth:`SqliteEngravaCore.cleanup_expired`'s own
-            expired-row query.
-        exclude_id: A thought id to skip entirely (neither acted on nor
-            counted as pinned-kept).
-
-    Returns:
-        ``(expired_ids, pinned_kept_count)``: the ids to archive/delete, and
-        how many excluded rows were pinned.
-
-    """
-    expired_ids: list[str] = []
-    pinned_kept_count = 0
-    for row in expired_rows:
-        thought_id = row["thought_id"]
-        if thought_id == exclude_id:
-            continue
-        if row["pinned"]:
-            pinned_kept_count += 1
-            continue
-        expired_ids.append(thought_id)
-    return expired_ids, pinned_kept_count
-
-
-def _clamp_decay(raw: float) -> float:
-    """Clamp a ``decay_function`` return into the ``[0.0, 1.0]`` range.
-
-    A non-finite value (``NaN`` / ``±inf``) maps to ``1.0`` (no decay). A finite
-    value is clamped into ``[0.0, 1.0]``.
-
-    Args:
-        raw: The raw ``decay_function`` hook result.
-
-    Returns:
-        A decay multiplier in ``[0.0, 1.0]``.
-
-    """
-    if not math.isfinite(raw):
-        return 1.0
-    return max(0.0, min(1.0, raw))
-
-
-def _hygiene_protected(thought: ThoughtRecord, policy: HygienePolicyConfig) -> bool:
-    """Report whether a thought is protected from hygiene archival / GC.
-
-    A thought is protected when it is ``pinned`` (the durable never-forget
-    marker) or its priority is listed in ``protected_priorities`` (default
-    ``P1``). ``confidence`` is deliberately **not** consulted — a model-confidence
-    estimate is not a user keep-decision.
-
-    Args:
-        thought: The thought to test.
-        policy: The active hygiene policy (for ``protected_priorities``).
-
-    Returns:
-        ``True`` when the thought must never be auto-archived or auto-GC'd.
-
-    """
-    return thought.pinned or thought.priority.value in policy.protected_priorities
-
-
-def _ensure_utc(moment: datetime.datetime) -> datetime.datetime:
-    """Return ``moment`` as a timezone-aware UTC ``datetime``.
-
-    A naive input is interpreted as UTC (the domain's naive-as-UTC convention,
-    mirroring :func:`~engrava.domain.models._temporal.parse_iso8601_to_utc`); an
-    aware input in any other offset is converted to UTC. Normalising to UTC keeps
-    both aware ``datetime`` arithmetic and lexicographic comparison against the
-    UTC-normalised ISO-8601 timestamp columns correct.
-
-    Args:
-        moment: The instant to normalise (naive or aware).
-
-    Returns:
-        The same instant as a timezone-aware UTC ``datetime``.
-
-    """
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=datetime.UTC)
-    return moment.astimezone(datetime.UTC)
-
-
-def _hygiene_inactive_enough(
-    thought: ThoughtRecord,
-    policy: HygienePolicyConfig,
-    now: datetime.datetime,
-) -> bool:
-    """Report whether a thought has been untouched long enough to be archivable.
-
-    The minimum-inactivity-age gate: a thought is eligible for hygiene archival
-    only once the wall-clock time since its last contact reaches
-    ``policy.min_inactivity_age_seconds``. Last contact is the first present of
-    ``last_accessed_at`` (last read), ``updated_at`` (last write), then
-    ``created_at`` (creation) — the ``COALESCE`` ladder that realises the
-    "time since last read *or* creation" baseline. Below the threshold the
-    thought is protected, exactly like ``pinned`` / ``protected_priorities``;
-    this only ever *adds* protection (it never causes an archival that the
-    keep-score alone would not).
-
-    Fails **closed**: when all three timestamps are ``None`` (a legacy row with
-    no transaction times) the age is indeterminate and the thought is protected.
-    A ``min_inactivity_age_seconds`` of ``0`` disables the gate — every thought
-    passes, restoring the pre-gate behaviour.
-
-    Args:
-        thought: The candidate thought.
-        policy: The active hygiene policy (for ``min_inactivity_age_seconds``).
-        now: The run's wall-clock instant, injected once per run so the age
-            boundary is deterministic. A timezone-aware ``datetime`` (UTC).
-
-    Returns:
-        ``True`` when the thought is inactive for at least
-        ``min_inactivity_age_seconds`` (or the gate is disabled); ``False`` when
-        it was contacted too recently or its last-contact time is indeterminate.
-
-    """
-    if policy.min_inactivity_age_seconds == 0:
-        return True
-    # COALESCE ladder: a valid timestamp is a non-empty ISO-8601 string (empty
-    # strings are rejected by the model validator), so ``or`` selects the first
-    # present bound exactly as SQL COALESCE would.
-    last_contact = thought.last_accessed_at or thought.updated_at or thought.created_at
-    if last_contact is None:
-        return False
-    age = now - parse_iso8601_to_utc(last_contact)
-    return age.total_seconds() >= policy.min_inactivity_age_seconds
 
 
 def _encode_provenance(value: ProvenanceContext | None) -> str | None:
