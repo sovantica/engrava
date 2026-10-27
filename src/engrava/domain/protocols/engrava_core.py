@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.embedding import EmbeddingRecord
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
     from engrava.domain.models.ttl import CleanupResult
+    from engrava.domain.models.versioned import RevisionToken
     from engrava.domain.protocols.derived_records import DeriveResult
 
 
@@ -111,6 +112,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         thought: ThoughtRecord,
         *,
         expires_after_seconds: int | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Insert a thought, or update the matching row's mutable fields in place.
 
@@ -123,10 +125,21 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         never rewritten (it is the hash key). A miss delegates to
         :meth:`create_thought`.
 
+        With ``expected_revision`` the caller asserts that a row holding this
+        content exists and has not changed since the token was read: the call
+        then never inserts, and raises
+        :class:`~engrava.domain.exceptions.StaleDataError` when no row has this
+        content or the matched row has changed (a no-op included), and
+        :class:`~engrava.domain.exceptions.InvalidRevisionTokenError` when the
+        token names another row.
+
         Args:
             thought: The desired thought state (its ``content`` supplies the
                 hash; its mutable fields are copied onto a matched row).
             expires_after_seconds: Optional relative TTL applied only on insert.
+            expected_revision: Keyword-only. A token from a versioned read of
+                the row this content is expected to match. ``None`` (the
+                default) leaves the call exactly as it was.
 
         Returns:
             The freshly inserted row on a miss, or the updated existing row on a
@@ -200,22 +213,42 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """
         ...
 
-    async def update_thought(self, thought_id: str, **changes: object) -> ThoughtRecord:
+    async def update_thought(
+        self,
+        thought_id: str,
+        *,
+        expected_revision: RevisionToken | None = None,
+        **changes: object,
+    ) -> ThoughtRecord:
         """Update a thought's fields in place.
 
         Only the fields named in ``changes`` are written, so a column another
-        writer changed meanwhile is preserved — unless that writer stamped a new
-        ``updated_cycle``, which trips the version guard carried by every update
-        and rejects this one in full, shared column or not. The call is a
-        read-modify-write and is not atomic: two writers naming the *same* field
-        lose one of the two writes, and the guard does not report it.
+        writer changed earlier is preserved. The write carries a ``revision``
+        guard (``thought_id = ? AND revision = ?``) and the engine bumps
+        ``revision`` on every guarded write to the row, so another guarded write
+        that lands on this row between this call's own read and its write makes
+        the guard match no row and rejects this update in full, shared column or
+        not. That guard covers this one call's read-to-write window only. A
+        read-modify-write that spans two calls is not atomic: two writers naming
+        the *same* field one after the other leave the later value, and nothing
+        reports it, unless the later writer passes ``expected_revision``
+        (below).
 
         ``confirmation_count``, ``access_count``, ``last_accessed_at`` and
         ``action_outcome_score`` are engine-owned and are refused, whatever the
         value; record a confirmation with :meth:`confirm_thought` instead.
 
+        With ``expected_revision`` (a token from a versioned read of this
+        thought) the update is also refused if the thought changed since that
+        read. That check follows the argument checks (the engine-owned fields
+        and the token's own validity) and comes before every validation that
+        depends on the stored row.
+
         Args:
             thought_id: UUID of the thought to update.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this thought. ``None`` (the default) leaves the call exactly as
+                it was.
             **changes: Fields to update.
 
         Returns:
@@ -224,33 +257,51 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Raises:
             EngineOwnedFieldError: If ``changes`` names an engine-owned field.
                 Raised before anything is read or written.
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call (malformed, unknown version, another entity type or
+                another id). Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist when the call
                 starts.
-            StaleDataError: If the guarded write matches no row — another writer
-                stamped a new ``updated_cycle`` since the row was read, or
-                deleted the row. Nothing of this update is written when it is
+            StaleDataError: If the guarded write matches no row: another
+                guarded write bumped the row's ``revision`` between this call's
+                read and its write, or deleted the row. With
+                ``expected_revision`` it is also raised, before any write is
+                attempted, when the token's revision or restore epoch is not
+                the current one. Nothing of this update is written when it is
                 raised.
 
         """
         ...
 
     async def restore_thought(
-        self, thought_id: str, *, current_cycle: int | None = None
+        self,
+        thought_id: str,
+        *,
+        current_cycle: int | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Restore an archived thought to ``ACTIVE``, clearing its archive stamp.
 
         Args:
             thought_id: UUID of the archived thought to restore.
             current_cycle: Optional cycle to stamp as the new ``updated_cycle``.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this thought. The restore is refused if the thought changed
+                since that read; the check comes before the ``ARCHIVED`` check.
+                ``None`` (the default) leaves the call exactly as it was.
 
         Returns:
             The restored thought record (``lifecycle_status`` is ``ACTIVE``).
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call. Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist.
             InvalidTransitionError: If the thought is not currently ``ARCHIVED``.
-            StaleDataError: If the guarded write matches no row — a competing
-                cycle stamp or a delete (see :meth:`update_thought`).
+            StaleDataError: If the guarded write matches no row (another
+                guarded write bumped the row's ``revision``, or deleted it; see
+                :meth:`update_thought`), or, with ``expected_revision``, the
+                token's revision or restore epoch is not the current one.
 
         """
         ...

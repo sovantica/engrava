@@ -63,6 +63,7 @@ from engrava.domain.exceptions import (
     InvalidFilterError,
     InvalidFilterPathError,
     InvalidRecencyArgumentError,
+    InvalidRevisionTokenError,
     InvalidTransitionError,
     JournalIntegrityError,
     ReadOnlyViolationError,
@@ -100,6 +101,7 @@ from engrava.domain.models.search import HybridSearchResult
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.domain.models.thought import ThoughtRecord as CoreThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
+from engrava.domain.models.versioned import RevisionToken, Versioned
 from engrava.domain.protocols.cycle_provider import CycleProvider
 from engrava.domain.protocols.derived_records import (
     DeriveContext,
@@ -130,6 +132,7 @@ from engrava.extensions.dreaming import DreamingExtension
 from engrava.extensions.structural_split import SplitMode, StructuralSplitProducer
 from engrava.infrastructure.read_only_store import ReadOnlyEngrava
 from engrava.infrastructure.service_manager import EngravaManager
+from engrava.infrastructure.sqlite.core.restore_epoch import MalformedRestoreEpochError
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 from engrava.infrastructure.sqlite.hygiene import EvictionReason, HygieneResult
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
@@ -208,6 +211,7 @@ __all__ = [
     "InvalidFilterError",
     "InvalidFilterPathError",
     "InvalidRecencyArgumentError",
+    "InvalidRevisionTokenError",
     "InvalidTransitionError",
     "JournalConfig",
     "JournalEntry",
@@ -217,6 +221,7 @@ __all__ = [
     "KnowledgeSource",
     "LatencyHistogram",
     "LifecycleStatus",
+    "MalformedRestoreEpochError",
     "MaxCycleProvider",
     "MetadataFilter",
     "MetricsConfig",
@@ -244,6 +249,7 @@ __all__ = [
     "RecencyModeConflictError",
     "RecencySignal",
     "ReferentialIntegrityError",
+    "RevisionToken",
     "RoleAwareEmbeddingProvider",
     "SchemaVersionError",
     "ScoringContext",
@@ -269,6 +275,7 @@ __all__ = [
     "ThoughtVisibility",
     "VectorDimensionMismatchError",
     "VerificationStatus",
+    "Versioned",
     "VisibilityQueryFilter",
     "WriteContentionError",
     "WriteLockTimeoutError",

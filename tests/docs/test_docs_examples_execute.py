@@ -692,6 +692,19 @@ async def _invoke_healthcheck(ns: dict[str, object], store: SqliteEngravaCore) -
     await fn(store)
 
 
+async def _invoke_mark_reviewed(ns: dict[str, object], store: SqliteEngravaCore) -> None:
+    """docs/concurrency.md: store one thought, call the helper on it, check the write landed."""
+    fn = cast(
+        "Callable[[SqliteEngravaCore, str], Awaitable[ThoughtRecord | None]]",
+        ns["mark_reviewed"],
+    )
+    stored = await store.remember("A note that a person reviews later.")
+    reviewed = await fn(store, stored.thought_id)
+    assert reviewed is not None
+    assert reviewed.essence == stored.essence + " (reviewed)"
+    assert await fn(store, "no-such-thought") is None
+
+
 async def _invoke_store_percept(ns: dict[str, object], store: SqliteEngravaCore) -> None:
     """docs/guides/agent-memory.md — call with literal text/cycle/user/session/turn."""
     fn = cast(
@@ -795,6 +808,7 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     ("docs/cli.md", "print(result.valid)", None),
     ("docs/concepts.md", "cycle_provider=StaticCycleProvider(0)", None),
     ("docs/concepts.md", "resume_from = await store.max_cycle()", None),
+    ("docs/concurrency.md", "async def mark_reviewed", _invoke_mark_reviewed),
     ("docs/dreaming.md", "graph_edge_decay=0.3", None),
     ("docs/extensions.md", "discover_manifests()", None),
     (

@@ -117,8 +117,12 @@ to conflate and the difference matters.
 performs *across two separate calls* atomic: `thought = await
 store.get_thought(id)` followed later by `await store.update_thought(id,
 field=thought.field + 1)` is still two independent critical sections with a gap
-between them, exactly as before (see [the safe idioms](#the-safe-idioms)
-below). It also does not reach across connections (a second store on the same
+between them, exactly as before. For a thought you can opt in to close that gap
+with a revision token: read with `get_thought_versioned`, write with
+`expected_revision`, and the write is refused with `StaleDataError` if the
+thought changed in between (see [the caller-held token](#the-caller-held-token)
+and [the safe idioms](#the-safe-idioms) below). Without the token nothing
+changes. It also does not reach across connections (a second store on the same
 database file is unaffected, see
 [Multiple stores, one database file](#multiple-stores-one-database-file)) or
 around a caller holding a raw, unmediated transaction directly against the
@@ -207,11 +211,13 @@ direct `append()` call as unmediated use of the connection.
 ### What is not guaranteed
 
 - **A caller-level read-modify-write across two separate calls is still not
-  atomic.** The lock above covers one call's *own* internal read and write:
-  it does not, and cannot, cover a gap between two calls your own code makes
-  (`get_thought` then, later, `update_thought`). See
+  atomic by default.** The lock above covers one call's *own* internal read and
+  write: it does not, and cannot, cover a gap between two calls your own code
+  makes (`get_thought` then, later, `update_thought`). For a thought, the
+  opt-in [caller-held token](#the-caller-held-token) refuses the second call if
+  the thought changed in between; for any row, see
   [the safe idioms](#the-safe-idioms) for the caller-owned-lock pattern that
-  closes that gap.
+  closes that gap within one process.
 - **`get_or_create` / `upsert_by_hash` have this same kind of gap internally,
   on a miss.** Between their exploratory probe and their decisive probe,
   every lock and transaction the call itself opened is released while the
@@ -227,7 +233,9 @@ direct `append()` call as unmediated use of the connection.
   [Optimistic concurrency](#optimistic-concurrency-and-staledataerror) below for
   what the `revision` guard actually rejects: it is a per-row write counter,
   not a semantic-conflict detector, and it says nothing about two sessions
-  writing contradictory content to two *different* rows.
+  writing contradictory content to two *different* rows. For a thought, the
+  opt-in [caller-held token](#the-caller-held-token) extends the check across
+  two calls.
 - **A same-*task* nested call is not blocked by its own lock.** A caller-owned
   hook or callback that itself issues a write, invoked synchronously from
   inside another operation's read-modify-write span (not a second `asyncio`
@@ -379,6 +387,11 @@ from the exception alone. Lower it only for a deployment that never drives
 
   This closes the window **within one process only**: see
   [Multiple stores, one database file](#multiple-stores-one-database-file).
+- **Or, for a thought, hold a revision token** instead of a lock: read it with
+  `get_thought_versioned`, write with `expected_revision`, and re-read on
+  `StaleDataError`. A competing writer is refused rather than made to wait; see
+  [the caller-held token](#the-caller-held-token). It is opt-in, and the calls
+  without it behave as before.
 - **`suspend_auto_commit()` no longer needs this discipline enforced by
   convention**: see the dedicated section above. It remains true that only
   the task that opened the window (or a write nested inside it) should be the
@@ -398,8 +411,9 @@ guarded write to a row, automatically. `update_edge` and `update_action` carry
 this guard for the first time: before this, neither could ever raise
 `StaleDataError`.
 
-**`StaleDataError` means the guarded `UPDATE` matched no row.** Two different
-situations produce that, and the error does not tell them apart:
+**Without a token, `StaleDataError` means the guarded `UPDATE` matched no
+row.** Two different situations produce that, and the error does not tell them
+apart:
 
 - the row's `revision` is no longer the value this call read: *any* other
   guarded write landed on this row in between, whatever field it touched; or
@@ -432,15 +446,112 @@ The consequences are worth stating plainly:
   [Multiple stores, one database file](#multiple-stores-one-database-file) for
   the cross-connection case in full.
 
-`StaleDataError` is still not a general semantic-conflict detector: it is "this
-write found no row to apply to", nothing more. It says nothing about two
-sessions writing contradictory content to two *different* rows, and an
-`update_edge` / `update_action` call that changes nothing (a true no-op) issues
-no `UPDATE` at all, so it cannot go stale: there is nothing for it to be stale
-against. If your application needs to know it read the row a specific caller
-last wrote (not merely that nothing else has touched it since), that
-caller-visible check is not yet part of the public API (it is designed, and
-scheduled for a later release, but not shipped).
+Without a token, `StaleDataError` is still not a general semantic-conflict
+detector: it is "this write found no row to apply to", nothing more, and it
+only guards a call's own read-to-write window. It says nothing about two
+sessions writing contradictory content to two *different* rows. With a token it
+has a second, earlier cause: right after reading the row, before any `UPDATE`
+is attempted, the engine compares the token with the row, and refuses the write
+if the token's `revision` or restore epoch is not the current one. The row may
+be unchanged: after `engrava restore` only the epoch has moved, and the token is
+refused all the same. To know that the row a write lands on is the one you read
+earlier, hold a token (next section); it covers thoughts. An `update_edge` /
+`update_action` call that changes nothing (a true
+no-op) issues no `UPDATE` at all, so it cannot go stale: there is nothing for
+it to be stale against, and edges and actions have no token.
+
+### The caller-held token
+
+The guard above covers one call's own read-to-write window. A token extends it
+across calls, for thoughts: `get_thought_versioned(thought_id)` returns the
+record together with a `RevisionToken`, in a `Versioned(record, token)`
+envelope, and the four thought writes `update_thought`, `restore_thought`,
+`invalidate_thought` and `upsert_by_hash` take it back as the keyword-only
+`expected_revision`. The write is then refused with `StaleDataError` if the
+thought changed since the read. Read, think, write, and on `StaleDataError`
+read again:
+
+```python
+from engrava import StaleDataError
+
+
+async def mark_reviewed(store, thought_id):
+    versioned = await store.get_thought_versioned(thought_id)
+    if versioned is None:
+        return None
+    # ... think, call a model, wait for a person: the thought may change meanwhile ...
+    try:
+        return await store.update_thought(
+            thought_id,
+            essence=versioned.record.essence + " (reviewed)",
+            expected_revision=versioned.token,
+        )
+    except StaleDataError:
+        # The thought changed, or was deleted, since the read: read it again.
+        return None
+```
+
+The token is opaque. Do not parse it, compare it or build one: its encoding
+belongs to the engine and may change in a later release. It names one thought
+(its id), one version of it (its `revision`) and the database's restore epoch,
+so a token for another thought, or one that is malformed, raises
+`InvalidRevisionTokenError` (an argument error, raised before anything is read,
+except in `upsert_by_hash`, which can compare the id only once its probe has
+found a row) rather than `StaleDataError`. It is not a security boundary: a token
+carries no signature, and a forged one can only fail as stale or match the
+truth. Omitting `expected_revision`, or passing `None`, leaves every call
+exactly as it was.
+
+**The order of refusals** with a token is fixed, so a refusal means one thing:
+
+1. argument errors: an engine-owned field (`EngineOwnedFieldError`), then a
+   token that cannot belong to the call (`InvalidRevisionTokenError`), then
+   `invalidate_thought`'s malformed `valid_until` (`ValueError`). Nothing is
+   read;
+2. an absent thought: `ThoughtNotFoundError`;
+3. a stale token: `StaleDataError`;
+4. everything the call validates on its own: the `ARCHIVED` check of
+   `restore_thought`, the `created_at` guard, the lifecycle transition, the
+   field and metadata checks, and `invalidate_thought`'s interval ordering.
+
+A stale token is therefore reported even for a call the stored row would have
+refused: re-read before you decide what is wrong with the request. The
+argument errors in step 1 still win over it.
+`invalidate_thought` checks the token at its first read and forwards it to
+`update_thought`, so a change between its two reads is caught too.
+
+**`upsert_by_hash` with a token** asserts that a row holding this content
+exists and has not moved. Only the exploratory probe runs. If no row has this
+content the call raises `StaleDataError`: it inserts nothing and never runs
+`prepare_thought_for_insert`. If the matched row is not the one the token
+names it raises `InvalidRevisionTokenError`. A matched row that already equals
+the candidate is returned unchanged when the token is current, and refused
+with `StaleDataError` when it is stale: a no-op under a stale token is not a
+success.
+
+**What invalidates a token.** Any guarded write to the thought bumps its
+`revision` and makes the held token stale, and so do the archive paths:
+hygiene archival, TTL archival (`cleanup_expired`) and
+`retire_orphan_reflections`. Engine bookkeeping does not: a confirmation
+(`confirm_thought`, or a deduplication hit), `record_access`,
+`flush_access_buffer`, an action's outcome score landing on its thought, and
+the rebind of a reflection's centroid when one of its members is re-embedded
+all leave a held token valid. `engrava restore` into the same database makes
+every held token stale, because it raises the restore epoch, including for a
+row the snapshot restores at the very revision the token names. The guarded
+`UPDATE` also requires the stored restore epoch to be what the check saw, in
+the same statement, so a restore that commits between the check and the write
+cannot slip through.
+
+A database file copied back from a backup is not a restore the engine sees: its
+epoch is the backup's, so a token issued after the backup can validate against
+older content. Only `engrava restore` advances the epoch.
+
+A refusal leaves a `suspend_auto_commit()` window as it found it: the early
+refusals open no transaction of their own, and `upsert_by_hash` ends the probe
+transaction it opened before raising. An exception that escapes the window
+rolls the whole window back, as ever; one you catch inside it keeps the
+window's earlier writes.
 
 ## Busy timeout
 

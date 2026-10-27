@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.edge import EdgeRecord
     from engrava.domain.models.embedding import EmbeddingRecord
     from engrava.domain.models.thought import ThoughtRecord
+    from engrava.domain.models.versioned import RevisionToken
 
 
 @runtime_checkable
@@ -118,7 +119,13 @@ class DreamingStoreProtocol(Protocol):
         """Check reflection idempotence by deterministic source value."""
         ...
 
-    async def update_thought(self, thought_id: str, **changes: object) -> ThoughtRecord:
+    async def update_thought(
+        self,
+        thought_id: str,
+        *,
+        expected_revision: RevisionToken | None = None,
+        **changes: object,
+    ) -> ThoughtRecord:
         """Update a thought promoted during consolidation."""
         ...
 

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.thought import ThoughtRecord
+    from engrava.domain.models.versioned import Versioned
 
 
 @runtime_checkable
@@ -137,6 +138,24 @@ class EngravaReadProtocol(Protocol):
 
         Returns:
             The thought record, or None if not found.
+
+        """
+        ...
+
+    async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
+        """Retrieve a thought together with a token for the version read.
+
+        The record is what :meth:`get_thought` returns (retrieval hooks and
+        access buffering included). The token names the stored row and the
+        database's restore epoch; pass it, unchanged, as ``expected_revision``
+        to a later write on this thought to have the write refused if the
+        thought changed in between.
+
+        Args:
+            thought_id: UUID of the thought to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
 
         """
         ...

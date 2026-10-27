@@ -381,6 +381,7 @@ _READ_INVOKERS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaita
     "get_edges": lambda store: store.get_edges("t-1"),
     "get_embedding": lambda store: store.get_embedding("t-1"),
     "get_thought": lambda store: store.get_thought("t-1"),
+    "get_thought_versioned": lambda store: store.get_thought_versioned("t-1"),
     "list_edges": lambda store: store.list_edges(),
     "list_thoughts": lambda store: store.list_thoughts(limit=10),
     "max_cycle": lambda store: store.max_cycle(),

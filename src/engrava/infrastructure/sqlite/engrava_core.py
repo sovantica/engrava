@@ -25,7 +25,7 @@ import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass
 from itertools import islice
-from typing import TYPE_CHECKING, Final, Literal, NoReturn, Self
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, NoReturn, Self
 
 import aiosqlite
 import numpy as np
@@ -67,6 +67,7 @@ from engrava.domain.exceptions import (
     EmbeddingProviderContractError,
     EmbeddingQueryPrefixMismatchError,
     EngineOwnedFieldError,
+    InvalidRevisionTokenError,
     InvalidTransitionError,
     JournalIntegrityError,
     ReferentialIntegrityError,
@@ -75,6 +76,11 @@ from engrava.domain.exceptions import (
     ThoughtNotFoundError,
     WriteContentionError,
     WriteLockTimeoutError,
+)
+from engrava.domain.models._revision_token import (
+    DecodedRevisionToken,
+    decode_revision_token,
+    encode_revision_token,
 )
 from engrava.domain.models._temporal import (
     canonical_timestamp,
@@ -90,6 +96,7 @@ from engrava.domain.models.journal import JournalIntegrityResult
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
+from engrava.domain.models.versioned import Versioned
 from engrava.domain.protocols.derived_records import (
     DeriveContext,
     DerivedRecord,
@@ -163,6 +170,12 @@ from engrava.infrastructure.sqlite.core.metrics import (
     _LatencyRingBuffer as _LatencyRingBuffer,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
+from engrava.infrastructure.sqlite.core.restore_epoch import (
+    RESTORE_EPOCH_FINGERPRINT_SQL,
+    RESTORE_EPOCH_METADATA_KEY,
+    MalformedRestoreEpochError,
+    interpret_restore_epoch,
+)
 from engrava.infrastructure.sqlite.core.retrieval import (
     _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS as _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS,  # noqa: PLC0414
 )
@@ -248,6 +261,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
+    from engrava.domain.models.versioned import RevisionToken
     from engrava.domain.protocols.cycle_provider import CycleProvider
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
     from engrava.domain.protocols.hooks import MindQLExtension
@@ -674,6 +688,24 @@ def _refuse_engine_owned_fields(entity_type: str, changes: Mapping[str, object])
     owned = _ENGINE_OWNED_FIELDS.intersection(changes)
     if owned:
         raise EngineOwnedFieldError(entity_type=entity_type, fields=tuple(sorted(owned)))
+
+
+class _VersionedThoughtRow(NamedTuple):
+    """A thought row read together with the restore epoch, from one snapshot.
+
+    Attributes:
+        row: The ``thought`` row (the epoch columns ride along under private
+            names, which every row mapper ignores).
+        epoch: The restore epoch, validated by
+            :func:`~engrava.infrastructure.sqlite.core.restore_epoch.interpret_restore_epoch`.
+        fingerprint: The lossless fingerprint of the stored epoch value, to be
+            bound into a guarded write that must prove the epoch did not move.
+
+    """
+
+    row: aiosqlite.Row
+    epoch: int
+    fingerprint: str
 
 
 #: Outcome value contributed by a CONFIRMED action, keyed by its verification
@@ -4125,6 +4157,155 @@ class SqliteEngravaCore:
         cursor = await self._db.execute("SELECT * FROM thought WHERE thought_id = ?", (thought_id,))
         return await cursor.fetchone()
 
+    async def _get_thought_row_versioned(self, thought_id: str) -> _VersionedThoughtRow | None:
+        """Fetch a raw thought row together with the restore epoch, in one statement.
+
+        The row, whether the epoch key exists, its raw value and its
+        fingerprint all come from a single ``SELECT``, so they describe one
+        snapshot of the database: a restore cannot land between the row and
+        the epoch a token built from them would carry. Presence and value are
+        separate columns because a scalar subquery cannot tell an absent key
+        from a stored ``NULL``, and the value is validated in Python, by the
+        rule the CLI's reader uses, because a SQL ``CAST`` would turn a
+        malformed value into a number silently.
+
+        Args:
+            thought_id: UUID of the thought.
+
+        Returns:
+            The row with its epoch, or ``None`` if there is no such thought
+            (then nothing about the epoch is read or validated).
+
+        Raises:
+            MalformedRestoreEpochError: If the row exists and the stored epoch
+                is not a non-negative integer.
+
+        """
+        cursor = await self._db.execute(
+            "SELECT thought.*, "  # noqa: S608 -- the interpolated SQL is a module constant; every value is bound
+            "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
+            "(SELECT value FROM _metadata WHERE key = ?) AS _epoch_raw, "
+            f"{RESTORE_EPOCH_FINGERPRINT_SQL} AS _epoch_fingerprint "
+            "FROM thought WHERE thought_id = ?",
+            (
+                RESTORE_EPOCH_METADATA_KEY,
+                RESTORE_EPOCH_METADATA_KEY,
+                RESTORE_EPOCH_METADATA_KEY,
+                thought_id,
+            ),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        epoch = interpret_restore_epoch(present=bool(row["_epoch_present"]), raw=row["_epoch_raw"])
+        return _VersionedThoughtRow(row=row, epoch=epoch, fingerprint=row["_epoch_fingerprint"])
+
+    @staticmethod
+    def _decode_thought_token(
+        expected_revision: RevisionToken | None, *, thought_id: str | None
+    ) -> DecodedRevisionToken | None:
+        """Read the ``expected_revision`` a thought write was given, as an argument check.
+
+        Called before anything is read, so a token that cannot belong to the
+        call is refused without touching storage.
+
+        Args:
+            expected_revision: The token the caller passed, or ``None``.
+            thought_id: The thought the call targets, or ``None`` when the
+                target is not known yet (``upsert_by_hash`` learns it from its
+                content-hash probe and compares the id afterwards).
+
+        Returns:
+            The decoded token, or ``None`` when no expectation was given.
+
+        Raises:
+            InvalidRevisionTokenError: If the token is malformed, has an
+                unknown version prefix, or was issued for another entity type
+                or, when ``thought_id`` is given, another id.
+
+        """
+        if expected_revision is None:
+            return None
+        decoded = decode_revision_token(expected_revision)
+        decoded.require_target(entity="thought", entity_id=thought_id)
+        return decoded
+
+    async def _read_thought_row_for_write(
+        self, thought_id: str, expectation: DecodedRevisionToken | None
+    ) -> tuple[aiosqlite.Row, str | None]:
+        """Read the thought row a guarded write starts from, applying the early check.
+
+        Without an expectation this is the plain row read every write has
+        always started with. With one, the row is read together with the
+        restore epoch (one statement), and the token must name exactly that
+        epoch and the row's ``revision``. This runs before any validation of
+        the stored state, so a caller whose token is stale hears
+        ``StaleDataError`` rather than whatever the changed row would have
+        tripped. It runs outside any write unit: nothing is open to unwind, and
+        a caller's own transaction is left as it was.
+
+        Args:
+            thought_id: UUID of the thought.
+            expectation: The decoded ``expected_revision``, or ``None``.
+
+        Returns:
+            The raw row, and the fingerprint of the stored epoch the read saw
+            (to be bound into the guarded write), or ``None`` for it when no
+            expectation was given.
+
+        Raises:
+            ThoughtNotFoundError: If the thought does not exist.
+            MalformedRestoreEpochError: If an expectation was given and the
+                stored restore epoch is not a non-negative integer.
+            StaleDataError: If the token's epoch or revision is not the
+                current one.
+
+        """
+        if expectation is None:
+            row = await self._get_thought_row(thought_id)
+            if row is None:
+                raise ThoughtNotFoundError(thought_id)
+            return row, None
+        read = await self._get_thought_row_versioned(thought_id)
+        if read is None:
+            raise ThoughtNotFoundError(thought_id)
+        if expectation.epoch != read.epoch or expectation.revision != int(read.row["revision"]):
+            raise StaleDataError(
+                entity_type="ThoughtRecord",
+                entity_id=thought_id,
+                expected_version=expectation.revision,
+            )
+        return read.row, read.fingerprint
+
+    def _thought_write_guard(
+        self, thought_id: str, revision: int, epoch_fingerprint: str | None
+    ) -> tuple[str, tuple[object, ...]]:
+        """Build the guard clause of a thought ``UPDATE``, with its parameters.
+
+        Without an expectation this is the row identity plus the ``revision``
+        the call read, exactly as always. With one, the same statement also
+        requires the stored restore epoch to still be what the early read saw,
+        compared through its lossless fingerprint, so a restore (or any change
+        to the stored value, a malformed one included) that commits after the
+        early check makes the guard match nothing.
+
+        Args:
+            thought_id: UUID of the thought.
+            revision: The ``revision`` read at the start of the call.
+            epoch_fingerprint: The fingerprint the early read fetched, or
+                ``None`` when no expectation was given.
+
+        Returns:
+            The ``WHERE`` clause and the parameters for its placeholders.
+
+        """
+        guard = self._CORE_UPDATE_GUARD
+        params: tuple[object, ...] = (thought_id, revision)
+        if epoch_fingerprint is not None:
+            guard = f"{guard} AND {RESTORE_EPOCH_FINGERPRINT_SQL} = ?"
+            params = (*params, RESTORE_EPOCH_METADATA_KEY, epoch_fingerprint)
+        return guard, params
+
     async def _get_edge_row(self, edge_id: str) -> aiosqlite.Row | None:
         # Write-lock classification: not a write path at all -- a plain SELECT.
         """Fetch a raw edge row without applying transformations.
@@ -5387,6 +5568,7 @@ class SqliteEngravaCore:
         thought: ThoughtRecord,
         *,
         expires_after_seconds: int | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Insert a thought, or update the matching row's mutable fields in place.
 
@@ -5414,8 +5596,9 @@ class SqliteEngravaCore:
         particular, an unchanged ``lifecycle_status`` is never re-asserted,
         which would otherwise be rejected as a same-state transition). The
         update reuses :meth:`update_thought`, so it carries the same
-        ``updated_cycle`` guard — and the same limits on what that guard catches
-        — and re-embeds when ``essence`` changed, exactly like any other edit.
+        ``revision`` guard (which covers that call's own read-to-write window,
+        and no more) and re-embeds when ``essence`` changed, exactly like any
+        other edit.
         A miss runs the same **two-phase** path as :meth:`get_or_create`: the
         exploratory probe above found nothing, so this call releases
         ``_write_lock``, ``_dedup_lock`` and any ``BEGIN IMMEDIATE`` it opened,
@@ -5441,6 +5624,31 @@ class SqliteEngravaCore:
         record"; choose ``create_thought(deduplicate=True)`` for
         confirmation-counting of repeated sightings.
 
+        **A token held across calls (opt-in).** With ``expected_revision`` the
+        caller asserts that a row holding this content exists and has not
+        changed since the token was read, so only the exploratory probe runs
+        and the call never inserts. In order: a token that is malformed, of an
+        unknown version or for another entity type is refused before anything
+        is read; the candidate's own metadata and provenance are validated as
+        always; the probe finds no row with this content, and the call raises
+        :class:`~engrava.domain.exceptions.StaleDataError` without running
+        :meth:`prepare_thought_for_insert` or the decisive probe, and inserts
+        nothing; the probe finds a row that is not the one the token names, and
+        the call raises :class:`~engrava.domain.exceptions.InvalidRevisionTokenError`;
+        the matched row's revision or the restore epoch is not the token's,
+        and the call raises ``StaleDataError`` (a no-op upsert is refused under
+        a stale token too: it cannot go stale silently); otherwise the call
+        proceeds as above, and a matched row that already equals the candidate
+        is returned unchanged. Every early token refusal listed here (no row
+        has this content, another row, a stale revision or epoch) closes the
+        probe's own transaction before raising, and leaves a caller's
+        untouched. A refusal that comes later, from the update's own validation
+        of the matched row (an invalid lifecycle transition, say), is not one
+        of those: it relies on the probe's exception handler, which does not
+        roll back inside a caller's :meth:`suspend_auto_commit` window. Without
+        ``expected_revision`` both probes, the preparation seam and the insert
+        behave exactly as described above.
+
         Args:
             thought: The desired thought state. On a miss it is passed through
                 :meth:`prepare_thought_for_insert` and inserted verbatim; on a
@@ -5450,6 +5658,10 @@ class SqliteEngravaCore:
                 thought is created. A hit does not re-arm TTL (``expires_at`` is
                 a system-managed field left untouched), matching
                 :meth:`get_or_create`.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for the row this content is
+                expected to match. ``None`` (the default) leaves the call
+                exactly as it was.
 
         Returns:
             The persisted thought record: the freshly inserted row on a miss, or
@@ -5460,18 +5672,31 @@ class SqliteEngravaCore:
                 size invariants (validated up front on both the hit and miss
                 paths) — or if :meth:`prepare_thought_for_insert` returns a
                 record that fails that same revalidation on a miss.
-            StaleDataError: If the matched row's guarded update writes no row —
-                another writer stamped a new ``updated_cycle`` between the hash
-                probe and the in-place update, or deleted the row. The probe and
-                the update are **not** one atomic step, and the guard is
-                :meth:`update_thought`'s: an ordinary competing edit to a field
-                this upsert also writes is overwritten silently rather than
-                reported here.
+            StaleDataError: If the matched row's guarded update writes no row:
+                another guarded write bumped the row's ``revision`` between
+                :meth:`update_thought`'s own read and its write, or deleted the
+                row. The probe and the update are **not** one atomic step, and
+                the guard is :meth:`update_thought`'s: it covers that one
+                read-to-write window, so a competing edit to a field this
+                upsert also writes that landed earlier is overwritten silently
+                rather than reported here, unless ``expected_revision`` is
+                given, which reports any change since the token was read.
             WriteContentionError: The cross-connection write lock could not be
                 acquired after retrying (see :meth:`_begin_dedup_write_lock`).
             ConnectionQuarantinedError: When the connection has been quarantined.
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed, has
+                an unknown version prefix, or was issued for another entity
+                type (raised before anything is read), or names a row other
+                than the one the content hash matched (raised after the
+                probe, with nothing written).
+
+        With ``expected_revision``, ``StaleDataError`` also means the content
+        matched no row, or the matched row's revision or the restore epoch is
+        not the token's; ``MalformedRestoreEpochError`` means the stored
+        restore epoch is not a non-negative integer.
 
         """
+        expectation = self._decode_thought_token(expected_revision, thought_id=None)
         self._ensure_connection_usable()
         # Validate up front so an invalid-metadata candidate raises consistently
         # on both the hit (update) and miss (insert) branches.
@@ -5479,16 +5704,24 @@ class SqliteEngravaCore:
         _validate_provenance(thought.provenance)
 
         # Phase 1 -- exploratory probe: a stable hit resolves right here, at
-        # zero seam calls, and never reaches phase 2 below.
+        # zero seam calls, and never reaches phase 2 below. With an expected
+        # revision it is the only probe there is: a miss is refused here.
         async with self._write_lock, self._dedup_lock:
             opened_transaction = not self._db.in_transaction
             async with self._serialize_dedup_probe(operation="upsert_by_hash"):
                 existing = await self._get_thought_by_content_hash(
                     _compute_content_hash(thought.content),
                 )
+                if expectation is not None:
+                    await self._check_upsert_expectation(
+                        expectation, existing, opened_transaction=opened_transaction
+                    )
                 if existing is not None:
                     return await self._upsert_matched_row(
-                        thought, existing, opened_transaction=opened_transaction
+                        thought,
+                        existing,
+                        opened_transaction=opened_transaction,
+                        expected_revision=expected_revision,
                     )
                 await self._end_exploratory_probe(opened_transaction=opened_transaction)
         # _write_lock, _dedup_lock and any BEGIN IMMEDIATE this call's own
@@ -5535,12 +5768,66 @@ class SqliteEngravaCore:
         finally:
             _DERIVATION_ORIGIN.reset(origin_token)
 
+    async def _check_upsert_expectation(
+        self,
+        expectation: DecodedRevisionToken,
+        existing: ThoughtRecord | None,
+        *,
+        opened_transaction: bool,
+    ) -> None:
+        """Refuse an ``upsert_by_hash`` whose token does not hold, closing the probe first.
+
+        Runs inside the exploratory probe's window, after it looked the content
+        hash up. The three refusals -- no row has this content, the matched row
+        is not the one the token names, the matched row's revision or the
+        restore epoch has moved -- all happen with the probe's own ``BEGIN
+        IMMEDIATE`` possibly open. Each ends that transaction itself, through
+        :meth:`_end_exploratory_probe` (a rollback of a transaction this call
+        opened, never a caller's), before raising. Leaving it to
+        :meth:`_serialize_dedup_probe`'s exception handler would not do: the
+        handler skips the rollback inside a caller's
+        :meth:`suspend_auto_commit` window, so a caller who caught the refusal
+        in an otherwise empty window would be left holding the probe's
+        transaction.
+
+        Args:
+            expectation: The decoded ``expected_revision``, already checked for
+                syntax, version and entity type.
+            existing: The row the content hash matched, or ``None``.
+            opened_transaction: Whether this call's own window opened the
+                transaction that may still be open, forwarded to
+                :meth:`_end_exploratory_probe`.
+
+        Raises:
+            StaleDataError: If no row has this content, or the matched row's
+                revision or the restore epoch is not the token's.
+            InvalidRevisionTokenError: If the token names another row than the
+                matched one.
+            MalformedRestoreEpochError: If the stored restore epoch is not a
+                non-negative integer.
+
+        """
+        if existing is None:
+            await self._end_exploratory_probe(opened_transaction=opened_transaction)
+            raise StaleDataError(
+                entity_type="ThoughtRecord",
+                entity_id=expectation.entity_id,
+                expected_version=expectation.revision,
+            )
+        try:
+            expectation.require_target(entity="thought", entity_id=existing.thought_id)
+            await self._read_thought_row_for_write(existing.thought_id, expectation)
+        except (StaleDataError, InvalidRevisionTokenError, MalformedRestoreEpochError):
+            await self._end_exploratory_probe(opened_transaction=opened_transaction)
+            raise
+
     async def _upsert_matched_row(
         self,
         thought: ThoughtRecord,
         existing: ThoughtRecord,
         *,
         opened_transaction: bool,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Hit branch shared by both of ``upsert_by_hash``'s probes.
 
@@ -5570,6 +5857,12 @@ class SqliteEngravaCore:
                 caller so the no-change branch can end its own transaction
                 without touching a caller's. See
                 :meth:`_end_exploratory_probe`.
+            expected_revision: The caller's token, already checked against
+                ``existing`` by :meth:`_check_upsert_expectation`, forwarded to
+                :meth:`update_thought` so its own early check and epoch-atomic
+                guard protect the write. Passed on only when given, so an
+                ``update_thought`` override that predates the keyword is
+                called exactly as before.
 
         Returns:
             ``existing`` unchanged when no field differs, or the record
@@ -5598,7 +5891,11 @@ class SqliteEngravaCore:
             # reservation is released without touching a caller's.
             await self._end_exploratory_probe(opened_transaction=opened_transaction)
             return existing
-        return await self.update_thought(existing.thought_id, **changes)
+        if expected_revision is None:
+            return await self.update_thought(existing.thought_id, **changes)
+        return await self.update_thought(
+            existing.thought_id, expected_revision=expected_revision, **changes
+        )
 
     async def bulk_store(
         self,
@@ -7076,7 +7373,56 @@ class SqliteEngravaCore:
         self._buffer_accesses([thought_id])
         return await self._hooks.on_retrieve(self._row_to_thought(row))
 
-    async def update_thought(self, thought_id: str, **changes: object) -> ThoughtRecord:
+    async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
+        """Retrieve a thought together with a token for the version read.
+
+        The caller-held half of optimistic concurrency: keep the token, and pass
+        it back as ``expected_revision`` to a later write on this thought. The
+        write is then refused with :class:`~engrava.domain.exceptions.StaleDataError`
+        if the thought changed in between, instead of only guarding the window
+        inside one call.
+
+        Behaves like :meth:`get_thought` in every other respect: it buffers an
+        access (unless access tracking is off or suppressed), and runs the
+        ``on_retrieve`` hook, so the record is the one ``get_thought`` returns.
+        The token describes the stored row, not the hook's result: a hook that
+        returns an enriched record, even one with another id, does not change
+        it. The row, the restore epoch and the token's revision are read in
+        one statement, so they come from one snapshot.
+
+        Args:
+            thought_id: UUID of the thought.
+
+        Returns:
+            The record and its token, or ``None`` if the thought is not found.
+
+        Raises:
+            MalformedRestoreEpochError: If the thought exists and the stored
+                restore epoch is not a non-negative integer.
+            ConnectionQuarantinedError: When the connection has been quarantined.
+
+        """
+        self._ensure_connection_usable()
+        read = await self._get_thought_row_versioned(thought_id)
+        if read is None:
+            return None
+        self._buffer_accesses([thought_id])
+        record = await self._hooks.on_retrieve(self._row_to_thought(read.row))
+        token = encode_revision_token(
+            epoch=read.epoch,
+            entity="thought",
+            entity_id=read.row["thought_id"],
+            revision=int(read.row["revision"]),
+        )
+        return Versioned(record=record, token=token)
+
+    async def update_thought(
+        self,
+        thought_id: str,
+        *,
+        expected_revision: RevisionToken | None = None,
+        **changes: object,
+    ) -> ThoughtRecord:
         """Update a thought's fields in place.
 
         Writes **only the columns this edit owns** — the fields ``changes``
@@ -7093,10 +7439,16 @@ class SqliteEngravaCore:
         guard on ``revision`` as read at the start of the call, and the engine
         itself increments ``revision`` by one on every guarded write to this
         row — atomically, in the same ``UPDATE`` that checks it — so no caller
-        action is needed to arm it. ``StaleDataError`` therefore means the
-        guarded ``UPDATE`` matched no row, which happens when **any** other
-        guarded write landed on this row since it was read here **or the row
-        was deleted**; it does not distinguish the two.
+        action is needed to arm it. Without ``expected_revision``,
+        ``StaleDataError`` therefore means the guarded ``UPDATE`` matched no
+        row, which happens when **any** other guarded write landed on this row
+        since it was read here **or the row was deleted**; it does not
+        distinguish the two, and the guard covers this one call's
+        read-to-write window only. With ``expected_revision`` there is a second,
+        earlier cause, described under the token paragraph below: the token is
+        compared with the row right after it is read, before any ``UPDATE`` is
+        attempted, so the error is raised for a stale token even when the row
+        is unchanged and only the restore epoch moved.
 
         **The read, the validation, and the write are now one critical section
         with respect to every other task on this instance:** the whole span
@@ -7107,8 +7459,8 @@ class SqliteEngravaCore:
         read and its write. Concretely: a competing edit to the **same** field
         cannot be silently discarded by an interleaved write racing this
         one (each such call runs to completion before the next one's own
-        read), a competing cycle stamp cannot spuriously reject an
-        unrelated edit that merely happened to straddle it, and a
+        read), another task's write cannot land between this call's read and
+        its write and make it fail with ``StaleDataError``, and a
         ``lifecycle_status`` transition is validated against a row that no
         concurrent call on this instance can move out from under it mid-check.
         This governs concurrent calls **on this store instance** only — a
@@ -7138,8 +7490,32 @@ class SqliteEngravaCore:
         journaled. Use :meth:`confirm_thought` to record a confirmation.
         ``updated_at`` stays caller-settable.
 
+        **A token held across calls (opt-in).** ``expected_revision`` takes the
+        token a :meth:`get_thought_versioned` read returned. The update is then
+        refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
+        thought changed since that read, or if ``engrava restore`` ran on the
+        database since then, whatever the call itself would have done. The
+        order of refusals is fixed: the engine-owned fields, then a token that
+        cannot belong to this call
+        (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
+        an absent thought, then a stale token (the token's revision or restore
+        epoch is not the current one, compared right after the row is read and
+        before any ``UPDATE`` is attempted), and only then everything the
+        update validates against the stored row (the ``created_at`` guard, the
+        lifecycle transition, the field and metadata checks). A stale token is
+        therefore reported even for an update the stored row would have
+        refused, but an engine-owned field still wins over it. The
+        write also requires, in the same ``UPDATE`` statement that checks the
+        ``revision``, that the stored restore epoch is still the one the
+        token's check saw, so a restore that commits between the check and the
+        write cannot slip through. Without ``expected_revision`` nothing
+        changes: the call behaves exactly as described above.
+
         Args:
             thought_id: UUID of the thought to update.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for this thought. ``None``
+                (the default) leaves the call exactly as it was.
             **changes: Fields to update.
 
         Returns:
@@ -7149,13 +7525,19 @@ class SqliteEngravaCore:
             EngineOwnedFieldError: If ``changes`` names ``confirmation_count``,
                 ``access_count``, ``last_accessed_at`` or
                 ``action_outcome_score``.
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist when the call
                 starts, or if the row was deleted before the write could be read
                 back.
             StaleDataError: If the guarded write matches no row — another
                 guarded write landed on this row since it was read here, or it
-                was deleted. Nothing of this update is written when it is
-                raised.
+                was deleted, or, with ``expected_revision``, the token's
+                revision or restore epoch is not the current one. Nothing of
+                this update is written when it is raised.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
             ValueError: If the post-``evolve`` metadata violates the
                 metadata-shape or size invariants enforced by
                 :func:`_validate_metadata`, or if the post-``evolve``
@@ -7168,34 +7550,36 @@ class SqliteEngravaCore:
 
         """
         _refuse_engine_owned_fields("ThoughtRecord", changes)
+        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
         self._ensure_connection_usable()
         async with self._write_lock:
-            current_row = await self._get_thought_row(thought_id)
-            if current_row is None:
-                raise ThoughtNotFoundError(thought_id)
+            current_row, epoch_fingerprint = await self._read_thought_row_for_write(
+                thought_id, expectation
+            )
 
             current = self._row_to_thought(current_row)
 
-            expected_revision = int(current_row["revision"])
+            guarded_revision = int(current_row["revision"])
             updated = current.evolve(**changes)
 
             _validate_metadata(updated.metadata)
             _validate_provenance(updated.provenance)
 
             columns = self._thought_update_columns(current, updated)
+            guard, guard_params = self._thought_write_guard(
+                thought_id, guarded_revision, epoch_fingerprint
+            )
             async with self._write_readback_savepoint("update_thought_readback", begin="DEFERRED"):
                 cursor = await self._execute_revision_guarded_write(
-                    _build_update_sql(
-                        "thought", columns, self._CORE_UPDATE_GUARD, bump_column="revision"
-                    ),
-                    (*columns.values(), thought_id, expected_revision),
+                    _build_update_sql("thought", columns, guard, bump_column="revision"),
+                    (*columns.values(), *guard_params),
                     operation="update_thought",
                 )
                 if cursor.rowcount == 0:
                     raise StaleDataError(
                         entity_type="ThoughtRecord",
                         entity_id=thought_id,
-                        expected_version=expected_revision,
+                        expected_version=guarded_revision,
                     )
 
                 persisted = await self._read_back_thought(thought_id)
@@ -7234,7 +7618,11 @@ class SqliteEngravaCore:
         return persisted
 
     async def restore_thought(
-        self, thought_id: str, *, current_cycle: int | None = None
+        self,
+        thought_id: str,
+        *,
+        current_cycle: int | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Restore an archived thought to ``ACTIVE``, clearing its archive stamp.
 
@@ -7270,31 +7658,51 @@ class SqliteEngravaCore:
         it, without disturbing a caller-owned transaction already in
         progress.
 
+        **A token held across calls (opt-in).** With ``expected_revision`` the
+        restore is refused with
+        :class:`~engrava.domain.exceptions.StaleDataError` if the thought
+        changed (or ``engrava restore`` ran) since the token was read. The check
+        follows the argument checks and comes before the ``ARCHIVED`` check, so
+        a thought that is no longer archived because it changed reports
+        ``StaleDataError``, not
+        ``InvalidTransitionError``. See :meth:`update_thought` for the order of
+        refusals and the epoch-atomic guard, which apply here unchanged.
+
         Args:
             thought_id: UUID of the archived thought to restore.
             current_cycle: Optional cycle to stamp as the new ``updated_cycle``;
                 when omitted the ``updated_cycle`` is left unchanged.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for this thought. ``None``
+                (the default) leaves the call exactly as it was.
 
         Returns:
             The restored thought record (``lifecycle_status`` is ``ACTIVE``).
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist, or if the row
                 was deleted before the write could be read back.
             InvalidTransitionError: If the thought is not currently ``ARCHIVED``.
             StaleDataError: If the guarded write matches no row — another
                 guarded write landed on this row since it was read here, or it
                 was deleted (see :meth:`update_thought` for what that guard
-                does and does not catch). Nothing of the restore is written
-                when it is raised.
+                does and does not catch), or, with ``expected_revision``, the
+                token's revision or restore epoch is not the current one.
+                Nothing of the restore is written when it is raised.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
 
         """
+        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
         async with self._write_lock:
-            current_row = await self._get_thought_row(thought_id)
-            if current_row is None:
-                raise ThoughtNotFoundError(thought_id)
+            current_row, epoch_fingerprint = await self._read_thought_row_for_write(
+                thought_id, expectation
+            )
             current = self._row_to_thought(current_row)
 
             if current.lifecycle_status is not LifecycleStatus.ARCHIVED:
@@ -7304,7 +7712,7 @@ class SqliteEngravaCore:
                     target_state=LifecycleStatus.ACTIVE.value,
                 )
 
-            expected_revision = int(current_row["revision"])
+            guarded_revision = int(current_row["revision"])
             # Pass the enum (not its value) so ``evolve`` runs the state-machine
             # transition check — the ARCHIVED -> ACTIVE edge is what makes the
             # archive reversible.
@@ -7318,19 +7726,20 @@ class SqliteEngravaCore:
             updated = current.evolve(**changes)
 
             columns = self._thought_update_columns(current, updated)
+            guard, guard_params = self._thought_write_guard(
+                thought_id, guarded_revision, epoch_fingerprint
+            )
             async with self._write_readback_savepoint("restore_thought_readback", begin="DEFERRED"):
                 cursor = await self._execute_revision_guarded_write(
-                    _build_update_sql(
-                        "thought", columns, self._CORE_UPDATE_GUARD, bump_column="revision"
-                    ),
-                    (*columns.values(), thought_id, expected_revision),
+                    _build_update_sql("thought", columns, guard, bump_column="revision"),
+                    (*columns.values(), *guard_params),
                     operation="restore_thought",
                 )
                 if cursor.rowcount == 0:
                     raise StaleDataError(
                         entity_type="ThoughtRecord",
                         entity_id=thought_id,
-                        expected_version=expected_revision,
+                        expected_version=guarded_revision,
                     )
 
                 persisted = await self._read_back_thought(thought_id)
@@ -7351,6 +7760,8 @@ class SqliteEngravaCore:
         self,
         thought_id: str,
         valid_until: str,
+        *,
+        expected_revision: RevisionToken | None = None,
     ) -> ThoughtRecord:
         """Close a thought's valid-time interval at the given instant.
 
@@ -7368,34 +7779,58 @@ class SqliteEngravaCore:
         * It is **idempotent**: invalidating with the same ``valid_until``
           twice converges to the same stored value.
 
+        **A token held across calls (opt-in).** With ``expected_revision`` the
+        call is refused with
+        :class:`~engrava.domain.exceptions.StaleDataError` if the thought
+        changed (or ``engrava restore`` ran) since the token was read. The
+        token is checked at this method's first read, before the interval
+        ordering, which depends on the stored row, and is then forwarded to
+        :meth:`update_thought`, whose own check and epoch-atomic guard catch a
+        change between the two reads and the write. The malformed-token and
+        malformed-``valid_until`` refusals are argument checks and come
+        first, in that order.
+
         Args:
             thought_id: UUID of the thought to invalidate.
             valid_until: ISO-8601 instant at which the fact stops being
                 valid. Stored as the thought's ``valid_until`` bound.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for this thought. ``None``
+                (the default) leaves the call exactly as it was.
 
         Returns:
             The updated thought record.
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist.
-            StaleDataError: If the guarded write matches no row — a competing
-                cycle stamp or a delete (see :meth:`update_thought`).
+            StaleDataError: If the guarded write matches no row (another
+                guarded write bumped the row's ``revision``, or deleted it; see
+                :meth:`update_thought`), or, with ``expected_revision``, the
+                token's revision or restore epoch is not the current one.
             ValueError: If ``valid_until`` is not a valid ISO-8601 timestamp,
                 or is earlier than the thought's existing ``valid_from`` (an
                 inverted validity interval), or either bound has no UTC form
                 within the supported ``datetime`` range.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
 
         """
+        expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
         normalized = validate_iso8601_nullable(valid_until)
-        existing_row = await self._get_thought_row(thought_id)
-        if existing_row is None:
-            raise ThoughtNotFoundError(thought_id)
+        existing_row, _ = await self._read_thought_row_for_write(thought_id, expectation)
         # Guard the mutation path explicitly: the invalidate write closes an
         # existing interval, so a caller cannot depend on the model validator
         # firing only at construction time. Reject a ``valid_until`` that would
         # invert the stored interval before the row is updated.
         validate_interval_ordering(existing_row["valid_from"], normalized)
-        return await self.update_thought(thought_id, valid_until=normalized)
+        if expected_revision is None:
+            return await self.update_thought(thought_id, valid_until=normalized)
+        return await self.update_thought(
+            thought_id, valid_until=normalized, expected_revision=expected_revision
+        )
 
     async def list_thoughts(  # noqa: C901
         self,

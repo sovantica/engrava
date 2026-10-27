@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
+    from engrava.domain.models.versioned import RevisionToken, Versioned
     from engrava.domain.protocols.hooks import MindQLExtension
     from engrava.mindql.executor import MindQLResult
     from engrava.mindql.parser import MindQLQuery
@@ -294,6 +295,24 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         """
         async with self._reading():
             return await self._inner.get_thought(thought_id)
+
+    async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
+        """Retrieve a thought together with a token for the version read.
+
+        Delegated like :meth:`get_thought`, inside the wrapped store's
+        ``suppress_access_tracking`` block, so the read stages no access write.
+        The token is for the caller to hold; the view rejects every write that
+        could use it.
+
+        Args:
+            thought_id: UUID of the thought to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
+
+        """
+        async with self._reading():
+            return await self._inner.get_thought_versioned(thought_id)
 
     async def list_thoughts(
         self,
@@ -677,6 +696,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         thought: ThoughtRecord,  # noqa: ARG002
         *,
         expires_after_seconds: int | None = None,  # noqa: ARG002
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
@@ -722,7 +742,13 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "remember"
         raise ReadOnlyViolationError(msg)
 
-    async def update_thought(self, thought_id: str, **changes: object) -> NoReturn:  # noqa: ARG002
+    async def update_thought(
+        self,
+        thought_id: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
+        **changes: object,  # noqa: ARG002
+    ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
         Raises:
@@ -737,6 +763,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         thought_id: str,  # noqa: ARG002
         *,
         current_cycle: int | None = None,  # noqa: ARG002
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
@@ -894,6 +921,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         self,
         thought_id: str,  # noqa: ARG002
         valid_until: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 

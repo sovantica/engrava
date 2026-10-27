@@ -373,6 +373,26 @@ non-empty `extensions` map raises `ReadOnlyViolationError` before anything runs.
 **What to do.** Nothing, unless you caught `AttributeError` from one of those calls: catch
 `ReadOnlyViolationError` instead.
 
+**New: a caller-held token guards a thought write against a change made since the read.**
+
+**Who is affected.** Nobody has to change anything: the token is opt-in, and a call without it behaves exactly as
+before. It is for code that reads a thought, works for a while, and writes back later.
+
+**What changed.** `get_thought_versioned(thought_id)` returns the thought with a `RevisionToken` in a
+`Versioned(record, token)` envelope, and `update_thought()`, `restore_thought()`, `invalidate_thought()` and
+`upsert_by_hash()` take a keyword-only `expected_revision`. With a token, the write raises `StaleDataError` if the
+thought changed since the read, or if `engrava restore` ran on the database since then. A token that is malformed,
+or was issued for another thought, raises the new `InvalidRevisionTokenError`. Omit the keyword, or pass `None`, and
+nothing changes. With a token, `upsert_by_hash()` runs only its first probe and never inserts: a miss raises
+`StaleDataError`. `Versioned`, `RevisionToken` and `InvalidRevisionTokenError` are exported from `engrava`.
+
+**What to do.** To use it: read with `get_thought_versioned()`, write with `expected_revision=versioned.token`, and
+on `StaleDataError` read again (see [the caller-held token](concurrency.md#the-caller-held-token)). Treat the token as
+opaque. Code that implements the protocols itself has two things to add: `EngravaReadProtocol` declares
+`get_thought_versioned()`, so a custom read store needs it to keep passing `isinstance(store, EngravaReadProtocol)`,
+and `EngravaCoreProtocol` declares the keyword on `update_thought()`, `restore_thought()` and `upsert_by_hash()`. A
+subclass that overrides `update_thought()` should accept `expected_revision` and pass it on.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

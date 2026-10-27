@@ -392,6 +392,14 @@ class TestOffOnPair:
 # and the correct response to it firing here is a deliberate update to this
 # baseline, not a silenced test.
 #
+# Extended with Versioned, RevisionToken and InvalidRevisionTokenError:
+# deliberate core exports, the envelope and token a caller holds across calls
+# and the error for a token that cannot belong to the call. Not benchmark code.
+#
+# Extended with MalformedRestoreEpochError: a deliberate core export, raised by
+# the versioned read and by a write given a token when the stored restore epoch
+# is corrupt. Not benchmark code.
+#
 # Extended with EngineOwnedFieldError: a deliberate core export, raised by
 # update_thought() and update_edge() when a call names an engine-owned field
 # (confirmation_count, access_count, last_accessed_at or action_outcome_score).
@@ -466,6 +474,7 @@ _ALL_BASELINE = frozenset(
         "InvalidFilterError",
         "InvalidFilterPathError",
         "InvalidRecencyArgumentError",
+        "InvalidRevisionTokenError",
         "InvalidTransitionError",
         "JournalConfig",
         "JournalEntry",
@@ -475,6 +484,7 @@ _ALL_BASELINE = frozenset(
         "KnowledgeSource",
         "LatencyHistogram",
         "LifecycleStatus",
+        "MalformedRestoreEpochError",
         "MaxCycleProvider",
         "MetadataFilter",
         "MetricsConfig",
@@ -502,6 +512,7 @@ _ALL_BASELINE = frozenset(
         "RecencyModeConflictError",
         "RecencySignal",
         "ReferentialIntegrityError",
+        "RevisionToken",
         "RoleAwareEmbeddingProvider",
         "SchemaVersionError",
         "ScoringContext",
@@ -527,6 +538,7 @@ _ALL_BASELINE = frozenset(
         "ThoughtVisibility",
         "VectorDimensionMismatchError",
         "VerificationStatus",
+        "Versioned",
         "VisibilityQueryFilter",
         "WriteContentionError",
         "WriteLockTimeoutError",

@@ -64,27 +64,41 @@ class ActionNotFoundError(EngravaError):
 
 
 class StaleDataError(EngravaError):
-    """Raised when a guarded write matches no row.
+    """Raised when a guarded write matches no row, or a held token is stale.
 
-    Two situations produce that, and this error does not tell them apart:
-    another guarded write landed on this row (bumping its ``revision``)
-    between this operation's read and its write, or the row was deleted in
-    that window. Either way nothing of the operation was applied.
+    Without a caller token, two situations produce a guarded write that
+    matches no row, and this error does not tell them apart: another guarded
+    write landed on this row (bumping its ``revision``) between this
+    operation's read and its write, or the row was deleted in that window.
+    Either way nothing of the operation was applied.
 
     Unlike the ``updated_cycle`` guard this replaced — which nothing in
     engrava advanced on its own, so an ordinary competing edit passed it
     silently — the engine bumps ``revision`` by one on *every* guarded write
-    to a row, automatically. So this error now means what its name says: the
-    row really did move since this call read it (or it is gone). It is still
-    broader than "the row changed" in one direction — a delete raises it too,
-    since there is no longer a row to distinguish "moved" from "gone" against.
-    Recover by re-reading the record (which may now be gone) and recomputing
-    the change.
+    to a row, automatically. So, for a call without a token, this error means
+    what its name says: the row really did move since this call read it (or it
+    is gone). It is still broader than "the row changed" in one direction: a
+    delete raises it too, since there is no longer a row to distinguish
+    "moved" from "gone" against. Recover by re-reading the record (which may
+    now be gone) and recomputing the change.
+
+    A write given an ``expected_revision`` token has a second, earlier cause.
+    Right after reading the row, before any write is attempted, the engine
+    compares the token with the row: if the token's ``revision`` is not the
+    row's, or the token's restore epoch is not the database's (``engrava
+    restore`` ran since the token was issued), the write is refused with this
+    error even though the row may be unchanged, as when only the epoch moved.
+    That check follows the argument checks (an engine-owned field, a token
+    that cannot belong to the call) and comes before every validation that
+    depends on the stored row, so a stale token is reported even for a write
+    the stored row would have refused. A token that is malformed, or belongs
+    to another entity, raises :class:`InvalidRevisionTokenError` instead.
 
     Args:
         entity_type: Type of entity (e.g., 'ThoughtRecord').
         entity_id: Identifier of the entity.
-        expected_version: The ``revision`` the caller's guarded write expected.
+        expected_version: The ``revision`` the caller's guarded write expected;
+            with a token, the revision the token names.
 
     """
 
@@ -95,6 +109,31 @@ class StaleDataError(EngravaError):
         super().__init__(
             f"Stale data: {entity_type} {entity_id} was modified since version {expected_version}"
         )
+
+
+class InvalidRevisionTokenError(EngravaError):
+    """Raised when an ``expected_revision`` token cannot belong to the call.
+
+    The token a write is given must be one the engine issued, for the entity
+    the write targets. This error means it is not: the string is malformed or
+    carries a version prefix this engine does not know, or it was issued for a
+    different entity type or a different id than the call's target. In
+    ``upsert_by_hash`` the id is compared with the row the content hash
+    matched, so it can only be checked once the probe has found that row.
+
+    It is a mistake in the call's arguments, not a sign that the data moved:
+    a token that is well formed but out of date raises
+    :class:`StaleDataError` instead. Recover by passing a token read from the
+    same entity, unchanged.
+
+    Args:
+        reason: Why the token cannot be used. Never contains the token itself.
+
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Invalid revision token: {reason}")
 
 
 class EngineOwnedFieldError(EngravaError):

@@ -116,13 +116,17 @@
       "kind": "coroutine function",
       "signature": "(self, thought_id: 'str') -> 'ThoughtRecord | None'"
     },
+    "get_thought_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'Versioned[ThoughtRecord] | None'"
+    },
     "invalidate_edge": {
       "kind": "coroutine function",
       "signature": "(self, edge_id: 'str', valid_until: 'str') -> 'EdgeRecord'"
     },
     "invalidate_thought": {
       "kind": "coroutine function",
-      "signature": "(self, thought_id: 'str', valid_until: 'str') -> 'ThoughtRecord'"
+      "signature": "(self, thought_id: 'str', valid_until: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
     },
     "journal": {
       "kind": "property",
@@ -166,7 +170,7 @@
     },
     "restore_thought": {
       "kind": "coroutine function",
-      "signature": "(self, thought_id: 'str', *, current_cycle: 'int | None' = None) -> 'ThoughtRecord'"
+      "signature": "(self, thought_id: 'str', *, current_cycle: 'int | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
     },
     "retire_orphan_reflections": {
       "kind": "coroutine function",
@@ -218,11 +222,11 @@
     },
     "update_thought": {
       "kind": "coroutine function",
-      "signature": "(self, thought_id: 'str', **changes: 'object') -> 'ThoughtRecord'"
+      "signature": "(self, thought_id: 'str', *, expected_revision: 'RevisionToken | None' = None, **changes: 'object') -> 'ThoughtRecord'"
     },
     "upsert_by_hash": {
       "kind": "coroutine function",
-      "signature": "(self, thought: 'ThoughtRecord', *, expires_after_seconds: 'int | None' = None) -> 'ThoughtRecord'"
+      "signature": "(self, thought: 'ThoughtRecord', *, expires_after_seconds: 'int | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
     },
     "vector_arm_degradation_count": {
       "kind": "property",
@@ -287,6 +291,7 @@
     "_TaskReentrantLock",
     "_UNIQUE_CONSTRAINT_ERRORCODES",
     "_VEC0_OVERFETCH_CAP",
+    "_VersionedThoughtRow",
     "_WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS",
     "_ZERO_FRACTION_GLOB",
     "_action_outcome_value",
