@@ -75,9 +75,10 @@ to one field. The limits: one store used from several event loops is not
 supported (use one store per loop), and a read-modify-write *your own code*
 spans across two separate calls (`get_thought()` now, `update_thought()` later)
 is not covered by default: serialise that yourself when tasks genuinely compete
-for a row, or, for a thought, opt in to a revision token (read with
-`get_thought_versioned()`, write with `expected_revision=`) and the later write
-is refused with `StaleDataError` if the thought changed in between. See
+for a row, or, for a thought, an edge or an action, opt in to a revision token
+(read with `get_thought_versioned()`, `get_edge_versioned()` or
+`get_action_versioned()`, write with `expected_revision=`) and the later write
+is refused with `StaleDataError` if the row changed in between. See
 [Concurrency](concurrency.md#many-async-tasks-one-store) and
 [the caller-held token](concurrency.md#the-caller-held-token).
 

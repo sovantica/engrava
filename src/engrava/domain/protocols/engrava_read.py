@@ -443,6 +443,25 @@ class EngravaReadProtocol(Protocol):
         """
         ...
 
+    async def get_edge_versioned(self, edge_id: str) -> Versioned[EdgeRecord] | None:
+        """Retrieve an edge by its ID, together with a token for the version read.
+
+        The single-id read for an edge. The record is the one ``get_edges``
+        returns for it (no retrieval hook runs and no access is buffered). The
+        token names the stored row and the database's restore epoch; pass it,
+        unchanged, as ``expected_revision`` to a later ``update_edge`` or
+        ``invalidate_edge`` on this edge to have the write refused if the edge
+        changed in between.
+
+        Args:
+            edge_id: UUID of the edge to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
+
+        """
+        ...
+
     async def get_edges(
         self,
         thought_id: str,
@@ -510,6 +529,24 @@ class EngravaReadProtocol(Protocol):
 
         Returns:
             The EmbeddingRecord, or None if not found.
+
+        """
+        ...
+
+    async def get_action_versioned(self, action_id: str) -> Versioned[ActionRecord] | None:
+        """Retrieve an action by its ID, together with a token for the version read.
+
+        The single-id read for an action. The record is the one ``get_actions``
+        returns for it (no retrieval hook runs and no access is buffered). The
+        token names the stored row and the database's restore epoch; pass it,
+        unchanged, as ``expected_revision`` to a later ``update_action`` on this
+        action to have the write refused if the action changed in between.
+
+        Args:
+            action_id: UUID of the action to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
 
         """
         ...

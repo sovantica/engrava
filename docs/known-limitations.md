@@ -193,9 +193,10 @@ writers editing the same field, serialised through that guard, still resolve
 last-write-wins, which is the correct outcome for two genuine edits; what the
 guard removes is a write being torn or lost without any signal at all. A read in
 one call and a write in a later one are covered by none of this unless you opt
-in: for a thought, a revision token from `get_thought_versioned()`, passed back
-as `expected_revision`, makes the later write raise `StaleDataError` if the
-thought changed in between. The calls without it behave as described above, and
+in: for a thought, an edge or an action, a revision token from
+`get_thought_versioned()`, `get_edge_versioned()` or `get_action_versioned()`,
+passed back as `expected_revision`, makes the later write raise `StaleDataError`
+if the row changed in between. The calls without it behave as described above, and
 the token does not make a second writer on one file a supported topology. See
 [Optimistic concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)
 for the full contract.

@@ -708,6 +708,27 @@ class _VersionedThoughtRow(NamedTuple):
     fingerprint: str
 
 
+class _VersionedRow(NamedTuple):
+    """An edge or action row read together with the restore epoch, from one snapshot.
+
+    The counterpart of :class:`_VersionedThoughtRow` for the two other
+    entities that carry a ``revision``.
+
+    Attributes:
+        row: The ``edge`` or ``action`` row (the epoch columns ride along under
+            private names, which every row mapper ignores).
+        epoch: The restore epoch, validated by
+            :func:`~engrava.infrastructure.sqlite.core.restore_epoch.interpret_restore_epoch`.
+        fingerprint: The lossless fingerprint of the stored epoch value, to be
+            bound into a guarded write that must prove the epoch did not move.
+
+    """
+
+    row: aiosqlite.Row
+    epoch: int
+    fingerprint: str
+
+
 #: Outcome value contributed by a CONFIRMED action, keyed by its verification
 #: status. A CONFIRMED action that verification later contradicts (FAILED)
 #: scores ``0.0``; a fully-verified success scores ``1.0``; every intermediate
@@ -4319,6 +4340,49 @@ class SqliteEngravaCore:
         """
         cursor = await self._db.execute("SELECT * FROM edge WHERE edge_id = ?", (edge_id,))
         return await cursor.fetchone()
+
+    async def _get_row_versioned(
+        self, table: Literal["edge", "action"], entity_id: str
+    ) -> _VersionedRow | None:
+        """Fetch a raw edge or action row together with the restore epoch, in one statement.
+
+        The counterpart of :meth:`_get_thought_row_versioned` for the two other
+        entities: the row, whether the epoch key exists, its raw value and its
+        fingerprint all come from a single ``SELECT``, so they describe one
+        snapshot of the database, and the value is validated in Python by the
+        rule the CLI's reader uses.
+
+        Args:
+            table: ``"edge"`` or ``"action"``; the id column is ``<table>_id``.
+            entity_id: UUID of the edge or action.
+
+        Returns:
+            The row with its epoch, or ``None`` if there is no such row (then
+            nothing about the epoch is read or validated).
+
+        Raises:
+            MalformedRestoreEpochError: If the row exists and the stored epoch
+                is not a non-negative integer.
+
+        """
+        cursor = await self._db.execute(
+            f"SELECT {table}.*, "  # noqa: S608 -- table is one of two literals; every value is bound
+            "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
+            "(SELECT value FROM _metadata WHERE key = ?) AS _epoch_raw, "
+            f"{RESTORE_EPOCH_FINGERPRINT_SQL} AS _epoch_fingerprint "
+            f"FROM {table} WHERE {table}_id = ?",
+            (
+                RESTORE_EPOCH_METADATA_KEY,
+                RESTORE_EPOCH_METADATA_KEY,
+                RESTORE_EPOCH_METADATA_KEY,
+                entity_id,
+            ),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        epoch = interpret_restore_epoch(present=bool(row["_epoch_present"]), raw=row["_epoch_raw"])
+        return _VersionedRow(row=row, epoch=epoch, fingerprint=row["_epoch_fingerprint"])
 
     # ------------------------------------------------------------------
     # ThoughtRecord CRUD
@@ -8256,7 +8320,13 @@ class SqliteEngravaCore:
             await self._maybe_commit()
         return edge
 
-    async def update_edge(self, edge_id: str, **changes: object) -> EdgeRecord:
+    async def update_edge(
+        self,
+        edge_id: str,
+        *,
+        expected_revision: RevisionToken | None = None,
+        **changes: object,
+    ) -> EdgeRecord:
         """Update an edge by its ID.
 
         Writes **only the columns whose value this edit changes**, so a field
@@ -8282,8 +8352,9 @@ class SqliteEngravaCore:
         so any other guarded write that landed on this row since it was read
         here — or a delete — makes the ``UPDATE`` match no row, and this call
         raises ``StaleDataError`` rather than silently overwriting. An edit
-        that changes nothing issues no ``UPDATE`` at all (see below), so it
-        cannot go stale — there is nothing for it to be stale against. It is a
+        that changes nothing issues no ``UPDATE`` at all (see below), so,
+        without ``expected_revision``, it cannot go stale: there is nothing
+        for it to be stale against. It is a
         read-modify-write like :meth:`update_thought`, and shares the same
         task-reentrant :attr:`_write_lock` critical section: the
         read, the merge, and the write are atomic with respect to every other
@@ -8310,8 +8381,33 @@ class SqliteEngravaCore:
         write lock, the row read and ``model_validate``, whatever the value and
         whether or not the edge exists. Nothing is read, written or journaled.
 
+        **A token held across calls (opt-in).** ``expected_revision`` takes the
+        token a :meth:`get_edge_versioned` read returned. The update is then
+        refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
+        edge changed since that read, or if ``engrava restore`` ran on the
+        database since then, whatever the call itself would have done. The
+        order of refusals is fixed, as in :meth:`update_thought`: the
+        engine-owned fields, then a token that cannot belong to this call
+        (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
+        an absent edge (``ValueError``, as without a token), then a stale
+        token (compared right after the row is read and before the merge), and
+        only then everything the update validates (the field and metadata
+        checks). A stale token is therefore reported even for an update the
+        stored row would have refused, and also for an edit that changes
+        nothing: with a token, a no-op is not a success when the token is
+        stale. A no-op under a current token behaves as it always did,
+        including its journal entry. When an ``UPDATE`` runs, it also requires,
+        in the same statement that checks the ``revision``, that the stored
+        restore epoch is still the one the check saw, so a restore that
+        commits between the check and the write cannot slip through. Without
+        ``expected_revision`` nothing changes: the call behaves exactly as
+        described above.
+
         Args:
             edge_id: UUID of the edge to update.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_edge_versioned` for this edge. ``None`` (the
+                default) leaves the call exactly as it was.
             **changes: Fields to update.
 
         Returns:
@@ -8321,6 +8417,9 @@ class SqliteEngravaCore:
             EngineOwnedFieldError: If ``changes`` names ``confirmation_count``,
                 ``access_count``, ``last_accessed_at`` or
                 ``action_outcome_score``.
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ValueError: If the edge does not exist at the initial read, or if
                 the merged ``metadata`` violates the shared metadata contract
                 (a non-scalar / list value, a non-finite float, or a
@@ -8329,25 +8428,29 @@ class SqliteEngravaCore:
                 row — another guarded write landed on this row since it was
                 read here (including a delete, and including a delete
                 followed by a different row recreated under the same
-                ``edge_id`` before the read-back could run). Nothing of this
-                update is written when it is raised.
+                ``edge_id`` before the read-back could run), or, with
+                ``expected_revision``, the token's revision or restore epoch
+                is not the current one. Nothing of this update is written
+                when it is raised.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
 
         """
         _refuse_engine_owned_fields("EdgeRecord", changes)
+        expectation = self._decode_entity_token(expected_revision, entity="edge", entity_id=edge_id)
         async with self._write_lock:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought / cleanup_expired.
             opened_transaction = not self._db.in_transaction
 
-            current_row = await self._get_edge_row(edge_id)
-            if current_row is None:
-                msg = f"Edge not found: {edge_id}"
-                raise ValueError(msg)
+            current_row, epoch_fingerprint = await self._read_edge_row_for_write(
+                edge_id, expectation
+            )
 
             current = _row_to_edge(current_row)
-            expected_revision = int(current_row["revision"])
+            guarded_revision = int(current_row["revision"])
             updated = type(current).model_validate({**current.model_dump(mode="json"), **changes})
             _validate_metadata(updated.metadata)
 
@@ -8357,6 +8460,9 @@ class SqliteEngravaCore:
                 for name, value in _edge_to_core_columns(updated).items()
                 if before[name] != value
             }
+            guard, guard_params = self._revision_write_guard(
+                "edge_id", edge_id, guarded_revision, epoch_fingerprint
+            )
             async with self._write_readback_savepoint("update_edge_readback", begin="DEFERRED"):
                 # Sampled *inside* the savepoint, immediately after its own
                 # ``SAVEPOINT`` statement -- not before it. A caller-owned
@@ -8371,20 +8477,15 @@ class SqliteEngravaCore:
                 changes_before = self._db.total_changes
                 if columns:
                     cursor = await self._execute_revision_guarded_write(
-                        _build_update_sql(
-                            "edge",
-                            columns,
-                            "edge_id = ? AND revision = ?",
-                            bump_column="revision",
-                        ),
-                        (*columns.values(), edge_id, expected_revision),
+                        _build_update_sql("edge", columns, guard, bump_column="revision"),
+                        (*columns.values(), *guard_params),
                         operation="update_edge",
                     )
                     if cursor.rowcount == 0:
                         raise StaleDataError(
                             entity_type="EdgeRecord",
                             entity_id=edge_id,
-                            expected_version=expected_revision,
+                            expected_version=guarded_revision,
                         )
 
                 persisted = await self._read_back_edge(edge_id)
@@ -8446,10 +8547,156 @@ class SqliteEngravaCore:
             raise ValueError(msg)
         return _row_to_edge(row)
 
+    @staticmethod
+    def _decode_entity_token(
+        expected_revision: RevisionToken | None,
+        *,
+        entity: Literal["edge", "action"],
+        entity_id: str,
+    ) -> DecodedRevisionToken | None:
+        """Read the ``expected_revision`` an edge or action write was given, as an argument check.
+
+        The counterpart of :meth:`_decode_thought_token`. Called before
+        anything is read, so a token that cannot belong to the call is refused
+        without touching storage.
+
+        Args:
+            expected_revision: The token the caller passed, or ``None``.
+            entity: The entity type the call targets.
+            entity_id: The id the call targets.
+
+        Returns:
+            The decoded token, or ``None`` when no expectation was given.
+
+        Raises:
+            InvalidRevisionTokenError: If the token is malformed, has an
+                unknown version prefix, or was issued for another entity type
+                or another id.
+
+        """
+        if expected_revision is None:
+            return None
+        decoded = decode_revision_token(expected_revision)
+        decoded.require_target(entity=entity, entity_id=entity_id)
+        return decoded
+
+    @staticmethod
+    def _require_current_version(
+        expectation: DecodedRevisionToken,
+        read: _VersionedRow,
+        *,
+        entity_type: str,
+        entity_id: str,
+    ) -> None:
+        """Refuse a token whose epoch or revision is not the one the row was just read at.
+
+        The early check of an edge or action write, shared by both. It looks
+        only at what the single versioned read returned, so it needs no second
+        statement.
+
+        Args:
+            expectation: The decoded ``expected_revision``.
+            read: The row, read together with the restore epoch.
+            entity_type: The record type named in the error.
+            entity_id: The id named in the error.
+
+        Raises:
+            StaleDataError: If the token's epoch or revision is not the
+                current one.
+
+        """
+        if expectation.epoch != read.epoch or expectation.revision != int(read.row["revision"]):
+            raise StaleDataError(
+                entity_type=entity_type,
+                entity_id=entity_id,
+                expected_version=expectation.revision,
+            )
+
+    async def _read_edge_row_for_write(
+        self, edge_id: str, expectation: DecodedRevisionToken | None
+    ) -> tuple[aiosqlite.Row, str | None]:
+        """Read the edge row a guarded write starts from, applying the early check.
+
+        The counterpart of :meth:`_read_thought_row_for_write`. Without an
+        expectation this is the plain row read every edge write has always
+        started with. With one, the row is read together with the restore
+        epoch (one statement), and the token must name exactly that epoch and
+        the row's ``revision``. This runs before the merge and its validation,
+        so a caller whose token is stale hears ``StaleDataError`` rather than
+        whatever the changed row would have tripped. It runs before any write
+        unit opens: nothing is open to unwind, and a caller's own transaction
+        is left as it was.
+
+        Args:
+            edge_id: UUID of the edge.
+            expectation: The decoded ``expected_revision``, or ``None``.
+
+        Returns:
+            The raw row, and the fingerprint of the stored epoch the read saw
+            (to be bound into the guarded write), or ``None`` for it when no
+            expectation was given.
+
+        Raises:
+            ValueError: If the edge does not exist.
+            MalformedRestoreEpochError: If an expectation was given and the
+                stored restore epoch is not a non-negative integer.
+            StaleDataError: If the token's epoch or revision is not the
+                current one.
+
+        """
+        if expectation is None:
+            row = await self._get_edge_row(edge_id)
+            if row is None:
+                msg = f"Edge not found: {edge_id}"
+                raise ValueError(msg)
+            return row, None
+        read = await self._get_row_versioned("edge", edge_id)
+        if read is None:
+            msg = f"Edge not found: {edge_id}"
+            raise ValueError(msg)
+        self._require_current_version(
+            expectation, read, entity_type="EdgeRecord", entity_id=edge_id
+        )
+        return read.row, read.fingerprint
+
+    @staticmethod
+    def _revision_write_guard(
+        id_column: str, entity_id: str, revision: int, epoch_fingerprint: str | None
+    ) -> tuple[str, tuple[object, ...]]:
+        """Build the guard clause of an edge or action ``UPDATE``, with its parameters.
+
+        The counterpart of :meth:`_thought_write_guard`. Without an expectation
+        this is the row identity plus the ``revision`` the call read, exactly
+        as always. With one, the same statement also requires the stored
+        restore epoch to still be what the early read saw, compared through its
+        lossless fingerprint, so a restore (or any change to the stored value,
+        a malformed one included) that commits after the early check makes the
+        guard match nothing.
+
+        Args:
+            id_column: ``"edge_id"`` or ``"action_id"``.
+            entity_id: The row's id.
+            revision: The ``revision`` read at the start of the call.
+            epoch_fingerprint: The fingerprint the early read fetched, or
+                ``None`` when no expectation was given.
+
+        Returns:
+            The ``WHERE`` clause and the parameters for its placeholders.
+
+        """
+        guard = f"{id_column} = ? AND revision = ?"
+        params: tuple[object, ...] = (entity_id, revision)
+        if epoch_fingerprint is not None:
+            guard = f"{guard} AND {RESTORE_EPOCH_FINGERPRINT_SQL} = ?"
+            params = (*params, RESTORE_EPOCH_METADATA_KEY, epoch_fingerprint)
+        return guard, params
+
     async def invalidate_edge(
         self,
         edge_id: str,
         valid_until: str,
+        *,
+        expected_revision: RevisionToken | None = None,
     ) -> EdgeRecord:
         """Close an edge's valid-time interval at the given instant.
 
@@ -8463,39 +8710,103 @@ class SqliteEngravaCore:
         * It performs **no** similarity search, automatic invalidation, or
           model inference of any kind.
         * It is **idempotent**: invalidating with the same ``valid_until``
-          twice converges to the same stored value.
+          twice converges to the same stored value. Repeating the stored
+          instant, in any spelling that normalizes to it, changes no column,
+          so it bumps no ``revision`` and leaves a held token valid (a journal
+          entry is still appended when journaling is on, as for any
+          :meth:`update_edge` that changes nothing).
+
+        **A token held across calls (opt-in).** With ``expected_revision`` the
+        call is refused with
+        :class:`~engrava.domain.exceptions.StaleDataError` if the edge changed
+        (or ``engrava restore`` ran) since the token was read. The token is
+        checked at this method's first read, before the interval ordering,
+        which depends on the stored row, and is then forwarded to
+        :meth:`update_edge`, whose own check and epoch-atomic guard catch a
+        change between the two reads and the write. The malformed-token and
+        malformed-``valid_until`` refusals are argument checks and come first,
+        in that order.
 
         Args:
             edge_id: UUID of the edge to invalidate.
             valid_until: ISO-8601 instant at which the relation stops being
                 valid. Stored as the edge's ``valid_until`` bound.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_edge_versioned` for this edge. ``None`` (the
+                default) leaves the call exactly as it was.
 
         Returns:
             The updated edge record.
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ValueError: If the edge does not exist, ``valid_until`` is not a
                 valid ISO-8601 timestamp, or ``valid_until`` is earlier than the
                 edge's existing ``valid_from`` (an inverted validity interval),
                 or either bound has no UTC form within the supported
                 ``datetime`` range.
-            StaleDataError: If the guarded write matches no row — see
-                :meth:`update_edge`, which this delegates to.
+            StaleDataError: If the guarded write matches no row (see
+                :meth:`update_edge`, which this delegates to), or, with
+                ``expected_revision``, the token's revision or restore epoch
+                is not the current one.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
 
         """
+        expectation = self._decode_entity_token(expected_revision, entity="edge", entity_id=edge_id)
         normalized = validate_iso8601_nullable(valid_until)
-        existing_row = await self._get_edge_row(edge_id)
-        if existing_row is None:
-            msg = f"Edge not found: {edge_id}"
-            raise ValueError(msg)
+        existing_row, _ = await self._read_edge_row_for_write(edge_id, expectation)
         # Guard the mutation path explicitly: the invalidate write closes an
         # existing interval, so a caller cannot depend on the model validator
         # firing only at construction time. Reject a ``valid_until`` that would
         # invert the stored interval before the row is updated.
         validate_interval_ordering(existing_row["valid_from"], normalized)
-        return await self.update_edge(edge_id, valid_until=normalized)
+        if expected_revision is None:
+            return await self.update_edge(edge_id, valid_until=normalized)
+        return await self.update_edge(
+            edge_id, valid_until=normalized, expected_revision=expected_revision
+        )
+
+    async def get_edge_versioned(self, edge_id: str) -> Versioned[EdgeRecord] | None:
+        """Retrieve an edge by its ID, together with a token for the version read.
+
+        The caller-held half of optimistic concurrency, for edges: keep the
+        token, and pass it back as ``expected_revision`` to a later
+        :meth:`update_edge` or :meth:`invalidate_edge` on this edge. The write
+        is then refused with :class:`~engrava.domain.exceptions.StaleDataError`
+        if the edge changed in between. See :meth:`get_thought_versioned` for
+        what the token is.
+
+        This is the single-id read edges did not have before: ``get_edges`` and
+        ``list_edges`` return lists. Like them it runs no retrieval hook and
+        buffers no access. The row, the restore epoch and the token's revision
+        are read in one statement, so they come from one snapshot.
+
+        Args:
+            edge_id: UUID of the edge.
+
+        Returns:
+            The record and its token, or ``None`` if the edge is not found.
+
+        Raises:
+            MalformedRestoreEpochError: If the edge exists and the stored
+                restore epoch is not a non-negative integer.
+
+        """
+        read = await self._get_row_versioned("edge", edge_id)
+        if read is None:
+            return None
+        token = encode_revision_token(
+            epoch=read.epoch,
+            entity="edge",
+            entity_id=read.row["edge_id"],
+            revision=int(read.row["revision"]),
+        )
+        return Versioned(record=_row_to_edge(read.row), token=token)
 
     async def get_edges(
         self,
@@ -11474,6 +11785,7 @@ class SqliteEngravaCore:
         *,
         status: ActionStatus | None = None,
         verification_status: VerificationStatus | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ActionRecord:
         """Advance a stored action's status and/or verification status.
 
@@ -11490,7 +11802,7 @@ class SqliteEngravaCore:
         ``revision`` guard exactly like :meth:`update_thought`'s: the row's
         ``revision`` at the start of this call is checked and incremented
         atomically by the same ``UPDATE``. A no-op (below) issues no ``UPDATE``
-        at all, so it cannot go stale. The
+        at all, so, without ``expected_revision``, it cannot go stale. The
         read, the transition check, and the write share the same
         task-reentrant :attr:`_write_lock` critical section every other guarded
         write on this instance uses, so a competing move issued by
@@ -11507,7 +11819,10 @@ class SqliteEngravaCore:
         value — returns the unchanged record and is **fully side-effect-free**:
         no persisted write, no journal entry, no feedback recompute, and (since
         it writes nothing) no commit — it never flushes unrelated pending
-        writes on the connection.
+        writes on the connection. With ``expected_revision`` a no-op is checked
+        first: under a stale token it raises ``StaleDataError`` instead of
+        returning (see below), and under a current token it is as side-effect
+        free as above.
 
         On a real change **only the column that changed** is written — a
         status-only update does not re-assert the verification column it read a
@@ -11531,36 +11846,72 @@ class SqliteEngravaCore:
         read-back runs would be reported as though this call had updated it,
         when it had written nothing at all.
 
+        **A token held across calls (opt-in).** ``expected_revision`` takes the
+        token a :meth:`get_action_versioned` read returned. The update is then
+        refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
+        action changed since that read, or if ``engrava restore`` ran on the
+        database since then, whatever the call itself would have done. The
+        order of refusals is fixed, as in :meth:`update_thought`: a token that
+        cannot belong to this call
+        (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
+        an absent action (``ActionNotFoundError``, as without a token), then a
+        stale token (compared right after the row is read), and only then the
+        no-op short-circuit and the transition check. A stale token is
+        therefore reported even for an update the stored action would have
+        refused, and also for one that changes nothing: with a token, a no-op
+        is not a success when the token is stale. A no-op under a current token
+        returns the stored action, writes nothing, bumps no ``revision`` and
+        commits nothing. When an ``UPDATE`` runs, it also requires, in the same
+        statement that checks the ``revision``, that the stored restore epoch
+        is still the one the check saw, so a restore that commits between the
+        check and the write cannot slip through. The source thought's outcome
+        score is recomputed only after a successful write, so a refusal
+        recomputes nothing. Without ``expected_revision`` nothing changes: the
+        call behaves exactly as described above.
+
         Args:
             action_id: UUID of the action to update.
             status: New status, or ``None`` to leave the status unchanged.
             verification_status: New verification status, or ``None`` to
                 leave it unchanged.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_action_versioned` for this action. ``None`` (the
+                default) leaves the call exactly as it was.
 
         Returns:
             The stored action record (or, for a no-op, the unchanged record).
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another
+                entity type or another id. Raised before anything is read.
             ActionNotFoundError: If the action does not exist at the initial
                 read.
             StaleDataError: If a real change's guarded ``UPDATE`` matches no
                 row — another guarded write landed on this row since it was
                 read here (including a delete, and including a delete
                 followed by a different row recreated under the same
-                ``action_id`` before the read-back could run). Nothing of
-                this update is written when it is raised.
+                ``action_id`` before the read-back could run), or, with
+                ``expected_revision``, the token's revision or restore epoch
+                is not the current one. Nothing of this update is written
+                when it is raised.
             InvalidTransitionError: If a real ``status`` change is illegal
                 per the action state machine.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
 
         """
+        expectation = self._decode_entity_token(
+            expected_revision, entity="action", entity_id=action_id
+        )
         async with self._write_lock:
-            action_row = await self._get_action_row(action_id)
-            if action_row is None:
-                raise ActionNotFoundError(action_id)
+            action_row, epoch_fingerprint = await self._read_action_row_for_write(
+                action_id, expectation
+            )
             current = _row_to_action(action_row)
-            expected_revision = int(action_row["revision"])
+            guarded_revision = int(action_row["revision"])
 
             status_changes = status is not None and status != current.status
             verification_changes = (
@@ -11591,22 +11942,20 @@ class SqliteEngravaCore:
             if verification_changes:
                 columns["verification_status"] = updated.verification_status.value
 
+            guard, guard_params = self._revision_write_guard(
+                "action_id", action_id, guarded_revision, epoch_fingerprint
+            )
             async with self._write_readback_savepoint("update_action_readback", begin="DEFERRED"):
                 cursor = await self._execute_revision_guarded_write(
-                    _build_update_sql(
-                        "action",
-                        columns,
-                        "action_id = ? AND revision = ?",
-                        bump_column="revision",
-                    ),
-                    (*columns.values(), action_id, expected_revision),
+                    _build_update_sql("action", columns, guard, bump_column="revision"),
+                    (*columns.values(), *guard_params),
                     operation="update_action",
                 )
                 if cursor.rowcount == 0:
                     raise StaleDataError(
                         entity_type="ActionRecord",
                         entity_id=action_id,
-                        expected_version=expected_revision,
+                        expected_version=guarded_revision,
                     )
 
                 persisted = await self._read_back_action(action_id)
@@ -11699,6 +12048,51 @@ class SqliteEngravaCore:
         cursor = await self._db.execute("SELECT * FROM action WHERE action_id = ?", (action_id,))
         return await cursor.fetchone()
 
+    async def _read_action_row_for_write(
+        self, action_id: str, expectation: DecodedRevisionToken | None
+    ) -> tuple[aiosqlite.Row, str | None]:
+        """Read the action row a guarded write starts from, applying the early check.
+
+        The counterpart of :meth:`_read_thought_row_for_write`. Without an
+        expectation this is the plain row read :meth:`update_action` has always
+        started with. With one, the row is read together with the restore
+        epoch (one statement), and the token must name exactly that epoch and
+        the row's ``revision``. This runs before the no-op short-circuit and
+        the transition check, so a caller whose token is stale hears
+        ``StaleDataError`` rather than a silent success or whatever the changed
+        row would have tripped. It runs before any write unit opens: nothing is
+        open to unwind, and a caller's own transaction is left as it was.
+
+        Args:
+            action_id: UUID of the action.
+            expectation: The decoded ``expected_revision``, or ``None``.
+
+        Returns:
+            The raw row, and the fingerprint of the stored epoch the read saw
+            (to be bound into the guarded write), or ``None`` for it when no
+            expectation was given.
+
+        Raises:
+            ActionNotFoundError: If the action does not exist.
+            MalformedRestoreEpochError: If an expectation was given and the
+                stored restore epoch is not a non-negative integer.
+            StaleDataError: If the token's epoch or revision is not the
+                current one.
+
+        """
+        if expectation is None:
+            row = await self._get_action_row(action_id)
+            if row is None:
+                raise ActionNotFoundError(action_id)
+            return row, None
+        read = await self._get_row_versioned("action", action_id)
+        if read is None:
+            raise ActionNotFoundError(action_id)
+        self._require_current_version(
+            expectation, read, entity_type="ActionRecord", entity_id=action_id
+        )
+        return read.row, read.fingerprint
+
     async def _recompute_action_outcome(self, thought_id: str) -> None:
         """Recompute and persist a thought's denormalised ``action_outcome_score``.
 
@@ -11749,6 +12143,44 @@ class SqliteEngravaCore:
                     "after": after.model_dump(mode="json"),
                 },
             )
+
+    async def get_action_versioned(self, action_id: str) -> Versioned[ActionRecord] | None:
+        """Retrieve an action by its ID, together with a token for the version read.
+
+        The caller-held half of optimistic concurrency, for actions: keep the
+        token, and pass it back as ``expected_revision`` to a later
+        :meth:`update_action` on this action. The write is then refused with
+        :class:`~engrava.domain.exceptions.StaleDataError` if the action changed
+        in between, an update that changes nothing included. See
+        :meth:`get_thought_versioned` for what the token is.
+
+        This is the single-id read actions did not have before:
+        :meth:`get_actions` returns the list linked to a thought. Like it, this
+        runs no retrieval hook and buffers no access. The row, the restore
+        epoch and the token's revision are read in one statement, so they come
+        from one snapshot.
+
+        Args:
+            action_id: UUID of the action.
+
+        Returns:
+            The record and its token, or ``None`` if the action is not found.
+
+        Raises:
+            MalformedRestoreEpochError: If the action exists and the stored
+                restore epoch is not a non-negative integer.
+
+        """
+        read = await self._get_row_versioned("action", action_id)
+        if read is None:
+            return None
+        token = encode_revision_token(
+            epoch=read.epoch,
+            entity="action",
+            entity_id=read.row["action_id"],
+            revision=int(read.row["revision"]),
+        )
+        return Versioned(record=_row_to_action(read.row), token=token)
 
     async def get_actions(self, thought_id: str) -> list[ActionRecord]:
         """Retrieve actions linked to a thought.

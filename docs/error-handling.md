@@ -17,9 +17,9 @@ Engrava does not make every write idempotent.
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `EngineOwnedFieldError` | `update_thought()` or `update_edge()` named an engine-owned field (`confirmation_count`, `access_count`, `last_accessed_at` or `action_outcome_score`); rejected before anything was read or written | Drop the field; use `confirm_thought()` for confirmations | No |
-| `InvalidRevisionTokenError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id; rejected before anything was read or written (in `upsert_by_hash()`, after the content-hash probe, with nothing written) | Pass the token a `get_thought_versioned()` read returned for this thought, unchanged | No |
-| `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()` and, with `expected_revision`, by the four thought writes, before anything is written; `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
-| `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the thought changed, or `engrava restore` ran, since the read that issued it); **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone | No, not without re-reading |
+| `InvalidRevisionTokenError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id; rejected before anything was read or written (in `upsert_by_hash()`, after the content-hash probe, with nothing written) | Pass the token a versioned read (`get_thought_versioned()`, `get_edge_versioned()` or `get_action_versioned()`) returned for this row, unchanged | No |
+| `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()`, `get_edge_versioned()` and `get_action_versioned()` and, with `expected_revision`, by the four thought writes, `update_edge()`, `invalidate_edge()` and `update_action()`, before anything is written; `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
+| `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the thought, edge or action changed, or `engrava restore` ran, since the read that issued it); **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone | No, not without re-reading |
 | Remote embedding timeout, network error, `408`, `409`, `425`, `429`, or selected `5xx` | Depends on the operation; a single thought/update may already be committed | Let the provider exhaust its bounded retry policy, then reconcile by thought ID | Not the whole write blindly |
 | SQLite `OperationalError` containing `locked` or `busy` | The operation did not complete successfully; reconcile durable state when the write boundary is ambiguous | Reduce writer contention or increase `busy_timeout`; retry only an operation known to converge | Only with operation-specific proof |
 | `WriteContentionError` | The call could not get the cross-connection write lock, after `busy_timeout` and, for the dedup calls, the store's own bounded retries; the failed attempt wrote nothing | Retry the call; if it keeps recurring, remove the contention (see SQLite lock contention below) | Yes, the call itself |
@@ -67,8 +67,8 @@ These failures require a changed request, not backoff:
   bumped the row's `revision` between your read and your write, or the row was
   deleted in that window. The error does not say which, and nothing of the
   rejected update was written. With `expected_revision` it also means your
-  token is stale: the thought changed, or `engrava restore` ran on the
-  database, since the `get_thought_versioned()` read that issued it. It is
+  token is stale: the thought, edge or action changed, or `engrava restore` ran
+  on the database, since the versioned read that issued it. It is
   recoverable only through a new
   read-modify-write cycle: re-read the record, recompute the change, and do not
   replay stale `changes` without checking the newer record. Do not assume the
@@ -88,7 +88,8 @@ These failures require a changed request, not backoff:
   to the call: it is malformed, has an unknown version prefix, or was issued
   for another entity type or another id. It is a mistake in the arguments, not
   a sign that the data moved, so do not re-read and retry: pass the token a
-  `get_thought_versioned()` read returned for this thought, unchanged.
+  versioned read (`get_thought_versioned()`, `get_edge_versioned()` or
+  `get_action_versioned()`) returned for this row, unchanged.
 - `WriteLockTimeoutError` and `DedupLockReentryError` are raised instead of a
   hang. The first means a task waited longer than
   `write_lock_acquire_timeout_seconds` for the store's write lock; the exception

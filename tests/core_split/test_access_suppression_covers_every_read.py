@@ -35,6 +35,9 @@ import pytest
 import engrava.infrastructure.sqlite.core as _core_package
 import engrava.infrastructure.sqlite.engrava_core as _engrava_core_module
 from engrava import (
+    ActionRecord,
+    ActionStatus,
+    ActionType,
     EdgeRecord,
     EdgeType,
     KnowledgeSource,
@@ -44,6 +47,7 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
     ThoughtVisibility,
+    VerificationStatus,
 )
 from engrava.mindql.parser import parse
 
@@ -64,6 +68,8 @@ _SUPPRESSED_READS: tuple[str, ...] = (
     "search_reflections_only",
     "list_thoughts",
     "get_edges",
+    "get_edge_versioned",
+    "get_action_versioned",
     "list_edges",
     "count_thoughts",
     "execute_mindql",
@@ -116,6 +122,8 @@ _INVOKERS: dict[str, Callable[[SqliteEngravaCore], Awaitable[object]]] = {
     ),
     "list_thoughts": lambda store: store.list_thoughts(limit=10),
     "get_edges": lambda store: store.get_edges("t-1"),
+    "get_edge_versioned": lambda store: store.get_edge_versioned("e-1"),
+    "get_action_versioned": lambda store: store.get_action_versioned("a-1"),
     "list_edges": lambda store: store.list_edges(),
     "count_thoughts": lambda store: store.count_thoughts(),
     "execute_mindql": lambda store: store.execute_mindql(parse("FIND thoughts WHERE valid_now")),
@@ -145,6 +153,16 @@ async def tracking_store() -> AsyncIterator[SqliteEngravaCore]:
     await store.create_thought(_thought("t-2"))
     await store.store_embedding("t-1", [1.0, 0.0, 0.0])
     await store.create_edge(_edge("e-1", "t-1", "t-2"))
+    await store.create_action(
+        ActionRecord(
+            action_id="a-1",
+            source_thought_id="t-1",
+            action_type=ActionType.CLI_OUTPUT,
+            intent="read through the versioned reads",
+            status=ActionStatus.PLANNED,
+            verification_status=VerificationStatus.PENDING,
+        )
+    )
     await store.create_thought(_thought("t-reflection", thought_type=ThoughtType.REFLECTION))
     await store.store_embedding("t-reflection", [1.0, 0.0, 0.0])
     await store.flush_access_buffer()  # start every measurement from an empty buffer
@@ -212,6 +230,8 @@ _NON_BUFFERING_READS: tuple[str, ...] = (
     "search_similar",
     "list_thoughts",
     "get_edges",
+    "get_edge_versioned",
+    "get_action_versioned",
     "list_edges",
     "count_thoughts",
     "execute_mindql",

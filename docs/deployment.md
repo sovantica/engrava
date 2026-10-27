@@ -41,8 +41,8 @@ async def main() -> None:
   probes on a miss when not nested inside a `suspend_auto_commit()` window. Two
   tasks editing the *same field* of the same row leave only the later one's
   value in place. What this does not cover by default is a read-modify-write
-  *your own code* spans across two separate calls; for a thought, an opt-in
-  revision token covers it. See
+  *your own code* spans across two separate calls; for a thought, an edge or an
+  action, an opt-in revision token covers it. See
   [Concurrency](concurrency.md#many-async-tasks-one-store) for the exact
   guarantees and the idioms that close that gap.
 

@@ -386,15 +386,30 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """
         ...
 
-    async def update_edge(self, edge_id: str, **changes: object) -> EdgeRecord:
+    async def update_edge(
+        self,
+        edge_id: str,
+        *,
+        expected_revision: RevisionToken | None = None,
+        **changes: object,
+    ) -> EdgeRecord:
         """Update an edge by its ID.
 
         ``confirmation_count``, ``access_count``, ``last_accessed_at`` and
         ``action_outcome_score`` are engine-owned and are refused, whatever the
         value.
 
+        With ``expected_revision`` (a token from a versioned read of this edge)
+        the update is also refused if the edge changed since that read, an
+        update that changes nothing included. That check follows the argument
+        checks (the engine-owned fields and the token's own validity) and comes
+        before every validation that depends on the stored row.
+
         Args:
             edge_id: UUID of the edge to update.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this edge. ``None`` (the default) leaves the call exactly as it
+                was.
             **changes: Fields to update.
 
         Returns:
@@ -403,7 +418,14 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Raises:
             EngineOwnedFieldError: If ``changes`` names an engine-owned field.
                 Raised before anything is read or written.
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call (malformed, unknown version, another entity type or
+                another id). Raised before anything is read.
             ValueError: If the edge does not exist.
+            StaleDataError: With ``expected_revision``, if the token's revision
+                or restore epoch is not the current one, or the guarded write
+                matches no row. Nothing of this update is written when it is
+                raised.
 
         """
         ...
@@ -460,21 +482,36 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         *,
         status: ActionStatus | None = None,
         verification_status: VerificationStatus | None = None,
+        expected_revision: RevisionToken | None = None,
     ) -> ActionRecord:
         """Advance a stored action's status and/or verification status.
+
+        With ``expected_revision`` (a token from a versioned read of this
+        action) the update is also refused if the action changed since that
+        read. That check comes before the no-op short-circuit, so a stale token
+        is refused even for an update that changes nothing.
 
         Args:
             action_id: UUID of the action to update.
             status: New status, or ``None`` to leave the status unchanged.
             verification_status: New verification status, or ``None`` to
                 leave it unchanged.
+            expected_revision: Keyword-only. A token from a versioned read of
+                this action. ``None`` (the default) leaves the call exactly as
+                it was.
 
         Returns:
             The updated (or, for a no-op, the unchanged) action record.
 
         Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call. Raised before anything is read.
             ActionNotFoundError: If the action does not exist.
             InvalidTransitionError: If a real ``status`` change is illegal.
+            StaleDataError: With ``expected_revision``, if the token's revision
+                or restore epoch is not the current one, or the guarded write
+                matches no row. Nothing of this update is written when it is
+                raised.
 
         """
         ...

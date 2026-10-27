@@ -96,9 +96,17 @@
       "kind": "property",
       "signature": "(self) -> 'int'"
     },
+    "get_action_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, action_id: 'str') -> 'Versioned[ActionRecord] | None'"
+    },
     "get_actions": {
       "kind": "coroutine function",
       "signature": "(self, thought_id: 'str') -> 'list[ActionRecord]'"
+    },
+    "get_edge_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, edge_id: 'str') -> 'Versioned[EdgeRecord] | None'"
     },
     "get_edges": {
       "kind": "coroutine function",
@@ -122,7 +130,7 @@
     },
     "invalidate_edge": {
       "kind": "coroutine function",
-      "signature": "(self, edge_id: 'str', valid_until: 'str') -> 'EdgeRecord'"
+      "signature": "(self, edge_id: 'str', valid_until: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'EdgeRecord'"
     },
     "invalidate_thought": {
       "kind": "coroutine function",
@@ -214,11 +222,11 @@
     },
     "update_action": {
       "kind": "coroutine function",
-      "signature": "(self, action_id: 'str', *, status: 'ActionStatus | None' = None, verification_status: 'VerificationStatus | None' = None) -> 'ActionRecord'"
+      "signature": "(self, action_id: 'str', *, status: 'ActionStatus | None' = None, verification_status: 'VerificationStatus | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ActionRecord'"
     },
     "update_edge": {
       "kind": "coroutine function",
-      "signature": "(self, edge_id: 'str', **changes: 'object') -> 'EdgeRecord'"
+      "signature": "(self, edge_id: 'str', *, expected_revision: 'RevisionToken | None' = None, **changes: 'object') -> 'EdgeRecord'"
     },
     "update_thought": {
       "kind": "coroutine function",
@@ -291,6 +299,7 @@
     "_TaskReentrantLock",
     "_UNIQUE_CONSTRAINT_ERRORCODES",
     "_VEC0_OVERFETCH_CAP",
+    "_VersionedRow",
     "_VersionedThoughtRow",
     "_WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS",
     "_ZERO_FRACTION_GLOB",

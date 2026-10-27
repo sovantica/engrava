@@ -393,6 +393,20 @@ opaque. Code that implements the protocols itself has two things to add: `Engrav
 and `EngravaCoreProtocol` declares the keyword on `update_thought()`, `restore_thought()` and `upsert_by_hash()`. A
 subclass that overrides `update_thought()` should accept `expected_revision` and pass it on.
 
+**New: the same token guards edge and action writes.** `get_edge_versioned(edge_id)` and
+`get_action_versioned(action_id)` return the edge or action with a `RevisionToken`, and `update_edge()`,
+`invalidate_edge()` and `update_action()` take a keyword-only `expected_revision`. With a token, `StaleDataError` is
+raised if the edge or action changed since the read, or if `engrava restore` ran since then. A call that changes
+nothing is checked first: under a stale token `update_edge()` and `update_action()` raise instead of returning, and
+under a current token they behave as before; an `invalidate_edge()` that repeats the stored `valid_until` leaves a
+held token valid. Omit the keyword, or pass `None`, and nothing changes. `update_edge()` used to accept an
+`expected_revision=` argument and ignore it; it now reads it as a token, so a value that is not a token raises
+`InvalidRevisionTokenError`. Code that implements the protocols itself has two more things to add:
+`EngravaReadProtocol` declares `get_edge_versioned()` and `get_action_versioned()`, and `EngravaCoreProtocol`
+declares the keyword on `update_edge()` and `update_action()`. A subclass that overrides `update_edge()` or
+`update_action()` should accept `expected_revision` and pass it on. See
+[the caller-held token](concurrency.md#the-caller-held-token).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

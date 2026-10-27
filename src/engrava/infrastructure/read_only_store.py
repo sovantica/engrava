@@ -525,6 +525,23 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         async with self._reading():
             return await self._inner.max_cycle()
 
+    async def get_edge_versioned(self, edge_id: str) -> Versioned[EdgeRecord] | None:
+        """Retrieve an edge together with a token for the version read.
+
+        Delegated like :meth:`get_edges`, inside the wrapped store's
+        ``suppress_access_tracking`` block. The token is for the caller to hold;
+        the view rejects every write that could use it.
+
+        Args:
+            edge_id: UUID of the edge to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
+
+        """
+        async with self._reading():
+            return await self._inner.get_edge_versioned(edge_id)
+
     async def get_edges(
         self,
         thought_id: str,
@@ -593,6 +610,23 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         """
         async with self._reading():
             return await self._inner.get_embedding(thought_id)
+
+    async def get_action_versioned(self, action_id: str) -> Versioned[ActionRecord] | None:
+        """Retrieve an action together with a token for the version read.
+
+        Delegated like :meth:`get_actions`, inside the wrapped store's
+        ``suppress_access_tracking`` block. The token is for the caller to hold;
+        the view rejects every write that could use it.
+
+        Args:
+            action_id: UUID of the action to retrieve.
+
+        Returns:
+            The record and its token, or None if not found.
+
+        """
+        async with self._reading():
+            return await self._inner.get_action_versioned(action_id)
 
     async def get_actions(self, thought_id: str) -> list[ActionRecord]:
         """Retrieve actions linked to a thought.
@@ -841,7 +875,13 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "create_edge"
         raise ReadOnlyViolationError(msg)
 
-    async def update_edge(self, edge_id: str, **changes: object) -> NoReturn:  # noqa: ARG002
+    async def update_edge(
+        self,
+        edge_id: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
+        **changes: object,  # noqa: ARG002
+    ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
         Raises:
@@ -894,6 +934,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         *,
         status: ActionStatus | None = None,  # noqa: ARG002
         verification_status: VerificationStatus | None = None,  # noqa: ARG002
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
@@ -940,6 +981,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         self,
         edge_id: str,  # noqa: ARG002
         valid_until: str,  # noqa: ARG002
+        *,
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 

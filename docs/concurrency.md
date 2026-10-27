@@ -117,10 +117,11 @@ to conflate and the difference matters.
 performs *across two separate calls* atomic: `thought = await
 store.get_thought(id)` followed later by `await store.update_thought(id,
 field=thought.field + 1)` is still two independent critical sections with a gap
-between them, exactly as before. For a thought you can opt in to close that gap
-with a revision token: read with `get_thought_versioned`, write with
-`expected_revision`, and the write is refused with `StaleDataError` if the
-thought changed in between (see [the caller-held token](#the-caller-held-token)
+between them, exactly as before. For a thought, an edge or an action you can
+opt in to close that gap with a revision token: read with
+`get_thought_versioned` (or `get_edge_versioned`, `get_action_versioned`), write
+with `expected_revision`, and the write is refused with `StaleDataError` if the
+row changed in between (see [the caller-held token](#the-caller-held-token)
 and [the safe idioms](#the-safe-idioms) below). Without the token nothing
 changes. It also does not reach across connections (a second store on the same
 database file is unaffected, see
@@ -213,9 +214,9 @@ direct `append()` call as unmediated use of the connection.
 - **A caller-level read-modify-write across two separate calls is still not
   atomic by default.** The lock above covers one call's *own* internal read and
   write: it does not, and cannot, cover a gap between two calls your own code
-  makes (`get_thought` then, later, `update_thought`). For a thought, the
-  opt-in [caller-held token](#the-caller-held-token) refuses the second call if
-  the thought changed in between; for any row, see
+  makes (`get_thought` then, later, `update_thought`). For a thought, an edge or
+  an action, the opt-in [caller-held token](#the-caller-held-token) refuses the
+  second call if the row changed in between; for any row, see
   [the safe idioms](#the-safe-idioms) for the caller-owned-lock pattern that
   closes that gap within one process.
 - **`get_or_create` / `upsert_by_hash` have this same kind of gap internally,
@@ -233,9 +234,9 @@ direct `append()` call as unmediated use of the connection.
   [Optimistic concurrency](#optimistic-concurrency-and-staledataerror) below for
   what the `revision` guard actually rejects: it is a per-row write counter,
   not a semantic-conflict detector, and it says nothing about two sessions
-  writing contradictory content to two *different* rows. For a thought, the
-  opt-in [caller-held token](#the-caller-held-token) extends the check across
-  two calls.
+  writing contradictory content to two *different* rows. For a thought, an edge
+  or an action, the opt-in [caller-held token](#the-caller-held-token) extends
+  the check across two calls.
 - **A same-*task* nested call is not blocked by its own lock.** A caller-owned
   hook or callback that itself issues a write, invoked synchronously from
   inside another operation's read-modify-write span (not a second `asyncio`
@@ -387,8 +388,9 @@ from the exception alone. Lower it only for a deployment that never drives
 
   This closes the window **within one process only**: see
   [Multiple stores, one database file](#multiple-stores-one-database-file).
-- **Or, for a thought, hold a revision token** instead of a lock: read it with
-  `get_thought_versioned`, write with `expected_revision`, and re-read on
+- **Or, for a thought, an edge or an action, hold a revision token** instead of
+  a lock: read it with `get_thought_versioned` (`get_edge_versioned`,
+  `get_action_versioned`), write with `expected_revision`, and re-read on
   `StaleDataError`. A competing writer is refused rather than made to wait; see
   [the caller-held token](#the-caller-held-token). It is opt-in, and the calls
   without it behave as before.
@@ -455,15 +457,16 @@ is attempted, the engine compares the token with the row, and refuses the write
 if the token's `revision` or restore epoch is not the current one. The row may
 be unchanged: after `engrava restore` only the epoch has moved, and the token is
 refused all the same. To know that the row a write lands on is the one you read
-earlier, hold a token (next section); it covers thoughts. An `update_edge` /
-`update_action` call that changes nothing (a true
-no-op) issues no `UPDATE` at all, so it cannot go stale: there is nothing for
-it to be stale against, and edges and actions have no token.
+earlier, hold a token (next section); it covers thoughts, edges and actions.
+Without a token, an `update_edge` / `update_action` call that changes nothing (a
+true no-op) issues no `UPDATE` at all, so it cannot go stale: there is nothing
+for it to be stale against. With a token, a no-op is checked first and refused if
+the token is stale (next section).
 
 ### The caller-held token
 
 The guard above covers one call's own read-to-write window. A token extends it
-across calls, for thoughts: `get_thought_versioned(thought_id)` returns the
+across calls. For thoughts: `get_thought_versioned(thought_id)` returns the
 record together with a `RevisionToken`, in a `Versioned(record, token)`
 envelope, and the four thought writes `update_thought`, `restore_thought`,
 `invalidate_thought` and `upsert_by_hash` take it back as the keyword-only
@@ -491,10 +494,19 @@ async def mark_reviewed(store, thought_id):
         return None
 ```
 
+Edges and actions work the same way. `get_edge_versioned(edge_id)` and
+`get_action_versioned(action_id)` return a `Versioned[EdgeRecord]` and a
+`Versioned[ActionRecord]`, and `update_edge`, `invalidate_edge` and
+`update_action` take the token back as the keyword-only `expected_revision`.
+These are the first single-id reads for an edge and an action (`get_edges`,
+`list_edges` and `get_actions` return lists). Like those, they run no retrieval
+hook and buffer no access.
+
 The token is opaque. Do not parse it, compare it or build one: its encoding
-belongs to the engine and may change in a later release. It names one thought
-(its id), one version of it (its `revision`) and the database's restore epoch,
-so a token for another thought, or one that is malformed, raises
+belongs to the engine and may change in a later release. It names one row (its
+entity type and its id), one version of it (its `revision`) and the database's
+restore epoch, so a token for another row (another thought, another edge, or a
+row of another entity type), or one that is malformed, raises
 `InvalidRevisionTokenError` (an argument error, raised before anything is read,
 except in `upsert_by_hash`, which can compare the id only once its probe has
 found a row) rather than `StaleDataError`. It is not a security boundary: a token
@@ -520,6 +532,27 @@ argument errors in step 1 still win over it.
 `invalidate_thought` checks the token at its first read and forwards it to
 `update_thought`, so a change between its two reads is caught too.
 
+**For edges and actions** the order is the same. Step 1 holds an engine-owned
+field (`update_edge` only), then a token that cannot belong to the call, then
+`invalidate_edge`'s malformed `valid_until`; step 2 is an absent row with the
+error the call raised before (`ValueError` for an edge, `ActionNotFoundError`
+for an action); step 3 is a stale token; step 4 is the field and metadata
+checks of `update_edge`, the transition check of `update_action` and the
+interval ordering of `invalidate_edge`. `invalidate_edge` checks the token at
+its first read and forwards it to `update_edge`, as `invalidate_thought` does.
+
+**A call that changes nothing, under a token.** `update_action` and
+`update_edge` return the stored record untouched when the change they are given
+equals what is stored. With a token the check comes first: a stale token raises
+`StaleDataError` instead of returning, because a stale caller must not get a
+silent success. A current token leaves the call as it always was: no revision
+change, no `UPDATE`; `update_action` also writes no journal entry, recomputes no
+outcome score and commits nothing, so it never flushes unrelated pending work,
+while `update_edge` still appends its journal entry when journaling is on.
+`invalidate_edge` that repeats the stored `valid_until`, in any spelling that
+normalizes to it, is such a call too: it changes no column and leaves a held
+token valid.
+
 **`upsert_by_hash` with a token** asserts that a row holding this content
 exists and has not moved. Only the exploratory probe runs. If no row has this
 content the call raises `StaleDataError`: it inserts nothing and never runs
@@ -542,6 +575,19 @@ row the snapshot restores at the very revision the token names. The guarded
 `UPDATE` also requires the stored restore epoch to be what the check saw, in
 the same statement, so a restore that commits between the check and the write
 cannot slip through.
+
+For an edge or an action, any guarded write bumps its `revision` and makes the
+held token stale: an `update_edge` that changes a column, an `invalidate_edge`
+that changes `valid_until`, and an `update_action` that changes the status or the
+verification status. A call that changes nothing does not, as above. Deleting an
+edge (`delete_edge`), or a thought, which deletes the edges it is an endpoint of
+and the actions linked to it, leaves the token naming nothing: the next write
+raises the not-found error it always raised for an absent row (`ValueError` for
+an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
+lands after the write's own read of the row. `engrava restore` into the same database
+makes these tokens stale through the epoch exactly as it does for a thought, and
+the guarded `UPDATE` of `update_edge` and `update_action` holds the epoch in the
+same statement too.
 
 A database file copied back from a backup is not a restore the engine sees: its
 epoch is the backup's, so a token issued after the backup can validate against

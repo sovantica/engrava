@@ -1,6 +1,7 @@
 """The revision token a caller holds across calls, and the envelope that carries it.
 
-A read made with ``get_thought_versioned`` returns the record together with a
+A read made with ``get_thought_versioned``, ``get_edge_versioned`` or
+``get_action_versioned`` returns the record together with a
 :data:`RevisionToken`. The caller keeps the token, and a later write passes it
 back as ``expected_revision``: the engine then refuses the write with
 :class:`~engrava.domain.exceptions.StaleDataError` if the row changed in

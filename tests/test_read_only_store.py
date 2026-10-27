@@ -377,7 +377,9 @@ def _blocker_call_forms(store: object, name: str) -> tuple[_CallForm, ...]:
 # contract fails this suite until it has a case.  The mapping is compared to its
 # source of truth; it is not a second hand-maintained list of what to cover.
 _READ_INVOKERS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaitable[object]]] = {
+    "get_action_versioned": lambda store: store.get_action_versioned("a-1"),
     "get_actions": lambda store: store.get_actions("t-1"),
+    "get_edge_versioned": lambda store: store.get_edge_versioned("e-1"),
     "get_edges": lambda store: store.get_edges("t-1"),
     "get_embedding": lambda store: store.get_embedding("t-1"),
     "get_thought": lambda store: store.get_thought("t-1"),
