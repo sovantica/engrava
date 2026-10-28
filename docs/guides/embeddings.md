@@ -129,6 +129,14 @@ it rolls back with the rest of that window. This is surfaced two ways:
   it back. A caller that instead catches both types, or neither, sees the
   same outcome regardless of this flag.
 
+A vector the provider returns is checked too. If its length is not the dimension the
+store declares (the `sqlite-vec` index's, otherwise the provider's `dimension`), the store
+refuses it with `VectorDimensionMismatchError` before writing anything. For `create_thought`,
+`update_thought` and `bulk_store` the refusal takes the same two routes as a provider failure: the
+`WARNING` and the error itself, or `EmbeddingGenerationError` with the width error as its
+cause under `require_embedding`. A create leaves no embedding; an update keeps the embedding the
+thought had, which may now be stale.
+
 ```python
 from pathlib import Path
 
@@ -474,6 +482,15 @@ A few rules make this safe to adopt incrementally:
   `CallbackProvider` requires you to declare `dimension` to match what your
   callback returns. For the `sqlite-vec` vector backend, set
   `extensions.vector.dimension` in config to match.
+- **The `sqlite-vec` dimension must equal the provider's.** The `vec0` index is built with
+  `extensions.vector.dimension` (default 384). If the provider declares another `dimension`,
+  opening the store (`from_config`, `open_store` or `EngravaManager`) raises `ConfigError`
+  naming both values, before anything is written. The `numpy` backend ignores that setting,
+  so it is not checked. Whatever the backend, a vector of another length is refused when it
+  is written, with `VectorDimensionMismatchError`. A provider that learns its dimension from
+  its first embedding (the built-in Ollama, OpenAI-compatible and Hugging Face providers when
+  built without `dimension`, as they are from YAML) declares none at open, so it is checked at
+  the first write, not at open.
 
 ## Config-driven equivalents
 

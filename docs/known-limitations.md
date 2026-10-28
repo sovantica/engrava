@@ -229,15 +229,15 @@ lifecycle nicety, not a safety concern.
 ## Embedding Dimension Consistency
 
 All embeddings for a given database must use the same dimensionality. Mixing
-dimensions (e.g., 384 and 768) is not supported. What happens depends on the
-vector backend:
+dimensions (e.g., 384 and 768) is not supported. What happens:
 
-- With the sqlite-vec backend, storing a vector whose length differs from the
-  backend's dimension raises `sqlite3.OperationalError`.
-- With the NumPy backend, once a store holds vectors of two lengths, a search
-  raises: `VectorDimensionMismatchError` for a query whose length differs from
-  the first stored vector's, and a `ValueError` from NumPy for a query of that
-  length.
+- Writing a vector whose length differs from the dimension the store declares
+  (the vector backend's, otherwise the provider's `dimension`) raises
+  `VectorDimensionMismatchError` before anything is written, on either backend.
+- With the NumPy backend, once a store holds vectors of two lengths (written by
+  an older build, say), a search raises: `VectorDimensionMismatchError` for a
+  query whose length differs from the first stored vector's, and a `ValueError`
+  from NumPy for a query of that length.
 
 Engrava also checks the stored model identity (name, dimension and document
 prefix); a mismatch it finds is reported as `EmbeddingModelMismatchError`. The
@@ -245,9 +245,9 @@ model check runs on every embedding write and on every `verify_embedding_model()
 call on a store that has a provider (not only the first), so it does not stop
 comparing after the first write.
 
-A first `store_embedding()` call whose own write fails (a vector whose length
-disagrees with the sqlite-vec backend's configured width, or a `thought_id`
-naming no `thought` row) locks nothing: the model identity commits only
+A first `store_embedding()` call whose own write fails (a `thought_id` naming no
+`thought` row, say; a vector of the wrong width is refused before the identity
+is touched) locks nothing: the model identity commits only
 together with that first write actually landing, so a corrected retry on the
 same store is not refused by an identity a failed call left behind.
 

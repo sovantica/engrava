@@ -66,6 +66,21 @@ These failures require a changed request, not backoff:
   add the property. A provider that *has* the property and fails inside it does
   not raise this: its own exception propagates unchanged, and is classified by
   whatever raised it.
+- `EmbeddingDimensionUnknownError` (also a `RuntimeError`) is what a provider's `dimension` raises
+  while the provider has not learned it yet: the built-in Ollama, OpenAI-compatible and Hugging Face
+  providers built without a `dimension` raise it until their first embedding. It is a signal, not a
+  fault. Opening a store and `store_embedding()` treat it as no declared dimension; vector search
+  raises it, because a query vector cannot be checked without one, so embed once (or pass
+  `dimension`) and retry the search.
+- A vector of the wrong width is refused with `VectorDimensionMismatchError` when it is written
+  (`store_embedding()`, and so auto-embed, `bulk_store()` and dreaming's centroids), before anything
+  is stored or any embedding identity is locked. A provider batch that returns a different number of
+  vectors than texts raises `EmbeddingProviderContractError` from `bulk_store()`, naming both counts
+  (`expected_count` and `returned_count`). Neither is transient: fix the provider or the configured
+  dimension.
+- A `sqlite-vec` configuration whose dimension differs from the provider's `dimension` is refused at
+  open with `ConfigError` naming both values, before the file is written. The `numpy` backend ignores
+  the configured dimension, so it is not checked.
 - `ThoughtNotFoundError`, `ActionNotFoundError`,
   `SourceThoughtNotFoundError`, and `ReferentialIntegrityError` identify a
   missing target or parent.
@@ -209,6 +224,17 @@ search after a transient provider recovery does not replay a graph write. For a
 write with auto-embedding, inspect the persistence boundary below before doing
 anything else. See [Embeddings](guides/embeddings.md) for provider setup and
 retry controls.
+
+A provider that answers with the wrong shape has broken its contract, and retrying
+cannot repair that. A vector whose length is not the dimension the store declares is
+refused with `VectorDimensionMismatchError`. Auto-embed reports the refusal like a
+provider failure: a `WARNING` naming the thought (the first refused one, in a
+`bulk_store()` batch), then that error, or an `EmbeddingGenerationError` chaining it
+under `require_embedding=true`. A batch with a different number of vectors than texts
+(`bulk_store()` with auto-embed) raises `EmbeddingProviderContractError` naming both
+counts, or an `EmbeddingGenerationError` chaining it under `require_embedding=true`,
+before any vector is paired with a row. The thought and the rows follow the persistence
+boundaries below.
 
 ## Persistence boundaries
 

@@ -350,6 +350,10 @@ class TestOffOnPair:
 # embedding provider omits a required EmbeddingProviderProtocol member (today:
 # a public ``dimension``). The protocol has always required it, so the error is
 # additive and unreachable for any conformant provider.
+# Later extended with EmbeddingDimensionUnknownError, raised by a built-in provider's
+# ``dimension`` until its first embedding when it was built without one. It also
+# derives from RuntimeError, so the error that property used to raise is still caught
+# by the same handlers, an additive public-API addition.
 # Later extended with WriteContentionError, raised when the content-hash dedup
 # probe-and-insert window (create_thought(deduplicate=True), get_or_create,
 # upsert_by_hash) cannot acquire its cross-connection BEGIN IMMEDIATE write lock
@@ -453,6 +457,7 @@ _ALL_BASELINE = frozenset(
         "EdgeRecord",
         "EdgeType",
         "EmbeddingConfig",
+        "EmbeddingDimensionUnknownError",
         "EmbeddingGenerationError",
         "EmbeddingModelMismatchError",
         "EmbeddingProviderContractError",

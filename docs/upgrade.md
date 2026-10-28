@@ -577,6 +577,35 @@ lists every `OBSERVATION` to find what an extractor or dreaming derived will now
 `thought_type=ThoughtType.NOTE, priority=Priority.P3, source="remember"` to `remember()`, and
 `--type NOTE --priority P3` to `engrava remember`.
 
+**Behaviour change: a vector of the wrong width is refused, and a mismatched `sqlite-vec` configuration fails at
+open.**
+
+**Who is affected.** Code that writes a vector whose length is not the store's declared embedding dimension, in
+practice through an embedding provider whose output width differs from its `dimension`; and configurations that pair
+the `sqlite-vec` backend with a provider declaring another dimension (`extensions.vector.dimension` defaults to 384).
+
+**What changed.** `store_embedding()` now compares `len(vector)` with the declared dimension (the vector backend's,
+otherwise the provider's `dimension`) before any write and raises `VectorDimensionMismatchError`, for every
+`model_name`, dreaming's centroids included. On the NumPy backend such a vector used to be stored and then skipped or
+rejected by searches; on `sqlite-vec` the write failed with a raw `sqlite3.OperationalError`. Auto-embed (in
+`create_thought()`, `update_thought()` and `bulk_store()`) reports the refusal like a provider failure: a `WARNING`
+naming the thought, then the error, or `EmbeddingGenerationError` under `require_embedding`; a `bulk_store()` batch
+that owns its transaction persists nothing. A store with no vector backend and no provider, or whose provider
+exposes no public `dimension`, declares no dimension and behaves as before. Opening a store whose
+backend is `sqlite-vec` with a provider that declares a different `dimension` (`from_config()`, `open_store()` or
+`EngravaManager`) now raises `ConfigError` naming both values, before the file is written; the NumPy backend ignores
+the configured dimension and is not checked, and neither is a provider that does not know its dimension yet (the
+built-in Ollama, OpenAI-compatible and Hugging Face providers built without a `dimension` raise the new
+`EmbeddingDimensionUnknownError`, a `RuntimeError`, from `dimension` until their first embedding; a custom provider
+whose `dimension` is not known before its first embedding should raise it): its first write is checked instead. A
+provider whose batch call returns a different number of vectors than texts now makes `bulk_store()` raise
+`EmbeddingProviderContractError` (it used to raise a bare `ValueError` from `zip()`). `VectorDimensionMismatchError`
+gains `thought_id`, and `EmbeddingProviderContractError` gains `expected_count` and `returned_count`.
+
+**What you see.** An exception where a mis-sized vector used to be stored or fail inside SQLite, and an open that
+fails on a mismatched `sqlite-vec` configuration instead of the first write. Vectors of the wrong width that an older
+build already stored stay where they are.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

@@ -348,6 +348,7 @@
     "_parse_recency_now",
     "_parse_row_timestamp",
     "_provider_dimension",
+    "_provider_dimension_if_declared",
     "_query_is_expert_syntax",
     "_query_vector_is_degenerate",
     "_refuse_engine_owned_fields",

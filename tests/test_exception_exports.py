@@ -57,3 +57,16 @@ class TestTopLevelExceptionExports:
     @pytest.mark.parametrize("name", sorted(PUBLIC_EXCEPTIONS))
     def test_exception_is_listed_in_all(self, name: str) -> None:
         assert name in engrava.__all__, f"{name} is not listed in engrava.__all__"
+
+
+class TestEmbeddingDimensionUnknownError:
+    """The signal a provider raises while it does not know its dimension yet."""
+
+    def test_it_is_an_engrava_error_and_a_runtime_error(self) -> None:
+        """Callers that caught the ``RuntimeError`` the providers raised keep catching it."""
+        error = engrava.EmbeddingDimensionUnknownError("Dimension not yet known.")
+
+        assert isinstance(error, engrava.EngravaError)
+        assert isinstance(error, RuntimeError)
+        assert str(error) == "Dimension not yet known."
+        assert error.message == "Dimension not yet known."

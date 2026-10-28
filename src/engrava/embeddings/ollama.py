@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from engrava.domain.exceptions import EmbeddingDimensionUnknownError
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "http://localhost:11434"
@@ -101,8 +103,8 @@ class OllamaProvider:
             Vector dimension.
 
         Raises:
-            RuntimeError: If dimension was not set and no embeddings
-                have been generated yet.
+            EmbeddingDimensionUnknownError: If dimension was not set and no
+                embeddings have been generated yet (a ``RuntimeError``).
 
         """
         if self._dimension is None:
@@ -110,7 +112,7 @@ class OllamaProvider:
                 "Dimension not yet known. Either set dimension in the constructor "
                 "or call embed() first."
             )
-            raise RuntimeError(msg)
+            raise EmbeddingDimensionUnknownError(msg)
         return self._dimension
 
     @property

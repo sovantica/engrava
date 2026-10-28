@@ -13,6 +13,8 @@ import logging
 import os
 from typing import Any
 
+from engrava.domain.exceptions import EmbeddingDimensionUnknownError
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -123,8 +125,8 @@ class OpenAICompatibleProvider:
             Vector dimension.
 
         Raises:
-            RuntimeError: If dimension was not set and no embeddings
-                have been generated yet.
+            EmbeddingDimensionUnknownError: If dimension was not set and no
+                embeddings have been generated yet (a ``RuntimeError``).
 
         """
         if self._dimension is None:
@@ -132,7 +134,7 @@ class OpenAICompatibleProvider:
                 "Dimension not yet known. Either set dimension in the constructor "
                 "or call embed() first."
             )
-            raise RuntimeError(msg)
+            raise EmbeddingDimensionUnknownError(msg)
         return self._dimension
 
     @property

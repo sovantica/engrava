@@ -248,7 +248,12 @@ class ReadOnlyOpenError(EngravaError):
 
 
 class EmbeddingProviderContractError(EngravaError):
-    """Raised when a configured embedding provider omits a required protocol member.
+    """Raised when a configured embedding provider breaks the provider protocol.
+
+    Two breaches share this type: a provider that omits a required protocol
+    member (described first), and a provider whose batch call returns a number
+    of vectors different from the number of texts it was given (described
+    last).
 
     :class:`~engrava.domain.protocols.embedding_provider.EmbeddingProviderProtocol`
     has required ``dimension`` and ``model_name`` as public members since the
@@ -271,9 +276,23 @@ class EmbeddingProviderContractError(EngravaError):
     The originating ``AttributeError`` is chained as ``__cause__`` so the
     traceback still shows where the read happened.
 
+    A batch call (``embed_batch``, or ``embed_document_batch`` for a
+    role-aware provider) must return exactly one vector per input text, in
+    order. When ``bulk_store`` gets a different count, it raises this error
+    with *expected_count* and *returned_count* set, before any vector is paired
+    with a row. Like an absent member, it is a fault in the provider, not a
+    transient failure. ``bulk_store`` routes it like any other provider
+    failure: it propagates as is, or arrives wrapped in
+    :class:`EmbeddingGenerationError` under ``require_embedding=True``.
+
     Args:
         provider_class: Name of the offending provider's class.
-        member: The required protocol member the provider does not expose.
+        member: The protocol member involved: the one the provider does not
+            expose, or the batch method that returned the wrong count.
+        expected_count: The number of texts the batch call was given, or
+            ``None`` for an absent member.
+        returned_count: The number of vectors the batch call returned, or
+            ``None`` for an absent member.
 
     Examples:
         >>> raise EmbeddingProviderContractError(
@@ -289,15 +308,67 @@ protocol.
 
     """
 
-    def __init__(self, *, provider_class: str, member: str) -> None:
+    def __init__(
+        self,
+        *,
+        provider_class: str,
+        member: str,
+        expected_count: int | None = None,
+        returned_count: int | None = None,
+    ) -> None:
         self.provider_class = provider_class
         self.member = member
+        self.expected_count = expected_count
+        self.returned_count = returned_count
+        if expected_count is not None and returned_count is not None:
+            super().__init__(
+                f"embedding provider {provider_class!r} returned {returned_count} vectors "
+                f"from {member!r} for {expected_count} texts. A batch call must return "
+                "exactly one vector per input text, in order."
+            )
+            return
         super().__init__(
             f"embedding provider {provider_class!r} does not expose the required "
             f"EmbeddingProviderProtocol member {member!r}. Add a public {member!r} "
             f"property to {provider_class!r} — a private attribute such as "
             f"'_{member}' does not satisfy the protocol."
         )
+
+
+class EmbeddingDimensionUnknownError(EngravaError, RuntimeError):
+    """Raised by a provider's ``dimension`` while it does not know its dimension yet.
+
+    The built-in Ollama, OpenAI-compatible and Hugging Face providers learn their
+    dimension from the first embedding they produce when they are built without a
+    ``dimension`` argument, which is always the case for a provider created from
+    a configuration file. Until then reading ``dimension`` raises this error. It
+    is a signal, not a fault: the provider declares nothing yet, so the store has
+    no dimension to compare a configured sqlite-vec dimension or a vector with.
+    Opening a store and writing a vector both treat it as "no dimension declared"
+    and move on; a vector search still raises it, because a query vector cannot
+    be checked without one.
+
+    A custom provider whose ``dimension`` is not known before its first embedding
+    should raise this error from the property while that is so. Any other
+    exception raised by ``dimension`` is a failure of the provider and propagates.
+
+    It derives from :class:`RuntimeError` as well, so code that caught the
+    ``RuntimeError`` these providers used to raise keeps working.
+
+    Args:
+        message: Human-readable description of the cause.
+
+    Examples:
+        >>> raise EmbeddingDimensionUnknownError(
+        ...     "Dimension not yet known. Either set dimension in the constructor "
+        ...     "or call embed() first."
+        ... )
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.EmbeddingDimensionUnknownError: \
+Dimension not yet known. Either set dimension in the constructor or call embed() first.
+
+    """
 
 
 class EmbeddingModelMismatchError(EngravaError):
@@ -334,7 +405,7 @@ class EmbeddingModelMismatchError(EngravaError):
 
 
 class VectorDimensionMismatchError(EngravaError):
-    """Raised when a query vector's length differs from the store's dimension.
+    """Raised when a vector's length differs from the store's dimension.
 
     :meth:`SqliteEngravaCore.search_similar` computes cosine similarity between
     the query vector and every stored embedding, an operation that is only
@@ -347,10 +418,16 @@ class VectorDimensionMismatchError(EngravaError):
     all-zero vector is still a dimension error rather than a degenerate-vector
     degradation.
 
+    :meth:`SqliteEngravaCore.store_embedding` raises the same error, with
+    *thought_id* set, for a vector it is asked to store whose length differs
+    from the dimension the store declares; nothing is written in that case.
+
     Args:
         expected: The embedding dimension the store expects (from its configured
             vector backend, embedding provider, or stored embeddings).
-        actual: The length of the offending query vector.
+        actual: The length of the offending vector.
+        thought_id: The thought a refused vector was to be stored for, or
+            ``None`` for a query vector.
 
     Examples:
         >>> raise VectorDimensionMismatchError(expected=384, actual=383)
@@ -358,13 +435,26 @@ class VectorDimensionMismatchError(EngravaError):
             ...
         engrava.domain.exceptions.VectorDimensionMismatchError: \
 query vector dimension mismatch: store expects 384, got 383
+        >>> raise VectorDimensionMismatchError(expected=384, actual=383, thought_id="t-1")
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.VectorDimensionMismatchError: \
+vector dimension mismatch for thought 't-1': store expects 384, got 383
 
     """
 
-    def __init__(self, *, expected: int, actual: int) -> None:
+    def __init__(self, *, expected: int, actual: int, thought_id: str | None = None) -> None:
         self.expected = expected
         self.actual = actual
-        super().__init__(f"query vector dimension mismatch: store expects {expected}, got {actual}")
+        self.thought_id = thought_id
+        if thought_id is None:
+            message = f"query vector dimension mismatch: store expects {expected}, got {actual}"
+        else:
+            message = (
+                f"vector dimension mismatch for thought {thought_id!r}: "
+                f"store expects {expected}, got {actual}"
+            )
+        super().__init__(message)
 
 
 class EmbeddingQueryPrefixMismatchError(EngravaError):

@@ -114,7 +114,10 @@ async def open_store(
         sqlite3.OperationalError: If the file cannot be opened, for example
             because its directory does not exist.
         ConfigError: If a dotted ``hooks_class`` or manifest path in *config*
-            cannot be resolved, or an embedding provider cannot be built.
+            cannot be resolved, an embedding provider cannot be built, or the
+            backend is ``sqlite-vec`` and its configured dimension differs from
+            the provider's declared ``dimension`` (checked before the file is
+            written to).
         SchemaVersionError: If the database cannot be brought to the head
             schema, for example one written by a newer engrava.
         JournalIntegrityError: If ``config.journal.verify_on_open`` is enabled

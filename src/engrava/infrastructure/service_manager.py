@@ -278,7 +278,10 @@ class EngravaManager:
             with its own database, schema, and embedding provider.
 
         Raises:
-            ConfigError: If the service name is invalid.
+            ConfigError: If the service name is invalid, or the vector backend
+                is ``sqlite-vec`` and its dimension differs from the embedding
+                provider's declared ``dimension`` (checked before the service's
+                file is written to).
 
         """
         from engrava.config import _validate_service_name  # noqa: PLC0415
@@ -746,8 +749,6 @@ class EngravaManager:
 
         db = await connect(str(db_path))
         try:
-            if self._wal_mode:
-                await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
             # database stays durable across an application crash and is only at
@@ -774,6 +775,16 @@ class EngravaManager:
             if emb_provider is None:
                 emb_provider = resolve_embedding_provider(emb_config)
             auto_embed = emb_config.auto_embed if emb_config else False
+
+            # Checked before the first step that writes to the file (the WAL
+            # switch, then the schema), as the shared builder does.
+            SqliteEngravaCore._require_provider_to_match_vector_dimension(  # noqa: SLF001
+                backend_name=self._vector_backend,
+                embedding_dimension=self._embedding_dimension,
+                provider=emb_provider,
+            )
+            if self._wal_mode:
+                await db.execute("PRAGMA journal_mode=WAL")
 
             store = SqliteEngravaCore(
                 db,

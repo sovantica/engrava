@@ -64,6 +64,7 @@ from engrava.domain.exceptions import (
     DerivedRecordError,
     DuplicateEdgeError,
     EdgeNotFoundError,
+    EmbeddingDimensionUnknownError,
     EmbeddingGenerationError,
     EmbeddingModelMismatchError,
     EmbeddingProviderContractError,
@@ -76,6 +77,7 @@ from engrava.domain.exceptions import (
     SourceThoughtNotFoundError,
     StaleDataError,
     ThoughtNotFoundError,
+    VectorDimensionMismatchError,
     WriteContentionError,
     WriteLockTimeoutError,
 )
@@ -919,6 +921,9 @@ async def _embed_documents_batch(provider: object, texts: list[str]) -> list[lis
     single-item and batch paths can never disagree about whether a provider is
     prefixed, and the produced vectors match per-document embedding exactly.
 
+    The number of vectors returned is compared with the number of texts once,
+    here, before any caller pairs vectors with rows.
+
     Args:
         provider: The embedding provider.
         texts: The document texts to embed, in order.
@@ -926,10 +931,25 @@ async def _embed_documents_batch(provider: object, texts: list[str]) -> list[lis
     Returns:
         One embedding vector per input text, in the same order.
 
+    Raises:
+        EmbeddingProviderContractError: When the provider returns a number of
+            vectors different from ``len(texts)``.
+
     """
     if isinstance(provider, RoleAwareEmbeddingProvider):
-        return await provider.embed_document_batch(texts)
-    return await provider.embed_batch(texts)  # type: ignore[attr-defined,no-any-return]  # the non-role-aware branch: an untyped provider protocol
+        member = "embed_document_batch"
+        vectors = await provider.embed_document_batch(texts)
+    else:
+        member = "embed_batch"
+        vectors = await provider.embed_batch(texts)  # type: ignore[attr-defined]  # the non-role-aware branch: an untyped provider protocol
+    if len(vectors) != len(texts):
+        raise EmbeddingProviderContractError(
+            provider_class=type(provider).__name__,
+            member=member,
+            expected_count=len(texts),
+            returned_count=len(vectors),
+        )
+    return vectors
 
 
 # Sentinel for :func:`_provider_dimension`'s absence check. ``None`` will not do:
@@ -988,6 +1008,40 @@ def _provider_dimension(provider: EmbeddingProviderProtocol) -> int:
             provider_class=type(provider).__name__,
             member="dimension",
         ) from exc
+
+
+def _provider_dimension_if_declared(provider: EmbeddingProviderProtocol) -> int | None:
+    """Read a provider's ``dimension``, or ``None`` when it declares none.
+
+    A provider declares none in two cases: it has no public ``dimension`` member
+    at all (the protocol breach :func:`_provider_dimension` reports), or it has
+    not learned its dimension yet and says so with
+    :class:`~engrava.domain.exceptions.EmbeddingDimensionUnknownError`. Anything
+    else raised while reading it is a failure of the provider and propagates
+    unchanged, including an :class:`EmbeddingProviderContractError` raised from
+    inside a ``dimension`` property that does exist. The two are told apart
+    without reading the property a second time, with the same
+    :func:`inspect.getattr_static` check :func:`_provider_dimension` uses.
+
+    Args:
+        provider: The store's embedding provider.
+
+    Returns:
+        The provider's declared dimension, or ``None``.
+
+    Raises:
+        EmbeddingProviderContractError: Unchanged, when the provider has a
+            ``dimension`` property and that property raised it.
+
+    """
+    try:
+        return _provider_dimension(provider)
+    except EmbeddingDimensionUnknownError:
+        return None
+    except EmbeddingProviderContractError:
+        if inspect.getattr_static(provider, "dimension", _MEMBER_ABSENT) is _MEMBER_ABSENT:
+            return None
+        raise
 
 
 #: Default hard cap on the number of *distinct* thought ids the in-process
@@ -2161,7 +2215,11 @@ class SqliteEngravaCore:
 
         Raises:
             ConfigError: If a dotted ``hooks_class`` / manifest path cannot be
-                resolved, or an embedding provider cannot be instantiated.
+                resolved, an embedding provider cannot be instantiated, or the
+                backend is ``sqlite-vec`` and its configured dimension differs
+                from the provider's declared ``dimension`` (checked before the
+                file is written to; see
+                :meth:`_require_provider_to_match_vector_dimension`).
             JournalIntegrityError: If ``config.journal.verify_on_open`` is
                 enabled, the schema is at head, and the persisted hash chain
                 fails verification.
@@ -2176,10 +2234,6 @@ class SqliteEngravaCore:
         else:
             db = await connect(str(db_path))
         try:
-            # Switching to WAL writes the database header, so a read-only open
-            # never issues it; it reads whatever mode the writer chose.
-            if config.wal_mode and not read_only:
-                await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
             # database stays durable across an application crash and is only at
@@ -2212,6 +2266,21 @@ class SqliteEngravaCore:
             )
             auto_embed = embeddings.auto_embed if embeddings else False
             require_embedding = embeddings.require_embedding if embeddings else False
+
+            # The first step that can write to the file comes after this check
+            # (the WAL switch below, then the schema), so a configuration whose
+            # sqlite-vec width disagrees with its provider leaves nothing behind.
+            # A read-only open uses the NumPy backend whatever is configured.
+            cls._require_provider_to_match_vector_dimension(
+                backend_name="numpy" if read_only else config.vector_backend,
+                embedding_dimension=config.embedding_dimension,
+                provider=emb_provider,
+            )
+
+            # Switching to WAL writes the database header, so a read-only open
+            # never issues it; it reads whatever mode the writer chose.
+            if config.wal_mode and not read_only:
+                await db.execute("PRAGMA journal_mode=WAL")
 
             manifests = resolve_manifests(
                 config.extension_manifest_paths,
@@ -2417,7 +2486,9 @@ class SqliteEngravaCore:
             A configured ``SqliteEngravaCore`` with schema applied.
 
         Raises:
-            ConfigError: If the config file is invalid.
+            ConfigError: If the config file is invalid, or the vector backend
+                is ``sqlite-vec`` and its configured dimension differs from
+                the embedding provider's declared ``dimension``.
             JournalIntegrityError: If ``journal.verify_on_open`` is enabled
                 and the persisted hash chain fails verification.
 
@@ -2791,6 +2862,59 @@ class SqliteEngravaCore:
                 "body's exception was propagating",
                 exc_info=True,
             )
+
+    @staticmethod
+    def _require_provider_to_match_vector_dimension(
+        *,
+        backend_name: str,
+        embedding_dimension: int,
+        provider: EmbeddingProviderProtocol | None,
+    ) -> None:
+        """Refuse a sqlite-vec dimension that differs from the provider's.
+
+        The ``vec0`` table is built with the configured dimension, so a provider
+        that declares another width would fail on its first write. This turns
+        that into a configuration error at open, before anything is written. The
+        NumPy backend ignores the configured dimension, so nothing is checked for
+        it; neither is anything checked when there is no provider, the provider
+        declares no public ``dimension`` (a protocol breach that surfaces where
+        the core reads the member), or the provider does not know its dimension
+        yet (:class:`EmbeddingDimensionUnknownError`, as a provider built from a
+        configuration file without a ``dimension`` raises until its first
+        embedding): there is nothing declared to compare, and the first write is
+        checked against the index instead. Any other failure reading the
+        dimension propagates, including a contract error raised by a
+        ``dimension`` property that exists.
+
+        Args:
+            backend_name: The vector backend the configuration asks for.
+            embedding_dimension: The dimension the ``vec0`` table is built with.
+            provider: The store's embedding provider, if any.
+
+        Raises:
+            ConfigError: When the backend is ``sqlite-vec`` and the provider's
+                declared ``dimension`` differs from *embedding_dimension*. The
+                message names both.
+
+        """
+        if (
+            provider is None
+            or not isinstance(backend_name, str)
+            or own_str(backend_name) != "sqlite-vec"
+        ):
+            return
+        provider_dimension = _provider_dimension_if_declared(provider)
+        if provider_dimension is None:
+            return
+        if provider_dimension != embedding_dimension:
+            msg = (
+                f"The sqlite-vec vector index is configured for dimension "
+                f"{embedding_dimension}, but embedding provider "
+                f"{type(provider).__name__!r} declares dimension {provider_dimension}. "
+                f"Set the vector dimension (extensions.vector.dimension) to "
+                f"{provider_dimension}, or use the numpy backend."
+            )
+            raise ConfigError(msg)
 
     async def _configure_vector_backend(
         self,
@@ -7362,7 +7486,13 @@ class SqliteEngravaCore:
         (one round trip, role-aware when the provider supports it). A provider
         failure is routed through :meth:`_on_auto_embed_failure` so it is logged
         and either re-raised or converted to :class:`EmbeddingGenerationError`
-        under ``require_embedding=True``. Because this runs inside
+        under ``require_embedding=True``. A returned vector the store refuses
+        because its width differs from the dimension the store declares
+        (:class:`VectorDimensionMismatchError` from :meth:`store_embedding`)
+        takes the same route, naming the first refused thought; a batch whose
+        length differs from the number of texts is an
+        :class:`EmbeddingProviderContractError` from the provider call and takes
+        it too. Because this runs inside
         ``suspend_auto_commit``, that raise rolls the whole batch back
         **provided this call's own window is the outermost one** — nested
         inside a caller's own ``suspend_auto_commit()`` window, the raise
@@ -7390,11 +7520,17 @@ class SqliteEngravaCore:
             # commit every row named here.
             self._on_auto_embed_failure(inserted[0].thought_id, exc)
         for record, vector in zip(inserted, vectors, strict=True):
-            await self.store_embedding(
-                record.thought_id,
-                vector,
-                model_name=provider.model_name,
-            )
+            try:
+                await self.store_embedding(
+                    record.thought_id,
+                    vector,
+                    model_name=provider.model_name,
+                )
+            except VectorDimensionMismatchError as exc:
+                # A vector the store refuses for its width is a provider fault
+                # like a failed call: logged, and raised as is or as
+                # EmbeddingGenerationError. The first refused row is the one named.
+                self._on_auto_embed_failure(record.thought_id, exc)
 
     async def remember(
         self,
@@ -9774,7 +9910,9 @@ class SqliteEngravaCore:
 
         Args:
             thought_id: UUID of the thought whose embedding failed.
-            exc: The exception raised by the embedding provider.
+            exc: The exception raised by the embedding provider, or the
+                :class:`VectorDimensionMismatchError` the store raised for the
+                vector the provider returned.
 
         Raises:
             EmbeddingGenerationError: When ``require_embedding`` is ``True``.
@@ -9808,8 +9946,11 @@ class SqliteEngravaCore:
         :meth:`_on_auto_embed_failure`, which logs a ``WARNING`` naming the
         thought and the provider error's type, then re-raises the provider
         error (default) or a typed :class:`EmbeddingGenerationError` (when
-        ``require_embedding=True``).
-        That guarantee is scoped to this one call, not to provider failures
+        ``require_embedding=True``). A vector the store refuses because its
+        width differs from the dimension the store declares
+        (:class:`VectorDimensionMismatchError` from :meth:`store_embedding`)
+        takes the same route; nothing is stored for it.
+        That guarantee is scoped to these two calls, not to provider failures
         in general: ``provider.model_name`` is read afterward, outside the
         ``try``/``except``, to pass to :meth:`store_embedding`, so a
         provider whose ``model_name`` property raises skips the routing
@@ -9865,8 +10006,11 @@ class SqliteEngravaCore:
             thought: The thought to embed.
 
         Raises:
-            EmbeddingGenerationError: When embedding fails and
-                ``require_embedding`` is ``True``.
+            EmbeddingGenerationError: When embedding fails, or the store
+                refuses the vector's width, and ``require_embedding`` is
+                ``True``.
+            VectorDimensionMismatchError: When the store refuses the vector's
+                width and ``require_embedding`` is ``False``.
 
         """
         provider = self._embedding_provider
@@ -9893,11 +10037,14 @@ class SqliteEngravaCore:
                     thought.thought_id,
                 )
                 return
-            await self.store_embedding(
-                thought.thought_id,
-                vector,
-                model_name=model_name,
-            )
+            try:
+                await self.store_embedding(
+                    thought.thought_id,
+                    vector,
+                    model_name=model_name,
+                )
+            except VectorDimensionMismatchError as exc:
+                self._on_auto_embed_failure(thought.thought_id, exc)
 
     async def _rebind_consolidated_reflections(self, source_id: str) -> int:
         """Recompute the centroids of REFLECTIONs that summarize a source.
@@ -9996,6 +10143,17 @@ class SqliteEngravaCore:
             The persisted EmbeddingRecord.
 
         Raises:
+            VectorDimensionMismatchError: When the store declares an embedding
+                dimension (its vector backend's, else its provider's) and
+                ``len(vector)`` differs from it. Checked first, for every
+                ``model_name`` including the dreaming centroid tag, before the
+                identity lock or any write, so nothing is written and no
+                identity is stored. A store that declares no dimension (no
+                vector backend, and a provider that is absent, exposes no
+                public ``dimension`` or does not know it yet) skips this check
+                and leaves the width to the identity lock.
+            EmbeddingProviderContractError: Unchanged, when the provider's own
+                ``dimension`` property raises it.
             EmbeddingModelMismatchError: When model_name, its dimension, or
                 its document-prefix fingerprint does not match the one
                 already stored in ``_metadata`` — checked on every call, not
@@ -10007,6 +10165,13 @@ class SqliteEngravaCore:
 
         """
         async with self._write_lock:
+            declared_dimension = self._declared_dimension_for_write()
+            if declared_dimension is not None and len(vector) != declared_dimension:
+                raise VectorDimensionMismatchError(
+                    expected=declared_dimension,
+                    actual=len(vector),
+                    thought_id=thought_id,
+                )
             eid = embedding_id or f"emb-{_uuid.uuid5(_uuid.NAMESPACE_URL, thought_id)}"
             dimension = len(vector)
             blob = struct.pack(f"{dimension}f", *vector)
@@ -10601,6 +10766,11 @@ class SqliteEngravaCore:
         Raises:
             EmbeddingProviderContractError: When the configured embedding
                 provider exposes no public ``dimension``.
+            EmbeddingDimensionUnknownError: When the configured provider does
+                not know its dimension yet (it learns it from its first
+                embedding). Search lets it propagate; a write reads the
+                dimension through :meth:`_declared_dimension_for_write`, which
+                counts it, like a missing member, as no declared dimension.
 
         """
         if self._vector_backend is not None:
@@ -10608,6 +10778,28 @@ class SqliteEngravaCore:
         if self._embedding_provider is not None:
             return _provider_dimension(self._embedding_provider)
         return None
+
+    def _declared_dimension_for_write(self) -> int | None:
+        """Return the dimension a vector being stored must have, if the store declares one.
+
+        The same answer as :meth:`_declared_embedding_dimension` (the vector
+        backend's, else the provider's), except that a provider which declares
+        none counts as ``None`` here instead of raising: one with no public
+        ``dimension`` member, or one that does not know its dimension yet
+        (:class:`EmbeddingDimensionUnknownError`). The identity lock then
+        decides the width, as it did before the width check existed. Vector
+        search keeps raising for such a provider through
+        :meth:`_declared_embedding_dimension`. A failure inside an existing
+        ``dimension`` property propagates, whatever its type. A sqlite-vec store
+        never asks the provider: its index declares the dimension.
+
+        Returns:
+            The declared dimension, or ``None`` when the store declares none.
+
+        """
+        if self._vector_backend is None and self._embedding_provider is not None:
+            return _provider_dimension_if_declared(self._embedding_provider)
+        return self._declared_embedding_dimension()
 
     async def search_similar(
         self,
@@ -10686,6 +10878,8 @@ class SqliteEngravaCore:
             EmbeddingProviderContractError: When the store's embedding provider
                 exposes no public ``dimension``, so the store cannot say what
                 dimension it declares.
+            EmbeddingDimensionUnknownError: When the provider does not know its
+                dimension yet because it has not embedded anything.
 
         """
         return await self._retrieval.search_similar(
