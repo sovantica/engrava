@@ -2493,7 +2493,10 @@ class SqliteEngravaCore:
         discarded and always propagates first, ahead of whatever the task
         itself resolved to; the shared task keeps running to completion
         regardless, so nothing is left half-closed by letting the
-        cancellation through.
+        cancellation through. When this call created the task and the task
+        finishes within the wait bound, a failure it ends with under such a
+        cancellation is logged, not raised and not left as an unretrieved
+        task exception.
 
         **The wait on the worker is bounded, not indefinite -- applied
         twice in sequence, once to the flush above and once to the physical
@@ -2670,7 +2673,9 @@ class SqliteEngravaCore:
         2. **The task finished within the bound, but this call's own await
            was cancelled while draining it** (``cancel_error`` set): returned
            as the new ``pending_cancellation`` -- it outranks whatever the
-           task itself resolved to.
+           task itself resolved to. When this call created the task, that
+           outcome is still observed (a failure is logged, never raised),
+           so it is not reported as an unretrieved task exception.
         3. **The task finished within the bound, with no cancellation of this
            call's own drain**: a genuine outcome is surfaced only when this
            call is the one that created the task (``is_new_task``) -- a
@@ -2721,6 +2726,12 @@ class SqliteEngravaCore:
             )
             return propagating_cancellation
         if cancel_error is not None:
+            if is_new_task:
+                # The cancellation outranks the outcome, but this call owns
+                # the task, so nobody else will ever retrieve a failure from
+                # it: observe it (log, never raise) instead of leaving it to
+                # be reported as an unretrieved task exception.
+                self._log_close_failure_over_pending_cancellation(task)
             return cancel_error
         if is_new_task:
             # This is the real, non-quarantined close -- unlike the
@@ -3878,14 +3889,14 @@ class SqliteEngravaCore:
         The rule, stated generally so the next cleanup path here can reuse
         it rather than re-derive it: **the caller's own cancellation
         outranks anything the cleanup discovers about itself.** When
-        something earlier in ``close()`` (the access-buffer flush) has
-        already deferred a cancellation, the connection's physical close
-        still runs to completion -- but its own outcome must not replace
-        the cancellation the caller actually needs to see. ``task.result()``
-        is still called so a close failure is never an unretrieved task
-        exception, and a genuine failure is logged with the exception
-        itself -- the only trace of it that will exist -- rather than
-        raised in front of the cancellation.
+        a cancellation is already pending -- deferred from the access-buffer
+        flush earlier in ``close()``, or caught while draining the task --
+        the connection's physical close still runs to completion, but its
+        own outcome must not replace the cancellation the caller actually
+        needs to see. ``task.result()`` is still called so a close failure
+        is never an unretrieved task exception, and a genuine failure is
+        logged with the exception itself -- the only trace of it that will
+        exist -- rather than raised in front of the cancellation.
 
         Args:
             task: The completed close task.
