@@ -174,7 +174,7 @@
     },
     "remember": {
       "kind": "coroutine function",
-      "signature": "(self, text: 'str', *, metadata: 'dict[str, MetadataValue] | None' = None, deduplicate: 'bool' = False) -> 'ThoughtRecord'"
+      "signature": "(self, text: 'str', *, thought_type: 'ThoughtType' = <ThoughtType.OBSERVATION: 'OBSERVATION'>, priority: 'Priority' = <Priority.P2: 'P2'>, lifecycle_status: 'LifecycleStatus' = <LifecycleStatus.ACTIVE: 'ACTIVE'>, source: 'str' = 'agent', metadata: 'dict[str, MetadataValue] | None' = None, deduplicate: 'bool' = False) -> 'ThoughtRecord'"
     },
     "restore_thought": {
       "kind": "coroutine function",

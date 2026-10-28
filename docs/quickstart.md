@@ -190,8 +190,8 @@ returns the stored `ThoughtRecord`. `recall()` runs the same hybrid search as
 
 The rest of this page shows the full-control path: building a `ThoughtRecord`
 yourself, linking thoughts with edges, and querying with MindQL. Reach for it
-when you need to set fields `remember()` defaults for you (priority, thought
-type, metadata, and the cycle clock on writes).
+when you need the cycle clock on writes, or a field `remember()` does not take
+(the id, the essence, validity, and so on).
 
 ## Add Thoughts
 
@@ -351,7 +351,7 @@ f4620859-3dfa-4f13-8d2e-d35df62dbba4
 $ engrava --db my_thoughts.db recall "concise answers"
 thought_id                            score               essence
 ------------------------------------  ------------------  ----------------------------
-091aa106-fcc0-45a3-a19b-d335ad05ea45  0.4714285714285715  User prefers concise answers
+091aa106-fcc0-45a3-a19b-d335ad05ea45  0.5142857142857143  User prefers concise answers
 ```
 
 A broader query such as `"what does the user prefer?"` also matches the

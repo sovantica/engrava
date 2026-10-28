@@ -552,6 +552,31 @@ and leaves the buffer as it was, and scores the stored rows with the buffered re
 `would_evict` matches what an identical real run archives. A store with access tracking off is unaffected. See
 [Memory Hygiene](memory-hygiene.md).
 
+**Behaviour change: `remember()` stores an `OBSERVATION` at `P2` from source `"agent"`, and takes those fields as
+keywords.**
+
+**Who is affected.** Anyone who stores thoughts with `remember()` or `engrava remember` and then reads their
+type, priority or source, lists or filters by them, runs dreaming, or ranks with the priority signal.
+
+**What changed.** `remember()` used to store every thought as a `NOTE` at `P3` with source `"remember"`, and took
+only `text`, `metadata` and `deduplicate`. It now also takes `thought_type`, `priority`, `lifecycle_status` and
+`source`, keyword-only, and the defaults are `OBSERVATION`, `P2`, `ACTIVE` and `"agent"`. A value the record
+refuses (an unknown type or priority name, an empty `source`) raises `ValidationError` before anything is written.
+`EngravaCoreProtocol` and `ReadOnlyEngrava` declare the same parameters. A deduplication hit still returns the
+stored row with its confirmation count raised; the keywords of the repeated call do not change it. The
+`engrava remember` command changes the same way: `--type` now defaults to `OBSERVATION` (was `NOTE`) and
+`--priority` to `P2` (was `P3`); its source label stays `engrava-cli-remember`.
+
+**What you see.** Rows stored from 0.8.0 on are `OBSERVATION` thoughts at `P2`. Default dreaming promotes only
+`OBSERVATION` thoughts and seeds its clusters from them, so these rows are now promotion candidates and seed
+clusters, which a `NOTE` never did. The priority signal scores a `P2` thought 0.6 and a `P3` thought 0.3, so a
+new row ranks higher than the same row stored before. Rows already in a database keep their values. Code that
+lists every `OBSERVATION` to find what an extractor or dreaming derived will now find the stored sources too.
+
+**What to do.** Nothing, if the new defaults suit you. To keep the old values, pass
+`thought_type=ThoughtType.NOTE, priority=Priority.P3, source="remember"` to `remember()`, and
+`--type NOTE --priority P3` to `engrava remember`.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

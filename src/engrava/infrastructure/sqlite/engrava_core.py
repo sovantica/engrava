@@ -7389,6 +7389,10 @@ class SqliteEngravaCore:
         self,
         text: str,
         *,
+        thought_type: ThoughtType = ThoughtType.OBSERVATION,
+        priority: Priority = Priority.P2,
+        lifecycle_status: LifecycleStatus = LifecycleStatus.ACTIVE,
+        source: str = "agent",
         metadata: dict[str, MetadataValue] | None = None,
         deduplicate: bool = False,
     ) -> ThoughtRecord:
@@ -7398,6 +7402,10 @@ class SqliteEngravaCore:
         of persisting a bare string. A :class:`ThoughtRecord` is built with a
         fresh UUID, ``content=text`` and ``essence=text[:200]`` (the compact
         canonical prefix used in prompts), then handed to ``create_thought``.
+        Unless told otherwise the thought is an ``ACTIVE`` ``OBSERVATION`` at
+        priority ``P2`` with source ``"agent"``: the type that default
+        dreaming promotes and clusters, so a thought stored this way takes
+        part in consolidation.
 
         The thought is created at the store's default cognitive cycle
         (``created_cycle == updated_cycle == 0``); callers that track cognitive
@@ -7407,28 +7415,44 @@ class SqliteEngravaCore:
         Args:
             text: The content to remember. Becomes the thought's ``content``;
                 its opening (capped at 200 characters) becomes the ``essence``.
+            thought_type: The thought's type. Default ``OBSERVATION``. A
+                string equal to a :class:`ThoughtType` value is accepted.
+            priority: The thought's priority. Default ``P2``. A string equal
+                to a :class:`Priority` value is accepted.
+            lifecycle_status: The thought's lifecycle status. Default
+                ``ACTIVE``. A string equal to a :class:`LifecycleStatus` value
+                is accepted.
+            source: Free-text label for where the thought came from. Default
+                ``"agent"``. Must not be empty.
             metadata: Optional structured attributes (e.g. ``speaker``,
                 ``lang``, ``session_id``). Defaults to an empty mapping.
             deduplicate: When ``True`` and a thought with byte-identical
                 ``content`` already exists, its ``confirmation_count`` is
                 incremented and the existing record is returned instead of
                 inserting a duplicate (forwarded to
-                ``create_thought(deduplicate=True)``). Default ``False``
+                ``create_thought(deduplicate=True)``). The stored row is not
+                changed otherwise: the type, priority, status, source and
+                metadata of the second call are ignored. Default ``False``
                 inserts a new row on every call.
 
         Returns:
             The persisted thought record (or the existing record with a bumped
             ``confirmation_count`` when deduplication hits).
 
+        Raises:
+            pydantic.ValidationError: If ``thought_type``, ``priority``,
+                ``lifecycle_status`` or ``source`` is not accepted by
+                :class:`ThoughtRecord`. Nothing is written.
+
         """
         thought = ThoughtRecord(
             thought_id=str(_uuid.uuid4()),
-            thought_type=ThoughtType.NOTE,
+            thought_type=thought_type,
             essence=text[:200],
             content=text,
-            priority=Priority.P3,
-            lifecycle_status=LifecycleStatus.ACTIVE,
-            source="remember",
+            priority=priority,
+            lifecycle_status=lifecycle_status,
+            source=source,
             metadata=metadata or {},
         )
         return await self.create_thought(thought, deduplicate=deduplicate)

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.protocols.engrava_read import EngravaReadProtocol
 
 if TYPE_CHECKING:
@@ -202,6 +203,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         self,
         text: str,
         *,
+        thought_type: ThoughtType = ThoughtType.OBSERVATION,
+        priority: Priority = Priority.P2,
+        lifecycle_status: LifecycleStatus = LifecycleStatus.ACTIVE,
+        source: str = "agent",
         metadata: dict[str, MetadataValue] | None = None,
         deduplicate: bool = False,
     ) -> ThoughtRecord:
@@ -210,7 +215,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Ergonomic shorthand over :meth:`create_thought` for the common
         case of persisting a bare string: implementations build a
         :class:`ThoughtRecord` (deriving ``essence`` from the opening of
-        ``text``) and delegate to ``create_thought``.
+        ``text``) and delegate to ``create_thought``.  Unless told
+        otherwise the thought is an ``ACTIVE`` ``OBSERVATION`` at priority
+        ``P2`` with source ``"agent"``.
 
         The thought is created at the store's default cognitive cycle
         (cycle ``0``); callers that track cycles should build a
@@ -219,13 +226,21 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             text: The content to remember.  Becomes the thought's
                 ``content``; the opening is also used as its ``essence``.
+            thought_type: The thought's type.  Default ``OBSERVATION``.
+            priority: The thought's priority.  Default ``P2``.
+            lifecycle_status: The thought's lifecycle status.  Default
+                ``ACTIVE``.
+            source: Free-text label for where the thought came from.
+                Default ``"agent"``.
             metadata: Optional structured attributes (e.g. ``speaker``,
                 ``lang``, ``session_id``).  Defaults to an empty mapping.
             deduplicate: When ``True`` and a thought with byte-identical
                 ``content`` already exists, its ``confirmation_count`` is
                 incremented and the existing record is returned instead of
                 inserting a duplicate (delegated to
-                ``create_thought(deduplicate=True)``).
+                ``create_thought(deduplicate=True)``).  The stored row is
+                not changed otherwise: the other arguments of the second
+                call are ignored.
 
         Returns:
             The persisted thought record (or the existing record with a

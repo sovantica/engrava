@@ -10,10 +10,9 @@ into ``python -c ...`` to reach ``create_thought`` / ``recall`` /
 They are deliberately thin wrappers over the public library surface:
 
 * ``remember`` builds a :class:`~engrava.domain.models.thought.ThoughtRecord`
-  explicitly and calls ``create_thought()`` — **not** the library's own
-  ``remember()`` helper, which takes only text, metadata, and a dedup flag and
-  always produces a ``NOTE`` / ``P3`` thought. ``--type`` / ``--priority``
-  cannot ride that helper.
+  explicitly and calls ``create_thought()``, with its own source label and
+  the library ``remember()`` helper's defaults for ``--type`` and
+  ``--priority`` (``OBSERVATION`` / ``P2``).
 * ``recall`` calls the library ``recall()`` directly and prints its ranked
   results.
 * ``link`` builds an :class:`~engrava.domain.models.edge.EdgeRecord` and
@@ -873,13 +872,13 @@ def _report_resolution(cfg: EngravaCLIConfig, resolved: ResolvedStore) -> None:
     "--type",
     "thought_type",
     type=click.Choice(_VALID_THOUGHT_TYPES),
-    default=ThoughtType.NOTE.value,
+    default=ThoughtType.OBSERVATION.value,
     help="Thought type.",
 )
 @click.option(
     "--priority",
     type=click.Choice(_VALID_PRIORITIES),
-    default=Priority.P3.value,
+    default=Priority.P2.value,
     help="Thought priority.",
 )
 @click.option(
@@ -910,9 +909,8 @@ def remember(
 
     TEXT may be ``-`` to read the content from stdin instead of the command
     line. Built over ``create_thought()`` with an explicitly constructed
-    ``ThoughtRecord`` — not the library's ``remember()`` shorthand, which
-    always produces a ``NOTE`` / ``P3`` thought and so cannot honour
-    ``--type`` / ``--priority``.
+    ``ThoughtRecord``. Without ``--type`` and ``--priority`` the thought is
+    an ``OBSERVATION`` at ``P2``, as the library's ``remember()`` stores it.
 
     Creates the resolved database if it does not already exist, printing the
     path to stderr when it does. An existing database's core schema is not

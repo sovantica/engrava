@@ -60,6 +60,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, cast, runtime_checkable
 
+from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.exceptions import ReadOnlyViolationError
 from engrava.domain.protocols.engrava_read import EngravaReadProtocol
 
@@ -1088,6 +1089,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         self,
         text: str,  # noqa: ARG002
         *,
+        thought_type: ThoughtType = ThoughtType.OBSERVATION,  # noqa: ARG002
+        priority: Priority = Priority.P2,  # noqa: ARG002
+        lifecycle_status: LifecycleStatus = LifecycleStatus.ACTIVE,  # noqa: ARG002
+        source: str = "agent",  # noqa: ARG002
         metadata: dict[str, MetadataValue] | None = None,  # noqa: ARG002
         deduplicate: bool = False,  # noqa: ARG002
     ) -> NoReturn:

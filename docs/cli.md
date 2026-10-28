@@ -438,16 +438,15 @@ usual shell way, by prefixing it (`--db ./--json`).
 ### `remember`
 
 Stores `TEXT` as a thought and prints its id. Built over `create_thought()`
-with an explicitly constructed `ThoughtRecord`: **not** the library's
-`remember()` shorthand, which takes only text, metadata, and a dedup flag and
-always produces a `NOTE` / `P3` thought, so it cannot honour `--type` /
-`--priority`.
+with an explicitly constructed `ThoughtRecord`. Without `--type` and
+`--priority` the thought is an `OBSERVATION` at `P2`, as the library's
+`remember()` stores it.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `TEXT` | positional | required | Content to store. `-` reads it from stdin instead. |
-| `--type` | thought type | `NOTE` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`. |
-| `--priority` | priority | `P3` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest). |
+| `--type` | thought type | `OBSERVATION` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`. |
+| `--priority` | priority | `P2` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest). |
 | `--meta` | `KEY=VALUE` | none | Metadata entry (repeatable). Values are stored as strings. |
 | `--dedup` | flag | off | On identical existing content, bump `confirmation_count` and print the *existing* id instead of inserting a duplicate. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.remember.v1`) instead of a bare id. |
@@ -503,7 +502,7 @@ offending `KEY=VALUE` token is named in the message.
 `--json` output:
 
 ```json
-{"schema": "engrava.cli.recall.v1", "query": "concise answers", "top_k": 10, "backends_used": ["fts5", "priority", "vector"], "results": [{"thought_id": "091aa106-fcc0-45a3-a19b-d335ad05ea45", "score": 0.4714285714285715, "essence": "User prefers concise answers"}]}
+{"schema": "engrava.cli.recall.v1", "query": "concise answers", "top_k": 10, "backends_used": ["fts5", "priority"], "results": [{"thought_id": "091aa106-fcc0-45a3-a19b-d335ad05ea45", "score": 0.5142857142857143, "essence": "User prefers concise answers"}]}
 ```
 
 `backends_used` names every search backend that was *available* for this
