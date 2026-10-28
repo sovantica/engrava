@@ -19,6 +19,7 @@ import inspect
 import json
 import logging
 import math
+import reprlib
 import sqlite3
 import struct
 import unicodedata
@@ -62,6 +63,7 @@ from engrava.domain.exceptions import (
     DedupLockReentryError,
     DerivedRecordError,
     DuplicateEdgeError,
+    EdgeNotFoundError,
     EmbeddingGenerationError,
     EmbeddingModelMismatchError,
     EmbeddingProviderContractError,
@@ -1075,6 +1077,17 @@ class _AccessBuffer:
         drained = [(tid, delta, ts) for tid, (delta, ts) in self._pending.items()]
         self._pending.clear()
         return drained
+
+    def snapshot(self) -> dict[str, tuple[int, str]]:
+        """Copy the pending deltas without draining them.
+
+        Returns:
+            A new mapping of ``thought_id`` to ``(count_delta, last_seen)``. The
+            buffer is left as it was, so a caller can read what a flush would
+            apply without applying it.
+
+        """
+        return dict(self._pending)
 
 
 async def _close_quietly(conn: aiosqlite.Connection) -> None:
@@ -4869,7 +4882,7 @@ class SqliteEngravaCore:
                 return
 
     @contextlib.asynccontextmanager
-    async def _serialize_dedup_probe(self, *, operation: str) -> AsyncIterator[None]:
+    async def _serialize_dedup_probe(self, *, operation: str) -> AsyncIterator[bool]:
         # Write-lock classification: under _write_lock via callers, not its
         # own body -- see _begin_dedup_write_lock's note; the same four
         # callers hold _write_lock around this method's whole window too.
@@ -4950,15 +4963,20 @@ class SqliteEngravaCore:
                 :class:`WriteContentionError`.
 
         Yields:
-            None — the probe-and-row body runs inside the method and is
-            responsible for committing its own write, if any.
+            Whether this window opened the transaction it runs in (``True``: none
+            was open when it began, so the open one is this window's own; ``False``:
+            the caller's). The probe-and-row body runs inside the method and is
+            responsible for committing its own write, if any. A body that refuses
+            before writing anything passes the flag to :meth:`_end_exploratory_probe`
+            to close its own transaction, which the exception path below does not
+            do inside a ``suspend_auto_commit`` window.
 
         """
         took_lock = not self._db.in_transaction
         try:
             if took_lock:
                 await self._begin_dedup_write_lock(operation=operation)
-            yield
+            yield took_lock
         except BaseException:
             if self._connection_quarantined:
                 # The dedup write inside this window (e.g. _insert_new_thought_row,
@@ -5033,6 +5051,59 @@ class SqliteEngravaCore:
         """
         if opened_transaction and self._db.in_transaction:
             await self._db.rollback()
+
+    async def _insert_in_probe_window(
+        self,
+        thought: ThoughtRecord,
+        *,
+        expires_after_seconds: int | None,
+        opened_transaction: bool,
+    ) -> ThoughtRecord:
+        """Insert a new row in a dedup probe window, closing its own transaction on a refusal.
+
+        The insert half of the three dedup entry points' miss branch
+        (:meth:`_create_thought_with_dedup`, :meth:`get_or_create`,
+        :meth:`upsert_by_hash`). A ``ValueError`` out of
+        :meth:`_insert_new_thought_row` is a refusal before anything was written:
+        a repeated id, or an ``expires_after_seconds`` whose expiry, counted from the
+        insert's own clock, falls outside the ``datetime`` range. Outside a
+        ``suspend_auto_commit`` window :meth:`_serialize_dedup_probe`'s exception path
+        rolls the probe's ``BEGIN IMMEDIATE`` back, but inside one it deliberately
+        leaves the transaction to the caller's block, so a caller that catches the
+        refusal in an otherwise empty window would be left holding a write lock a
+        peer connection cannot get past. This closes the probe's own transaction in
+        both cases, and leaves a transaction the caller already had open untouched
+        (see :meth:`_end_exploratory_probe` for the ownership test).
+
+        Args:
+            thought: The prepared record to insert.
+            expires_after_seconds: Forwarded to :meth:`_insert_new_thought_row`.
+            opened_transaction: What :meth:`_serialize_dedup_probe` yielded: whether
+                this window opened the transaction it runs in.
+
+        Returns:
+            The inserted record, as :meth:`_insert_new_thought_row` returns it.
+
+        Raises:
+            ValueError: As :meth:`_insert_new_thought_row` raises it; the window's own
+                transaction is already closed when it propagates, unless the failure
+                quarantined the connection, which is left to the quarantine.
+
+        """
+        try:
+            return await self._insert_new_thought_row(
+                thought, expires_after_seconds=expires_after_seconds
+            )
+        except ValueError:
+            # A ValueError can also come out of the journal append. If that unit's own
+            # unwind then failed, the connection is quarantined and ``self._db`` is a
+            # terminal proxy: touching it would replace this error with
+            # ConnectionQuarantinedError. Re-raise it as it is (the same guard
+            # :meth:`_serialize_dedup_probe` applies).
+            if self._connection_quarantined:
+                raise
+            await self._end_exploratory_probe(opened_transaction=opened_transaction)
+            raise
 
     async def prepare_thought_for_insert(self, thought: ThoughtRecord) -> ThoughtRecord:
         """Override point: prepare or validate a candidate before it is stored.
@@ -5252,16 +5323,17 @@ class SqliteEngravaCore:
         async with (
             self._write_lock,
             self._dedup_lock,
-            self._serialize_dedup_probe(operation="create_thought"),
+            self._serialize_dedup_probe(operation="create_thought") as opened_transaction,
         ):
             existing = await self._get_thought_by_content_hash(
                 _compute_content_hash(thought.content),
             )
             if existing is not None:
                 return await self._increment_confirmation(existing)
-            persisted = await self._insert_new_thought_row(
+            persisted = await self._insert_in_probe_window(
                 thought,
                 expires_after_seconds=expires_after_seconds,
+                opened_transaction=opened_transaction,
             )
         return await self._finish_create_thought(persisted)
 
@@ -5293,8 +5365,14 @@ class SqliteEngravaCore:
 
         Args:
             thought: The thought record to create.
-            expires_after_seconds: Optional relative TTL in seconds.
-                Overrides the store-level default when provided.
+            expires_after_seconds: Optional relative TTL in seconds: a
+                positive ``int`` (not a ``bool``) whose expiry fits a
+                ``datetime``.  Overrides the store-level default when
+                provided.  It applies only to a row this call inserts: a
+                ``deduplicate=True`` hit returns the existing row with its own
+                ``expires_at`` unchanged (only the confirmation bump happens),
+                so a caller who wants a TTL on that row updates it.  The
+                argument is checked on the hit path too.
             deduplicate: When True, check for an existing thought with
                 identical ``content`` (via the indexed SHA-256
                 ``content_hash`` column).  If a match is found, that
@@ -5308,7 +5386,7 @@ class SqliteEngravaCore:
             The persisted thought record (with timestamps populated).
             When ``deduplicate=True`` collides with an existing thought,
             returns the existing record with bumped
-            ``confirmation_count``.
+            ``confirmation_count`` and its own ``expires_at``.
 
         Provenance capture (opt-in, untrusted hint):
             When ``thought.provenance`` is set, its typed, bounded fields are
@@ -5326,10 +5404,14 @@ class SqliteEngravaCore:
         Raises:
             ValueError: If a thought with the same ID already exists, if
                 ``thought.metadata`` violates the metadata-shape or size
-                invariants enforced by :func:`_validate_metadata`, or if
+                invariants enforced by :func:`_validate_metadata`, if
                 ``thought.provenance`` is not a
                 :class:`~engrava.domain.models.provenance.ProvenanceContext`
-                (per :func:`_validate_provenance`).
+                (per :func:`_validate_provenance`), or if
+                ``expires_after_seconds`` is not a positive ``int`` whose
+                expiry fits a ``datetime`` (per
+                :func:`_validate_expires_after_seconds`, before any lookup or
+                write, on the hit path as on the miss path).
             ThoughtNotFoundError: When ``deduplicate=True`` matched an existing
                 thought that was then deleted before its ``confirmation_count``
                 could be bumped — the sighting was not recorded, so no record
@@ -5340,6 +5422,8 @@ class SqliteEngravaCore:
             ConnectionQuarantinedError: When the connection has been quarantined.
 
         """
+        self._ensure_connection_usable()
+        _validate_expires_after_seconds(expires_after_seconds)
         # Pre-insert seam, then insert/dedup -- split into two helpers so
         # bulk_store can run every item's seam call holding no lock this
         # call itself acquires, for the whole batch, before taking
@@ -5504,9 +5588,9 @@ class SqliteEngravaCore:
 
             # Resolve expiry: explicit param > thought field > store default.
             if expires_after_seconds is not None:
-                updates["expires_at"] = (
-                    now + datetime.timedelta(seconds=expires_after_seconds)
-                ).isoformat()
+                # Recomputed from this ``now``, taken after the preparation seam and the
+                # locks: a TTL the up-front check let through can overflow here.
+                updates["expires_at"] = _expiry_instant(now, expires_after_seconds).isoformat()
             elif thought.expires_at is None and self._ttl_default_seconds is not None:
                 updates["expires_at"] = (
                     now + datetime.timedelta(seconds=self._ttl_default_seconds)
@@ -5773,8 +5857,11 @@ class SqliteEngravaCore:
                 :meth:`prepare_thought_for_insert` and inserted verbatim (with
                 timestamps populated); on a hit only its ``content`` was used,
                 via the hash.
-            expires_after_seconds: Optional relative TTL applied only when the
-                thought is created (a hit never re-arms TTL). Mirrors
+            expires_after_seconds: Optional relative TTL in seconds, a positive
+                ``int`` (not a ``bool``) whose expiry fits a ``datetime``,
+                applied only when the thought is created. A hit never re-arms
+                TTL: it returns the existing row with its own ``expires_at``
+                unchanged. The value is checked on the hit path too. Mirrors
                 ``create_thought``'s parameter.
 
         Returns:
@@ -5785,7 +5872,9 @@ class SqliteEngravaCore:
             ValueError: If ``thought.metadata`` violates the metadata-shape or
                 size invariants (validated up front on both the hit and miss
                 paths, matching ``create_thought(deduplicate=True)`` which
-                validates before it branches) — or if
+                validates before it branches), if ``expires_after_seconds`` is
+                not a positive ``int`` whose expiry fits a ``datetime``
+                (checked at the same point, before the hash probe), or if
                 :meth:`prepare_thought_for_insert` returns a record that
                 fails that same revalidation on a miss.
             ThoughtNotFoundError: If a matched thought was deleted before its
@@ -5803,6 +5892,7 @@ class SqliteEngravaCore:
         # re-validates on the miss/insert path; that is cheap and harmless.
         _validate_metadata(thought.metadata)
         _validate_provenance(thought.provenance)
+        _validate_expires_after_seconds(expires_after_seconds)
 
         # Phase 1 -- exploratory probe: a stable hit resolves right here, at
         # zero seam calls, and never reaches phase 2 below.
@@ -5829,7 +5919,7 @@ class SqliteEngravaCore:
         async with (
             self._write_lock,
             self._dedup_lock,
-            self._serialize_dedup_probe(operation="get_or_create"),
+            self._serialize_dedup_probe(operation="get_or_create") as opened_transaction,
         ):
             existing = await self._get_thought_by_content_hash(
                 _compute_content_hash(thought.content),
@@ -5839,9 +5929,10 @@ class SqliteEngravaCore:
                 # seam already ran once for this call; take the hit branch
                 # instead of inserting.
                 return await self._increment_confirmation(existing), False
-            persisted = await self._insert_new_thought_row(
+            persisted = await self._insert_in_probe_window(
                 thought,
                 expires_after_seconds=expires_after_seconds,
+                opened_transaction=opened_transaction,
             )
         # Write lock released above, at the top level; nested in the
         # caller's own suspend_auto_commit() window, the outer hold stays
@@ -5963,10 +6054,12 @@ class SqliteEngravaCore:
                 :meth:`prepare_thought_for_insert` and inserted verbatim; on a
                 hit its mutable fields are copied onto the existing row (keyed
                 by ``content``).
-            expires_after_seconds: Optional relative TTL applied only when the
-                thought is created. A hit does not re-arm TTL (``expires_at`` is
-                a system-managed field left untouched), matching
-                :meth:`get_or_create`.
+            expires_after_seconds: Optional relative TTL in seconds, a positive
+                ``int`` (not a ``bool``) whose expiry fits a ``datetime``,
+                applied only when the thought is created. A hit does not re-arm
+                TTL (``expires_at`` is a system-managed field left unchanged),
+                matching :meth:`get_or_create`. The value is checked on the hit
+                path too, and with ``expected_revision`` as well.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for the row this content is
                 expected to match. ``None`` (the default) leaves the call
@@ -5979,8 +6072,10 @@ class SqliteEngravaCore:
         Raises:
             ValueError: If ``thought.metadata`` violates the metadata-shape or
                 size invariants (validated up front on both the hit and miss
-                paths) — or if :meth:`prepare_thought_for_insert` returns a
-                record that fails that same revalidation on a miss.
+                paths), if ``expires_after_seconds`` is not a positive ``int``
+                whose expiry fits a ``datetime`` (checked at the same point,
+                before the probe), or if :meth:`prepare_thought_for_insert`
+                returns a record that fails that same revalidation on a miss.
             StaleDataError: If the matched row's guarded update writes no row:
                 another guarded write bumped the row's ``revision`` between
                 :meth:`update_thought`'s own read and its write, or deleted the
@@ -6011,6 +6106,7 @@ class SqliteEngravaCore:
         # on both the hit (update) and miss (insert) branches.
         _validate_metadata(thought.metadata)
         _validate_provenance(thought.provenance)
+        _validate_expires_after_seconds(expires_after_seconds)
 
         # Phase 1 -- exploratory probe: a stable hit resolves right here, at
         # zero seam calls, and never reaches phase 2 below. With an expected
@@ -6060,9 +6156,10 @@ class SqliteEngravaCore:
                     # suspend_auto_commit() window, while that outer hold stays
                     # in place instead (see _insert_new_thought_row /
                     # _finish_create_thought's docstring for both cases).
-                    persisted = await self._insert_new_thought_row(
+                    persisted = await self._insert_in_probe_window(
                         thought,
                         expires_after_seconds=expires_after_seconds,
+                        opened_transaction=opened_transaction,
                     )
                 else:
                     # Another writer won the race between the two probes -- the
@@ -8428,10 +8525,13 @@ class SqliteEngravaCore:
                 ``to_thought_id`` does not match any persisted thought.
             ValueError: When ``edge.metadata`` violates the shared metadata
                 contract (a non-scalar / list value, a non-finite float, or a
-                serialized size over the 64 KiB hard limit).
+                serialized size over the 64 KiB hard limit), or when
+                ``from_thought_id`` and ``to_thought_id`` are the same thought
+                (a self-edge is refused before anything is written).
 
         """
         _validate_metadata(edge.metadata)
+        _refuse_self_edge(edge.from_thought_id, edge.to_thought_id)
         async with self._write_lock:
             # The insert and its journal entry are one failure-atomic unit,
             # via _write_readback_savepoint (see update_thought for what that
@@ -8575,7 +8675,7 @@ class SqliteEngravaCore:
         order of refusals is fixed, as in :meth:`update_thought`: the
         engine-owned fields, then a token that cannot belong to this call
         (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
-        an absent edge (``ValueError``, as without a token), then a stale
+        an absent edge (``EdgeNotFoundError``, as without a token), then a stale
         token (compared right after the row is read and before the merge), and
         only then everything the update validates (the field and metadata
         checks). A stale token is therefore reported even for an update the
@@ -8606,10 +8706,15 @@ class SqliteEngravaCore:
             InvalidRevisionTokenError: If ``expected_revision`` is malformed,
                 has an unknown version prefix, or was issued for another
                 entity type or another id. Raised before anything is read.
-            ValueError: If the edge does not exist at the initial read, or if
-                the merged ``metadata`` violates the shared metadata contract
+            EdgeNotFoundError: If the edge does not exist at the initial read
+                (also a ``ValueError``, so a handler for that type still
+                catches it).
+            ValueError: If the merged ``metadata`` violates the shared metadata contract
                 (a non-scalar / list value, a non-finite float, or a
-                serialized size over the 64 KiB hard limit).
+                serialized size over the 64 KiB hard limit), or if a change of
+                ``from_thought_id`` or ``to_thought_id`` would leave both
+                endpoints on the same thought (a self-edge; one already stored
+                keeps taking edits that leave its endpoints alone).
             StaleDataError: If a real change's guarded ``UPDATE`` matches no
                 row — another guarded write landed on this row since it was
                 read here (including a delete, and including a delete
@@ -8639,6 +8744,15 @@ class SqliteEngravaCore:
             guarded_revision = int(current_row["revision"])
             updated = type(current).model_validate({**current.model_dump(mode="json"), **changes})
             _validate_metadata(updated.metadata)
+            # A change of endpoint must not leave the edge pointing at one
+            # thought. An edit that leaves the endpoints alone is not judged
+            # here, so a self-edge stored before this check still takes a field
+            # edit or an invalidation.
+            if (updated.from_thought_id, updated.to_thought_id) != (
+                current.from_thought_id,
+                current.to_thought_id,
+            ):
+                _refuse_self_edge(updated.from_thought_id, updated.to_thought_id)
 
             before = _edge_to_core_columns(current)
             columns = {
@@ -8723,14 +8837,14 @@ class SqliteEngravaCore:
             The edge as it is stored now.
 
         Raises:
-            ValueError: If the row no longer exists, so the write cannot be
-                confirmed and no record may be reported for it.
+            EdgeNotFoundError: If the row no longer exists, so the write cannot
+                be confirmed and no record may be reported for it (also a
+                ``ValueError``).
 
         """
         row = await self._get_edge_row(edge_id)
         if row is None:
-            msg = f"Edge not found: {edge_id}"
-            raise ValueError(msg)
+            raise EdgeNotFoundError(edge_id)
         return _row_to_edge(row)
 
     @staticmethod
@@ -8823,7 +8937,8 @@ class SqliteEngravaCore:
             expectation was given.
 
         Raises:
-            ValueError: If the edge does not exist.
+            EdgeNotFoundError: If the edge does not exist (also a
+                ``ValueError``).
             MalformedRestoreEpochError: If an expectation was given and the
                 stored restore epoch is not a non-negative integer.
             StaleDataError: If the token's epoch or revision is not the
@@ -8833,13 +8948,11 @@ class SqliteEngravaCore:
         if expectation is None:
             row = await self._get_edge_row(edge_id)
             if row is None:
-                msg = f"Edge not found: {edge_id}"
-                raise ValueError(msg)
+                raise EdgeNotFoundError(edge_id)
             return row, None
         read = await self._get_row_versioned("edge", edge_id)
         if read is None:
-            msg = f"Edge not found: {edge_id}"
-            raise ValueError(msg)
+            raise EdgeNotFoundError(edge_id)
         self._require_current_version(
             expectation, read, entity_type="EdgeRecord", entity_id=edge_id
         )
@@ -8928,7 +9041,9 @@ class SqliteEngravaCore:
             InvalidRevisionTokenError: If ``expected_revision`` is malformed,
                 has an unknown version prefix, or was issued for another
                 entity type or another id. Raised before anything is read.
-            ValueError: If the edge does not exist, ``valid_until`` is not a
+            EdgeNotFoundError: If the edge does not exist (also a
+                ``ValueError``, so a handler for that type still catches it).
+            ValueError: If ``valid_until`` is not a
                 valid ISO-8601 timestamp, or ``valid_until`` is earlier than the
                 edge's existing ``valid_from`` (an inverted validity interval),
                 or either bound has no UTC form within the supported
@@ -10496,7 +10611,10 @@ class SqliteEngravaCore:
             query_vector: Query embedding vector.
             top_k: Maximum number of results. An ``int`` that is ``>= 0`` (not
                 a ``bool``); ``0`` returns an empty list.
-            threshold: Minimum cosine similarity score.
+            threshold: Exclusive lower bound on the cosine similarity: a
+                candidate is kept only when its similarity is strictly greater
+                than ``threshold``. At the default ``0.0`` this drops
+                orthogonal and opposite candidates.
             include_archived: When ``False`` (the default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded from the
                 candidate set on both the ``vec0`` and the numpy arm — the same
@@ -11121,7 +11239,8 @@ class SqliteEngravaCore:
         which self-heals as access continues.
 
         Called automatically at the start of a dreaming consolidation cycle
-        (see :meth:`consolidate`) and on :meth:`close`; also safe to call
+        (see :meth:`consolidate`), before a real (not dry-run) :meth:`run_hygiene`
+        reads its candidates, and on :meth:`close`; also safe to call
         explicitly. A no-op returning ``0`` when tracking is disabled or the
         buffer is empty.
 
@@ -11251,6 +11370,15 @@ class SqliteEngravaCore:
           window (cycle-only, backward-compatible).
         * **Dry run.** When ``dry_run`` is set nothing is mutated and nothing is
           journaled; the would-evict set is returned for preview.
+        * **Recent reads count.** With access tracking on, reads are counted in
+          an in-process buffer and written in a batch (see
+          :meth:`flush_access_buffer`). A real run flushes that buffer before it
+          reads the candidates, so a thought read a moment ago counts as
+          accessed. A dry run neither writes nor drains the buffer: it scores
+          the stored rows with the buffered reads laid over them, so its
+          would-evict set is the set an identical real run would archive. A
+          disabled policy, or a call refused for want of a cycle, leaves the
+          buffer alone.
 
         This is cognitive hygiene, not compliance deletion: GC is best-effort,
         window-gated, and opt-in — it offers no deletion guarantee, legal hold,
@@ -11290,6 +11418,10 @@ class SqliteEngravaCore:
                 explicit ``current_cycle`` nor a configured ``cycle_provider``.
             CycleProviderError: When a configured provider returns an invalid
                 value (not an ``int``, a ``bool``, or negative).
+            WriteLockTimeoutError: On a real (not dry-run) run, when its first
+                step, flushing the access buffer, cannot take the store's write
+                lock within ``write_lock_acquire_timeout_seconds``. Nothing was
+                drained and nothing was archived or collected.
             ConnectionQuarantinedError: When the connection has been
                 quarantined (already, or by this call's own failed-unwind
                 recovery inside its archive+GC unit).
@@ -12027,6 +12159,29 @@ def _row_to_edge(row: aiosqlite.Row) -> EdgeRecord:
     )
 
 
+def _refuse_self_edge(from_thought_id: str, to_thought_id: str) -> None:
+    """Refuse an edge whose two endpoints are the same thought.
+
+    A self-edge links a thought to itself, which carries no relation between two
+    thoughts and counted twice in the graph boost (the adjacency read finds it from
+    both ends). It is refused on write; one already stored stays readable.
+
+    Args:
+        from_thought_id: The edge's origin thought.
+        to_thought_id: The edge's target thought.
+
+    Raises:
+        ValueError: If both endpoints are the same thought id.
+
+    """
+    if from_thought_id == to_thought_id:
+        msg = (
+            "An edge cannot connect a thought to itself: from_thought_id and "
+            f"to_thought_id are both {from_thought_id!r}"
+        )
+        raise ValueError(msg)
+
+
 def _edge_to_core_columns(edge: EdgeRecord) -> dict[str, object]:
     """Map an EdgeRecord to the column values an UPDATE may write.
 
@@ -12341,6 +12496,110 @@ def _validate_provenance(provenance: ProvenanceContext | None) -> None:
     if not isinstance(provenance, ProvenanceContext):
         msg = f"provenance must be ProvenanceContext or None, got {type(provenance).__name__}"
         raise ValueError(msg)  # noqa: TRY004
+
+
+def _validate_expires_after_seconds(expires_after_seconds: int | None) -> None:
+    """Validate a relative TTL given to a create, get-or-create or upsert call.
+
+    ``None`` means no per-call TTL. Any other value must be a positive ``int``
+    (a ``bool`` is not one) whose expiry, counted from now, is a representable
+    ``datetime``: ``0`` and negative values would store an already-expired
+    thought, and an oversized one would otherwise surface as a bare
+    ``OverflowError`` at the insert. The same check runs on the hit and the miss
+    path of every entry point, before any lookup or write, so a call with a bad
+    TTL changes nothing whether or not the content already exists.
+
+    Args:
+        expires_after_seconds: The caller's relative TTL in seconds, or ``None``.
+
+    Raises:
+        ValueError: If the value is not a positive ``int``, or its expiry does
+            not fit a ``datetime``.
+
+    """
+    if expires_after_seconds is None:
+        return
+    # ValueError is the contractual surface for every argument-validation
+    # failure on these calls, a wrong type included (as for the metadata checks).
+    if (
+        isinstance(expires_after_seconds, bool)
+        or not isinstance(expires_after_seconds, int)
+        or expires_after_seconds <= 0
+    ):
+        msg = (
+            "expires_after_seconds must be a positive integer number of seconds, "
+            f"got {_describe_ttl_value(expires_after_seconds)}"
+        )
+        raise ValueError(msg)
+    _expiry_instant(datetime.datetime.now(datetime.UTC), expires_after_seconds)
+
+
+def _expiry_instant(now: datetime.datetime, expires_after_seconds: int) -> datetime.datetime:
+    """Return ``now`` plus a relative TTL, or refuse a TTL whose expiry cannot be represented.
+
+    The one place a per-call TTL becomes an instant. :func:`_validate_expires_after_seconds`
+    uses it up front, and the insert uses it again with its own ``now`` (taken after
+    the preparation seam and the locks, so later than the up-front one): a TTL that
+    just fits at the first instant can fall outside the ``datetime`` range at the
+    second, and must refuse the same way rather than leak an ``OverflowError``.
+
+    Args:
+        now: The instant the expiry is counted from.
+        expires_after_seconds: A relative TTL in seconds.
+
+    Returns:
+        The expiry instant.
+
+    Raises:
+        ValueError: If the expiry is outside the supported ``datetime`` range. The
+            message names ``expires_after_seconds``.
+
+    """
+    try:
+        return now + datetime.timedelta(seconds=expires_after_seconds)
+    except OverflowError:
+        msg = (
+            f"expires_after_seconds ({_describe_ttl_value(expires_after_seconds)}) puts "
+            "the expiry beyond the supported date range"
+        )
+        raise ValueError(msg) from None
+
+
+#: A TTL wider than this many bits is described by its size, not printed: ``repr`` of
+#: a huge ``int`` raises under Python's integer-to-string digit limit.
+_TTL_MESSAGE_MAX_BITS: Final = 64
+
+
+def _describe_ttl_value(value: object) -> str:
+    """Render a rejected TTL for an error message without ever raising.
+
+    A huge ``int`` is described by its sign and bit length, because ``repr`` of one
+    raises ``ValueError`` once it passes Python's integer-to-string digit limit, which
+    would hide the argument's name behind an unrelated message. Any other value goes
+    through :func:`reprlib.repr`, which also bounds the length of a long string. The
+    whole body is guarded: if anything in it raises (a container holding a huge
+    ``int``, an ``int`` subclass whose ``bit_length`` fails, an object whose class
+    breaks introspection), the result is a fixed text that reads nothing from the
+    value or its type.
+
+    Args:
+        value: The value the caller passed as ``expires_after_seconds``.
+
+    Returns:
+        A short, bounded description of ``value``.
+
+    """
+    try:
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and value.bit_length() > _TTL_MESSAGE_MAX_BITS
+        ):
+            sign = "negative" if value < 0 else "positive"
+            return f"a {sign} integer of {value.bit_length()} bits"
+        return reprlib.repr(value)
+    except Exception:  # noqa: BLE001 -- formatting a rejected value must not hide the argument's name
+        return "an unprintable value"
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:

@@ -86,6 +86,15 @@ deterministic: the `expires_after_seconds` argument wins, then the record's own
 `expires_at`, then the configured store default. The default is used only when
 neither per-call nor per-record expiry was supplied.
 
+`expires_after_seconds` must be a positive `int` (not a `bool`) whose expiry fits
+a `datetime`; `0`, a negative number or an oversized value raises `ValueError`
+naming the argument, before anything is looked up or written. The same check
+applies to `create_thought(..., deduplicate=True)`, `get_or_create()` and
+`upsert_by_hash()`, on a content-hash hit as on a miss. A hit returns the
+existing row with its own `expires_at` unchanged (the confirmation count is still
+bumped by `create_thought(..., deduplicate=True)` and `get_or_create()`); to put a
+TTL on that row, update it.
+
 `expires_at` is stored in one canonical UTC form (`2026-07-01T00:00:00+00:00`),
 whichever ISO-8601 form you pass: an offset-aware value is converted to UTC, and
 a value with no offset is read as UTC. Expiry compares that stored value with the

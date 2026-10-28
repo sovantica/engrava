@@ -63,6 +63,35 @@ class ActionNotFoundError(EngravaError):
         super().__init__(f"Action not found: {action_id}")
 
 
+class EdgeNotFoundError(EngravaError, ValueError):
+    """Raised when an edge record is not found.
+
+    ``update_edge`` and ``invalidate_edge`` raise it for an id that names no
+    edge. It is also a :class:`ValueError`: those calls used to raise a bare
+    ``ValueError("Edge not found: ...")``, so a handler written for that type
+    keeps catching it. ``delete_edge`` does not raise it: a delete of an
+    absent id returns ``False``, or raises :class:`StaleDataError` when it
+    holds a token.
+
+    Args:
+        edge_id: The ID that was not found.
+
+    """
+
+    def __init__(self, edge_id: str) -> None:
+        self.edge_id = edge_id
+        super().__init__(f"Edge not found: {edge_id}")
+
+    def __reduce__(self) -> tuple[type[EdgeNotFoundError], tuple[str]]:
+        """Rebuild from the edge id, so a pickled copy keeps its message and ``args``.
+
+        Returns:
+            The class and the constructor arguments that recreate this error.
+
+        """
+        return (type(self), (self.edge_id,))
+
+
 class StaleDataError(EngravaError):
     """Raised when a guarded write matches no row, or a held token is stale.
 

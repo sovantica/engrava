@@ -449,6 +449,7 @@ _ALL_BASELINE = frozenset(
         "DreamingSignalProtocol",
         "DuplicateEdgeError",
         "EdgeCounts",
+        "EdgeNotFoundError",
         "EdgeRecord",
         "EdgeType",
         "EmbeddingConfig",

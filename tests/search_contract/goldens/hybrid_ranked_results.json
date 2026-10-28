@@ -30,20 +30,12 @@
         0.155181
       ],
       [
-        "turn-french-school",
-        0.130276
-      ],
-      [
         "turn-spanish-greeting",
         0.127709
       ],
       [
-        "turn-volunteer",
-        0.109737
-      ],
-      [
-        "turn-guitar-lessons",
-        0.106414
+        "turn-long-conference",
+        0.102901
       ]
     ],
     "essence:\"office plant\"": [
@@ -80,12 +72,12 @@
         0.138391
       ],
       [
-        "turn-french-school",
-        0.130276
-      ],
-      [
         "turn-long-meeting",
         0.125036
+      ],
+      [
+        "turn-graph-neighbor",
+        0.110193
       ]
     ],
     "what did I say about the marketing specialist job": [
@@ -186,28 +178,12 @@
         0.134915
       ],
       [
-        "turn-french-school",
-        0.130276
-      ],
-      [
-        "turn-recipe-lasagna",
-        0.124596
-      ],
-      [
         "turn-sister-dog",
         0.119762
       ],
       [
-        "turn-timestamp-meeting",
-        0.118182
-      ],
-      [
         "turn-paris-trip",
         0.117929
-      ],
-      [
-        "turn-flight-delay",
-        0.114351
       ],
       [
         "turn-coffee-shop",
@@ -244,16 +220,16 @@
         0.146169
       ],
       [
-        "turn-french-school",
-        0.130276
-      ],
-      [
-        "turn-recipe-lasagna",
-        0.124596
-      ],
-      [
         "turn-numbers-invoice",
         0.119803
+      ],
+      [
+        "turn-book-club",
+        0.119029
+      ],
+      [
+        "turn-graph-neighbor",
+        0.102129
       ]
     ],
     "the hazelnut coffee creamer coupon": [
@@ -412,16 +388,16 @@
         0.143503
       ],
       [
-        "turn-french-school",
-        0.130276
-      ],
-      [
         "turn-plant-c",
         0.128156
       ],
       [
-        "turn-recipe-lasagna",
-        0.124596
+        "turn-names-people",
+        0.120533
+      ],
+      [
+        "turn-plant-a",
+        0.105076
       ]
     ]
   }

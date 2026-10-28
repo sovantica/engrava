@@ -157,7 +157,9 @@ class SqliteVecSearchBackend:
             db: Active database connection with sqlite-vec loaded.
             query_vector: Query embedding vector.
             top_k: Maximum number of results.
-            threshold: Minimum similarity score (after conversion).
+            threshold: Exclusive lower bound on the similarity (after
+                conversion): a candidate is kept only when its similarity is
+                strictly greater than ``threshold``.
 
         Returns:
             List of ``(thought_id, similarity_score)`` sorted descending.
@@ -199,7 +201,7 @@ class SqliteVecSearchBackend:
                 continue
             dist = distances[rowid]
             similarity = 1.0 - dist
-            if similarity >= threshold:
+            if similarity > threshold:
                 results.append((owner_id, similarity))
 
         results.sort(key=lambda x: x[1], reverse=True)

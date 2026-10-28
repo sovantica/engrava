@@ -1105,8 +1105,9 @@ class TestInProcessCriticalSection:
         follow it.
         """
         await store.create_thought(
-            _thought("t-expired", content="already expired"),
-            expires_after_seconds=-100,
+            _thought("t-expired", content="already expired").model_copy(
+                update={"expires_at": "2020-01-01T00:00:00+00:00"}
+            )
         )
         select_prefix = "SELECT thought_id, pinned FROM thought WHERE expires_at"
         original_execute = store._db.execute

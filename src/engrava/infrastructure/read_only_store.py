@@ -559,7 +559,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``
                 raises ``TypeError``.
-            threshold: Minimum cosine similarity score.
+            threshold: Exclusive lower bound on the cosine similarity: a
+                candidate is kept only when its similarity is strictly greater
+                than ``threshold``.
             include_archived: When ``False`` (default) archived thoughts are
                 excluded; when ``True`` they are re-admitted for this call.
                 Forwarded verbatim to the wrapped store.

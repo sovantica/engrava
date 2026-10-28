@@ -537,8 +537,8 @@ argument errors in step 1 still win over it.
 **For edges and actions** the order is the same. Step 1 holds an engine-owned
 field (`update_edge` only), then a token that cannot belong to the call, then
 `invalidate_edge`'s malformed `valid_until`; step 2 is an absent row with the
-error the call raised before (`ValueError` for an edge, `ActionNotFoundError`
-for an action); step 3 is a stale token; step 4 is the field and metadata
+error the call raised before (`EdgeNotFoundError`, still a `ValueError`, for an
+edge, `ActionNotFoundError` for an action); step 3 is a stale token; step 4 is the field and metadata
 checks of `update_edge`, the transition check of `update_action` and the
 interval ordering of `invalidate_edge`. `invalidate_edge` checks the token at
 its first read and forwards it to `update_edge`, as `invalidate_thought` does.
@@ -610,8 +610,8 @@ that changes `valid_until`, and an `update_action` that changes the status or th
 verification status. A call that changes nothing does not, as above. Deleting an
 edge (`delete_edge`), or a thought, which deletes the edges it is an endpoint of
 and the actions linked to it, leaves the token naming nothing: the next write
-raises the not-found error it always raised for an absent row (`ValueError` for
-an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
+raises the not-found error it always raised for an absent row (`EdgeNotFoundError`,
+still a `ValueError`, for an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
 lands after the write's own read of the row. A conditional delete given that
 token raises `StaleDataError` instead, as above. `engrava restore` into the same database
 makes these tokens stale through the epoch exactly as it does for a thought, and

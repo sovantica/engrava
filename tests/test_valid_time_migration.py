@@ -608,11 +608,12 @@ async def test_edge_round_trip_preserves_valid_time(
         source="test",
     )
     await store.create_thought(parent)
+    await store.create_thought(parent.model_copy(update={"thought_id": "t-child"}))
 
     edge_with_valid = EdgeRecord(
         edge_id="e-valid",
         from_thought_id="t-parent",
-        to_thought_id="t-parent",
+        to_thought_id="t-child",
         edge_type=EdgeType.ASSOCIATED,
         weight=0.5,
         created_cycle=1,
@@ -628,7 +629,7 @@ async def test_edge_round_trip_preserves_valid_time(
     edge_without_valid = EdgeRecord(
         edge_id="e-none",
         from_thought_id="t-parent",
-        to_thought_id="t-parent",
+        to_thought_id="t-child",
         edge_type=EdgeType.CONSOLIDATED_FROM,
         weight=0.5,
         created_cycle=1,

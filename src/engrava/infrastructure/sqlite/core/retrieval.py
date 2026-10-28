@@ -507,7 +507,9 @@ class RetrievalEngine:
         Args:
             query_vector: Query embedding vector.
             top_k: Maximum number of results.
-            threshold: Minimum cosine similarity score.
+            threshold: Exclusive lower bound on the cosine similarity: a
+                candidate is kept only when its similarity is strictly greater
+                than ``threshold``.
             include_archived: When ``False`` (the default) archived thoughts are
                 excluded from the candidate rows before cosine; when ``True``
                 they remain eligible.
@@ -618,7 +620,7 @@ class RetrievalEngine:
         results: list[tuple[str, float]] = [
             (owner_ids[i], float(scores[i]))
             for i in range(len(owner_ids))
-            if float(scores[i]) >= threshold
+            if float(scores[i]) > threshold
         ]
         # Cosine over all eligible rows is complete; apply the deterministic
         # total order, then top-k.
@@ -1046,7 +1048,9 @@ class RetrievalEngine:
         candidate pool is large). Each chunk's query:
 
         1. Builds every ``(candidate, neighbour, weight)`` triple touching a
-           candidate in that chunk, from either edge direction.
+           candidate in that chunk, from either edge direction, leaving out
+           self-edges and edges whose ``valid_until`` is at or before now
+           (an excluded edge never takes a neighbour slot).
         2. Ranks each candidate's triples by ``weight`` descending (ties
            broken by ``edge_id`` for a deterministic order) with a single
            ``ROW_NUMBER() OVER (PARTITION BY candidate_id ...)`` — one window
@@ -1079,18 +1083,29 @@ class RetrievalEngine:
         """
         chunk_size = 450
         adjacency: dict[str, list[tuple[str, float]]] = {}
+        # One instant for the whole call, so every chunk judges validity alike.
+        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         for i in range(0, len(all_ids), chunk_size):
             chunk = all_ids[i : i + chunk_size]
             placeholders = ", ".join("?" for _ in chunk)
+            # Both exclusions sit inside both arms, before ``ROW_NUMBER()``: an
+            # edge that cannot boost never takes one of the ``max_neighbors``
+            # slots. A self-edge would also match both arms (counting twice for
+            # the one thought it touches), and an invalidated edge
+            # (``valid_until`` at or before now) is no longer true.
             sql = (
                 "WITH matched AS ("  # noqa: S608
                 "  SELECT from_thought_id AS candidate_id, to_thought_id AS neighbour_id, "
                 "         weight, edge_id "
                 f"  FROM edge WHERE from_thought_id IN ({placeholders}) "
+                "  AND from_thought_id != to_thought_id "
+                "  AND (valid_until IS NULL OR valid_until > ?) "
                 "  UNION ALL "
                 "  SELECT to_thought_id AS candidate_id, from_thought_id AS neighbour_id, "
                 "         weight, edge_id "
                 f"  FROM edge WHERE to_thought_id IN ({placeholders}) "
+                "  AND from_thought_id != to_thought_id "
+                "  AND (valid_until IS NULL OR valid_until > ?) "
                 ") "
                 "SELECT candidate_id, neighbour_id, weight FROM ("
                 "  SELECT candidate_id, neighbour_id, weight, "
@@ -1101,7 +1116,7 @@ class RetrievalEngine:
                 ") WHERE rn <= ? "
                 "ORDER BY candidate_id, weight DESC"
             )
-            params: list[object] = [*chunk, *chunk, max_neighbors]
+            params: list[object] = [*chunk, now_iso, *chunk, now_iso, max_neighbors]
             cursor = await self._core._db.execute(sql, params)
             rows = await cursor.fetchall()
             for r in rows:
@@ -1762,6 +1777,12 @@ class RetrievalEngine:
         reflections_evicted = 0
         if include_reflections and resolved_reflection_topk_cap < 1.0 and reflection_ids:
             _max_ref_slots = max(0, int(top_k * resolved_reflection_topk_cap))
+            if resolved_reflection_topk_cap > 0.0 and top_k >= 1:
+                # A positive cap never rounds down to "no REFLECTION at all":
+                # at a small ``top_k`` the product is below one, and the best
+                # matching REFLECTION would otherwise always be evicted. Only a
+                # cap of exactly 0 means no slot.
+                _max_ref_slots = max(1, _max_ref_slots)
             _ref_in_final = [
                 (i, tid, s) for i, (tid, s) in enumerate(final) if tid in reflection_ids
             ]

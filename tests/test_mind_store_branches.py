@@ -264,9 +264,11 @@ class TestCosineSimilarityZeroVector:
         """Zero-magnitude stored embedding produces 0.0 similarity score."""
         await store.create_thought(_make_thought("t-001"))
         await store.store_embedding("t-001", [0.0, 0.0, 0.0])
-        results = await store.search_similar([1.0, 0.0, 0.0])
+        # A negative floor admits the 0.0 score; the strict default threshold drops it.
+        results = await store.search_similar([1.0, 0.0, 0.0], threshold=-0.5)
         assert len(results) == 1
         assert results[0][1] == 0.0
+        assert await store.search_similar([1.0, 0.0, 0.0]) == []
 
 
 # ---------------------------------------------------------------------------

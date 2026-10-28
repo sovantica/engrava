@@ -18,6 +18,16 @@ recency reference nor a cycle provider can resolve recency, or no embeddings
 can resolve the vector arm),
 its weight is **redistributed proportionally** across active signals.
 
+**The vector arm keeps a candidate only when its cosine similarity is strictly
+above the threshold.** `search_similar()` takes `threshold` (default `0.0`) and
+`search_hybrid()` uses that default. At `0.0` a stored vector orthogonal to the
+query (cosine exactly `0`) or pointing away from it is not a candidate, so it no
+longer pads the result of a small store with rows that share nothing with the
+query. For any other threshold the only change is that a candidate scoring
+exactly the threshold is dropped. The numpy arm and the sqlite-vec (`vec0`) arm
+apply the same rule. To keep zero-cosine rows, pass a negative threshold to
+`search_similar()`.
+
 **The table's defaults apply on every construction path.**
 `SqliteEngravaCore(conn, ...)` with no `search_config` argument resolves them
 exactly like a store built with a default `SearchConfig()` or `from_config`
@@ -86,7 +96,9 @@ value, still wins over the table.
   `collapse_max_per_unit` and `reflection_topk_cap` apply to this query-less
   window exactly as they do to an ordinary FTS/vector-active search: a
   fragmented unit is still collapsed to its best-ranked row(s), and
-  REFLECTIONs are still capped at `top_k * reflection_topk_cap`, with the
+  REFLECTIONs are still capped at `top_k * reflection_topk_cap` (never below
+  one slot while the cap is above zero, as the `reflection_topk_cap` section
+  below says), with the
   same off-list-candidate backfill. When `collapse_key` is set (or the
   reflection cap is below `1.0`, which the default `0.3` is), the fallback
   also widens its own row window by `search.collapse_pool_factor` beyond
@@ -289,6 +301,12 @@ Key properties:
   does not add thoughts to the result set.
 - **Deterministic**: neighbours are sorted by `edge.weight DESC`
   before the `max_neighbors` cap is applied.
+- **Only live links between two thoughts count**: a self-edge (a thought linked
+  to itself) and an edge whose `valid_until` is at or before now give no boost.
+  Both are left out before the `max_neighbors` cap, so an excluded edge never
+  takes a neighbour slot from a valid one. `create_edge()` and `update_edge()`
+  refuse a self-edge; one already stored stays readable and is ignored here. An
+  edge valid until a future instant, or with no end, boosts as before.
 
 ### Configuration
 
@@ -709,6 +727,11 @@ all signals are applied, if reflections hold more than `top_k *
 reflection_topk_cap` slots, the lowest-scoring excess reflections are evicted
 and the freed slots are backfilled with the highest-scoring off-list
 non-reflection candidates. Set it to `1.0` to disable the cap.
+
+A cap above `0.0` always leaves at least one slot, so the best-matching
+reflection is kept at a small `top_k` (at `top_k` 1, 2 and 3 the default cap of
+`0.3` allows `max(1, int(top_k * 0.3))` = 1 slot). A cap of exactly `0.0` leaves
+none.
 
 When the cap actually evicts, the result carries a programmatic signal and the
 event is logged at `INFO`:

@@ -58,9 +58,13 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
 
         Args:
             thought: The thought record to create.
-            expires_after_seconds: Optional TTL in seconds.  When provided,
-                ``expires_at`` is computed as *now + seconds*.  Takes
-                precedence over the store's ``default_ttl_seconds``.
+            expires_after_seconds: Optional TTL in seconds, a positive ``int``
+                (not a ``bool``) whose expiry fits a ``datetime``.  When
+                provided, ``expires_at`` is computed as *now + seconds*.  Takes
+                precedence over the store's ``default_ttl_seconds``.  It
+                applies only to a row this call inserts: a deduplication hit
+                returns the existing row with its own ``expires_at`` unchanged.
+                The value is checked on the hit path too.
             deduplicate: When ``True`` and an existing thought with the
                 same SHA-256 ``content_hash`` already exists,
                 implementations should increment its
@@ -76,7 +80,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             bumped ``confirmation_count`` when deduplication hits).
 
         Raises:
-            ValueError: If a thought with the same ID already exists.
+            ValueError: If a thought with the same ID already exists, or if
+                ``expires_after_seconds`` is not a positive ``int`` whose
+                expiry fits a ``datetime``.
 
         """
         ...
@@ -99,10 +105,18 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
 
         Args:
             thought: The candidate thought (its ``content`` supplies the hash).
-            expires_after_seconds: Optional relative TTL applied only on create.
+            expires_after_seconds: Optional relative TTL, a positive ``int``
+                (not a ``bool``) whose expiry fits a ``datetime``, applied only
+                on create. A hit returns the existing row with its own
+                ``expires_at`` unchanged. The value is checked on the hit path
+                too.
 
         Returns:
             A ``(record, created)`` tuple; ``created`` is ``True`` on insert.
+
+        Raises:
+            ValueError: If ``expires_after_seconds`` is not a positive ``int``
+                whose expiry fits a ``datetime``.
 
         """
         ...
@@ -136,7 +150,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             thought: The desired thought state (its ``content`` supplies the
                 hash; its mutable fields are copied onto a matched row).
-            expires_after_seconds: Optional relative TTL applied only on insert.
+            expires_after_seconds: Optional relative TTL, a positive ``int``
+                (not a ``bool``) whose expiry fits a ``datetime``, applied only
+                on insert. A hit leaves the existing row's ``expires_at``
+                unchanged. The value is checked on the hit path too.
             expected_revision: Keyword-only. A token from a versioned read of
                 the row this content is expected to match. ``None`` (the
                 default) leaves the call exactly as it was.
@@ -144,6 +161,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Returns:
             The freshly inserted row on a miss, or the updated existing row on a
             hit.
+
+        Raises:
+            ValueError: If ``expires_after_seconds`` is not a positive ``int``
+                whose expiry fits a ``datetime``.
 
         """
         ...
@@ -399,6 +420,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Returns:
             The persisted edge record.
 
+        Raises:
+            ValueError: If ``from_thought_id`` and ``to_thought_id`` are the same
+                thought. A self-edge is refused before anything is written.
+
         """
         ...
 
@@ -437,7 +462,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
                 this call (malformed, unknown version, another entity type or
                 another id). Raised before anything is read.
-            ValueError: If the edge does not exist.
+            EdgeNotFoundError: If the edge does not exist (also a
+                ``ValueError``).
+            ValueError: If a change of ``from_thought_id`` or ``to_thought_id``
+                would leave both endpoints on the same thought.
             StaleDataError: With ``expected_revision``, if the token's revision
                 or restore epoch is not the current one, or the guarded write
                 matches no row. Nothing of this update is written when it is

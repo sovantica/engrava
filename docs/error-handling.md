@@ -14,6 +14,7 @@ Engrava does not make every write idempotent.
 |---|---|---|---|
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
+| `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` those calls used to raise still catches it | Refresh the edge id (list the thought's edges again) | No |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
@@ -42,6 +43,15 @@ These failures require a changed request, not backoff:
 - `ValueError` is also used by some public write boundaries, including duplicate
   thought IDs and invalid metadata/provenance. Pydantic may raise its own
   validation error while constructing records.
+- `ValueError` also rejects an `expires_after_seconds` that is not a positive
+  `int` (zero, a negative number, a `bool` or a float) or whose expiry does not
+  fit a `datetime`, on `create_thought()`, `get_or_create()` and
+  `upsert_by_hash()`. The message names the argument. The check runs before any
+  lookup or write, on a content-hash hit as on a miss, so a refused call leaves
+  the store, and the matched row's confirmation count, as they were.
+- `ValueError` also rejects a self-edge: `create_edge()` with equal
+  `from_thought_id` and `to_thought_id`, or `update_edge()` moving an endpoint
+  so that both become the same thought. Nothing is written.
 - `InvalidFilterError` and `InvalidFilterPathError` reject an invalid compiled
   metadata or visibility filter before query execution.
 - `RecencyModeConflictError`, `InvalidRecencyArgumentError`, and
@@ -59,6 +69,12 @@ These failures require a changed request, not backoff:
 - `ThoughtNotFoundError`, `ActionNotFoundError`,
   `SourceThoughtNotFoundError`, and `ReferentialIntegrityError` identify a
   missing target or parent.
+- `EdgeNotFoundError` identifies a missing edge for `update_edge()` and
+  `invalidate_edge()`. It subclasses `ValueError`, which those calls used to
+  raise bare, so existing handlers keep working; catch `EdgeNotFoundError` to
+  tell it from a malformed `valid_until`, which stays a plain `ValueError`.
+  `delete_edge()` does not raise it: a missing id returns `False`, or raises
+  `StaleDataError` when a token is given.
 - `DuplicateEdgeError` identifies an existing `(from, to, type)` relationship;
   callers can safely use it as the idempotent-create signal without parsing
   SQLite error text.

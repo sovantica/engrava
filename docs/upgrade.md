@@ -507,6 +507,51 @@ properties `fts_match_failure_count` and `vector_arm_degradation_count`. Its `se
 `include_reflections`, `priority_weight`, `graph_weight`, `graph_edge_decay` and `reflection_boost`, and its
 `get_edges()` accepts `limit`, as the store's methods do. `SchemaVersionError` is now picklable.
 
+**Behaviour change: a positive reflection cap keeps one reflection slot.** For a small `top_k`, `top_k * cap` rounds
+down to zero slots (it does for a `top_k` of 3 or less under the shipped cap), so the best-matching reflection was always
+evicted. A cap above zero now allows `max(1, int(top_k * cap))` slots; a cap of exactly zero still allows none. Only a
+search whose cap rounds down to zero slots changes, and only when a reflection ranks inside the window. See
+[Querying reflections](search.md#querying-reflections).
+
+**Behaviour change: the vector threshold is strict.** A vector candidate is kept only when its similarity is strictly
+greater than `threshold`, in both the numpy arm and the sqlite-vec arm. At the default `0.0` a stored vector orthogonal
+to the query (cosine exactly `0`), or pointing away from it, is no longer returned, so it no longer pads the result of a
+small store; `search_hybrid()` and `recall()` lose those rows from their vector arm too, and a ranked list can come back
+shorter. For any other threshold, only a candidate scoring exactly the threshold is dropped. Dreaming's edge creation
+passes `edges.min_similarity` as the threshold, so a neighbour scoring exactly that value no longer gets an edge. To keep
+zero-cosine rows from `search_similar()`, pass a negative `threshold`.
+
+**Behaviour change: a self-edge is refused, and self-edges and invalidated edges give no graph boost.**
+`create_edge()` with the same thought as both endpoints, and `update_edge()` moving an endpoint so that both are the
+same thought, now raise `ValueError` (naming `from_thought_id` and `to_thought_id`) and write nothing; `engrava link`
+with the same id for `FROM` and `TO` exits `2` with the error kind `invalid_endpoints`, before the database is opened. A self-edge already stored stays readable and still takes
+`update_edge()` and `invalidate_edge()`, but it no longer contributes to the graph boost (it used to count twice, once
+per direction). An edge whose `valid_until` is at or before now no longer contributes either; an edge valid until a
+future instant, or with no end, boosts as before. Both are left out before the `max_neighbors_per_candidate` cap, so they
+no longer take a neighbour slot from a valid edge. Rankings with `graph_weight` above `0.0` can change where such edges
+exist.
+
+**Behaviour change: `expires_after_seconds` is validated.** `create_thought()`, `get_or_create()` and `upsert_by_hash()`
+raise `ValueError` naming the argument, before anything is looked up or written, unless it is a positive `int` (not a
+`bool`) whose expiry fits a `datetime`. `0` and negative values used to store an already-expired thought, `True` was
+read as one second, and a value such as `10**12` surfaced as a bare `OverflowError`. A float such as `60.0`, which was
+accepted before, now raises `ValueError` too: pass `60`. The check also runs on a
+content-hash hit, which used to ignore the argument; the hit itself is unchanged and returns the existing row with its
+own `expires_at` (the TTL applies only to a row the call inserts). Code that relied on a negative TTL to create an
+expired thought can pass a past `expires_at` on the record instead.
+
+**New: `EdgeNotFoundError`.** `update_edge()` and `invalidate_edge()` raise `EdgeNotFoundError` for an id that names no
+edge, where they used to raise a bare `ValueError("Edge not found: ...")`. It is both an `EngravaError` and a
+`ValueError`, so an existing `except ValueError` keeps working and the message is unchanged; a handler that catches
+`EngravaError` now also catches it. A malformed `valid_until` still raises a plain `ValueError`, and `delete_edge()` is
+unchanged (`False` for an absent id, `StaleDataError` with a token).
+
+**Behaviour change: a real `run_hygiene()` sees recent reads.** The call now flushes the access buffer before it reads
+its candidates, so a thought read a moment ago counts as accessed instead of looking inactive. A dry run writes nothing
+and leaves the buffer as it was, and scores the stored rows with the buffered reads laid over them, so its
+`would_evict` matches what an identical real run archives. A store with access tracking off is unaffected. See
+[Memory Hygiene](memory-hygiene.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

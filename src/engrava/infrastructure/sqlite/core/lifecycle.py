@@ -562,7 +562,18 @@ class LifecycleService:
         # timestamps) stay correct.
         now = datetime.datetime.now(datetime.UTC) if now is None else _ensure_utc(now)
 
+        # Reads are counted in an in-process buffer and written in a batch, so a
+        # thought read a moment ago can still look inactive in the stored rows. A
+        # real pass writes the buffer out first, so the candidates below carry
+        # every read made so far; a dry run writes nothing and drains nothing,
+        # and lays the buffered reads over the stored rows instead (below), so
+        # its preview is the decision a real run would take.
+        if not policy.dry_run:
+            await self._core.flush_access_buffer()
+
         candidates = await self._hygiene_candidates()
+        if policy.dry_run:
+            candidates = self._overlay_buffered_accesses(candidates)
         ctx = DreamingContext(current_cycle=current_cycle, total_thoughts=len(candidates))
         active_weights, flat_signals = compute_active_hygiene_weights(
             policy.signal_weights,
@@ -711,6 +722,46 @@ class LifecycleService:
                     break
                 offset += _ORPHAN_SWEEP_PAGE_SIZE
         return candidates
+
+    def _overlay_buffered_accesses(self, candidates: list[ThoughtRecord]) -> list[ThoughtRecord]:
+        """Lay the reads still waiting in the access buffer over the stored candidates.
+
+        A flush would add each buffered ``count_delta`` to ``access_count`` and
+        set ``last_accessed_at`` to the buffered ``last_seen``. This applies the
+        same two changes to copies of the candidates, reading a snapshot of the
+        buffer, so a dry run scores the thoughts as a real run would after its
+        flush, without writing a row or draining a read. A store with access
+        tracking off buffers nothing and gets its candidates back unchanged.
+
+        Args:
+            candidates: The candidates as stored.
+
+        Returns:
+            The candidates with the buffered reads applied; thoughts with no
+            buffered read are returned as they are.
+
+        """
+        if not self._core._access_tracking_enabled:
+            return candidates
+        pending = self._core._access_buffer.snapshot()
+        if not pending:
+            return candidates
+        overlaid: list[ThoughtRecord] = []
+        for thought in candidates:
+            entry = pending.get(thought.thought_id)
+            if entry is None:
+                overlaid.append(thought)
+                continue
+            count_delta, last_seen = entry
+            overlaid.append(
+                thought.model_copy(
+                    update={
+                        "access_count": thought.access_count + count_delta,
+                        "last_accessed_at": last_seen,
+                    }
+                )
+            )
+        return overlaid
 
     async def _hygiene_decay_multipliers(
         self,

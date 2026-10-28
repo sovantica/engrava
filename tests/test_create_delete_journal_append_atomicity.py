@@ -462,6 +462,17 @@ _INJECTIONS: list[Callable[[], BaseException]] = [_new_runtime_error, _new_cance
 _INJECTION_IDS = ["exception", "cancellation"]
 
 
+def _new_value_error() -> BaseException:
+    return ValueError("forced journal append failure")
+
+
+# The precedence tests also try a ``ValueError``: the dedup entry points handle that
+# type specially (they close their own probe transaction on it), so it must be shown
+# to survive a quarantine as well.
+_PRECEDENCE_INJECTIONS: list[Callable[[], BaseException]] = [*_INJECTIONS, _new_value_error]
+_PRECEDENCE_INJECTION_IDS = [*_INJECTION_IDS, "value-error"]
+
+
 # ---------------------------------------------------------------------------
 # Context runners
 # ---------------------------------------------------------------------------
@@ -971,7 +982,9 @@ class TestVectorPurgeIsPartOfTheUnit:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("original_exc_factory", _INJECTIONS, ids=_INJECTION_IDS)
+@pytest.mark.parametrize(
+    "original_exc_factory", _PRECEDENCE_INJECTIONS, ids=_PRECEDENCE_INJECTION_IDS
+)
 class TestQuarantinePrecedence:
     async def test_write_readback_savepoint_frame_around_delete_thought(
         self,
@@ -1079,6 +1092,73 @@ class TestQuarantinePrecedence:
         with pytest.raises(type(original_exc)) as excinfo:
             async with store.suspend_auto_commit():
                 await store.update_thought("t-1", essence="new essence")
+
+        assert excinfo.value is original_exc
+        assert store._connection_quarantined is True
+
+        if store._quarantine_close_task is not None:
+            await store._quarantine_close_task
+
+
+async def _dedup_create(store: SqliteEngravaCore) -> object:
+    return await store.create_thought(_thought("t-1"), deduplicate=True)
+
+
+async def _dedup_get_or_create(store: SqliteEngravaCore) -> object:
+    return await store.get_or_create(_thought("t-1"))
+
+
+async def _dedup_upsert(store: SqliteEngravaCore) -> object:
+    return await store.upsert_by_hash(_thought("t-1"))
+
+
+@pytest.mark.parametrize(
+    "original_exc_factory", _PRECEDENCE_INJECTIONS, ids=_PRECEDENCE_INJECTION_IDS
+)
+@pytest.mark.parametrize(
+    "dedup_call",
+    [_dedup_create, _dedup_get_or_create, _dedup_upsert],
+    ids=["create_thought-deduplicate", "get_or_create", "upsert_by_hash"],
+)
+@pytest.mark.parametrize("in_window", [False, True], ids=["standalone", "empty-window"])
+class TestQuarantinePrecedenceOnEveryDedupEntryPoint:
+    """The insert's unit fails on the journal append and its own unwind fails too.
+
+    The connection is quarantined mid-call. Whatever the dedup entry point does on the
+    way out (it closes its own probe transaction on a ``ValueError``), it must not
+    touch the quarantined connection, and the original exception must reach the
+    caller unchanged.
+    """
+
+    async def test_the_original_error_propagates_and_the_connection_stays_quarantined(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        original_exc_factory: Callable[[], BaseException],
+        dedup_call: Callable[[SqliteEngravaCore], Awaitable[object]],
+        in_window: bool,
+    ) -> None:
+        store = await _open_store_in_memory()
+        original_exc = original_exc_factory()
+        unwind_exc = sqlite3.OperationalError("disk I/O error")
+        real_execute = store._db.execute
+
+        async def _wrapper(sql: str, *args: object, **kwargs: object) -> object:
+            if sql == "ROLLBACK TO insert_new_thought_row":
+                raise unwind_exc
+            return await real_execute(sql, *args, **kwargs)
+
+        monkeypatch.setattr(store._db, "execute", _wrapper)
+        _fail_nth_journal_append(store, original_exc, n=1)
+
+        async def _call() -> None:
+            if in_window:
+                async with store.suspend_auto_commit():
+                    await dedup_call(store)
+            else:
+                await dedup_call(store)
+
+        with pytest.raises(type(original_exc)) as excinfo:
+            await _call()
 
         assert excinfo.value is original_exc
         assert store._connection_quarantined is True

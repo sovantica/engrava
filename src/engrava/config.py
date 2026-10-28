@@ -1241,8 +1241,10 @@ class SearchConfig:
             are applied, if the number of REFLECTIONs in the top-K window
             exceeds ``top_k * reflection_topk_cap``, the lowest-scoring
             excess REFLECTIONs are evicted and replaced by the highest-
-            scoring off-list non-REFLECTION candidates. Set to ``1.0`` to
-            disable the cap. Defaults to ``0.3``.
+            scoring off-list non-REFLECTION candidates. A cap above ``0.0``
+            always leaves at least one slot, so the best-matching REFLECTION
+            survives a small ``top_k``; ``0.0`` leaves none. Set to ``1.0``
+            to disable the cap. Defaults to ``0.3``.
         collapse_pool_factor: Bounded multiplier applied to each arm's
             candidate budget (``fts_top_k`` / ``vector_top_k``) **only when**
             a ``collapse_key`` is passed to ``search_hybrid()`` / ``recall()``.

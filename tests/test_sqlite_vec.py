@@ -99,7 +99,7 @@ class TestSqliteVecSearchBackend:
         vec_cursor = AsyncMock()
         vec_cursor.fetchall.return_value = [
             {"rowid": 1, "distance": 0.5},
-            {"rowid": 2, "distance": 1.0},
+            {"rowid": 2, "distance": 0.9},
         ]
         id_cursor = AsyncMock()
         id_cursor.fetchall.return_value = [
@@ -1586,7 +1586,9 @@ class TestMergeRestoreDoesNotLeaveAStaleVectorUnderAReusedRowid:
             store = SqliteEngravaCore(db)
             store._owns_connection = True
             await store._configure_vector_backend(backend_name="sqlite-vec", embedding_dimension=3)
-            old_query_hit = await store.search_similar(old_vector, top_k=1)
+            # A negative floor: the replaced vector is orthogonal (score 0.0), which a
+            # strict threshold of 0.0 would drop.
+            old_query_hit = await store.search_similar(old_vector, top_k=1, threshold=-0.5)
             new_query_hit = await store.search_similar(new_vector, top_k=1)
         finally:
             await store.close()

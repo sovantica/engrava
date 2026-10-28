@@ -288,7 +288,7 @@ whole section is optional.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `reflection_boost` | `float` | `1.0` | Score multiplier applied to `REFLECTION` thoughts retrieved by `search_hybrid()`. `1.0` is neutral (reflections compete on equal footing); above `1.0` upranks them. Overridable per call with `reflection_boost=`. |
-| `reflection_topk_cap` | `float` | `0.3` | Maximum fraction of the final top-K that may be `REFLECTION` thoughts. After all signals, excess low-scoring reflections in the top-K window are evicted and backfilled with the highest-scoring off-list non-reflections. `1.0` disables the cap. When the cap evicts, an `INFO` line is logged and `HybridSearchResult.reflections_evicted` reports the count. |
+| `reflection_topk_cap` | `float` | `0.3` | Maximum fraction of the final top-K that may be `REFLECTION` thoughts. After all signals, excess low-scoring reflections in the top-K window are evicted and backfilled with the highest-scoring off-list non-reflections. A cap above `0.0` always leaves at least one reflection slot; `0.0` leaves none. `1.0` disables the cap. When the cap evicts, an `INFO` line is logged and `HybridSearchResult.reflections_evicted` reports the count. |
 
 **Graph-expansion (candidate-pool widening via `CONSOLIDATED_FROM` edges):**
 

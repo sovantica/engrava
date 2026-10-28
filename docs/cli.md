@@ -318,7 +318,7 @@ $ echo $?
 |---|---|
 | `0` | Success. |
 | `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output now escaping immediately too, rather than the earlier behaviour where it could be absorbed and the command would still exit `1` with an ordinary error object. |
-| `2` | A usage or validation error: an unknown edge type, an empty `TEXT`, a malformed `--meta` / `--filter` token, an out-of-range `--top-k` / `--weight`, or a non-empty `--config` that does not exist or fails to parse. The message names the offending value when available, and for an enum, every valid member. |
+| `2` | A usage or validation error: an unknown edge type, `link` given the same id for `FROM` and `TO`, an empty `TEXT`, a malformed `--meta` / `--filter` token, an out-of-range `--top-k` / `--weight`, or a non-empty `--config` that does not exist or fails to parse. The message names the offending value when available, and for an enum, every valid member. |
 | `3` | The resolved database does not exist (`recall` only, `remember` / `link` create it instead). |
 | `4` | `link` named a `FROM` or `TO` thought that does not exist. The message names it, when available. |
 
@@ -352,7 +352,7 @@ schema-version refusal is not covered either: it is a plain message on stderr
 
 `schema` is a plain version string (not a URL): there is no schema registry
 to publish a URL against. `error` is a short machine-readable identifier
-(`invalid_edge_type`, `missing_thought`, `database_not_found`,
+(`invalid_edge_type`, `invalid_endpoints`, `missing_thought`, `database_not_found`,
 `malformed_meta`, `malformed_filter`, `empty_text`, `invalid_top_k`,
 `invalid_weight`, `invalid_config`, `unexpected_error`); `message` usually
 contains the offending value, or (for `unexpected_error`) the underlying
@@ -534,7 +534,10 @@ Creates a typed edge from `FROM` to `TO` and prints its id. Builds an
 engrava --db my.db link 091aa106-fcc0-45a3-a19b-d335ad05ea45 f4620859-3dfa-4f13-8d2e-d35df62dbba4 --type ASSOCIATED --weight 0.8
 ```
 
-An unknown `--type` exits `2` naming the value and every valid member; a
+An unknown `--type` exits `2` naming the value and every valid member. The
+same id for `FROM` and `TO` exits `2` with the error kind `invalid_endpoints`,
+naming both: an edge cannot connect a thought to itself, and the check runs
+before the database is resolved, so nothing is created. A
 `FROM` or `TO` that does not resolve to an existing thought exits `4`,
 naming which one when available:
 

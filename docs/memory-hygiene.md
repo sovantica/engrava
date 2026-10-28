@@ -281,6 +281,17 @@ for what `engrava migrate` cleans up on a database that already holds dangling
   still executes; a hook that holds its own reference to the store can still
   write to it, or produce any other side effect, regardless of `dry_run`:
   the preview guarantee is about hygiene's own actions, not a hook's.
+- **Recent reads count.** With access tracking on, reads are buffered and written
+  in a batch. A real `run_hygiene()` flushes that buffer before it reads the
+  candidates, so a thought read a moment ago counts as accessed (its
+  `last_accessed_at` is recent, so the inactivity gate protects it). A dry run
+  neither writes nor drains the buffer: it scores the stored rows with the
+  buffered reads laid over them, so its `would_evict` set is the set an identical
+  real run would archive. A disabled policy, or a call refused for want of a
+  cycle, leaves the buffer alone. The flush takes the store's write lock, so a
+  real run can raise `WriteLockTimeoutError` if it cannot get it within
+  `write_lock_acquire_timeout_seconds`; the run then drained nothing and archived
+  nothing, and calling it again is safe once the cause is gone.
 
 ```python
 result = await store.run_hygiene(current_cycle=1000)
@@ -321,9 +332,10 @@ archival the keep-score alone would not.
   means score-based archiving only has an effect once the store carries genuine usage data:
   enable [access tracking](concepts.md#access-tracking-and-usage-telemetry) (on by
   default when dreaming is enabled) or record confirmations. Implicit accesses
-  are buffered; `consolidate()` flushes them before scoring, while a direct
-  `run_hygiene()` does not. Call `flush_access_buffer()` first when a standalone
-  hygiene pass must include the newest pending reads.
+  are buffered; `consolidate()` and a real `run_hygiene()` flush them before
+  scoring, and a dry run scores the stored rows with the buffered reads laid
+  over them, so a standalone pass includes the newest pending reads without a
+  separate `flush_access_buffer()` call.
 
 Together with the [all-flat fail-safe](#bounded-deterministic-previewable) above,
 these make the first hygiene runs on a new store a safe no-op rather than a guess.

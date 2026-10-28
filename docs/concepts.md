@@ -417,16 +417,17 @@ events for one thought are coalesced in a bounded in-process buffer (up to
 buffer is flushed in one batched update:
 
 - explicitly by `flush_access_buffer()`;
-- at the start of `consolidate()`, before Dreaming scores frequency; and
+- at the start of `consolidate()`, before Dreaming scores frequency;
+- before a real (not dry-run) `run_hygiene()` reads its candidates; and
 - on `close()`, best-effort, so a flush failure does not prevent closing.
 
 `flush_access_buffer()` returns the number of distinct buffered ids drained,
 not the total access-count delta or a guarantee that every id still matched a
 live row.
 
-An explicit `run_hygiene()` does not flush first; call
-`flush_access_buffer()` beforehand when that pass must include the newest
-pending reads. A crash before a flush, buffer eviction, or deletion before the
+A real `run_hygiene()` flushes first, so that pass includes the newest pending
+reads; a dry run writes nothing and drains nothing, and scores the stored rows
+with the buffered reads laid over them. A crash before a flush, buffer eviction, or deletion before the
 batched update can undercount. Both buffered updates and `record_access()` are
 deliberately absent from the hash-chain journal.
 

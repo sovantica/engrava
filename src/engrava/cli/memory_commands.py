@@ -207,6 +207,31 @@ def _fail(*, as_json: bool, kind: str, message: str, code: int) -> NoReturn:
     raise _CliError(as_json=as_json, kind=kind, message=message, code=code)
 
 
+def _refuse_equal_link_endpoints(from_id: str, to_id: str, *, as_json: bool) -> None:
+    """Classify a ``link`` whose two ids are the same thought as a usage error.
+
+    Args:
+        from_id: The ``FROM`` argument.
+        to_id: The ``TO`` argument.
+        as_json: Whether the invoking command was given ``--json``.
+
+    Raises:
+        _CliError: Kind ``invalid_endpoints``, exit code ``2``, when the ids are
+            equal -- via :func:`_fail`, for :func:`_error_boundary` to act on.
+
+    """
+    if from_id == to_id:
+        _fail(
+            as_json=as_json,
+            kind="invalid_endpoints",
+            message=(
+                f"link: FROM ({from_id!r}) and TO ({to_id!r}) must be different "
+                "thoughts; an edge cannot connect a thought to itself."
+            ),
+            code=2,
+        )
+
+
 class _ResolvedDatabasePath:
     """Single-slot mutable box for the database path a command body resolves.
 
@@ -1160,6 +1185,12 @@ def link(
                 message=f"link: --weight must be between 0.0 and 1.0, got {weight}.",
                 code=2,
             )
+
+        # Also checked before the database is resolved or opened: ``create_edge()``
+        # refuses an edge from a thought to itself, but that refusal would
+        # surface only after the database had been created, and as the generic
+        # ``unexpected_error``. Equal ids are a usage error whatever the store holds.
+        _refuse_equal_link_endpoints(from_id, to_id, as_json=as_json)
 
         cfg, resolved = _resolve_for_command(ctx, as_json=as_json)
         boundary_database.path = resolved.db_path
