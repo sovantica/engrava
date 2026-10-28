@@ -23,10 +23,12 @@ Four properties are asserted:
 
 * **Fresh-vs-migrated parity.** A database bootstrapped fresh at v20 and one
   migrated up from an old version must be structurally equivalent — same
-  columns (name, type, nullability, default, PK), same foreign keys, same
-  indexes, same triggers, same FTS config. A discriminating revert (a
-  migration that adds a column with a different default) must break parity, so
-  the check is not a tautology.
+  columns (name, type, nullability, default, PK), same foreign keys (with
+  their update action), same indexes (by definition, string literals included,
+  and the columns behind each UNIQUE / PRIMARY KEY constraint), same triggers,
+  same FTS config and the same stamped ``user_version``. A discriminating
+  revert (a migration that adds a column with a different default) must break
+  parity, so the check is not a tautology.
 
 * **Real pip-install upgrade matrix.** Wired into CI via a dedicated job (see
   ``.github/workflows/ci.yml``); the opt-in env gate on
@@ -69,7 +71,7 @@ from engrava.domain.exceptions import CoreMigrationError, SchemaVersionError
 from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
 _HEAD_VERSION = 21
@@ -426,9 +428,28 @@ def _norm_sql(sql: str) -> str:
     only in benign whitespace. Normalising both to a canonical spacing lets a
     real structural divergence (a renamed column, a changed predicate) still be
     caught while cosmetic layout differences are ignored.
+
+    Quoted tokens (``'x'``, ``"x"``, backticks and ``[x]``) are carried through
+    untouched: whitespace inside a string literal is data, not layout, so a
+    JSON key or a trigger literal that differs only in its spacing is a real
+    divergence and must stay visible. Comments are skipped over, so an
+    apostrophe inside one does not open a literal.
     """
-    collapsed = " ".join(sql.split())
-    return re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    assert "\x00" not in sql, "the placeholder character must not occur in the SQL"
+    literals: list[str] = []
+
+    def _protect(match: re.Match[str]) -> str:
+        if match.group("quoted") is None:
+            return match.group(0)
+        literals.append(match.group(0))
+        return f"\x00{len(literals) - 1}\x00"
+
+    # ``_SQL_LITERAL_OR_COMMENT`` is the module's one SQLite quoting scanner,
+    # defined with the bootstrap-script checks below; it is read at call time.
+    protected = _SQL_LITERAL_OR_COMMENT.sub(_protect, sql)
+    collapsed = " ".join(protected.split())
+    tightened = re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    return re.sub(r"\x00(\d+)\x00", lambda m: literals[int(m.group(1))], tightened)
 
 
 @dataclass(frozen=True)
@@ -443,26 +464,32 @@ class _SchemaShape:
 
     columns: dict[str, dict[str, tuple[str, int, str | None, int]]]
     columns_ordered: dict[str, tuple[str, ...]]
-    foreign_keys: dict[str, tuple[tuple[str, str, str, str], ...]]
+    foreign_keys: dict[str, tuple[tuple[str, str, str, str, str], ...]]
     index_names: dict[str, frozenset[str]]
     index_sql: dict[str, str]
+    constraint_indexes: dict[str, tuple[tuple[str, int, int, tuple[str, ...]], ...]]
     triggers: dict[str, str]
     fts: str
+    user_version: int
 
     def semantic_equal(self, other: _SchemaShape) -> bool:
         """Return ``True`` when two shapes are structurally equivalent.
 
         Column *order* is deliberately excluded (see ``columns_ordered`` for
-        the strict variant); every other facet — column definitions, foreign
-        keys, index presence and DDL, triggers, FTS config — must match.
+        the strict variant); every other facet must match: column definitions,
+        foreign keys, index presence and DDL, the columns behind each
+        constraint-backed index, triggers, FTS config and the stamped
+        ``user_version``.
         """
         return (
             self.columns == other.columns
             and self.foreign_keys == other.foreign_keys
             and self.index_names == other.index_names
             and self.index_sql == other.index_sql
+            and self.constraint_indexes == other.constraint_indexes
             and self.triggers == other.triggers
             and self.fts == other.fts
+            and self.user_version == other.user_version
         )
 
 
@@ -523,8 +550,9 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
 
     columns: dict[str, dict[str, tuple[str, int, str | None, int]]] = {}
     columns_ordered: dict[str, tuple[str, ...]] = {}
-    foreign_keys: dict[str, tuple[tuple[str, str, str, str], ...]] = {}
+    foreign_keys: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {}
     index_names: dict[str, frozenset[str]] = {}
+    constraint_indexes: dict[str, tuple[tuple[str, int, int, tuple[str, ...]], ...]] = {}
 
     for table in _CORE_TABLES:
         info = await db.execute(f"PRAGMA table_info({table})")
@@ -549,10 +577,30 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
                     str(row["from"]),
                     str(row["to"]),
                     str(row["on_delete"]),
+                    str(row["on_update"]),
                 )
                 for row in fk_rows
             )
         )
+
+        # A PRIMARY KEY or UNIQUE constraint creates an index with no SQL of its
+        # own, so ``index_sql`` below cannot see which columns it covers: the
+        # name alone would stay the same if one of them were dropped.
+        index_list = await db.execute(f"PRAGMA index_list({table})")
+        backed: list[tuple[str, int, int, tuple[str, ...]]] = []
+        for index_row in await index_list.fetchall():
+            if str(index_row["origin"]) == "c":
+                continue
+            info_cur = await db.execute(f"PRAGMA index_info({index_row['name']})")
+            backed.append(
+                (
+                    str(index_row["origin"]),
+                    int(index_row["unique"]),
+                    int(index_row["partial"]),
+                    tuple(str(info["name"]) for info in await info_cur.fetchall()),
+                )
+            )
+        constraint_indexes[table] = tuple(sorted(backed))
 
         idx = await db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?",
@@ -581,8 +629,10 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
         foreign_keys=foreign_keys,
         index_names=index_names,
         index_sql=index_sql,
+        constraint_indexes=constraint_indexes,
         triggers=triggers,
         fts=fts,
+        user_version=await _user_version(db),
     )
 
 
@@ -904,6 +954,213 @@ async def test_parity_check_detects_default_drift(
         migrated_shape.columns["edge"]["metadata_json"]
         != fresh_shape.columns["edge"]["metadata_json"]
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Layout outside a quoted token is still collapsed and tightened.
+        ("CREATE INDEX i ON t ( a ,\n   b )", "CREATE INDEX i ON t(a,b)"),
+        # Whitespace inside a string literal is data, not layout.
+        ("json_extract(p, '$.a  b')", "json_extract(p,'$.a  b')"),
+        ("VALUES ('x ,  y', 1)", "VALUES('x ,  y',1)"),
+        # The other three quoting styles are literal-safe too.
+        ('tokenize = "unicode61  tokenchars"', 'tokenize = "unicode61  tokenchars"'),
+        ("ON t (`a  ,b`)", "ON t(`a  ,b`)"),
+        ("ON t ([a  ,b])", "ON t([a  ,b])"),
+        # A doubled quote does not end the literal early.
+        ("WHERE x = 'it''s  ( here )'", "WHERE x = 'it''s  ( here )'"),
+        # An apostrophe inside a comment does not open a literal.
+        ("a -- it's\n, 'x  y'", "a -- it's,'x  y'"),
+    ],
+)
+def test_norm_sql_leaves_quoted_tokens_untouched(raw: str, expected: str) -> None:
+    """Normalisation tidies layout only; a quoted token comes through byte for byte."""
+    assert _norm_sql(raw) == expected
+
+
+async def _recreate_expression_index(db: aiosqlite.Connection, json_key: str) -> None:
+    """Replace ``idx_thought_prov_session`` with one over ``json_key``."""
+    await db.execute("DROP INDEX idx_thought_prov_session")
+    await db.execute(
+        f"CREATE INDEX idx_thought_prov_session ON thought(json_extract(provenance, '{json_key}'))"
+    )
+    await db.commit()
+
+
+async def _assert_parity_breaks(mutate: Callable[[aiosqlite.Connection], Awaitable[None]]) -> None:
+    """Parity between two fresh heads fails once ``mutate`` drifts the second one."""
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        assert (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+        await mutate(drifted)
+        assert not (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+@pytest.mark.parametrize("index", ["idx_thought_prov_session", "idx_thought_prov_actor"])
+async def test_parity_check_detects_a_wrong_json_key_in_a_migrated_expression_index(
+    index: str,
+    fresh_db: aiosqlite.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The v17 expression indexes are compared by definition, key included.
+
+    The v16 -> v17 step is replaced by a copy that creates one of its two
+    ``json_extract`` indexes over a key one character off; the database migrated
+    through it must stop matching a fresh head, and the difference must sit in
+    that index's SQL (not in a name or a column).
+    """
+    original = CoreSchemaMigrator._migrate_core_v16_to_v17
+
+    async def _wrong_key(self: CoreSchemaMigrator) -> None:
+        await original(self)
+        key = index.removeprefix("idx_thought_prov_")
+        await self._core._db.execute(f"DROP INDEX {index}")
+        await self._core._db.execute(
+            f"CREATE INDEX {index} ON thought(json_extract(provenance, '$.{key}x'))"
+        )
+
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v16_to_v17", _wrong_key)
+    await _bootstrap_core_at_version(fresh_db, 16)
+    await SqliteEngravaCore(fresh_db).ensure_schema()
+    migrated_shape = await _capture_schema_shape(fresh_db)
+
+    fresh = await _new_fresh_db()
+    try:
+        fresh_shape = await _capture_schema_shape(fresh)
+    finally:
+        await fresh.close()
+
+    assert not fresh_shape.semantic_equal(migrated_shape)
+    assert fresh_shape.index_names == migrated_shape.index_names
+    assert fresh_shape.index_sql[index] != migrated_shape.index_sql[index]
+    assert {
+        name
+        for name in fresh_shape.index_sql
+        if fresh_shape.index_sql[name] != migrated_shape.index_sql[name]
+    } == {index}
+
+
+async def test_parity_check_detects_a_json_key_that_differs_only_in_spacing() -> None:
+    """Spacing inside an index's string literal is part of its definition."""
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _recreate_expression_index(reference, "$.session id")
+        await _recreate_expression_index(drifted, "$.session  id")
+        reference_shape = await _capture_schema_shape(reference)
+        drifted_shape = await _capture_schema_shape(drifted)
+        assert not reference_shape.semantic_equal(drifted_shape)
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+async def test_parity_check_detects_a_trigger_literal_that_differs_only_in_spacing() -> None:
+    """A trigger body is compared with its string literals intact."""
+
+    async def _set_delete_literal(db: aiosqlite.Connection, literal: str) -> None:
+        await db.execute("DROP TRIGGER thought_fts_delete")
+        await db.execute(
+            "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN "  # noqa: S608
+            "INSERT INTO thought_fts(thought_fts, rowid, essence, content) "
+            f"VALUES ('{literal}', old.rowid, old.essence, old.content); END"
+        )
+        await db.commit()
+
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _set_delete_literal(reference, "de lete")
+        await _set_delete_literal(drifted, "de  lete")
+        assert not (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+async def test_parity_check_detects_a_different_stamped_version() -> None:
+    """``user_version`` is part of the shape, so a stale stamp breaks parity."""
+
+    async def _stamp_previous_version(db: aiosqlite.Connection) -> None:
+        await db.execute(f"PRAGMA user_version = {_HEAD_VERSION - 1}")
+        await db.commit()
+
+    await _assert_parity_breaks(_stamp_previous_version)
+
+
+async def test_parity_check_detects_a_foreign_key_that_differs_only_in_its_update_action() -> None:
+    """A foreign key is compared whole: referenced columns, delete action and update action."""
+
+    async def _cascade_on_update(db: aiosqlite.Connection) -> None:
+        await db.execute("DROP TABLE embedding")
+        await db.execute(
+            "CREATE TABLE embedding ("
+            "  embedding_id TEXT PRIMARY KEY,"
+            "  owner_type   TEXT    NOT NULL,"
+            "  owner_id     TEXT    NOT NULL,"
+            "  model_name   TEXT    NOT NULL,"
+            "  dimension    INTEGER NOT NULL,"
+            "  vector_blob  BLOB    NOT NULL,"
+            "  created_at   TEXT    NOT NULL,"
+            "  FOREIGN KEY (owner_id) REFERENCES thought(thought_id)"
+            "    ON DELETE CASCADE ON UPDATE CASCADE"
+            ")"
+        )
+        await db.execute("CREATE INDEX idx_embedding_owner ON embedding(owner_id)")
+        await db.commit()
+
+    await _assert_parity_breaks(_cascade_on_update)
+
+
+async def test_parity_check_detects_a_unique_constraint_over_different_columns() -> None:
+    """A constraint-backed index has no SQL, so its columns are captured separately."""
+
+    async def _widen_unique_constraint(db: aiosqlite.Connection) -> None:
+        await db.execute("DROP TABLE journal_entry")
+        await db.execute(
+            "CREATE TABLE journal_entry ("
+            "  entry_id         TEXT    PRIMARY KEY,"
+            "  sequence_number  INTEGER NOT NULL,"
+            "  mutation_type    TEXT    NOT NULL,"
+            "  target_id        TEXT,"
+            "  delta            TEXT    NOT NULL,"
+            "  parent_hash      TEXT,"
+            "  entry_hash       TEXT    NOT NULL,"
+            "  created_at       TEXT    NOT NULL,"
+            "  UNIQUE (sequence_number, target_id)"
+            ")"
+        )
+        await db.execute(
+            "CREATE INDEX idx_journal_target ON journal_entry(target_id, sequence_number)"
+        )
+        await db.execute("CREATE INDEX idx_journal_type ON journal_entry(mutation_type)")
+        await db.execute("CREATE INDEX idx_journal_seq ON journal_entry(sequence_number)")
+        await db.commit()
+
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _widen_unique_constraint(drifted)
+        reference_shape = await _capture_schema_shape(reference)
+        drifted_shape = await _capture_schema_shape(drifted)
+        # Same index names, same column facet: only the constraint's columns differ.
+        assert reference_shape.index_names == drifted_shape.index_names
+        assert reference_shape.index_sql == drifted_shape.index_sql
+        assert not reference_shape.semantic_equal(drifted_shape)
+    finally:
+        await reference.close()
+        await drifted.close()
 
 
 # ---------------------------------------------------------------------------

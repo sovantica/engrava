@@ -51,6 +51,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger(CORE_LOGGER_NAME)
 
 
+def _not_canonical_condition(column: str) -> str:
+    """Return the SQL condition selecting a value in ``column`` without the canonical shape.
+
+    Takes three ``?`` parameters, in order: the whole-second, fraction and
+    zero-fraction ``GLOB`` patterns from :mod:`schema_constants`.
+    """
+    return (
+        f"{column} IS NOT NULL AND NOT ({column} GLOB ? "
+        f"OR ({column} GLOB ? AND {column} NOT GLOB ?))"
+    )
+
+
 class CoreSchemaMigrator:
     """Creates and upgrades the core schema for ``SqliteEngravaCore``.
 
@@ -478,6 +490,11 @@ class CoreSchemaMigrator:
             "  content='thought', content_rowid='rowid'"
             ")"
         )
+        # Postcondition, checked before the statements that need the table: it
+        # exists, and it carries the new tokenizer rather than an old declaration
+        # that ``IF NOT EXISTS`` left in place.
+        await self._require_table(3, "thought_fts")
+        await self._require_fts_tokenizer(3)
         await self._core._db.execute(
             "CREATE TRIGGER IF NOT EXISTS thought_fts_insert "
             "AFTER INSERT ON thought BEGIN "
@@ -505,16 +522,26 @@ class CoreSchemaMigrator:
             "INSERT OR IGNORE INTO thought_fts(rowid, essence, content) "
             "SELECT rowid, essence, content FROM thought"
         )
-        # Postcondition: the rebuilt FTS table AND its three sync triggers must
-        # all exist before the loop bumps the version, so a v3 database always
-        # carries a fully wired, queryable index (not a table without triggers).
-        await self._require_table(3, "thought_fts")
+        # Postcondition: the rebuilt FTS table's three sync triggers must all exist
+        # before the loop bumps the version, so a v3 database always carries a
+        # fully wired, queryable index (not a table without triggers).
         for trigger in (
             "thought_fts_insert",
             "thought_fts_delete",
             "thought_fts_update",
         ):
             await self._require_trigger(3, trigger)
+        # Data postcondition: the rebuilt index holds every thought. An external
+        # content table reports the content table's rows for ``COUNT(*)``, so the
+        # index's own per-document size table is what counts what was indexed.
+        indexed = await self._count("SELECT COUNT(*) FROM thought_fts_docsize")
+        thoughts = await self._count("SELECT COUNT(*) FROM thought")
+        self._require_data(
+            3,
+            "thought_fts",
+            holds=indexed == thoughts,
+            message=f"index holds {indexed} of {thoughts} thoughts after the rebuild",
+        )
 
     async def _migrate_core_v3_to_v4(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
@@ -532,6 +559,12 @@ class CoreSchemaMigrator:
         )
         for column, column_type in new_columns:
             await self._add_column_if_absent("thought", column, column_type)
+        # Postcondition, checked before the backfill reads the columns: all four
+        # must exist. ``access_count`` / ``last_accessed_at`` are not read by the
+        # backfill below, so a silently-swallowed ``ALTER`` would otherwise be
+        # recorded as migrated.
+        for column in ("access_count", "last_accessed_at", "created_at", "updated_at"):
+            await self._require_column(4, "thought", column)
 
         now = datetime.datetime.now(datetime.UTC).isoformat()
         await self._core._db.execute(
@@ -542,12 +575,17 @@ class CoreSchemaMigrator:
             "UPDATE thought SET updated_at = ? WHERE updated_at IS NULL",
             (now,),
         )
-        # Postcondition: all four columns must exist before the loop bumps the
-        # version. ``access_count`` / ``last_accessed_at`` are not read by the
-        # backfill above, so a silently-swallowed ``ALTER`` would otherwise be
-        # recorded as migrated.
-        for column in ("access_count", "last_accessed_at", "created_at", "updated_at"):
-            await self._require_column(4, "thought", column)
+        # Data postcondition: the backfill left no row without a timestamp.
+        for column in ("created_at", "updated_at"):
+            missing = await self._count(
+                f"SELECT COUNT(*) FROM thought WHERE {column} IS NULL"  # noqa: S608 - fixed names
+            )
+            self._require_data(
+                4,
+                f"thought.{column}",
+                holds=missing == 0,
+                message=f"is still NULL on {missing} rows after the backfill",
+            )
 
     async def migrate_core_v4_to_v5(self) -> None:
         """Add the ``_metadata`` key/value table (core-5).
@@ -577,6 +615,7 @@ class CoreSchemaMigrator:
             "  created_at       TEXT NOT NULL"
             ")"
         )
+        await self._require_table(6, "journal_entry")
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_journal_target "
             "ON journal_entry(target_id, sequence_number)"
@@ -587,7 +626,6 @@ class CoreSchemaMigrator:
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_journal_seq ON journal_entry(sequence_number)"
         )
-        await self._require_table(6, "journal_entry")
         for index_name in ("idx_journal_target", "idx_journal_type", "idx_journal_seq"):
             await self._require_index(6, index_name)
 
@@ -599,11 +637,11 @@ class CoreSchemaMigrator:
         propagates rather than being swallowed.
         """
         await self._add_column_if_absent("thought", "expires_at", "TEXT")
+        await self._require_column(7, "thought", "expires_at")
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_thought_expires "
             "ON thought(expires_at) WHERE expires_at IS NOT NULL"
         )
-        await self._require_column(7, "thought", "expires_at")
         await self._require_index(7, "idx_thought_expires")
 
     async def _migrate_core_v7_to_v8(self) -> None:
@@ -678,10 +716,10 @@ class CoreSchemaMigrator:
         ``deduplicate`` flag.
         """
         await self._add_column_if_absent("thought", "content_hash", "TEXT")
+        await self._require_column(10, "thought", "content_hash")
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_thought_content_hash ON thought(content_hash)"
         )
-        await self._require_column(10, "thought", "content_hash")
         await self._require_index(10, "idx_thought_content_hash")
 
     async def _migrate_core_v10_to_v11(self) -> None:
@@ -796,6 +834,7 @@ class CoreSchemaMigrator:
             await self._core._db.execute("SAVEPOINT recreate_fk")
             try:
                 await self._purge_orphan_children()
+                await self._require_no_orphan_children()
                 if edge_needs:
                     await self._recreate_edge_with_fk()
                 if embedding_needs:
@@ -1116,6 +1155,11 @@ class CoreSchemaMigrator:
         for table in tables:
             for column in ("valid_from", "valid_until"):
                 await self._add_column_if_absent(table, column, "TEXT")
+        # Postcondition, checked before the backfill and the indexes read them:
+        # every touched table carries both valid-time columns.
+        for table in tables:
+            for column in ("valid_from", "valid_until"):
+                await self._require_column(13, table, column)
 
         # Asymmetric backfill — thought only, sourced from transaction time.
         # Rows with NULL created_at (legacy, pre-timestamp) keep NULL
@@ -1141,13 +1185,22 @@ class CoreSchemaMigrator:
                 f"ON {table}(valid_from, valid_until)"
             )
         # Postcondition: every touched table (``thought`` always, ``edge`` when
-        # present) must carry both valid-time columns and their three indexes
-        # before the loop bumps the version.
+        # present) must carry its three valid-time indexes before the loop bumps
+        # the version.
         for table in tables:
-            for column in ("valid_from", "valid_until"):
-                await self._require_column(13, table, column)
             for suffix in ("valid_from", "valid_until", "valid_range"):
                 await self._require_index(13, f"idx_{table}_{suffix}")
+        # Data postcondition: every thought that has a transaction time also has
+        # the valid-time lower bound seeded from it.
+        unseeded = await self._count(
+            "SELECT COUNT(*) FROM thought WHERE created_at IS NOT NULL AND valid_from IS NULL"
+        )
+        self._require_data(
+            13,
+            "thought.valid_from",
+            holds=unseeded == 0,
+            message=f"is still NULL on {unseeded} rows that have a created_at",
+        )
 
     async def _migrate_core_v13_to_v14(self) -> None:
         """Add hot-path indexes for the core read queries (core-14).
@@ -1311,6 +1364,7 @@ class CoreSchemaMigrator:
         the indexed expression resolves.
         """
         await self._add_column_if_absent("thought", "provenance", "TEXT")
+        await self._require_column(17, "thought", "provenance")
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_thought_prov_session "
             "ON thought(json_extract(provenance, '$.session_id'))"
@@ -1319,7 +1373,6 @@ class CoreSchemaMigrator:
             "CREATE INDEX IF NOT EXISTS idx_thought_prov_actor "
             "ON thought(json_extract(provenance, '$.actor_id'))"
         )
-        await self._require_column(17, "thought", "provenance")
         for index_name in ("idx_thought_prov_session", "idx_thought_prov_actor"):
             await self._require_index(17, index_name)
 
@@ -1504,6 +1557,7 @@ class CoreSchemaMigrator:
             await self._require_column(21, "action", "revision")
 
         await self._normalise_stored_timestamps()
+        await self._require_timestamps_canonical(21)
 
     async def _normalise_stored_timestamps(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
@@ -1591,10 +1645,7 @@ class CoreSchemaMigrator:
                 untouched.
 
         """
-        not_canonical = (
-            f"{column} IS NOT NULL AND NOT ({column} GLOB ? "
-            f"OR ({column} GLOB ? AND {column} NOT GLOB ?))"
-        )
+        not_canonical = _not_canonical_condition(column)
         globs = (_CANONICAL_WHOLE_SECOND_GLOB, _CANONICAL_FRACTION_GLOB, _ZERO_FRACTION_GLOB)
         first_page = (
             f"SELECT rowid, {column} FROM {table} "  # noqa: S608 - fixed identifiers, see Args
@@ -1798,11 +1849,15 @@ class CoreSchemaMigrator:
         *failed or absent* migration — its object was not created — and raises so
         the migration loop leaves ``user_version`` retryable rather than stamping
         it over a partial schema. It deliberately does **not** re-verify object
-        *definitions* (FTS tokenizer or index/trigger bodies): those are pinned
+        *definitions* (index/trigger bodies, column types): those are pinned
         by the fresh-vs-migrated schema-parity test suite in dev/CI. Foreign keys
-        are the exception: :meth:`_require_fk` verifies the referenced table,
+        are an exception: :meth:`_require_fk` verifies the referenced table,
         referenced column, and delete action because all three are available via
-        ``PRAGMA foreign_key_list``. A name collision with a pre-existing object
+        ``PRAGMA foreign_key_list``. So is the FTS tokenizer
+        (:meth:`_require_fts_tokenizer`), because ``CREATE VIRTUAL TABLE IF NOT
+        EXISTS`` would otherwise leave the old declaration in place unnoticed.
+        The rows a step copies, backfills or rewrites are checked separately, by
+        :meth:`_require_data`. A name collision with a pre-existing object
         of the wrong definition is a corruption/tampering case that the parity
         suite catches, outside this gate's scope (the migrations own these names
         and create each from a fixed statement).
@@ -1817,6 +1872,25 @@ class CoreSchemaMigrator:
         """
         if not await self._table_exists(table):
             raise CoreMigrationError(target_version, f"{table} table missing after create")
+
+    async def _require_table_dropped(self, target_version: int, table: str) -> None:
+        """Raise :class:`CoreMigrationError` while ``table`` is still registered.
+
+        The counterpart of :meth:`_require_table` for a table a step drops on
+        purpose, such as the original in a table swap. Run straight after the
+        ``DROP``, so a swap whose drop was skipped stops before the rename that
+        needs the name free.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+            table: The table name that must be absent.
+
+        Raises:
+            CoreMigrationError: If a table with that name is still registered.
+
+        """
+        if await self._table_exists(table):
+            raise CoreMigrationError(target_version, f"{table} table still present after drop")
 
     async def _require_column(self, target_version: int, table: str, column: str) -> None:
         """Raise :class:`CoreMigrationError` when ``table.column`` is absent.
@@ -1836,6 +1910,164 @@ class CoreSchemaMigrator:
         """
         if not await self._column_exists(table, column):
             raise CoreMigrationError(target_version, f"{table}.{column} missing after migration")
+
+    async def _require_fts_tokenizer(self, target_version: int) -> None:
+        """Raise :class:`CoreMigrationError` unless ``thought_fts`` is hyphen-aware.
+
+        The one definition check besides :meth:`_require_fk`: ``CREATE VIRTUAL
+        TABLE IF NOT EXISTS`` leaves a table of the old declaration in place,
+        so for the ``v2 -> v3`` rebuild the table existing says nothing about
+        whether the tokenizer was replaced.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+
+        Raises:
+            CoreMigrationError: If the stored declaration lacks the
+                ``tokenchars '-_'`` option.
+
+        """
+        cursor = await self._core._db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'thought_fts'"
+        )
+        row = await cursor.fetchone()
+        if row is None or "tokenchars '-_'" not in str(row[0]):
+            raise CoreMigrationError(
+                target_version, "thought_fts is not declared with the hyphen-aware tokenizer"
+            )
+
+    async def _count(self, sql: str, params: tuple[object, ...] = ()) -> int:
+        """Return the number ``sql`` selects, for the data postconditions.
+
+        Args:
+            sql: A ``SELECT COUNT(*)`` statement; the first column of its one
+                row is read.
+            params: The statement's parameters.
+
+        Returns:
+            The count, or ``0`` if the statement returned no row.
+
+        """
+        cursor = await self._core._db.execute(sql, params)
+        row = await cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def _require_data(target_version: int, label: str, *, holds: bool, message: str) -> None:
+        """Raise :class:`CoreMigrationError` when a data postcondition does not hold.
+
+        The shared form of every check on rows rather than on the schema: the
+        caller computes whether the postcondition ``holds`` and this raises, so
+        a step's data checks all fail the same way and can be told apart by
+        ``label``.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+            label: What the check proves: a table name for the rows of a table,
+                ``table.column`` for the values of a column.
+            holds: Whether the postcondition is met.
+            message: What is wrong, appended to ``label`` in the error.
+
+        Raises:
+            CoreMigrationError: If ``holds`` is false.
+
+        """
+        if not holds:
+            raise CoreMigrationError(target_version, f"{label} {message}")
+
+    async def _require_no_orphan_children(self) -> None:
+        """Raise :class:`CoreMigrationError` while a child table holds an orphan row.
+
+        Run after :meth:`_purge_orphan_children`, with the same predicates, so a
+        purge that did not run (or did not reach a table) cannot hand the
+        constraint-less rows to a recreated table that now declares one.
+
+        Raises:
+            CoreMigrationError: If ``edge``, ``embedding`` or ``action`` still
+                holds a row whose parent thought does not exist.
+
+        """
+        for table, predicate in (
+            (
+                "edge",
+                (
+                    "from_thought_id NOT IN (SELECT thought_id FROM thought) "
+                    "OR to_thought_id NOT IN (SELECT thought_id FROM thought)"
+                ),
+            ),
+            ("embedding", "owner_id NOT IN (SELECT thought_id FROM thought)"),
+            ("action", "source_thought_id NOT IN (SELECT thought_id FROM thought)"),
+        ):
+            if not await self._table_exists(table):
+                continue
+            orphans = await self._count(
+                f"SELECT COUNT(*) FROM {table} WHERE {predicate}"  # noqa: S608 - fixed names
+            )
+            self._require_data(
+                _FK_RECREATE_TARGET_VERSION,
+                table,
+                holds=orphans == 0,
+                message=f"still holds {orphans} rows whose parent thought is gone",
+            )
+
+    async def _require_rows_copied(self, table: str, copy: str, expected: int) -> None:
+        """Raise :class:`CoreMigrationError` unless ``copy`` holds ``expected`` rows.
+
+        Args:
+            table: The table being recreated; it names the check.
+            copy: The table the rows were copied into.
+            expected: How many rows ``table`` held before the copy.
+
+        Raises:
+            CoreMigrationError: If the copy holds a different number of rows.
+
+        """
+        copied = await self._count(f"SELECT COUNT(*) FROM {copy}")  # noqa: S608 - fixed names
+        self._require_data(
+            _FK_RECREATE_TARGET_VERSION,
+            table,
+            holds=copied == expected,
+            message=f"copied {copied} of {expected} rows into the recreated table",
+        )
+
+    async def _require_timestamps_canonical(self, target_version: int) -> None:
+        """Raise :class:`CoreMigrationError` while a covered value could still be rewritten.
+
+        Reads the values still without the canonical shape straight from the
+        columns, independently of :meth:`_normalise_timestamp_column`'s own
+        bookkeeping, so it also holds when the rewrite never ran. A value that
+        cannot be read as an ISO-8601 instant stays accepted: the step leaves it
+        untouched on purpose.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+
+        Raises:
+            CoreMigrationError: If a covered column still holds a value that
+                can be read as an instant but lacks the canonical shape.
+
+        """
+        globs = (_CANONICAL_WHOLE_SECOND_GLOB, _CANONICAL_FRACTION_GLOB, _ZERO_FRACTION_GLOB)
+        for table, columns in _CANONICAL_TIMESTAMP_COLUMNS:
+            if not await self._table_exists(table):
+                continue
+            for column in columns:
+                cursor = await self._core._db.execute(
+                    f"SELECT {column} FROM {table} "  # noqa: S608 - fixed identifiers
+                    f"WHERE {_not_canonical_condition(column)}",
+                    globs,
+                )
+                readable = 0
+                while rows := await cursor.fetchmany(_TIMESTAMP_NORMALISATION_BATCH_SIZE):
+                    readable += sum(
+                        1 for row in rows if canonical_timestamp_or_none(row[0]) is not None
+                    )
+                self._require_data(
+                    target_version,
+                    f"{table}.{column}",
+                    holds=readable == 0,
+                    message=f"still holds {readable} values that can be read as an instant",
+                )
 
     async def _add_column_if_absent(self, table: str, column: str, column_type: str) -> None:
         """Idempotently add ``column`` to ``table`` when it is not already present.
@@ -1900,6 +2132,7 @@ class CoreSchemaMigrator:
     async def _recreate_edge_with_fk(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
         """Recreate ``edge`` with FK + CASCADE on both endpoints."""
+        expected = await self._count("SELECT COUNT(*) FROM edge")
         await self._core._db.execute(
             "CREATE TABLE edge_new ("
             "  edge_id           TEXT PRIMARY KEY,"
@@ -1915,14 +2148,18 @@ class CoreSchemaMigrator:
             "  FOREIGN KEY (to_thought_id)   REFERENCES thought(thought_id) ON DELETE CASCADE"
             ")",
         )
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "edge_new")
         await self._core._db.execute(
             "INSERT INTO edge_new SELECT "
             "  edge_id, from_thought_id, to_thought_id, edge_type, weight, "
             "  created_cycle, source, decay_multiplier "
             "FROM edge",
         )
+        await self._require_rows_copied("edge", "edge_new", expected)
         await self._core._db.execute("DROP TABLE edge")
+        await self._require_table_dropped(_FK_RECREATE_TARGET_VERSION, "edge")
         await self._core._db.execute("ALTER TABLE edge_new RENAME TO edge")
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "edge")
         await self._core._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_edge_type_from ON edge(edge_type, from_thought_id)",
         )
@@ -1935,6 +2172,7 @@ class CoreSchemaMigrator:
         compatibility, but every persisted embedding currently uses
         ``owner_type='THOUGHT'`` so the FK targets ``thought`` directly.
         """
+        expected = await self._count("SELECT COUNT(*) FROM embedding")
         await self._core._db.execute(
             "CREATE TABLE embedding_new ("
             "  embedding_id TEXT PRIMARY KEY,"
@@ -1947,13 +2185,18 @@ class CoreSchemaMigrator:
             "  FOREIGN KEY (owner_id) REFERENCES thought(thought_id) ON DELETE CASCADE"
             ")",
         )
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "embedding_new")
         await self._core._db.execute("INSERT INTO embedding_new SELECT * FROM embedding")
+        await self._require_rows_copied("embedding", "embedding_new", expected)
         await self._core._db.execute("DROP TABLE embedding")
+        await self._require_table_dropped(_FK_RECREATE_TARGET_VERSION, "embedding")
         await self._core._db.execute("ALTER TABLE embedding_new RENAME TO embedding")
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "embedding")
 
     async def _recreate_action_with_fk(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
         """Recreate ``action`` with FK + CASCADE on ``source_thought_id``."""
+        expected = await self._count("SELECT COUNT(*) FROM action")
         await self._core._db.execute(
             "CREATE TABLE action_new ("
             "  action_id           TEXT PRIMARY KEY,"
@@ -1966,6 +2209,10 @@ class CoreSchemaMigrator:
             "  FOREIGN KEY (source_thought_id) REFERENCES thought(thought_id) ON DELETE CASCADE"
             ")",
         )
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "action_new")
         await self._core._db.execute("INSERT INTO action_new SELECT * FROM action")
+        await self._require_rows_copied("action", "action_new", expected)
         await self._core._db.execute("DROP TABLE action")
+        await self._require_table_dropped(_FK_RECREATE_TARGET_VERSION, "action")
         await self._core._db.execute("ALTER TABLE action_new RENAME TO action")
+        await self._require_table(_FK_RECREATE_TARGET_VERSION, "action")
