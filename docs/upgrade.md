@@ -375,6 +375,13 @@ the thought from hygiene archival while that contact is recent, because the inac
 first; an edit protects it only for a thought that has never been read, because `updated_at` is consulted only while
 `last_accessed_at` is empty. An access alone does not refresh transaction-time recency.
 
+**Fix: a new thought under the id of a deleted one no longer inherits that thought's vector.** If a delete left the
+old `embedding` row behind (an older build on a schema without the cascade, a delete with foreign keys off, or a
+database whose schema stamp claims more than its tables have), inserting a thought with that id now removes the row
+in the same write, and its `embedding_vec` vector too when the store's active vector backend is sqlite-vec; an id that
+never had a vector is unaffected. See
+[known limitations](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated).
+
 **Behaviour change: a snapshot records a restore epoch, and a restore can store a higher revision than the
 snapshot holds.**
 

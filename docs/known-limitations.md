@@ -333,6 +333,30 @@ accumulated.
 engrava --db engrava.db migrate
 ```
 
+**A new thought under a reused id does not inherit a leftover vector.** An
+`embedding` row can outlive its thought on any schema version: an older
+build's delete on a schema without the cascade, a delete made with foreign
+keys off, or a database whose schema stamp claims more than its tables
+have. When a thought row is inserted (`create_thought()`, the insert of
+`get_or_create()` or `upsert_by_hash()`, a derived child, or a row of
+`bulk_store()`), any `embedding` row still naming that id is removed in the
+same write, and so is its `embedding_vec` vector when the store's active
+vector backend is sqlite-vec. The new thought starts without a vector, and
+a search by the deleted thought's meaning does not return it. This costs
+one indexed lookup per insert (one per 500 rows in `bulk_store()`) and
+deletes nothing when there is nothing to remove. Only a row that is really
+inserted triggers it: a deduplication hit, or a derived child that was
+already stored, keeps its own vector. A leftover that a migration adopted
+before this release, under an id that already belongs to a stored thought,
+is not removed by this.
+
+**Limitation: a store without the sqlite-vec backend leaves `embedding_vec`
+alone.** A store whose vector backend is numpy does not touch the
+`embedding_vec` table when it inserts or deletes a thought. A database once
+opened with sqlite-vec and later written without it can therefore keep
+vectors in `embedding_vec` that a later sqlite-vec open serves for a newer
+thought.
+
 **`engrava gc` refuses instead of running on a database below head.**
 Physically deleting rows through an engine that does not understand the
 schema it is deleting from is how this defect reached a user in the first

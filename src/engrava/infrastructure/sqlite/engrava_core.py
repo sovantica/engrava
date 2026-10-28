@@ -1421,6 +1421,14 @@ class _DedupLock:
         self.release()
 
 
+#: How many thought ids ``bulk_store`` looks up for leftover vector rows in one
+#: statement. A leftover is an ``embedding`` row, and the ``vec0`` vector that
+#: shares its rowid, which still names a thought id the store has just inserted
+#: afresh. Kept below SQLite's smallest default bound-parameter limit (999), so
+#: one lookup is always one statement.
+_RESIDUE_LOOKUP_CHUNK: Final = 500
+
+
 class SqliteEngravaCore:
     """Core SQLite persistence backend for thought-graph CRUD.
 
@@ -1653,6 +1661,11 @@ class SqliteEngravaCore:
         # per-thought auto-embed so the batch path can embed all rows in one
         # provider call after the insert loop. False for every other caller.
         self._suppress_auto_embed: bool = False
+        # Scoped to a single ``bulk_store`` call: the ``embedding`` rowids that
+        # one lookup found for the ids of the chunk being inserted (an id with
+        # none maps to an empty list), so each genuine insert purges its own
+        # leftovers without a lookup of its own. ``None`` for every other caller.
+        self._residue_snapshot: dict[str, list[int]] | None = None
         # Configuration objects are required to be *exactly* their class, not
         # instances of it. A subclass passes ``isinstance`` and is still free to
         # report one set of settings while it is validated and another every
@@ -5362,6 +5375,11 @@ class SqliteEngravaCore:
         unrelated commit to publish without the journal entry that documents
         it.
 
+        **Vector rows a reused id still owns are removed in the same unit**,
+        right after the insert: see :meth:`_purge_embedding_residue`. The
+        insert is what proves the id is new, so this runs only on a row that
+        was really inserted.
+
         Args:
             thought: The thought record to create.
             expires_after_seconds: Optional relative TTL in seconds; overrides
@@ -5408,6 +5426,7 @@ class SqliteEngravaCore:
 
             async with self._write_readback_savepoint("insert_new_thought_row", begin="IMMEDIATE"):
                 await self._db.execute(self._CORE_INSERT_SQL, self._thought_to_core_params(thought))
+                await self._purge_embedding_residue(thought.thought_id)
 
                 if self._journal is not None:
                     await self._journal.append(
@@ -5418,6 +5437,115 @@ class SqliteEngravaCore:
 
             await self._maybe_commit()
         return thought
+
+    async def _purge_embedding_residue(self, thought_id: str) -> None:
+        # Write-lock classification: under _write_lock via its callers, which
+        # call it inside their insert's own savepoint (this method takes no
+        # lock and opens no unit of its own).
+        """Remove the vector rows a thought id still owns right after it was inserted.
+
+        Call this only after the thought's ``INSERT`` succeeded: the insert is
+        proof that the id did not exist, so no legitimate vector can belong to
+        it yet, and any ``embedding`` row naming it is residue. Residue is what
+        a delete leaves when it cannot reach the child rows: a delete made by
+        an older build on a schema without ``ON DELETE CASCADE``, one made with
+        foreign-key enforcement off, or one on a database whose schema stamp
+        claims more than its tables have. Left in place, the new thought would
+        own that row, and :meth:`SqliteVecSearchBackend.sync_embeddings` would
+        index the old vector for it, so a search would return the new thought
+        for a deleted thought's meaning.
+
+        One indexed ``SELECT`` finds the rows; only when it finds some are they
+        deleted, one rowid at a time: the ``embedding`` row first, constrained
+        to the id that was looked up, then the ``embedding_vec`` vector at that
+        rowid, and only when the ``embedding`` delete removed a row. A rowid
+        that names another thought's row by now (a lookup made before the
+        insert can be stale) is therefore never touched. Nothing is written
+        otherwise. The vector is deleted only through the active vector
+        backend. The deletes belong to the caller's unit: they are undone with
+        the insert, and they write no journal entry (they remove rows the
+        journal never described).
+
+        Inside a ``bulk_store`` batch the lookup for the id may already have
+        been made, for a whole chunk of ids at once
+        (:meth:`_snapshot_embedding_residue`); that result is used, and no
+        second lookup runs. An id outside the chunk (a thought a hook creates
+        mid-batch) is looked up on its own, as everywhere else.
+
+        Args:
+            thought_id: The id of the thought row that was just inserted.
+
+        """
+        snapshot = self._residue_snapshot
+        if snapshot is not None and thought_id in snapshot:
+            rowids = snapshot.pop(thought_id)
+        else:
+            rowids = (await self._embedding_residue_rowids((thought_id,))).get(thought_id, [])
+        if not rowids:
+            return
+        for rowid in rowids:
+            carrier = await self._db.execute(
+                "DELETE FROM embedding WHERE rowid = ? AND owner_type = 'THOUGHT' AND owner_id = ?",
+                (rowid, thought_id),
+            )
+            if carrier.rowcount == 1 and self._vector_backend is not None:
+                await self._vector_backend.delete_embedding(self._db, rowid=rowid)
+
+    async def _embedding_residue_rowids(self, thought_ids: Sequence[str]) -> dict[str, list[int]]:
+        # Write-lock classification: read-only; its callers hold _write_lock.
+        """Look up, in one statement, the ``embedding`` rows that name any of these ids.
+
+        Written as ``owner_id IN (...)`` so that it uses ``idx_embedding_owner``;
+        the predicate is ``owner_type = 'THOUGHT'`` in upper case, as
+        :meth:`store_embedding` writes it.
+
+        Args:
+            thought_ids: The thought ids to look up. At most
+                :data:`_RESIDUE_LOOKUP_CHUNK` of them, so that the statement
+                stays under SQLite's bound-parameter limit.
+
+        Returns:
+            The ``embedding`` rowids per thought id; an id with no row is absent.
+
+        """
+        placeholders = ",".join("?" * len(thought_ids))
+        cursor = await self._db.execute(
+            "SELECT rowid, owner_id FROM embedding "  # noqa: S608 -- placeholders only
+            f"WHERE owner_type = 'THOUGHT' AND owner_id IN ({placeholders})",
+            tuple(thought_ids),
+        )
+        found: dict[str, list[int]] = {}
+        for row in await cursor.fetchall():
+            found.setdefault(str(row["owner_id"]), []).append(int(row["rowid"]))
+        return found
+
+    async def _snapshot_embedding_residue(self, thought_ids: Sequence[str]) -> None:
+        # Write-lock classification: read-only; called from _bulk_store_inner,
+        # whose suspend_auto_commit window holds _write_lock.
+        """Look up the leftover ``embedding`` rows of the next chunk of a batch, once.
+
+        ``bulk_store`` calls this at the start of every chunk of
+        :data:`_RESIDUE_LOOKUP_CHUNK` ids, so a batch costs one lookup per chunk
+        instead of one per row. The lookup runs *before* the chunk's rows are
+        inserted and deletes nothing: each genuine insert later purges exactly
+        the rows found for its own id (:meth:`_purge_embedding_residue`). A
+        vector that a hook stores for a just-inserted thought, while the chunk
+        is still being inserted, therefore cannot be mistaken for residue, and
+        a row that is not inserted (a deduplication hit or a conflict) never
+        loses anything.
+
+        Args:
+            thought_ids: The ids of the next chunk, at most
+                :data:`_RESIDUE_LOOKUP_CHUNK` of them.
+
+        """
+        snapshot = self._residue_snapshot
+        if snapshot is None:
+            return
+        snapshot.clear()
+        found = await self._embedding_residue_rowids(thought_ids)
+        for thought_id in thought_ids:
+            snapshot[thought_id] = found.get(thought_id, [])
 
     async def _finish_create_thought(self, thought: ThoughtRecord) -> ThoughtRecord:
         """Follow-up half of ``create_thought``: auto-embed through derivation.
@@ -6161,6 +6289,13 @@ class SqliteEngravaCore:
         or child. There is no shared instance buffer —
         ``newly_created`` is a local variable of this call.
 
+        **Leftover vector rows of a reused id** are handled per chunk of
+        :data:`_RESIDUE_LOOKUP_CHUNK` ids: one lookup before the chunk's rows
+        are inserted (:meth:`_snapshot_embedding_residue`), then each genuine
+        insert purges the rows found for its own id, in its own unit, through
+        :meth:`_insert_new_thought_row`. A deduplication hit inserts nothing
+        and purges nothing.
+
         Args:
             thoughts: The thoughts to persist, in order.
             deduplicate: Per-row content-hash deduplication toggle.
@@ -6206,11 +6341,27 @@ class SqliteEngravaCore:
             if embed_active or derivation_active:
                 pre_existing_ids = await self._existing_thought_ids()
             self._suppress_auto_embed = embed_active
+            # Leftover vector rows of a reused id are looked up once per chunk
+            # of ids (see _snapshot_embedding_residue); each genuine insert then
+            # purges its own. Saved and restored so that a batch started from
+            # inside this one (an ``on_store`` hook may do that) leaves the
+            # outer batch's chunk intact.
+            outer_residue_snapshot = self._residue_snapshot
+            self._residue_snapshot = {}
             try:
                 persisted: list[ThoughtRecord] = []
                 inserted: list[ThoughtRecord] = []
                 seen_before: set[str] = set(pre_existing_ids)
-                for thought in prepared_thoughts:
+                for index, thought in enumerate(prepared_thoughts):
+                    if index % _RESIDUE_LOOKUP_CHUNK == 0:
+                        await self._snapshot_embedding_residue(
+                            [
+                                chunk_thought.thought_id
+                                for chunk_thought in prepared_thoughts[
+                                    index : index + _RESIDUE_LOOKUP_CHUNK
+                                ]
+                            ]
+                        )
                     # Ordinary validation, per item, at the point the base
                     # per-item create_thought() loop would have run it --
                     # right before *this* item's own insert, not batched
@@ -6236,6 +6387,7 @@ class SqliteEngravaCore:
                     await self._batch_embed_thoughts(inserted)
             finally:
                 self._suppress_auto_embed = False
+                self._residue_snapshot = outer_residue_snapshot
         # Batch committed and durable now — dispatch derivation locally, off the
         # transaction, for the records this call genuinely newly-created.
         for record in newly_created:
@@ -6848,6 +7000,11 @@ class SqliteEngravaCore:
         leaving it pending for a later, unrelated commit to publish without the
         journal entry that documents it.
 
+        **Vector rows a reused id still owns are removed in the same unit**,
+        and only when the row was really inserted (see
+        :meth:`_purge_embedding_residue`): a conflict-as-reuse exit leaves the
+        reused child's own ``embedding`` and ``embedding_vec`` rows alone.
+
         Args:
             child: The derived thought to persist.
 
@@ -6877,6 +7034,11 @@ class SqliteEngravaCore:
                     if not _is_unique_violation(exc):
                         raise
                     inserted = False
+                if inserted:
+                    # Only a row this call really inserted proves its id is
+                    # new; a conflict-as-reuse hit keeps the reused child's
+                    # own vector rows.
+                    await self._purge_embedding_residue(child.thought_id)
                 if inserted and self._journal is not None:
                     await self._journal.append(
                         mutation_type="INSERT_THOUGHT",
