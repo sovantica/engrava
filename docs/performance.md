@@ -173,6 +173,20 @@ not configure any of this:
   | `idx_thought_updated_cycle` | `thought(updated_cycle)` | `list_thoughts` recency ordering |
   | `idx_thought_type` | `thought(thought_type)` | `thought_type` equality filters |
 
+  `list_thoughts` ends every order with `thought_id` descending (see
+  [Order and paging](api-reference.md#order-and-paging)), and the index serves
+  the leading key only. With the default `order_by='updated_cycle'` and no other
+  filter, SQLite can read rows through `idx_thought_updated_cycle` and sort each
+  run of rows that share a cycle by `thought_id`; on a store whose rows all carry
+  cycle `0` that is one run, so the sort covers every row the filters keep. A
+  filter (for example `thought_type`, `lifecycle_status` or `priority`) can make
+  SQLite choose another index or a scan instead, and then it sorts all the rows
+  the filters keep. `order_by='updated_at'` and `order_by='created_at'` have no
+  index and sort the rows the filters keep. In every case the sort grows with the
+  number of rows the filters keep.
+  `get_edges(limit=...)` (weight, then `edge_id`) and a MindQL `FIND` (its sort
+  keys, then the id column) end their order with the id in the same way.
+
 The `0.4` schema also adds **valid-time indexes** so the
 [bi-temporal](bitemporal.md) predicates are index-backed: `valid_from`, a
 **partial** `valid_until` index (only non-`NULL` upper bounds are indexed; an open

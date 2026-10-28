@@ -146,7 +146,7 @@
     },
     "list_thoughts": {
       "kind": "coroutine function",
-      "signature": "(self, *, priority: 'str | None' = None, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, min_cycle: 'int | None' = None, max_cycle: 'int | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, provenance_filter: 'MetadataFilter | None' = None, filters: 'MetadataFilter | None' = None, limit: 'int' = 50, offset: 'int' = 0) -> 'list[ThoughtRecord]'"
+      "signature": "(self, *, priority: 'str | None' = None, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, min_cycle: 'int | None' = None, max_cycle: 'int | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, provenance_filter: 'MetadataFilter | None' = None, filters: 'MetadataFilter | None' = None, order_by: \"Literal['updated_cycle', 'updated_at', 'created_at']\" = 'updated_cycle', limit: 'int' = 50, offset: 'int' = 0) -> 'list[ThoughtRecord]'"
     },
     "max_cycle": {
       "kind": "coroutine function",

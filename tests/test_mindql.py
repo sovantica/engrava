@@ -1931,8 +1931,9 @@ class TestZeroRegressionFlatPath:
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
-        # The compiled SQL for a pure-AND temporal query is byte-identical to
-        # what the historical flat builder produced (conditions then temporal).
+        # The compiled SQL for a pure-AND temporal query is what the historical
+        # flat builder produced (conditions then temporal), with the id
+        # tiebreak every FIND ends with.
         executor = MindQLExecutor(populated_db)
         explain = await executor.execute(
             parse(f"EXPLAIN FIND thoughts WHERE priority = 'P1' AND valid_at '{_T_JAN}'")
@@ -1944,6 +1945,7 @@ class TestZeroRegressionFlatPath:
             "SELECT * FROM thought WHERE priority = ? "  # noqa: S608
             "AND (valid_from IS NULL OR valid_from <= ?) "
             "AND (valid_until IS NULL OR valid_until > ?) "
+            "ORDER BY thought_id DESC "
             f"LIMIT {executor_module.DEFAULT_FIND_LIMIT}"
         )
         assert sql == expected_sql
@@ -2408,6 +2410,8 @@ _EXPECTED_FILTERABLE_COLUMNS: dict[str, list[str]] = {
         "confirmation_count",
         "created_cycle",
         "updated_cycle",
+        "created_at",
+        "updated_at",
     ],
     "edge": [
         "edge_id",
@@ -2593,7 +2597,13 @@ class TestExecutorTableIdentifierValidation:
                 MindQLQuery(command=MindQLCommand.FIND, table=table, explain=True),
             )
             # Not just "no exception": the plan must name the table asked for.
-            find_sql = f"SELECT * FROM {table} LIMIT 100"  # noqa: S608 -- expectation
+            id_column = {
+                "thought": "thought_id",
+                "edge": "edge_id",
+                "embedding": "embedding_id",
+                "action": "action_id",
+            }[table]
+            find_sql = f"SELECT * FROM {table} ORDER BY {id_column} DESC LIMIT 100"  # noqa: S608 -- expectation
             assert found.rows[0]["sql"] == find_sql
             ran_find = await store.execute_mindql(
                 MindQLQuery(command=MindQLCommand.FIND, table=table),
@@ -2733,7 +2743,7 @@ class TestExecutorSortDirectionValidation:
             ),
         )
         assert plan.rows[0]["sql"] == (
-            "SELECT * FROM thought ORDER BY created_cycle DESC LIMIT 100"
+            "SELECT * FROM thought ORDER BY created_cycle DESC, thought_id DESC LIMIT 100"
         )
 
     async def test_parser_directions_still_sort_both_ways(
@@ -3060,7 +3070,8 @@ class TestExecutorBooleanJoinerValidation:
             ),
         )
         assert plan.rows[0]["sql"] == (
-            "SELECT * FROM thought WHERE (priority = ? OR priority = ?) LIMIT 100"
+            "SELECT * FROM thought WHERE (priority = ? OR priority = ?) "
+            "ORDER BY thought_id DESC LIMIT 100"
         )
 
     async def test_parser_joiners_still_compile(
@@ -3257,7 +3268,7 @@ class TestAllowedColumnsAllowlist:
             ),
         )
         assert sorted_plan.rows[0]["sql"] == (
-            "SELECT * FROM thought ORDER BY priority ASC LIMIT 100"
+            "SELECT * FROM thought ORDER BY priority ASC, thought_id DESC LIMIT 100"
         )
 
     def test_allowlist_covers_exactly_the_grammar_tables(self) -> None:

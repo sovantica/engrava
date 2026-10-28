@@ -19,7 +19,7 @@ Membership rule:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -177,6 +177,7 @@ class EngravaReadProtocol(Protocol):
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -203,6 +204,12 @@ class EngravaReadProtocol(Protocol):
                 result unchanged. Applied before ``ORDER BY``/``LIMIT``/
                 ``OFFSET``. A row whose ``metadata_json`` is malformed JSON
                 never matches a non-empty filter.
+            order_by: What the listing is ordered by, newest first:
+                ``"updated_cycle"`` (the default), ``"updated_at"`` or
+                ``"created_at"``. Every order ends with ``thought_id``
+                descending, so tied rows come back in a fixed order and
+                ``limit``/``offset`` pages partition the result. An unknown
+                value raises ``ValueError``.
             limit: Maximum number of results to return.
                 An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``
@@ -210,7 +217,7 @@ class EngravaReadProtocol(Protocol):
             offset: Number of results to skip. Same range and errors as ``limit``.
 
         Returns:
-            List of matching thought records.
+            List of matching thought records, in the order ``order_by`` names.
 
         """
         ...

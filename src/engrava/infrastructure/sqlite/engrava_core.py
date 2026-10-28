@@ -7737,6 +7737,7 @@ class SqliteEngravaCore:
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -7781,19 +7782,32 @@ class SqliteEngravaCore:
                 ``ORDER BY``/``LIMIT``/``OFFSET``, so it never starves a page.
                 A row whose ``metadata_json`` is malformed JSON never matches
                 a non-empty filter (the predicate is ``json_valid``-guarded).
+            order_by: What the listing is ordered by, newest first.
+                ``"updated_cycle"`` (the default) orders by the cognitive
+                cycle of the last update; ``"updated_at"`` and ``"created_at"``
+                order by wall time. Every order ends with ``thought_id``
+                descending, so rows that tie on the order key come back in a
+                fixed order and consecutive ``limit``/``offset`` pages
+                partition the filtered set with no gap or overlap. A row whose
+                ``updated_at`` or ``created_at`` is ``NULL`` (a legacy row)
+                sorts after every row that has one. With no other filter the
+                default order can be read through the ``updated_cycle`` index;
+                a filter can make SQLite choose another index or a scan and
+                sort the filtered rows, as the wall-time orders always do.
             limit: Maximum number of results to return. An ``int`` that is
                 ``>= 0`` (not a ``bool``); ``0`` returns an empty list.
             offset: Number of results to skip. An ``int`` that is ``>= 0``
                 (not a ``bool``); ``0`` starts at the first page.
 
         Returns:
-            List of matching thought records.
+            List of matching thought records, in the order ``order_by`` names.
 
         Raises:
             TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
                 ``int``.
             ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
-                (SQLite's largest integer).
+                (SQLite's largest integer), or ``order_by`` is not one of the
+                three values above. Nothing is read first.
 
         """
         require_non_negative_bound("limit", limit)
@@ -7854,8 +7868,23 @@ class SqliteEngravaCore:
             clauses.append(fragment)
             params.extend(metadata_params)
 
+        # The sort column is interpolated, so it is looked up here and the
+        # statement carries this table's own literal, never the caller's object.
+        order_columns = {
+            "updated_cycle": "updated_cycle",
+            "updated_at": "updated_at",
+            "created_at": "created_at",
+        }
+        order_column = order_columns.get(order_by)
+        if order_column is None:
+            msg = f"order_by must be one of {', '.join(map(repr, order_columns))}, got {order_by!r}"
+            raise ValueError(msg)
+
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        sql = f"SELECT * FROM thought{where} ORDER BY updated_cycle DESC LIMIT ? OFFSET ?"  # noqa: S608
+        sql = (
+            f"SELECT * FROM thought{where} "  # noqa: S608
+            f"ORDER BY {order_column} DESC, thought_id DESC LIMIT ? OFFSET ?"
+        )
         params.extend([limit, offset])
 
         cursor = await self._db.execute(sql, params)
@@ -8715,7 +8744,9 @@ class SqliteEngravaCore:
             thought_id: UUID of the thought.
             direction: 'IN', 'OUT', or 'BOTH'.
             limit: If given, bound the result to this many edges at the SQL
-                layer, keeping the highest-``weight`` ones first. Must be
+                layer, keeping the highest-``weight`` ones first; edges of
+                equal weight are ordered by ``edge_id`` descending, so which
+                of them survive the bound is the same on every call. Must be
                 an ``int`` that is ``>= 0`` (not a ``bool``); ``0`` returns an
                 empty list.
                 ``None`` (the default) returns every matching edge, unordered,
@@ -8727,8 +8758,9 @@ class SqliteEngravaCore:
                 them".
 
         Returns:
-            List of matching edge records. Ordered by ``weight`` descending
-            when ``limit`` is given, otherwise in storage order.
+            List of matching edge records. Ordered by ``weight`` descending,
+            then ``edge_id`` descending, when ``limit`` is given, otherwise in
+            storage order.
 
         Raises:
             TypeError: If ``limit`` is a ``bool`` or is not an ``int``.
@@ -8753,7 +8785,7 @@ class SqliteEngravaCore:
             params = [thought_id, thought_id]
 
         if limit is not None:
-            sql += " ORDER BY weight DESC LIMIT ?"
+            sql += " ORDER BY weight DESC, edge_id DESC LIMIT ?"
             params.append(limit)
 
         cursor = await self._db.execute(sql, params)

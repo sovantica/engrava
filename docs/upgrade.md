@@ -281,6 +281,40 @@ this upgrade; later runs are deterministic (no longer query-plan-dependent) eith
 `list_edges()` and depends on tied rows keeping their previous relative order, re-check it against the new,
 explicit order.
 
+**New, additive: `list_thoughts(order_by=...)`, and `updated_at` and `created_at` in MindQL.**
+
+**Who is affected.** Nobody who does not pass the new keyword: `order_by` defaults to `'updated_cycle'`, the
+order `list_thoughts` always had.
+
+**What is new.** `list_thoughts(order_by=...)` takes `'updated_cycle'` (the default), `'updated_at'` or
+`'created_at'` and lists newest first by that key, so a caller whose rows all carry cycle `0` can list "most
+recent first" by wall time. Any other value raises `ValueError`. `ReadOnlyEngrava` and the read protocol gain the
+same keyword. MindQL's `thought` table gains `updated_at` and `created_at`, which `FIND` can sort on and
+compare as text (they are stored in one canonical UTC form, so text order is time order). See
+[Order and paging](api-reference.md#order-and-paging) and [MindQL](mindql.md#order-by).
+
+**Behaviour change: rows that tie on a listing's order now come back in a fixed order.**
+
+**Who is affected.** Any caller that reads more than one row of `list_thoughts()`, of `get_edges(..., limit=n)`
+or of a MindQL `FIND`, where two or more rows share the order key (the same `updated_cycle` for
+`list_thoughts`, the same `weight` for `get_edges`, the same sort keys or no `ORDER BY` for `FIND`). Their
+relative order used to be unspecified: it followed whichever index or scan SQLite's query planner picked.
+
+**What changed.** `list_thoughts` now ends every order with `thought_id` descending, `get_edges` with a limit
+orders by `weight DESC, edge_id DESC`, and every `FIND` ends its order with the table's id column, descending
+(unless your `ORDER BY` already names it, in which case your direction stands). Rows that do not tie keep their
+order.
+
+**What you see.** Tied rows can come back in a different relative order than before, and `limit`/`offset`
+pages now partition the result. A `FIND` with no `ORDER BY` returns its first rows by id descending. The
+bounded candidate reads of dreaming (`candidates_limit`) take the highest ids among rows that tie on
+`updated_cycle`, so on a store with more eligible candidates than the bound, the first run after this upgrade
+can promote different thoughts and form different clusters (and so store different reflections) than the last
+run before it; later runs are deterministic either way. The same holds when the whole pool fits the bound but
+the promotion caps leave fewer slots than there are tied candidates: the highest ids among the tied ones are
+promoted, highest id first, where before the choice followed the unspecified order. `get_edges(limit=n)` keeps the highest ids among
+edges of equal weight when the bound cuts a tied run.
+
 **Behaviour change: a lifecycle or action status given as a string is now checked like the enum.**
 
 **Who is affected.** Direct Python callers of `evolve()` on a `ThoughtRecord` or `ActionRecord`, or of

@@ -866,9 +866,20 @@ class TestReflectionV2CorpusPassthrough:
         result = await ext.run_consolidation(store, current_cycle=5)
         assert result.reflections_created >= 1
 
+        # Two clusters form (the rare pair and the five common thoughts), so two
+        # reflections are stored in the same cycle and the listing does not say
+        # which is first: pick the one built from the rare pair by its sources.
         reflections = await store.list_thoughts(thought_type=ThoughtType.REFLECTION)
         assert reflections
-        content = json.loads(reflections[0].content)
+        rare_pair = {cluster_a.thought_id, cluster_b.thought_id}
+        rare_reflections = [
+            r
+            for r in reflections
+            if {e.to_thought_id for e in await store.get_edges(r.thought_id, direction="OUT")}
+            == rare_pair
+        ]
+        assert len(rare_reflections) == 1
+        content = json.loads(rare_reflections[0].content)
         top_keyphrases = content["top_keyphrases"]
         assert top_keyphrases, "top_keyphrases must not be empty"
 

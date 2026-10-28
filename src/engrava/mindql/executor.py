@@ -72,6 +72,8 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
             "source_type",
             "visibility",
             "confirmation_count",
+            "created_at",
+            "updated_at",
         }
     ),
     "edge": frozenset(
@@ -113,6 +115,17 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
 # mapping is name-to-itself so a lookup yields the module's own string rather
 # than the caller's object (see :func:`_guard_table`).
 _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
+
+# Each table's primary-key column. A FIND ends its ORDER BY with this column,
+# descending, so that rows tied on every sort key still come back in a fixed
+# order and consecutive LIMIT/OFFSET pages partition the result. Every value
+# must also be in the table's column allowlist.
+_ID_COLUMNS: dict[str, str] = {
+    "thought": "thought_id",
+    "edge": "edge_id",
+    "embedding": "embedding_id",
+    "action": "action_id",
+}
 
 # Target table for a query that names none.
 _DEFAULT_TABLE = "thought"
@@ -918,7 +931,8 @@ class MindQLExecutor:
         otherwise :data:`DEFAULT_FIND_LIMIT` so an unqualified FIND cannot run
         an unbounded scan. When an OFFSET is present without an explicit LIMIT,
         the default cap is applied as the LIMIT (SQLite requires a LIMIT for
-        OFFSET). ORDER BY, when present, is emitted before LIMIT/OFFSET.
+        OFFSET). ORDER BY is emitted before LIMIT/OFFSET and always ends with
+        the table's id column (see :meth:`_build_order_by`).
 
         Both bounds are interpolated rather than bound as parameters, so each
         is validated as a non-negative integer first.
@@ -965,26 +979,34 @@ class MindQLExecutor:
         identifier checked against the table allowlist, and the direction is a
         keyword checked against ``ASC``/``DESC``.
 
+        The table's id column, descending, is appended as the last sort key, so
+        a FIND never leaves the order of tied rows to SQLite. When the query's
+        own ORDER BY already names the id column, nothing is appended and the
+        query's direction stands.
+
         Args:
             table: Target table name, already validated by :func:`_guard_table`.
             query: Parsed FIND query.
 
         Returns:
-            The ``" ORDER BY …"`` fragment, or an empty string when the query
-            carries no ORDER BY.
+            The ``" ORDER BY ..."`` fragment; it always ends with the table's
+            id column.
 
         Raises:
             MindQLParseError: If a sort field is not in the table allowlist, or
                 a sort direction is neither ``ASC`` nor ``DESC``.
 
         """
-        if not query.order_by:
-            return ""
+        id_column = _guard_column(table, _ID_COLUMNS[table])
         items: list[str] = []
+        names_id = False
         for field_name, direction in query.order_by:
             column = _guard_column(table, field_name)
             keyword = _guard_keyword(direction, _SORT_DIRECTIONS, "Sort direction")
             items.append(f"{column} {keyword}")
+            names_id = names_id or column == id_column
+        if not names_id:
+            items.append(f"{id_column} DESC")
         return f" ORDER BY {', '.join(items)}"
 
     def _build_where(

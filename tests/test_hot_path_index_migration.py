@@ -18,6 +18,7 @@ equality / sort indexes are actually chosen by the query planner.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import aiosqlite
@@ -26,7 +27,7 @@ import pytest
 from engrava import SqliteEngravaCore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Sequence
     from pathlib import Path
 
 # The four indexes introduced by the v13 -> v14 migration, grouped by the
@@ -537,6 +538,40 @@ async def _explain(
     return list(await cursor.fetchall())
 
 
+async def _plan_of_the_statement_run_by(
+    store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Awaitable[object],
+) -> list[aiosqlite.Row]:
+    """Await ``call`` and return the query plan of the one statement it ran.
+
+    The store's connection is wrapped while ``call`` runs, so the statement and
+    its bound parameters are the ones the store really executed, not a copy
+    kept in the test. Exactly one statement must have run.
+    """
+    db = store._db
+    executed: list[tuple[str, tuple[object, ...]]] = []
+    real_execute = db.execute
+
+    async def spy(sql: str, parameters: Sequence[object] | None = None) -> aiosqlite.Cursor:
+        executed.append((sql, tuple(parameters or ())))
+        return await real_execute(sql, parameters)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "execute", spy)
+        await call
+
+    assert len(executed) == 1, executed
+    sql, params = executed[0]
+    return await _explain(db, sql, params)
+
+
+#: The sort step SQLite reports when an index supplies the leading ``ORDER BY``
+#: key and only the rest is sorted: within each run of rows sharing the
+#: leading key. Older SQLite releases spell it ``RIGHT PART``.
+_PARTIAL_SORT = re.compile(r"USE TEMP B-TREE FOR (LAST TERM|RIGHT PART) OF ORDER BY")
+
+
 @pytest.fixture
 async def populated_store(
     fresh_db: aiosqlite.Connection,
@@ -579,10 +614,29 @@ async def populated_store(
 
 async def test_get_edges_query_uses_to_thought_index(
     populated_store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``WHERE to_thought_id = ?`` searches via ``idx_edge_to_thought``, not a scan."""
-    db = populated_store._db
-    plan = await _explain(db, "SELECT * FROM edge WHERE to_thought_id = ?", ("t-5",))
+    """The inbound ``get_edges`` statement searches via ``idx_edge_to_thought``, not a scan."""
+    plan = await _plan_of_the_statement_run_by(
+        populated_store,
+        monkeypatch,
+        populated_store.get_edges("t-5", direction="IN"),
+    )
+
+    assert "edge" not in _scanned_object(plan)
+    assert "idx_edge_to_thought" in _indexes_used(plan)
+
+
+async def test_get_edges_with_a_limit_still_searches_via_the_index(
+    populated_store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``weight``/``edge_id`` order of a bounded read sorts only the edges found."""
+    plan = await _plan_of_the_statement_run_by(
+        populated_store,
+        monkeypatch,
+        populated_store.get_edges("t-5", direction="IN", limit=5),
+    )
 
     assert "edge" not in _scanned_object(plan)
     assert "idx_edge_to_thought" in _indexes_used(plan)
@@ -605,39 +659,57 @@ async def test_get_embedding_query_uses_owner_index(
 
 async def test_list_thoughts_order_uses_updated_cycle_index(
     populated_store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ORDER BY updated_cycle`` is satisfied by ``idx_thought_updated_cycle``.
+    """The default ``list_thoughts`` order is read through ``idx_thought_updated_cycle``.
 
-    With the index present the planner can read rows in ``updated_cycle``
-    order directly instead of doing a full scan plus a sort step, so the
-    plan uses the index and reports no ``USE TEMP B-TREE FOR ORDER BY``.
+    The statement is the one ``list_thoughts()`` really runs. Its order ends
+    with the ``thought_id`` tiebreak, which the index does not carry, so SQLite
+    reads rows in ``updated_cycle`` order from the index and sorts only within
+    each run of rows sharing a cycle. The plan therefore uses the index and
+    holds no full sort: any temp B-tree is the partial one, never a plain
+    ``USE TEMP B-TREE FOR ORDER BY``.
     """
-    db = populated_store._db
-    plan = await _explain(
-        db,
-        "SELECT * FROM thought ORDER BY updated_cycle DESC LIMIT ? OFFSET ?",
-        (10, 0),
+    plan = await _plan_of_the_statement_run_by(
+        populated_store, monkeypatch, populated_store.list_thoughts()
     )
 
     assert "idx_thought_updated_cycle" in _indexes_used(plan)
-    # The index ordering removes the need for an explicit sort pass.
+    sorts = [str(row["detail"]) for row in plan if "TEMP B-TREE" in str(row["detail"])]
+    assert all(_PARTIAL_SORT.fullmatch(detail) for detail in sorts), sorts
+
+
+async def test_list_thoughts_wall_time_order_is_not_indexed(
+    populated_store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``order_by='updated_at'`` has no index: it sorts the rows the filters keep.
+
+    The documentation says so; if an index is ever added for the wall-time
+    orders, this test and the performance page change together.
+    """
+    plan = await _plan_of_the_statement_run_by(
+        populated_store, monkeypatch, populated_store.list_thoughts(order_by="updated_at")
+    )
+
+    assert "idx_thought_updated_cycle" not in _indexes_used(plan)
     details = [str(row["detail"]) for row in plan]
-    assert not any("USE TEMP B-TREE FOR ORDER BY" in d for d in details)
+    assert "USE TEMP B-TREE FOR ORDER BY" in details
 
 
 async def test_thought_type_filter_uses_type_index(
     populated_store: SqliteEngravaCore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``WHERE thought_type = ?`` searches via ``idx_thought_type``, not a scan.
+    """``list_thoughts(thought_type=...)`` searches via ``idx_thought_type``, not a scan.
 
     The exact table token after SCAN/SEARCH is asserted so the FTS shadow
     table ``thought_fts`` is never mistaken for ``thought``.
     """
-    db = populated_store._db
-    plan = await _explain(
-        db,
-        "SELECT * FROM thought WHERE thought_type = ?",
-        ("REFLECTION",),
+    plan = await _plan_of_the_statement_run_by(
+        populated_store,
+        monkeypatch,
+        populated_store.list_thoughts(thought_type="REFLECTION"),
     )
 
     assert "thought" not in _scanned_object(plan)

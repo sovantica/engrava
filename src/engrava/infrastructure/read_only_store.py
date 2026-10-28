@@ -51,7 +51,7 @@ Access-tracking policy:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NoReturn, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, cast, runtime_checkable
 
 from engrava.domain.exceptions import ReadOnlyViolationError
 from engrava.domain.protocols.engrava_read import EngravaReadProtocol
@@ -330,6 +330,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
     ) -> list[ThoughtRecord]:
@@ -348,6 +349,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 JSON column, forwarded verbatim.
             filters: Optional metadata filter over the thought's own
                 ``metadata``, forwarded verbatim.
+            order_by: What the listing is ordered by, newest first,
+                forwarded verbatim.
             limit: Maximum number of results to return.
                 An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``
@@ -370,6 +373,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 include_expired=include_expired,
                 provenance_filter=provenance_filter,
                 filters=filters,
+                order_by=order_by,
                 limit=limit,
                 offset=offset,
             )

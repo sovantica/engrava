@@ -56,7 +56,11 @@ FIND edges WHERE edge_type = 'ASSOCIATED' LIMIT 5
 
 Filterable `thought` columns include `thought_type`, `lifecycle_status`,
 `priority`, `essence`, `content`, `source`, `confidence`, `visibility`,
-`confirmation_count`, `created_cycle`, `updated_cycle`, and `thought_id`.
+`confirmation_count`, `created_cycle`, `updated_cycle`, `created_at`,
+`updated_at`, and `thought_id`. `created_at` and `updated_at` are compared as
+text; they are stored in one canonical UTC form (`2026-04-12T15:00:00+00:00`),
+so their text order is their time order, and a filter value should be written
+in that form too.
 A column outside the per-table allowlist raises `MindQLParseError`.
 
 **No metadata predicate yet.** `FIND`'s `WHERE` has no way to reach into the
@@ -105,6 +109,19 @@ and never bound as parameters, so an unknown field raises `MindQLParseError`.
 `ORDER BY` is emitted before `LIMIT`/`OFFSET`. It is rejected on `COUNT` (which
 returns a scalar) and is not used with the raw `SELECT` passthrough.
 
+**The id tiebreak.** Every `FIND` ends its order with the table's id column,
+descending (`thought_id`, `edge_id`, `embedding_id` or `action_id`), after any
+sort keys you wrote. Rows that tie on every key you named therefore come back in
+a fixed order, and `LIMIT`/`OFFSET` pages partition the result. If your
+`ORDER BY` already names the id column, nothing is appended and your direction
+stands: `FIND thoughts ORDER BY thought_id ASC` runs in ascending id order. A
+`FIND` with no `ORDER BY` at all returns its first rows by id descending, where
+it used to return them in whatever order SQLite chose.
+
+`FIND thoughts ORDER BY updated_at DESC LIMIT 10` lists the ten most recently
+updated thoughts, and `FIND thoughts ORDER BY created_at ASC LIMIT 10 OFFSET 10`
+pages through the oldest ones.
+
 #### OFFSET / pagination
 
 `FIND` accepts an `OFFSET <n>` clause (`n >= 0`) for pagination, combined with
@@ -118,8 +135,10 @@ FIND thoughts ORDER BY created_cycle DESC LIMIT 20 OFFSET 40
 
 SQLite requires a `LIMIT` for `OFFSET`, so an `OFFSET` with no explicit `LIMIT`
 applies the [default row cap](#find) as the limit. `OFFSET` is rejected on
-`COUNT` and the `SELECT` passthrough. For stable pages, pair `OFFSET` with an
-`ORDER BY` so the row order is deterministic.
+`COUNT` and the `SELECT` passthrough. Pages of one `FIND` are stable because
+every `FIND` ends its order with the table's id column (see
+[the id tiebreak](#order-by)); pair `OFFSET` with an `ORDER BY` to choose which
+rows come first.
 
 ### WHERE operators
 
@@ -246,7 +265,7 @@ result = await MindQLExecutor(conn).execute(
     parse("EXPLAIN FIND thoughts WHERE priority = 'P1'")
 )
 plan = result.rows[0]
-print(plan["sql"])     # SELECT * FROM thought WHERE priority = ? LIMIT 100
+print(plan["sql"])     # SELECT * FROM thought WHERE priority = ? ORDER BY thought_id DESC LIMIT 100
 print(plan["params"])  # ['P1']
 ```
 
