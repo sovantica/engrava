@@ -573,7 +573,8 @@ class LifecycleService:
         has_active_signal = any(weight > 0.0 for weight in active_weights.values())
         # Access-gate (cold-start guard): without any usage-history signal in the
         # pool, "cold" is indistinguishable from "ingested early", so recency of
-        # cycle must not drive eviction alone — archive nothing this run.
+        # cycle must not drive eviction alone: the score-based archive stage
+        # selects nothing this run (the GC stage is not gated by this).
         has_usage_signal = has_active_usage_signal(
             candidates,
             current_cycle=current_cycle,

@@ -87,7 +87,8 @@ class EngravaReadProtocol(Protocol):
                 passive ``cycle_provider``. The core reads no host clock —
                 omitting it leaves the axis off.
             recency_now_half_life: Optional transaction-time half-life override,
-                in seconds; consulted only with ``recency_now``.
+                in seconds; consulted only with ``recency_now`` (validated
+                ``> 0`` then, ignored without it).
             thought_type: Optional exact-equality filter on ``thought_type``;
                 delegated to ``search_hybrid``. ``None`` leaves the candidate
                 set unchanged.
@@ -350,7 +351,7 @@ class EngravaReadProtocol(Protocol):
                 malformed ⇒ ``InvalidRecencyArgumentError``.
             recency_now_half_life: Optional transaction-time half-life override,
                 in seconds (default 604800 = 7 days); consulted only with
-                ``recency_now``.
+                ``recency_now`` (validated ``> 0`` then, ignored without it).
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.
             vector_top_k: Minimum candidate pool from vector search before

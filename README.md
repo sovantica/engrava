@@ -133,7 +133,7 @@ See [docs/configuration.md](https://github.com/sovantica/engrava/blob/main/docs/
 
 ## Upgrading
 
-Automatic schema migration runs on first connection. See the
+Automatic schema migration runs on the first `ensure_schema()` call, which `from_config()` makes for you. See the
 [upgrade guide](https://github.com/sovantica/engrava/blob/main/docs/upgrade.md) for compatibility notes, backup guidance, and
 troubleshooting steps.
 

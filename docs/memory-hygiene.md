@@ -266,8 +266,9 @@ for what `engrava migrate` cleans up on a database that already holds dangling
   essentially unreachable. The actual guard is a separate **usage-signal gate**:
   without any usage-history signal (access counts, confirmations) anywhere in
   the candidate pool, cycle-recency alone cannot distinguish "cold" from
-  "ingested early", so the pass archives nothing until at least one usage
-  signal has data to work with.
+  "ingested early", so the score-based archive stage selects nothing until at
+  least one usage signal has data to work with. The gate does not cover the GC
+  stage, nor the orphan-reflection sweep that stage runs.
 - **Dry run.** With `dry_run: true`, `run_hygiene` computes and returns the set it
   *would* archive (with a per-thought reason). **Hygiene itself issues no
   archive or GC mutation and writes no journal entry for this run**: that is
@@ -306,12 +307,14 @@ archival the keep-score alone would not.
   archival-eligible immediately, not protected by virtue of having just been
   imported. `min_inactivity_age_seconds: 0` disables the gate (the pre-gate
   behaviour); a row with no known last-contact time fails closed (protected).
-- **Usage-signal access gate.** A run archives **nothing** unless at least one
-  *usage-history* signal, `frequency` (reads), `confirmation` (reinforcements),
-  or `action_outcome`, is active across the candidate pool. Without any evidence
+- **Usage-signal access gate.** The score-based archive stage selects **nothing**
+  unless at least one *usage-history* signal, `frequency` (reads),
+  `confirmation` (reinforcements), or `action_outcome`, is active across the
+  candidate pool. The GC stage and the orphan-reflection sweep it runs are not
+  gated. Without any evidence
   a thought was ever used, "cold" cannot be told apart from "merely ingested
   early", so cycle-recency must not drive eviction on its own. In practice this
-  means Forgetting only has an effect once the store carries genuine usage data:
+  means score-based archiving only has an effect once the store carries genuine usage data:
   enable [access tracking](concepts.md#access-tracking-and-usage-telemetry) (on by
   default when dreaming is enabled) or record confirmations. Implicit accesses
   are buffered; `consolidate()` flushes them before scoring, while a direct

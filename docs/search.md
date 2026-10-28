@@ -101,7 +101,8 @@ vector arm actually runs, which needs a positive `vector_weight`: at `0.0`
 an explicit `query_vector` is neither read nor checked, so neither case below
 applies, whatever shape it has.
 
-- A **degenerate** `query_vector` (empty, all-zero, or non-finite) -> the vector
+- A **degenerate** `query_vector` (all-zero or non-finite, or empty on a store
+  that declares no embedding dimension) -> the vector
   arm returns nothing and the read-only `vector_arm_degradation_count` counter is
   incremented (a bad query embedding, not an empty corpus). It does **not** raise.
 - A **wrong-dimension** `query_vector` (its length differs from the store's
@@ -181,7 +182,7 @@ memories): the signal cycle-recency cannot express there.
 wall clock** in ranking, so retrieval stays deterministic and replayable (same
 store + same `recency_now` yields the same ranking). A naive value is interpreted as UTC
 (the host timezone is never consulted); a malformed `recency_now` (or a
-non-positive `recency_now_half_life`) raises `InvalidRecencyArgumentError`. A row
+non-positive `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`. A row
 whose `updated_at`/`created_at` is missing or malformed is treated as maximally
 old (the minimum recency score). An explicit `recency_now` **takes precedence
 over a passive `cycle_provider`** (the provider is not consulted when

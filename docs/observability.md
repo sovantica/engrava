@@ -90,11 +90,11 @@ systematic problem; reading them never changes behaviour.
 | Counter | Increments when... | What it means |
 |---|---|---|
 | `fts_match_failure_count` | a normalized FTS5 `MATCH` raises **before** the sanitizing retry runs | some queries are taking the bare-mode fallback path instead of matching as written. The fallback runs a sanitized query that is a valid MATCH and returns its matches. |
-| `vector_arm_degradation_count` | a **degenerate** query vector (empty, all-zero, or non-finite) makes the vector arm return nothing | some queries are producing bad embeddings, not that the corpus is empty. A **wrong-dimension** query vector is **not** counted here: it raises `VectorDimensionMismatchError` instead (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). Via `search_hybrid`, this only fires when the vector arm actually runs (a positive `vector_weight`); at `0.0` an explicit `query_vector` is neither read nor checked, degenerate or not. A direct `search_similar` call still checks every time, regardless of any `search_hybrid` weight. |
+| `vector_arm_degradation_count` | a **degenerate** query vector (all-zero or non-finite, or empty on a store that declares no embedding dimension) makes the vector arm return nothing | some queries are producing bad embeddings, not that the corpus is empty. A **wrong-dimension** query vector (on a store that declares a dimension, an empty one too) is **not** counted here: it raises `VectorDimensionMismatchError` instead (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). Via `search_hybrid`, this only fires when the vector arm actually runs (a positive `vector_weight`); at `0.0` an explicit `query_vector` is neither read nor checked, degenerate or not. A direct `search_similar` call still checks every time, regardless of any `search_hybrid` weight. |
 
 A steadily-growing `fts_match_failure_count` points at a query-construction issue
 in the caller (queries that keep tripping FTS5 syntax); a growing
-`vector_arm_degradation_count` points at an embedding provider returning empty or
+`vector_arm_degradation_count` points at an embedding provider returning
 degenerate vectors. Neither is fatal (both are self-healing), but a rising trend
 is worth an alert.
 

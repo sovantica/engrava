@@ -194,7 +194,7 @@ def compute_active_hygiene_weights(
     if active_weight == 0.0:
         # No active signal (or all active weights zero): keep-score is
         # undefined, so every effective weight is zero. The caller reads the
-        # empty active set as the all-flat fail-safe and archives nothing.
+        # empty active set as the all-flat fail-safe and selects nothing to archive.
         weights = dict.fromkeys(signal_weights, 0.0)
         return weights, sorted(flat_signals)
 
@@ -226,10 +226,12 @@ def has_active_usage_signal(
 ) -> bool:
     """Report whether any usage-history signal is active across the candidate pool.
 
-    The run-level *access-gate*: a hygiene run may archive nothing unless at least
-    one of the usage-history signals (:data:`USAGE_HISTORY_SIGNALS` —
-    ``frequency`` / ``confirmation`` / ``action_outcome``) has a data source in the
-    pool. Without any usage evidence a "cold" thought cannot be distinguished from
+    The run-level *access-gate*: a hygiene run's score-based archive stage selects
+    nothing unless at least one of the usage-history signals
+    (:data:`USAGE_HISTORY_SIGNALS`: ``frequency`` / ``confirmation`` /
+    ``action_outcome``) has a data source in the pool. The GC stage and the
+    orphan-reflection retirement it runs are not gated by it. Without any usage
+    evidence a "cold" thought cannot be distinguished from
     one merely ingested early, so cycle-recency alone must not drive eviction. The
     per-signal activeness test is delegated to the shared
     :func:`~engrava.domain.dreaming.default_signal_active` predicate

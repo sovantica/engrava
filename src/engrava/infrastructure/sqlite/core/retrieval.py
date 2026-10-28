@@ -78,7 +78,9 @@ def _query_vector_is_degenerate(query_vector: list[float]) -> bool:
     These are surfaced through
     :attr:`SqliteEngravaCore.vector_arm_degradation_count` rather than raised,
     because — unlike a wrong *dimension* — a degenerate vector is a run-time
-    query-quality condition, not a structural contract violation.
+    query-quality condition, not a structural contract violation. The caller
+    checks the declared dimension first, so an empty vector reaches this check
+    only on a store that declares no embedding dimension.
 
     Args:
         query_vector: The query embedding to inspect.

@@ -1,8 +1,8 @@
 # Upgrade Guide
 
 Most users can run `pip install --upgrade engrava` safely. Database migration is
-automatic on first connection, and the upgrade path is validated in CI before
-minor releases.
+automatic on the first `ensure_schema()` call (which `from_config()` makes for
+you), and the upgrade path is validated in CI before minor releases.
 
 ## What Happens During Upgrade
 
@@ -2088,8 +2088,9 @@ Review these behavior changes before deployment:
   reject a vector whose length does not match the store dimension with
   `VectorDimensionMismatchError` (an `EngravaError` subclass). Code that caught
   the previous incidental `ValueError`, or relied on a wrong-dimension all-zero
-  vector returning `[]`, must catch the typed error instead. Empty, all-zero, or
-  non-finite vectors remain a graceful empty result and increment
+  vector returning `[]`, must catch the typed error instead. All-zero or
+  non-finite vectors, and empty ones on a store that declares no embedding
+  dimension, remain a graceful empty result and increment
   `vector_arm_degradation_count`.
 - **Custom embedding providers must expose a public `dimension`.**
   `EmbeddingProviderProtocol` has always required it, but nothing checked it at
@@ -2162,7 +2163,7 @@ derivation or a cycle provider merely by being migrated.
 ### 0.4 -> 0.5
 
 The library upgrade is drop-in: `pip install --upgrade engrava` and your normal
-startup. The schema migration runs automatically on first open as usual.
+startup. The schema migration runs automatically on the first `ensure_schema()` call as usual.
 
 **Schema change (additive, zero data loss).** 0.5 steps the core schema from
 `user_version = 14` to `user_version = 18` in four migrations:
@@ -2220,7 +2221,7 @@ the existing transaction time (`created_at`). See
 predicates, and `invalidate`. From an upgrade standpoint, the change is
 **additive and automatic**:
 
-**The migration runs on first open, with zero data loss.** The first time a
+**The migration runs on the first `ensure_schema()` call, with zero data loss.** The first time a
 0.4 process calls `ensure_schema()` (most apps already do this at startup), the
 core schema steps forward from `user_version = 12` (the 0.3 schema) to
 `user_version = 14` in **two additive steps** (12 to 13 adds the valid-time
@@ -2255,7 +2256,7 @@ What the migration does:
   pure index addition: **no row is read, modified, or removed**, and the row
   counts are unchanged. The connection is also opened with `synchronous=NORMAL`
   and `busy_timeout=5000` (a PRAGMA-only change with no on-disk effect). Like
-  the valid-time step, it runs automatically on first open with zero data loss.
+  the valid-time step, it runs automatically on the first `ensure_schema()` call with zero data loss.
 
 **Structured (MindQL) queries are unchanged.** A query that uses no temporal
 predicate behaves exactly as it did on 0.3. And because a `NULL` bound is treated
@@ -2313,12 +2314,6 @@ against one database file.
   exercises last-released -> `HEAD`.
 - Release notes and `CHANGELOG.md` now carry a dedicated `Database Changes`
   section for schema-affecting releases.
-
-### Dreaming Defaults
-
-Future releases that change dreaming defaults should document them here. For
-example, a benchmark-facing default such as `dreaming_cycles=1` belongs in this
-guide once it becomes part of a shipped release.
 
 ## Release Communication Rule
 

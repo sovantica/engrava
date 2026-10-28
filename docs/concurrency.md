@@ -821,10 +821,20 @@ prior read; and, as of the `BEGIN IMMEDIATE` window described above, **the
 dedup probe-and-insert itself**: no longer racy, whether it lands as a fresh
 insert or a confirmation bump.
 
-Making the read-modify-write paths correct across connections needs a
-transaction-level mechanism engrava does not have yet. It is deferred, not ruled
-out; until it ships, treat **one writer per database file** as the contract. If
-you need multiple independent writers, give each its own database (next section).
+Across connections, revision guards reject stale writes: a guarded write
+raises `StaleDataError` when the row's `revision` changed since that
+call's own read, and a later call that reads the new `revision` succeeds. The
+guarded writes are `update_thought`, `restore_thought`, `update_edge` and
+`update_action`, and the calls that write through them (`invalidate_thought`,
+`invalidate_edge` and the matched-row branch of `upsert_by_hash`). A caller that
+holds a [revision token](#the-caller-held-token) across calls can also detect a
+change since its own earlier read, and `delete_thought` and `delete_edge` are
+guarded only when given one. A lock held by another connection is a different
+failure: `WriteContentionError` when the cross-connection write lock cannot be
+taken, `WriteLockTimeoutError` when a task cannot get this store's own write
+lock. For every path that has no such guard, treat **one writer per database
+file** as the contract. If you need multiple independent writers, give each its
+own database (next section).
 
 ## Per-service isolation
 

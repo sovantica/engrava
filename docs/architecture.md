@@ -198,7 +198,7 @@ GC removes only rows carrying hygiene's own archive markers.
 - **`execute_mindql`**: a store-level convenience that runs a parsed `MindQLQuery`
   against the store's own connection.
 - Existing databases: the valid-time columns and indexes are added automatically on
-  first open; no manual migration step.
+  the first `ensure_schema()` call; no manual migration step.
 
 ## Upgrade Path (v0.4 to v0.5)
 
@@ -206,8 +206,8 @@ GC removes only rows carrying hygiene's own archive markers.
   migrations: the composite inbound edge index (15), action-outcome aggregate
   and lookup index (16), optional provenance plus session/actor indexes (17),
   and the Memory Hygiene `pinned` / `archived_at_cycle` fields (18).
-- Memory Hygiene is default-off. Merely opening an upgraded database adds the
-  columns but does not archive or delete records.
+- Memory Hygiene is default-off. Merely calling `ensure_schema()` on an upgraded
+  database adds the columns but does not archive or delete records.
 - The MCP server moved out of the library distribution into the standalone
   [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) package. This is a
   packaging break for users of the former `engrava[mcp]` extra, not a core API

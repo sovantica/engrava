@@ -1640,6 +1640,8 @@ class SqliteEngravaCore:
         # bad query embedding rather than a genuinely empty neighbourhood. A
         # wrong-*dimension* vector is NOT counted here — it is a structural
         # contract violation raised as :class:`VectorDimensionMismatchError`.
+        # The length is checked first, so an empty vector is counted only when
+        # the store declares no dimension; with one, an empty vector raises.
         self._vector_arm_degradation_count: int = 0
         self._vector_backend: SqliteVecSearchBackend | None = None
         self._owns_connection: bool = False
@@ -1836,7 +1838,10 @@ class SqliteEngravaCore:
         A wrong-*dimension* query vector is deliberately **not** counted here: it
         is a structural caller-contract violation and is raised loudly as
         :class:`~engrava.domain.exceptions.VectorDimensionMismatchError` rather
-        than degraded.
+        than degraded. The length is checked first, so an empty vector is
+        counted only on a store that declares no embedding dimension (no vector
+        backend and no embedding provider); where a dimension is declared, an
+        empty vector is a wrong-length vector and raises.
 
         Returns:
             The cumulative degenerate-query-vector count for this store instance
@@ -7191,7 +7196,9 @@ class SqliteEngravaCore:
             RecencyModeConflictError: If both an **explicit** ``current_cycle``
                 and ``recency_now`` are supplied.
             InvalidRecencyArgumentError: If ``recency_now`` is not a valid
-                ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``.
+                ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``
+                while ``recency_now`` is given (without ``recency_now`` the
+                half-life is ignored).
 
         """
         return await self._retrieval.recall(
@@ -10455,7 +10462,8 @@ class SqliteEngravaCore:
                 from ``recency_half_life``, which is in cycles). Consulted only
                 when ``recency_now`` is supplied; ``None`` uses
                 ``SearchConfig.recency_now_half_life_seconds`` (default 604800 =
-                7 days). Must be ``> 0``.
+                7 days). Must be ``> 0`` when consulted; ignored without
+                ``recency_now``.
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.
             vector_top_k: Minimum candidate pool from vector search before
@@ -10575,7 +10583,9 @@ class SqliteEngravaCore:
             RecencyModeConflictError: If both an **explicit** ``current_cycle``
                 and ``recency_now`` are supplied.
             InvalidRecencyArgumentError: If ``recency_now`` is not a valid
-                ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``.
+                ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``
+                while ``recency_now`` is given (without ``recency_now`` the
+                half-life is ignored).
             ValueError: If a fusion weight is negative, ``recency_half_life``
                 (the cognitive-cycle half-life) is not a positive integer, or
                 ``lifecycle_status="ARCHIVED"`` is given without
@@ -10874,16 +10884,17 @@ class SqliteEngravaCore:
         * **Protection.** A thought is never archived or GC'd when it is
           ``pinned`` or its priority is in ``protected_priorities`` (default
           ``P1``). ``confidence`` is *not* protection.
-        * **All-flat fallback.** When no keep-signal is active (e.g. a brand-new
-          store with no access history / confirmations / cycle span), the
-          keep-score is uninformative, so the pass archives **nothing**.
+        * **All-flat fallback.** When no keep-signal is active, the keep-score
+          is uninformative, so the archive stage selects **nothing** (the GC
+          stage still runs).
         * **Cold-start guards.** Two run-safe additions that only ever *add*
           protection: a per-thought **minimum-inactivity-age gate**
           (``min_inactivity_age_seconds`` — a thought must be untouched for at
           least that many wall-clock seconds before it is archivable) and a
-          run-level **access-gate** (nothing is archived unless a usage-history
-          signal — ``frequency`` / ``confirmation`` / ``action_outcome`` — is
-          active across the pool). Together they stop a fresh or bulk-imported
+          run-level **access-gate** (the archive stage selects nothing unless a
+          usage-history signal, ``frequency`` / ``confirmation`` /
+          ``action_outcome``, is active across the pool; the GC stage is not
+          gated). Together they stop a fresh or bulk-imported
           store, where cycle-recency degenerates into ingest order, from
           archiving its earliest-ingested rows.
         * **Decay clamp.** The ``decay_function`` return is clamped to

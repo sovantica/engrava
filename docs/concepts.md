@@ -247,7 +247,7 @@ single-cycle store.
   retrieval stays deterministic and replayable (same store + same `recency_now`
   give the same ranking). A naive `recency_now` is interpreted as UTC (the host
   timezone is never consulted); a malformed `recency_now` (or a non-positive
-  `recency_now_half_life`) raises `InvalidRecencyArgumentError`; a row with a
+  `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`; a row with a
   missing or malformed `updated_at`/`created_at` is treated as maximally old.
 - **The half-life is in seconds** here (`recency_now_half_life`, default 604800 =
   7 days), never cycles: the units never mix. See
