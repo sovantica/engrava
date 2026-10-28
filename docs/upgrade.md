@@ -418,6 +418,30 @@ delete of an absent id and the TTL and hygiene deletes. `EngravaCoreProtocol` de
 a subclass that overrides either delete should accept `expected_revision` and pass it on. See
 [the caller-held token](concurrency.md#the-caller-held-token).
 
+**Behaviour change: negative limits, offsets and `top_k`, negative signal weights, and names with a trailing newline
+are refused.**
+
+**Who is affected.** Code that passes a negative `limit`, `offset` or `top_k`, or a `bool` or a non-integer where one
+of them is expected; a negative weight in `dreaming.signals` or `hygiene_policy.signal_weights`; a service name or a
+manifest path that ends in a newline; or `--top-k` below 1 to the two benchmark commands.
+
+**What changed.** SQLite reads a negative `LIMIT` as no limit, so `list_thoughts(limit=-1)`, `list_edges(limit=-1)`
+and `search_fts(top_k=-1)` used to return every row, and the other searches sliced their candidate lists with a
+negative bound and dropped the last items. A `bool` was read as `0` or `1`, and a float ended in a raw `sqlite3`
+error. Now `list_thoughts`, `list_edges`, `get_edges`, `recall`, `search_similar`, `search_fts`, `search_hybrid`,
+`search_reflections_only` and `JournalWriter.get_entries` raise `ValueError` for a negative `limit`, `offset` or
+`top_k`, or one above `9223372036854775807` (SQLite's largest integer, which used to fail inside the driver), and
+`TypeError` for a `bool` or a non-integer, before any query runs. `search_hybrid()` applies the same check to
+`fts_top_k` and `vector_top_k`. `limit=0` and `top_k=0` still return an empty result, `offset=0` is the first page,
+and `get_edges(limit=None)` still returns every edge.
+`get_edges(limit=True)` used to raise `ValueError`; it now raises `TypeError`. A negative signal weight now raises
+`ConfigError` naming the signal and the value; the scorers divide each active weight by the sum of the active
+weights, which is only a set of shares for non-negative weights, and `0` stays valid. A service name or a manifest
+path with a trailing newline used to pass its pattern and is now refused. The benchmark commands reject `--top-k 0`
+and negative values as a usage error.
+
+**What you see.** An exception where a call used to return too many or too few rows.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

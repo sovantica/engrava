@@ -40,6 +40,7 @@ import sys
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, cast
 
+from engrava.benchmarks._argparse_types import positive_int
 from engrava.benchmarks.synthetic.evaluate import (
     EvaluationResult,
     measure_synthesis_coverage,
@@ -489,9 +490,9 @@ def _parse_args(argv: list[str] | None) -> _CliArgs:
     )
     parser.add_argument(
         "--top-k",
-        type=int,
+        type=positive_int,
         default=_DEFAULT_TOP_K,
-        help="Retrieval top-K for recall@K.  Default: %(default)s.",
+        help="Retrieval top-K for recall@K, at least 1.  Default: %(default)s.",
     )
 
     parsed = parser.parse_args(argv)

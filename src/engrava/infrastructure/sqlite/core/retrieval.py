@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from engrava.domain._page_bounds import require_non_negative_bound
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.exceptions import (
     InvalidRecencyArgumentError,
@@ -303,6 +304,9 @@ class RetrievalEngine:
         include_archived: bool = False,
     ) -> HybridSearchResult:
         """Body of :meth:`SqliteEngravaCore.recall`; see its docstring."""
+        # Refused before the recency-nudge probe below runs its own query.
+        require_non_negative_bound("top_k", top_k)
+
         # The ARCHIVED escape hatch, checked here too -- before any query --
         # so this rejection reaches the caller before the recency-nudge probe
         # below ever runs. Delegating into search_hybrid alone is not enough:
@@ -360,6 +364,8 @@ class RetrievalEngine:
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_similar`; see its docstring."""
+        require_non_negative_bound("top_k", top_k)
+
         import time as _time  # noqa: PLC0415
 
         _t_start = _time.perf_counter()
@@ -632,6 +638,8 @@ class RetrievalEngine:
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_fts`; see its docstring."""
+        require_non_negative_bound("top_k", top_k)
+
         import time as _time  # noqa: PLC0415
         from sqlite3 import OperationalError  # noqa: PLC0415
 
@@ -1831,6 +1839,10 @@ class RetrievalEngine:
         include_archived: bool = False,
     ) -> HybridSearchResult:
         """Body of :meth:`SqliteEngravaCore.search_hybrid`; see its docstring."""
+        require_non_negative_bound("top_k", top_k)
+        require_non_negative_bound("fts_top_k", fts_top_k)
+        require_non_negative_bound("vector_top_k", vector_top_k)
+
         import time as _time  # noqa: PLC0415
 
         from engrava.domain.models.search import HybridSearchResult  # noqa: PLC0415
@@ -2060,6 +2072,10 @@ class RetrievalEngine:
         )
 
         if not fts_active and not vector_active:
+            # The widened window is bound to a statement as it is, so it gets the
+            # same bound as ``top_k`` itself. Checked here, not where it is
+            # computed: the arms below never use it.
+            require_non_negative_bound("top_k", fallback_fetch_top_k)
             if recency_active:
                 backends_used.add("recency")
             # Gate BOTH recency references on ``recency_active`` so a weight-0
@@ -2352,6 +2368,8 @@ class RetrievalEngine:
         current_cycle: int | None = None,
     ) -> HybridSearchResult:
         """Body of :meth:`SqliteEngravaCore.search_reflections_only`; see its docstring."""
+        require_non_negative_bound("top_k", top_k)
+
         import math  # noqa: PLC0415
         import time as _time  # noqa: PLC0415
 

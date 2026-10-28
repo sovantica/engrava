@@ -253,6 +253,10 @@ sum is zero, every weight is `0.0` and nothing is promoted. The default
 weights sum to more than 1.0: they are relative priorities, not a probability
 distribution.
 
+Each configured weight must be a finite number `>= 0`; a negative weight
+raises `ConfigError` naming the signal and the value, because the division above is only a
+set of shares for non-negative weights. A weight of `0` is accepted.
+
 Custom signals can be provided via `DreamingSignalProtocol`. `custom_signals` only
 supplies the *callable* for a name: the name itself must also carry a weight in
 `config.signals`, or it is never resolved:

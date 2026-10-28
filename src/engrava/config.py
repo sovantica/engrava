@@ -82,6 +82,41 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _require_nonneg_weight(weight: object, label: str) -> float:
+    """Return a signal weight as a finite float ``>= 0``, naming a negative one.
+
+    The shared non-negative check says which field was refused; for a signal
+    weight the refused value is the useful half of the diagnostic, so a finite
+    negative number is named in the message as well. Any other refusal (a
+    ``bool``, a non-number, ``NaN``, an infinity) keeps the shared message,
+    which carries no caller-derived text.
+
+    Args:
+        weight: Candidate weight.
+        label: Fully-qualified field label, naming the signal.
+
+    Returns:
+        The validated weight, as ``_require_nonneg_float`` returns it.
+
+    Raises:
+        ConfigError: When ``weight`` is not a finite number ``>= 0``.
+
+    """
+    try:
+        return _require_nonneg_float(weight, label)
+    except ConfigError:
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            raise
+        # The built-in conversions read the real number, never a subclass's own
+        # ``__repr__`` or comparison.
+        exact = int.__int__(weight) if isinstance(weight, int) else float.__float__(weight)
+        if not _is_finite(exact):
+            raise
+        msg = f"'{label}' must be a non-negative number, got {exact!r}"
+        raise ConfigError(msg) from None
+
+
 _DEFAULT_DREAMING_SIGNALS: dict[str, float] = {
     "recency": 0.25,
     "staleness": 0.20,
@@ -427,7 +462,8 @@ class DreamingConfig:
         signals: Mapping of signal name to weight. Relative priorities, not
             a probability distribution — the scoring path renormalises over
             the signals active for each run, so the map need not sum to 1.0
-            (the shipped defaults sum to 1.15).
+            (the shipped defaults sum to 1.15). Each weight must be a finite
+            number ``>= 0``; a negative weight raises ``ConfigError``.
         gates: Gate thresholds for candidate filtering.
         candidates_limit: Maximum thoughts per consolidation pass.
         edges: Configuration for dream-created edges.
@@ -701,8 +737,9 @@ class DreamingConfig:
 
         Raises:
             ConfigError: When ``signals`` is not a mapping, a signal name is not a
-                string, or a weight is not a real number (a ``bool`` is rejected
-                explicitly).
+                string, or a weight is not a finite real number ``>= 0`` (a
+                ``bool`` is rejected explicitly, and the message names the signal
+                and, for a negative number, its value).
 
         """
         signals = _require_mapping(self.signals, "DreamingConfig.signals")
@@ -710,7 +747,7 @@ class DreamingConfig:
             if not isinstance(name, str):
                 msg = f"DreamingConfig.signals keys must be strings, got {type(name).__name__}"
                 raise ConfigError(msg)
-            _require_finite_number(weight, f"DreamingConfig.signals[{name!r}]")
+            _require_nonneg_weight(weight, f"DreamingConfig.signals[{name!r}]")
         # Each weight is finite, but their sum can still overflow to +/-inf (e.g.
         # two ~1e308 weights). A non-finite total would silently zero every
         # normalised weight in the scorer, so reject it here rather than degrade.
@@ -852,6 +889,8 @@ class HygienePolicyConfig:
             (``recency 0.30, frequency 0.25, confirmation 0.20, confidence 0.15,
             staleness 0.10``). The keep-score renormalises over the signals
             *active* for a run, so a partial override merges onto the defaults.
+            Each weight must be a finite number ``>= 0``; a negative weight
+            raises ``ConfigError``.
         check_every_n_cycles: Cadence gate for the *convenience* invocation from
             ``consolidate()`` — the pass runs there only when
             ``current_cycle % check_every_n_cycles == 0``. An explicit
@@ -979,8 +1018,9 @@ class HygienePolicyConfig:
         Raises:
             ConfigError: When ``protected_priorities`` is a bare string / holds a
                 non-string entry, or ``signal_weights`` is not a mapping / a key is
-                not a string / a value is not numeric (a ``bool`` weight is rejected
-                explicitly).
+                not a string / a value is not a finite number ``>= 0`` (a ``bool``
+                weight is rejected explicitly, and the message names the signal
+                and, for a negative number, its value).
 
         """
         # The decoded tuple replaces the field. ``protected_priorities`` is the
@@ -1004,7 +1044,7 @@ class HygienePolicyConfig:
             if not isinstance(name, str):
                 msg = "HygienePolicyConfig.signal_weights keys must be strings"
                 raise ConfigError(msg)
-            _require_finite_number(weight, f"HygienePolicyConfig.signal_weights[{name!r}]")
+            _require_nonneg_weight(weight, f"HygienePolicyConfig.signal_weights[{name!r}]")
         # Each weight is finite, but their sum can still overflow to +/-inf; a
         # non-finite total would silently zero every normalised keep-score weight,
         # so reject it here rather than degrade the hygiene pass.
@@ -2119,7 +2159,7 @@ def _validate_service_name(name: object) -> str:
         msg = "Invalid service name: must be a string"
         raise ConfigError(msg)
     owned = _own_str(name)
-    if not _SERVICE_NAME_RE_PATTERN.match(owned):
+    if not _SERVICE_NAME_RE_PATTERN.fullmatch(owned):
         msg = (
             f"Invalid service name {owned!r}: must match {_SERVICE_NAME_RE_PATTERN.pattern} "
             f"(lowercase alphanumeric, hyphens, underscores, max 63 chars)"
@@ -3448,7 +3488,7 @@ def _validate_manifest_paths(raw_paths: Sequence[object]) -> list[str]:
             msg = "Manifest path must be a string"
             raise ConfigError(msg)
         owned = _own_str(entry)
-        if not _MANIFEST_PATH_RE_PATTERN.match(owned):
+        if not _MANIFEST_PATH_RE_PATTERN.fullmatch(owned):
             msg = (
                 f"Invalid manifest path {owned!r}: must be in the form "
                 f"'module.path:ATTRIBUTE' (e.g. 'my_plugin.manifest:MANIFEST')"

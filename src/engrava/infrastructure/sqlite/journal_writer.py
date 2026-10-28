@@ -19,6 +19,7 @@ from sqlite3 import IntegrityError
 from typing import TYPE_CHECKING, ClassVar
 from weakref import WeakKeyDictionary
 
+from engrava.domain._page_bounds import require_non_negative_bound
 from engrava.domain.models._temporal import canonical_timestamp
 from engrava.domain.models.journal import JournalEntry, JournalIntegrityResult
 
@@ -335,7 +336,8 @@ class JournalWriter:
             since: ISO-8601 timestamp lower bound (inclusive) on the
                 chain-uncovered ``created_at`` column, compared by instant; a
                 value without an offset is read as UTC.
-            limit: Maximum number of entries to return.
+            limit: Maximum number of entries to return. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty list.
 
         Returns:
             List of matching ``JournalEntry`` objects ordered by
@@ -344,11 +346,15 @@ class JournalWriter:
         Raises:
             ConnectionQuarantinedError: When the shared connection has been
                 revoked (the owning store quarantined it).
-            ValueError: If ``since`` is not a valid ISO-8601 timestamp, or has
-                no UTC form within the supported ``datetime`` range.
+            TypeError: If ``limit`` is a ``bool`` or not an ``int``.
+            ValueError: If ``limit`` is negative or above 9223372036854775807
+                (SQLite's largest integer), ``since`` is not a valid ISO-8601
+                timestamp, or ``since`` has no UTC form within the supported
+                ``datetime`` range.
 
         """
         self._check_revoked()
+        require_non_negative_bound("limit", limit)
         clauses: list[str] = []
         params: list[object] = []
 

@@ -44,7 +44,7 @@ python -m engrava.benchmarks.synthetic --with-reproducibility
 | `--avg-turns` | `70` | Target turns per generated conversation; used only with `--regenerate`. |
 | `--density` | `0.4` | Generated distraction density; used only with `--regenerate`. |
 | `--scenarios` | all | Comma-separated known scenario names included in the reproducibility snapshot. Does not alter binding measurements. |
-| `--top-k` | `5` | Retrieval K used by recall@K in the reproducibility snapshot and binding measurements that consume it. |
+| `--top-k` | `5` | Retrieval K used by recall@K in the reproducibility snapshot and binding measurements that consume it. A positive integer; `0` and negative values are a usage error. |
 | `--output-format` | `text` | `text` or structured `json`. |
 | `--output-path` | stdout | Used only with `--output-format json`; text output still goes to stdout. |
 
@@ -177,7 +177,7 @@ python -m engrava.benchmarks.longmemeval --eval-mode=cosine --dreaming
 | `--eval-mode` | `substring` | CLI evaluator: `substring` or `cosine`. `llm` is Python-only. |
 | `--subset` | all types | Exact `question_type` filter, for example `single-session-recall`. |
 | `--limit` | no cap | Evaluate only the first N questions after the subset filter. |
-| `--top-k` | `5` | Retrieval K passed to `search_hybrid()`. |
+| `--top-k` | `5` | Retrieval K passed to `search_hybrid()`. A positive integer; `0` and negative values are a usage error. |
 | `--dreaming` / `--no-dreaming` | off | Run, or explicitly suppress, one consolidation cycle per question. |
 | `--hygiene` / `--no-hygiene` | off | Run, or suppress, one conservative archive-only Memory Hygiene pass per question after ingest/Dreaming. |
 | `--hygiene-eviction-threshold` | `0.20` | Hygiene eviction-score cutoff; consulted only with `--hygiene`. Lower values forget less. |

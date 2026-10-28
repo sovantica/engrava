@@ -188,7 +188,7 @@ deletions = await store.journal.get_entries(
 | `target_id` | `None` | Filter by the affected entity ID |
 | `mutation_type` | `None` | Filter by mutation type string |
 | `since` | `None` | ISO-8601 lower bound on `created_at` (inclusive), compared by instant; a value without an offset is read as UTC, and a value that cannot be read as a UTC instant raises `ValueError` |
-| `limit` | `100` | Maximum entries returned |
+| `limit` | `100` | Maximum entries returned. An integer from `0` to `9223372036854775807`: `0` returns an empty list, a value outside that range raises `ValueError`, and a `bool` or a non-integer raises `TypeError`, before any query runs |
 
 > **`since=` is a convenience filter, not an audit boundary.** It compares
 > `created_at >= since`, and `created_at` is outside the hash preimage (as is

@@ -511,7 +511,7 @@ class TestSqliteEngravaCoreEdge:
 
         for bad_limit in (True, False):
             with pytest.raises(
-                ValueError,
+                TypeError,
                 match=rf"limit.*{re.escape(repr(bad_limit))}$",
             ):
                 await store.get_edges("t-hub-bool", direction="OUT", limit=bad_limit)

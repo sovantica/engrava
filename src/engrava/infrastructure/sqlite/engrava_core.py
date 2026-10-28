@@ -38,6 +38,7 @@ from engrava.config_validation import (
     require_int,
     require_int_or_none,
 )
+from engrava.domain._page_bounds import require_non_negative_bound
 from engrava.domain.dreaming import (
     CENTROID_MODEL_NAME,
     ConsolidationResult,
@@ -7115,7 +7116,8 @@ class SqliteEngravaCore:
 
         Args:
             query: Natural-language text to search for.
-            top_k: Maximum number of results to return.
+            top_k: Maximum number of results to return. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty result.
             current_cycle: Current cognitive cycle for **cognitive-cycle**
                 recency. When provided, the recency signal is blended into
                 ranking; when ``None`` (and no ``recency_now``), cycle recency is
@@ -7193,6 +7195,9 @@ class SqliteEngravaCore:
             backends that contributed.
 
         Raises:
+            TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
+            ValueError: If ``top_k`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
             RecencyModeConflictError: If both an **explicit** ``current_cycle``
                 and ``recency_now`` are supplied.
             InvalidRecencyArgumentError: If ``recency_now`` is not a valid
@@ -7776,13 +7781,24 @@ class SqliteEngravaCore:
                 ``ORDER BY``/``LIMIT``/``OFFSET``, so it never starves a page.
                 A row whose ``metadata_json`` is malformed JSON never matches
                 a non-empty filter (the predicate is ``json_valid``-guarded).
-            limit: Maximum number of results to return.
-            offset: Number of results to skip.
+            limit: Maximum number of results to return. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty list.
+            offset: Number of results to skip. An ``int`` that is ``>= 0``
+                (not a ``bool``); ``0`` starts at the first page.
 
         Returns:
             List of matching thought records.
 
+        Raises:
+            TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
+                ``int``.
+            ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
+
         """
+        require_non_negative_bound("limit", limit)
+        require_non_negative_bound("offset", offset)
+
         clauses: list[str] = []
         params: list[object] = []
 
@@ -8700,7 +8716,8 @@ class SqliteEngravaCore:
             direction: 'IN', 'OUT', or 'BOTH'.
             limit: If given, bound the result to this many edges at the SQL
                 layer, keeping the highest-``weight`` ones first. Must be
-                ``0`` or a positive integer; ``0`` returns an empty list.
+                an ``int`` that is ``>= 0`` (not a ``bool``); ``0`` returns an
+                empty list.
                 ``None`` (the default) returns every matching edge, unordered,
                 exactly as before this parameter existed — callers that need
                 the complete adjacency (e.g. checking every existing
@@ -8714,15 +8731,16 @@ class SqliteEngravaCore:
             when ``limit`` is given, otherwise in storage order.
 
         Raises:
-            ValueError: If ``limit`` is a ``bool`` or is negative. ``bool``
-                is rejected even though it subclasses ``int``: it is never a
-                meaningful edge count, only a type mismatch a type checker
-                would miss.
+            TypeError: If ``limit`` is a ``bool`` or is not an ``int``.
+                ``bool`` is rejected even though it subclasses ``int``: it is
+                never a meaningful edge count, only a type mismatch a type
+                checker would miss.
+            ValueError: If ``limit`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
 
         """
-        if limit is not None and (isinstance(limit, bool) or limit < 0):
-            msg = f"limit must be a non-negative integer, got {limit!r}"
-            raise ValueError(msg)
+        if limit is not None:
+            require_non_negative_bound("limit", limit)
 
         if direction == "OUT":
             sql = "SELECT * FROM edge WHERE from_thought_id = ?"
@@ -9064,9 +9082,11 @@ class SqliteEngravaCore:
                 are not. An endpoint whose ``metadata_json`` is malformed JSON
                 never matches a non-empty filter (``json_valid``-guarded, same
                 as ``filters``).
-            limit: Maximum number of edges to return.
+            limit: Maximum number of edges to return. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty list.
             offset: Number of edges to skip, applied with ``limit`` after
-                every filter. Must be ``>= 0``.
+                every filter. An ``int`` that is ``>= 0`` (not a ``bool``);
+                ``0`` starts at the first page.
 
         Returns:
             List of matching edge records, ordered by ``created_cycle`` DESC,
@@ -9074,12 +9094,14 @@ class SqliteEngravaCore:
             filtered set with no gap or overlap).
 
         Raises:
-            ValueError: If ``offset`` is negative.
+            TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
+                ``int``.
+            ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
 
         """
-        if offset < 0:
-            msg = f"offset must be >= 0, got {offset}"
-            raise ValueError(msg)
+        require_non_negative_bound("limit", limit)
+        require_non_negative_bound("offset", offset)
 
         clauses: list[str] = []
         params: list[object] = []
@@ -10185,7 +10207,8 @@ class SqliteEngravaCore:
 
         Args:
             query_vector: Query embedding vector.
-            top_k: Maximum number of results.
+            top_k: Maximum number of results. An ``int`` that is ``>= 0`` (not
+                a ``bool``); ``0`` returns an empty list.
             threshold: Minimum cosine similarity score.
             include_archived: When ``False`` (the default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded from the
@@ -10215,6 +10238,9 @@ class SqliteEngravaCore:
             total order).
 
         Raises:
+            TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
+            ValueError: If ``top_k`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
             VectorDimensionMismatchError: When ``query_vector`` is not the
                 dimension the store declares.
             EmbeddingProviderContractError: When the store's embedding provider
@@ -10258,7 +10284,8 @@ class SqliteEngravaCore:
             query: User-facing query string. Bare questions are OR-matched;
                 quoted phrases, uppercase ``AND``/``OR``/``NOT`` and
                 ``essence:``/``content:`` column filters invoke expert syntax.
-            top_k: Maximum number of results.
+            top_k: Maximum number of results. An ``int`` that is ``>= 0`` (not
+                a ``bool``); ``0`` returns an empty list.
             include_archived: When ``False`` (the default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded from matches
                 before the ``LIMIT``; when ``True`` they are re-admitted for this
@@ -10274,6 +10301,11 @@ class SqliteEngravaCore:
             List of ``(thought_id, bm25_score)`` sorted by relevance
             (higher = more relevant; ties broken by ``thought_id`` ascending
             for a deterministic total order).
+
+        Raises:
+            TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
+            ValueError: If ``top_k`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
 
         """
         return await self._retrieval.search_fts(
@@ -10426,7 +10458,8 @@ class SqliteEngravaCore:
                 query text is auto-embedded — but only when ``vector_weight`` is
                 positive; at ``0.0`` the vector arm is skipped and neither an
                 explicit vector nor the provider is consulted.
-            top_k: Maximum number of final merged results.
+            top_k: Maximum number of final merged results. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty result.
             fts_weight: Optional FTS5 fusion-weight override. ``0.0`` skips
                 the FTS arm entirely (not merely its score contribution).
             vector_weight: Optional vector fusion-weight override. ``0.0``
@@ -10466,9 +10499,11 @@ class SqliteEngravaCore:
                 ``recency_now``.
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.
+                An ``int`` that is ``>= 0`` (not a ``bool``).
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
-                collapse-pool widening.
+                collapse-pool widening. An ``int`` that is ``>= 0`` (not a
+                ``bool``).
             priority_weight: Optional priority fusion-weight override.
             graph_weight: Optional graph signal fusion-weight override.
             graph_edge_decay: Optional graph edge decay override.
@@ -10586,7 +10621,11 @@ class SqliteEngravaCore:
                 ISO-8601 timestamp, or ``recency_now_half_life`` is not ``> 0``
                 while ``recency_now`` is given (without ``recency_now`` the
                 half-life is ignored).
-            ValueError: If a fusion weight is negative, ``recency_half_life``
+            TypeError: If ``top_k``, ``fts_top_k`` or ``vector_top_k`` is a
+                ``bool`` or not an ``int``.
+            ValueError: If ``top_k``, ``fts_top_k`` or ``vector_top_k`` is
+                negative or above 9223372036854775807 (SQLite's largest
+                integer), a fusion weight is negative, ``recency_half_life``
                 (the cognitive-cycle half-life) is not a positive integer, or
                 ``lifecycle_status="ARCHIVED"`` is given without
                 ``include_archived=True``.
@@ -10650,12 +10689,18 @@ class SqliteEngravaCore:
             query_text: Text used for auto-embedding when no
                 ``query_vector`` is supplied and a provider is configured.
             query_vector: Embedding vector for cosine similarity ranking.
-            top_k: Maximum number of results to return.
+            top_k: Maximum number of results to return. An ``int`` that is
+                ``>= 0`` (not a ``bool``); ``0`` returns an empty result.
             current_cycle: Current cycle for optional recency blending.
 
         Returns:
             ``HybridSearchResult`` containing only REFLECTION thoughts,
             sorted by cosine similarity (and optionally recency) descending.
+
+        Raises:
+            TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
+            ValueError: If ``top_k`` is negative or above 9223372036854775807
+                (SQLite's largest integer).
 
         """
         return await self._retrieval.search_reflections_only(

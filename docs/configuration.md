@@ -449,6 +449,9 @@ weights and intentionally sum to `1.15`. A configured signal name must be a
 built-in signal or be supplied through `custom_signals` when constructing
 `DreamingExtension`; otherwise extension construction raises `ValueError`.
 
+Each `signals` weight must be a finite number `>= 0`. A negative weight raises
+`ConfigError` naming the signal and the value; `0` is accepted.
+
 #### `dreaming.gates`
 
 Promotion, clustering, and cluster-quality gates.
@@ -586,6 +589,9 @@ signal-derived keep-score.
 Default `signal_weights`: `recency 0.30`, `frequency 0.25`, `confirmation 0.20`,
 `confidence 0.15`, `staleness 0.10`. (`confidence` contributes to the keep-score
 but is **not** protection.)
+
+Each `signal_weights` weight must be a finite number `>= 0`. A negative weight
+raises `ConfigError` naming the signal and the value; `0` is accepted.
 
 ```yaml
 hygiene_policy:

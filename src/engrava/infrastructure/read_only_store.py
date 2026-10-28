@@ -248,6 +248,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         Args:
             query: Natural-language text to search for.
             top_k: Maximum number of results to return.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             current_cycle: Optional cognitive-cycle recency reference.
             recency_now: Optional transaction-time recency instant (ISO-8601).
             recency_now_half_life: Optional transaction-time half-life override.
@@ -346,7 +349,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             filters: Optional metadata filter over the thought's own
                 ``metadata``, forwarded verbatim.
             limit: Maximum number of results to return.
-            offset: Number of results to skip.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
+            offset: Number of results to skip. Same range and errors as ``limit``.
 
         Returns:
             List of matching thought records.
@@ -381,6 +387,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         Args:
             query_vector: Query embedding vector.
             top_k: Maximum number of results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             threshold: Minimum cosine similarity score.
             include_archived: When ``False`` (default) archived thoughts are
                 excluded; when ``True`` they are re-admitted for this call.
@@ -410,6 +419,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         Args:
             query: Search query string (FTS5 syntax supported).
             top_k: Maximum number of results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             include_archived: When ``True``, re-admit archived thoughts.
 
         Returns:
@@ -454,6 +466,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             query_text: Text query for FTS5 keyword search.
             query_vector: Optional embedding vector for similarity search.
             top_k: Maximum number of final merged results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             fts_weight: Optional FTS5 fusion-weight override.
             vector_weight: Optional vector fusion-weight override.
             recency_weight: Optional recency fusion-weight override.
@@ -463,9 +478,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             recency_now_half_life: Optional transaction-time half-life override.
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.
+                Same range and errors as ``top_k``.
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
-                collapse-pool widening.
+                collapse-pool widening. Same range and errors as ``top_k``.
             thought_type: Optional exact-equality filter, forwarded verbatim.
             lifecycle_status: Optional exact-equality filter, forwarded
                 verbatim.
@@ -581,7 +597,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             endpoint_filters: Optional typed ``AND`` filter over both
                 endpoints' own ``metadata_json``, forwarded verbatim.
             limit: Maximum number of edges to return.
-            offset: Number of edges to skip, forwarded verbatim.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
+            offset: Number of edges to skip, forwarded verbatim. Same range and errors as ``limit``.
 
         Returns:
             List of matching edge records, ordered by ``created_cycle`` DESC,

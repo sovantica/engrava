@@ -105,6 +105,10 @@ that run. This keeps the
 keep-score meaningful on sparse stores instead of dragging every score
 toward a constant.
 
+Each `signal_weights` weight must be a finite number `>= 0`; a negative weight
+raises `ConfigError` naming the signal and the value, because the division above is only a
+set of shares for non-negative weights. A weight of `0` is accepted.
+
 The keep-score is then multiplied by the
 [`decay_function` hook](extension-hooks.md) to produce the **eviction-score**:
 

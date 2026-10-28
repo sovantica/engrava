@@ -77,6 +77,9 @@ class EngravaReadProtocol(Protocol):
         Args:
             query: Natural-language text to search for.
             top_k: Maximum number of results to return.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             current_cycle: Current cognitive cycle (cognitive-cycle recency).
                 When provided, the recency signal is blended into ranking; when
                 ``None``, cycle recency is skipped. Mutually exclusive with
@@ -201,7 +204,10 @@ class EngravaReadProtocol(Protocol):
                 ``OFFSET``. A row whose ``metadata_json`` is malformed JSON
                 never matches a non-empty filter.
             limit: Maximum number of results to return.
-            offset: Number of results to skip.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
+            offset: Number of results to skip. Same range and errors as ``limit``.
 
         Returns:
             List of matching thought records.
@@ -222,6 +228,9 @@ class EngravaReadProtocol(Protocol):
         Args:
             query_vector: Query embedding vector.
             top_k: Maximum number of results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             threshold: Minimum cosine similarity score.
             include_archived: When ``False`` (default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded; when ``True``
@@ -250,6 +259,9 @@ class EngravaReadProtocol(Protocol):
             query: Search query string.  FTS5 syntax is supported
                 (e.g. ``"projekt AND Alpha"``, ``"REQ-FUNC*"``).
             top_k: Maximum number of results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             include_archived: When ``False`` (default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded from matches;
                 when ``True`` they are re-admitted for this call without
@@ -334,6 +346,9 @@ class EngravaReadProtocol(Protocol):
                 ``vector_weight``; at ``0.0`` neither an explicit vector nor
                 the provider is consulted.
             top_k: Maximum number of final merged results.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             fts_weight: Optional FTS5 fusion-weight override. ``0.0`` skips
                 the FTS arm entirely.
             vector_weight: Optional vector fusion-weight override. ``0.0``
@@ -354,9 +369,10 @@ class EngravaReadProtocol(Protocol):
                 ``recency_now`` (validated ``> 0`` then, ignored without it).
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.
+                Same range and errors as ``top_k``.
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
-                collapse-pool widening.
+                collapse-pool widening. Same range and errors as ``top_k``.
             thought_type: Optional exact-equality filter on the thought's own
                 ``thought_type`` column, the same semantics
                 ``list_thoughts(thought_type=...)`` has. ``None`` leaves the
@@ -509,8 +525,11 @@ class EngravaReadProtocol(Protocol):
                 result unchanged. An endpoint with malformed ``metadata_json``
                 never matches a non-empty filter.
             limit: Maximum number of edges to return.
+                An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
+                or larger value raises ``ValueError``, and a ``bool`` or non-``int``
+                raises ``TypeError``.
             offset: Number of edges to skip, applied with ``limit`` after
-                every filter. Must be ``>= 0``.
+                every filter. Same range and errors as ``limit``.
 
         Returns:
             List of matching edge records, ordered by ``created_cycle`` DESC,
