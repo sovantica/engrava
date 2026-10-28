@@ -171,6 +171,12 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/api-reference.md",
+        'open_read_only("memory.db")',
+        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
+        "opens a real on-disk database file; the openers are run in tests/test_public_opener.py",
+    ),
+    (
+        "docs/api-reference.md",
         "from_thought_id=src_id",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined src_id/dst_id; edge creation asserted in the CRUD behaviour test",
@@ -264,7 +270,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/extension-hooks.md",
-        "hooks=StructuralSplitProducer(),",
+        'hooks_class="engrava.extensions.structural_split.StructuralSplitProducer",',
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
         "opens a real on-disk database file; derived-records wiring illustrative",
     ),
@@ -288,7 +294,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/audit-trail.md",
-        'connect("engrava.db") as conn:',
+        'open_store("engrava.db", config=config)',
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
         "opens a real on-disk database file; journal wiring illustrative",
     ),
@@ -429,7 +435,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/guides/agent-memory.md",
-        'connect("agent-memory.db")',
+        'open_store("agent-memory.db"',
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
         "opens a real on-disk database and undefined my_embed_fn; illustrative",
     ),
@@ -471,7 +477,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/guides/embeddings.md",
-        'SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")\n# Abbreviated',
+        'SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")\n# auto_embed lives',
         CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
         "loads a real ST model (offline in CI) and opens a real db; illustrative",
     ),
@@ -768,7 +774,7 @@ _EXPECTED_COMPILE_ONLY_REASON_TALLY: dict[str, int] = {
     CompileOnlyReason.HARNESS_SHAPE_MISMATCH.value: 0,
     CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 1,
     CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 8,
-    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 27,
+    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 28,
     CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 2,
     CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 35,
 }

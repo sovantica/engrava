@@ -75,6 +75,16 @@ _BLOCKED_WRITES = (
     "flush_access_buffer",
 )
 _GUARDED_READ = "execute_mindql"
+# The reads a read-only consumer needs that neither protocol declares. They join
+# ``execute_mindql`` in the view module's set of guarded reads.
+_ADDED_READS = (
+    "count_thoughts",
+    "search_reflections_only",
+    "consolidated_member_ids",
+    "consolidated_source_statuses",
+    "reflections_consolidated_from",
+    "thought_exists_by_source",
+)
 
 _FUTURE = "2031-01-01T00:00:00+00:00"
 
@@ -339,7 +349,7 @@ def test_the_wrapper_declares_exactly_these_names() -> None:
     )
 
     assert frozenset(_BLOCKED_WRITES) == _WRITES_BEYOND_THE_CORE_PROTOCOL
-    assert frozenset({_GUARDED_READ}) == _READS_BEYOND_THE_READ_PROTOCOL
+    assert frozenset({_GUARDED_READ, *_ADDED_READS}) == _READS_BEYOND_THE_READ_PROTOCOL
 
 
 # ---------------------------------------------------------------------------

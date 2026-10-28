@@ -44,20 +44,29 @@ the `document_prefix` it was built with (see
 
 ## Wiring a provider
 
-Pass the provider to the store constructor (and set `auto_embed=True`):
+Pass the provider to `open_store`, and turn auto-embed on in the configuration
+(the manual `SqliteEngravaCore(conn, embedding_provider=provider, auto_embed=True)`
+constructor takes the same two settings):
 
 ```python
-import aiosqlite
-from engrava import SqliteEngravaCore, SentenceTransformerProvider
+from pathlib import Path
+
+from engrava import (
+    EmbeddingConfig,
+    EngravaConfig,
+    SentenceTransformerProvider,
+    open_store,
+)
 
 provider = SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect("engrava.db") as conn:
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, embedding_provider=provider, auto_embed=True)
-    await store.ensure_schema()
+# auto_embed lives in the configuration; open_store's first argument names the
+# database, so the configuration's own path is ignored.
+config = EngravaConfig(
+    database_path=Path("engrava.db"),
+    embeddings=EmbeddingConfig(auto_embed=True),
+)
+async with open_store("engrava.db", config=config, embedding_provider=provider) as store:
+    ...  # thoughts are embedded on write
 ```
 
 Or declare it in `engrava.yaml` and let `from_config` build it (see the
@@ -105,7 +114,8 @@ it rolls back with the rest of that window. This is surfaced two ways:
   `EmbeddingGenerationError`. A derived child's own embed failure does not
   reach the originating call at all: under the default derivation
   `on_error="log"` gate, it is logged and derivation continues.
-- Set `require_embedding: true` (config) or `require_embedding=True` (constructor)
+- Set `require_embedding: true` (YAML), `EmbeddingConfig(require_embedding=True)`
+  or `require_embedding=True` (manual constructor)
   to turn that failure into a typed `EmbeddingGenerationError`: the explicit
   fail-fast for operators who would rather the write raise loudly than leave an
   unembedded thought behind. The flag decides the exception *type*, not the
@@ -120,22 +130,23 @@ it rolls back with the rest of that window. This is surfaced two ways:
   same outcome regardless of this flag.
 
 ```python
-import aiosqlite
-from engrava import SqliteEngravaCore, EmbeddingGenerationError
+from pathlib import Path
+
+from engrava import EmbeddingConfig, EmbeddingGenerationError, EngravaConfig, open_store
 
 async def strict_ingest(provider: object, text: str) -> None:
-    # Abbreviated for brevity: a bare async-with here can let a close
-    # failure mask a real error. See "Graceful shutdown" in deployment.md
-    # for the safe explicit-close shape.
-    async with aiosqlite.connect("engrava.db") as conn:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(
-            conn,
-            embedding_provider=provider,  # type: ignore[arg-type]
+    config = EngravaConfig(
+        database_path=Path("engrava.db"),
+        embeddings=EmbeddingConfig(
             auto_embed=True,
             require_embedding=True,  # embed failure -> EmbeddingGenerationError
-        )
-        await store.ensure_schema()
+        ),
+    )
+    async with open_store(
+        "engrava.db",
+        config=config,
+        embedding_provider=provider,  # type: ignore[arg-type]
+    ) as store:
         try:
             await store.remember(text)
         except EmbeddingGenerationError as exc:
@@ -165,21 +176,28 @@ deduplication: see [the write-API guide](agent-memory.md) and the
 [API reference](../api-reference.md).
 
 ```python
-import aiosqlite
-from engrava import SqliteEngravaCore, ThoughtRecord, ThoughtType, Priority, LifecycleStatus
+from pathlib import Path
+
+from engrava import (
+    EmbeddingConfig,
+    EngravaConfig,
+    LifecycleStatus,
+    Priority,
+    ThoughtRecord,
+    ThoughtType,
+    open_store,
+)
 
 async def batch_ingest(provider: object, texts: list[str]) -> None:
-    # Abbreviated for brevity: a bare async-with here can let a close
-    # failure mask a real error. See "Graceful shutdown" in deployment.md
-    # for the safe explicit-close shape.
-    async with aiosqlite.connect("engrava.db") as conn:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(
-            conn,
-            embedding_provider=provider,  # type: ignore[arg-type]
-            auto_embed=True,
-        )
-        await store.ensure_schema()
+    config = EngravaConfig(
+        database_path=Path("engrava.db"),
+        embeddings=EmbeddingConfig(auto_embed=True),
+    )
+    async with open_store(
+        "engrava.db",
+        config=config,
+        embedding_provider=provider,  # type: ignore[arg-type]
+    ) as store:
         thoughts = [
             ThoughtRecord(
                 thought_id=f"t-{i}",

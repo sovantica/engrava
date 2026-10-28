@@ -190,42 +190,19 @@ with no known end (`valid_until` left open):
 
 ```python
 import asyncio
-import sys
 import uuid
-
-import aiosqlite
 
 from engrava import (
     LifecycleStatus,
     Priority,
-    SqliteEngravaCore,
     ThoughtRecord,
     ThoughtType,
+    open_store,
 )
 
 
-async def _close_quietly(conn: aiosqlite.Connection) -> None:
-    """Close *conn*, reporting rather than raising if the close itself fails.
-
-    ``aiosqlite.Connection.__aexit__`` is an unconditional ``await
-    close()``, so a bare ``async with aiosqlite.connect(...)`` would let a
-    close failure here replace whatever the block above actually raised.
-    Used only from the exception path below -- the ordinary success-path
-    close still propagates a genuine failure normally.
-    """
-    try:
-        await conn.close()
-    except Exception as exc:  # noqa: BLE001 - deliberately broad: never replace the real error
-        print(f"warning: failed to close the database connection: {exc}", file=sys.stderr)
-
-
 async def main() -> None:
-    conn = await aiosqlite.connect(":memory:")
-    try:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
-
+    async with open_store(":memory:") as store:
         fact = ThoughtRecord(
             thought_id=str(uuid.uuid4()),
             thought_type=ThoughtType.BELIEF,
@@ -246,11 +223,6 @@ async def main() -> None:
         assert fetched.valid_from == "2026-01-01T00:00:00+00:00"
         assert fetched.valid_until is None  # open upper bound
         print("valid_from:", fetched.valid_from, "valid_until:", fetched.valid_until)
-    except BaseException:
-        await _close_quietly(conn)
-        raise
-    else:
-        await conn.close()
 
 
 asyncio.run(main())
@@ -264,44 +236,20 @@ it, one after it does not:
 
 ```python
 import asyncio
-import sys
 import uuid
-
-import aiosqlite
 
 from engrava import (
     LifecycleStatus,
-    MindQLExecutor,
     Priority,
-    SqliteEngravaCore,
     ThoughtRecord,
     ThoughtType,
+    open_store,
     parse,
 )
 
 
-async def _close_quietly(conn: aiosqlite.Connection) -> None:
-    """Close *conn*, reporting rather than raising if the close itself fails.
-
-    ``aiosqlite.Connection.__aexit__`` is an unconditional ``await
-    close()``, so a bare ``async with aiosqlite.connect(...)`` would let a
-    close failure here replace whatever the block above actually raised.
-    Used only from the exception path below -- the ordinary success-path
-    close still propagates a genuine failure normally.
-    """
-    try:
-        await conn.close()
-    except Exception as exc:  # noqa: BLE001 - deliberately broad: never replace the real error
-        print(f"warning: failed to close the database connection: {exc}", file=sys.stderr)
-
-
 async def main() -> None:
-    conn = await aiosqlite.connect(":memory:")
-    try:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
-
+    async with open_store(":memory:") as store:
         await store.create_thought(
             ThoughtRecord(
                 thought_id=str(uuid.uuid4()),
@@ -318,23 +266,16 @@ async def main() -> None:
             ),
         )
 
-        executor = MindQLExecutor(conn)
-
-        march = await executor.execute(
+        march = await store.execute_mindql(
             parse("FIND thoughts WHERE valid_at '2026-03-15T00:00:00+00:00'"),
         )
-        september = await executor.execute(
+        september = await store.execute_mindql(
             parse("FIND thoughts WHERE valid_at '2026-09-15T00:00:00+00:00'"),
         )
 
         assert len(march.rows) == 1  # inside the valid window
         assert len(september.rows) == 0  # after valid_until
         print("March match:", len(march.rows), "September match:", len(september.rows))
-    except BaseException:
-        await _close_quietly(conn)
-        raise
-    else:
-        await conn.close()
 
 
 asyncio.run(main())
@@ -348,44 +289,20 @@ a query for an instant before the cut-off still finds it:
 
 ```python
 import asyncio
-import sys
 import uuid
-
-import aiosqlite
 
 from engrava import (
     LifecycleStatus,
-    MindQLExecutor,
     Priority,
-    SqliteEngravaCore,
     ThoughtRecord,
     ThoughtType,
+    open_store,
     parse,
 )
 
 
-async def _close_quietly(conn: aiosqlite.Connection) -> None:
-    """Close *conn*, reporting rather than raising if the close itself fails.
-
-    ``aiosqlite.Connection.__aexit__`` is an unconditional ``await
-    close()``, so a bare ``async with aiosqlite.connect(...)`` would let a
-    close failure here replace whatever the block above actually raised.
-    Used only from the exception path below -- the ordinary success-path
-    close still propagates a genuine failure normally.
-    """
-    try:
-        await conn.close()
-    except Exception as exc:  # noqa: BLE001 - deliberately broad: never replace the real error
-        print(f"warning: failed to close the database connection: {exc}", file=sys.stderr)
-
-
 async def main() -> None:
-    conn = await aiosqlite.connect(":memory:")
-    try:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
-
+    async with open_store(":memory:") as store:
         fact = await store.create_thought(
             ThoughtRecord(
                 thought_id=str(uuid.uuid4()),
@@ -401,9 +318,7 @@ async def main() -> None:
             ),
         )
 
-        executor = MindQLExecutor(conn)
-
-        before = await executor.execute(parse("FIND thoughts WHERE valid_now"))
+        before = await store.execute_mindql(parse("FIND thoughts WHERE valid_now"))
         assert len(before.rows) == 1  # currently valid
 
         # Reality changed: the fact stopped being true on 2026-06-01.
@@ -412,7 +327,7 @@ async def main() -> None:
             valid_until="2026-06-01T00:00:00+00:00",
         )
 
-        after = await executor.execute(parse("FIND thoughts WHERE valid_now"))
+        after = await store.execute_mindql(parse("FIND thoughts WHERE valid_now"))
         assert len(after.rows) == 0  # no longer valid "now"
 
         # Not a delete: the row is still on file and auditable.
@@ -420,11 +335,6 @@ async def main() -> None:
         assert still_there is not None
         assert still_there.valid_until == "2026-06-01T00:00:00+00:00"
         print("valid_now before:", len(before.rows), "after:", len(after.rows))
-    except BaseException:
-        await _close_quietly(conn)
-        raise
-    else:
-        await conn.close()
 
 
 asyncio.run(main())

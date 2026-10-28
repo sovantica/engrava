@@ -60,6 +60,7 @@ from engrava import (
     VerificationStatus,
 )
 from engrava.infrastructure.read_only_store import (
+    _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL,
     _READS_BEYOND_THE_READ_PROTOCOL,
     _WRITES_BEYOND_THE_CORE_PROTOCOL,
 )
@@ -267,7 +268,12 @@ def _unclassified_members(view: type) -> frozenset[str]:
         direction.
 
     """
-    return _public_members(view) - _EFFECTIVE_READ_CAPABILITIES - _EFFECTIVE_WRITE_CAPABILITIES
+    return (
+        _public_members(view)
+        - _EFFECTIVE_READ_CAPABILITIES
+        - _EFFECTIVE_WRITE_CAPABILITIES
+        - _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL
+    )
 
 
 def _missing_members(view: type) -> frozenset[str]:
@@ -389,6 +395,16 @@ _READ_INVOKERS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaita
     "max_cycle": lambda store: store.max_cycle(),
     "metrics": lambda store: store.metrics(),
     "execute_mindql": lambda store: store.execute_mindql(parse("FIND thoughts")),
+    "count_thoughts": lambda store: store.count_thoughts(),
+    "search_reflections_only": lambda store: store.search_reflections_only(
+        "Test", query_vector=[1.0, 0.0, 0.0], top_k=5
+    ),
+    "consolidated_member_ids": lambda store: store.consolidated_member_ids("t-1"),
+    "consolidated_source_statuses": lambda store: store.consolidated_source_statuses("t-1"),
+    "reflections_consolidated_from": lambda store: store.reflections_consolidated_from("t-1"),
+    "thought_exists_by_source": lambda store: store.thought_exists_by_source(
+        source="test", thought_type_value="TASK"
+    ),
     "recall": lambda store: store.recall("Test", top_k=5),
     "search_fts": lambda store: store.search_fts("Test", 5),
     "search_hybrid": lambda store: store.search_hybrid(
@@ -580,6 +596,21 @@ class TestCapabilityDerivation:
         assert all(callable(getattr(SqliteEngravaCore, name, None)) for name in beyond)
         assert beyond.isdisjoint(_public_members(EngravaCoreProtocol))
         assert beyond.isdisjoint(_public_members(EngravaReadProtocol))
+
+    def test_the_declared_properties_are_store_properties_outside_both_protocols(self) -> None:
+        """The two health counters are properties of the concrete store and of no protocol.
+
+        They are forwarded as properties, so they are classified apart from the
+        callable reads: a callable check does not apply to them.
+        """
+        properties = _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL
+        assert properties
+        assert properties.isdisjoint(_READS_BEYOND_THE_READ_PROTOCOL)
+        assert properties.isdisjoint(_WRITES_BEYOND_THE_CORE_PROTOCOL)
+        assert all(isinstance(getattr(SqliteEngravaCore, n), property) for n in properties)
+        assert all(isinstance(getattr(ReadOnlyEngrava, n), property) for n in properties)
+        assert properties.isdisjoint(_public_members(EngravaCoreProtocol))
+        assert properties.isdisjoint(_public_members(EngravaReadProtocol))
 
 
 # ---------------------------------------------------------------------------

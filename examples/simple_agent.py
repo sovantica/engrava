@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from pathlib import Path
 
 import numpy as np
 
@@ -29,12 +30,13 @@ from engrava import (
     DefaultEngravaHooks,
     EdgeRecord,
     EdgeType,
+    EngravaConfig,
     LifecycleStatus,
     Priority,
     ScoringContext,
-    SqliteEngravaCore,
     ThoughtRecord,
     ThoughtType,
+    open_store,
 )
 
 # ---------------------------------------------------------------------------
@@ -128,62 +130,63 @@ def _find_overlaps(texts: list[str]) -> list[tuple[int, int]]:
 
 async def main() -> None:
     """Run the minimal agent demo."""
-    import aiosqlite  # noqa: PLC0415
+    # Hooks are named in the configuration by their dotted import path; this
+    # module is importable under its own name, so the class path is built from it.
+    # open_store's first argument names the database, so the configuration's own
+    # path is ignored.
+    config = EngravaConfig(
+        database_path=Path(":memory:"),
+        hooks_class=f"{__name__}.RecencyHooks",
+    )
+    async with open_store(":memory:", config=config) as store:
+        # --- create thoughts ---
+        thoughts: list[ThoughtRecord] = []
+        for idx, obs in enumerate(OBSERVATIONS):
+            t = _make_thought(obs, cycle=idx + 1)
+            t = await store.create_thought(t)
+            await store.store_embedding(t.thought_id, embed(obs))
+            thoughts.append(t)
+            print(f"  [+] thought {t.thought_id[:8]}  cycle={t.created_cycle}  {obs!r}")
 
-    conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
+        # --- create edges from keyword overlap ---
+        overlaps = _find_overlaps(OBSERVATIONS)
+        for i, j in overlaps:
+            edge = EdgeRecord(
+                edge_id=uuid.uuid4().hex,
+                from_thought_id=thoughts[i].thought_id,
+                to_thought_id=thoughts[j].thought_id,
+                edge_type=EdgeType.ASSOCIATED,
+                weight=0.8,
+                created_cycle=1,
+            )
+            await store.create_edge(edge)
+            print(
+                f"  [~] edge {i} -> {j}  ({OBSERVATIONS[i][:30]}... -> {OBSERVATIONS[j][:30]}...)"
+            )
 
-    hooks = RecencyHooks()
-    store = SqliteEngravaCore(conn, hooks=hooks)
-    await store.ensure_schema()
+        # --- similarity search ---
+        query_text = "wet cats and rain"
+        query_vec = embed(query_text)
+        results = await store.search_similar(query_vec, top_k=3, threshold=0.0)
 
-    # --- create thoughts ---
-    thoughts: list[ThoughtRecord] = []
-    for idx, obs in enumerate(OBSERVATIONS):
-        t = _make_thought(obs, cycle=idx + 1)
-        t = await store.create_thought(t)
-        await store.store_embedding(t.thought_id, embed(obs))
-        thoughts.append(t)
-        print(f"  [+] thought {t.thought_id[:8]}  cycle={t.created_cycle}  {obs!r}")
+        print(f"\n  Query: {query_text!r}")
+        print("  Top results:")
+        for tid, score in results:
+            t = await store.get_thought(tid)
+            if t:
+                print(f"    score={score:.3f}  {t.content!r}")
 
-    # --- create edges from keyword overlap ---
-    overlaps = _find_overlaps(OBSERVATIONS)
-    for i, j in overlaps:
-        edge = EdgeRecord(
-            edge_id=uuid.uuid4().hex,
-            from_thought_id=thoughts[i].thought_id,
-            to_thought_id=thoughts[j].thought_id,
-            edge_type=EdgeType.ASSOCIATED,
-            weight=0.8,
-            created_cycle=1,
-        )
-        await store.create_edge(edge)
-        print(f"  [~] edge {i} -> {j}  ({OBSERVATIONS[i][:30]}... -> {OBSERVATIONS[j][:30]}...)")
+        # --- graph traversal (1-hop from top result) ---
+        if results:
+            top_id = results[0][0]
+            edges = await store.get_edges(top_id)
+            print(f"\n  Edges from top result ({top_id[:8]}):")
+            for e in edges:
+                neighbor_id = e.to_thought_id if e.from_thought_id == top_id else e.from_thought_id
+                neighbor = await store.get_thought(neighbor_id)
+                if neighbor:
+                    print(f"    -> {neighbor.content!r}")
 
-    # --- similarity search ---
-    query_text = "wet cats and rain"
-    query_vec = embed(query_text)
-    results = await store.search_similar(query_vec, top_k=3, threshold=0.0)
-
-    print(f"\n  Query: {query_text!r}")
-    print("  Top results:")
-    for tid, score in results:
-        t = await store.get_thought(tid)
-        if t:
-            print(f"    score={score:.3f}  {t.content!r}")
-
-    # --- graph traversal (1-hop from top result) ---
-    if results:
-        top_id = results[0][0]
-        edges = await store.get_edges(top_id)
-        print(f"\n  Edges from top result ({top_id[:8]}):")
-        for e in edges:
-            neighbor_id = e.to_thought_id if e.from_thought_id == top_id else e.from_thought_id
-            neighbor = await store.get_thought(neighbor_id)
-            if neighbor:
-                print(f"    -> {neighbor.content!r}")
-
-    await conn.close()
     print("\nDone.")
 
 

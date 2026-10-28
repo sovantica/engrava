@@ -271,8 +271,8 @@ eligibility paths pull the cycle from it whenever you don't pass one explicitly:
 ```python
 from engrava import SqliteEngravaCore, StaticCycleProvider
 
-# Opt-in: wire a cycle source once (constructor shown; from_config takes the
-# same keyword). The provider is a live runtime object, never part of config.
+# Opt-in: wire a cycle source once (constructor shown; open_store and
+# from_config take the same keyword). The provider is a live runtime object, never part of config.
 store = SqliteEngravaCore(conn, cycle_provider=StaticCycleProvider(0))
 ```
 

@@ -408,6 +408,11 @@ class TestOffOnPair:
 # Extended with ReadOnlyAccessor and ReadOnlyCursor: deliberate core exports,
 # the types a MindQL extension handler receives instead of the live
 # connection. Not benchmark code.
+#
+# Extended with open_store, open_read_only and ReadOnlyOpenError: deliberate
+# core exports, the two openers that open a store from a database path in one
+# ``async with`` (read-write and read-only) and the error the read-only opener
+# raises for a missing file or an unwritable WAL directory. Not benchmark code.
 _ALL_BASELINE = frozenset(
     {
         "ActionNotFoundError",
@@ -508,6 +513,7 @@ _ALL_BASELINE = frozenset(
         "ReadOnlyCursor",
         "ReadOnlyEngrava",
         "ReadOnlyMindStore",
+        "ReadOnlyOpenError",
         "ReadOnlyViolationError",
         "RecencyModeConflictError",
         "RecencySignal",
@@ -544,6 +550,8 @@ _ALL_BASELINE = frozenset(
         "WriteLockTimeoutError",
         "discover_manifests",
         "load_config",
+        "open_read_only",
+        "open_store",
         "parse",
         "percept",
         "resolve_embedding_provider",

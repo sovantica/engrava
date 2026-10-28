@@ -70,6 +70,7 @@ from engrava.domain.exceptions import (
     InvalidRevisionTokenError,
     JournalIntegrityError,
     ReferentialIntegrityError,
+    SchemaVersionError,
     SourceThoughtNotFoundError,
     StaleDataError,
     ThoughtNotFoundError,
@@ -100,7 +101,7 @@ from engrava.domain.protocols.derived_records import (
 from engrava.domain.protocols.dreaming import DreamingConsolidatorProtocol
 from engrava.domain.protocols.embedding_provider import RoleAwareEmbeddingProvider
 from engrava.domain.protocols.hooks import DefaultEngravaHooks, EngravaHooksProtocol
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
@@ -2057,12 +2058,15 @@ class SqliteEngravaCore:
     # ------------------------------------------------------------------
 
     @classmethod
-    async def _build_configured_store(
+    async def _build_configured_store(  # noqa: C901, PLR0912 -- one fixed wiring order
+        # for every caller (see the docstring); each step is a few lines and splitting
+        # them would hide the order this method exists to keep in one place.
         cls,
         config: EngravaConfig,
         db_path: Path,
         *,
         migrate: bool = True,
+        read_only: bool = False,
         embeddings: EmbeddingConfig | None,
         embedding_provider: EmbeddingProviderProtocol | None,
         cycle_provider: CycleProvider | None,
@@ -2106,6 +2110,21 @@ class SqliteEngravaCore:
                 (:data:`CORE_SCHEMA_HEAD_VERSION`); otherwise it is skipped
                 with a debug log line rather than walking a chain whose
                 prerequisite schema may not even be there yet.
+            read_only: When ``True``, *db_path* is opened on a ``mode=ro``
+                connection and the database is never written: no
+                ``journal_mode`` switch, no ``ensure_schema()`` or extension
+                migration, no ``verify_embedding_model()``, access tracking and
+                the TTL cadence off, and the NumPy vector backend whatever
+                ``config.vector_backend`` says (no ``ensure_index()``,
+                ``sync_embeddings()`` or ``upsert_embedding()``). The stamped
+                ``user_version`` is read first: a database above head raises
+                ``SchemaVersionError.newer_than_head`` and one below head
+                raises ``SchemaVersionError.behind_head_read_only``. A missing
+                file raises ``sqlite3.OperationalError`` (a read-only open never
+                creates one); ``engrava.open_read_only`` turns that into a
+                ``ReadOnlyOpenError``. Every other setting is wired as
+                configured, since the write paths it feeds are unreachable
+                through the read-only view. Implies ``migrate=False``.
             embeddings: The embedding configuration backing ``auto_embed`` /
                 ``require_embedding`` and, absent an explicit
                 *embedding_provider*, the config a provider is resolved from.
@@ -2137,9 +2156,16 @@ class SqliteEngravaCore:
         """
         from engrava.config import resolve_hooks  # noqa: PLC0415
 
-        db = await connect(str(db_path))
+        if read_only:
+            # ``mode=ro`` without ``immutable``: a reader still takes SQLite's
+            # locks, so a writer that appears later is read consistently.
+            db = await connect(read_only_uri(db_path), uri=True)
+        else:
+            db = await connect(str(db_path))
         try:
-            if config.wal_mode:
+            # Switching to WAL writes the database header, so a read-only open
+            # never issues it; it reads whatever mode the writer chose.
+            if config.wal_mode and not read_only:
                 await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
@@ -2150,7 +2176,14 @@ class SqliteEngravaCore:
             # busy_timeout makes a second connection wait (up to 5s) for a lock
             # instead of failing immediately with SQLITE_BUSY.
             await db.execute("PRAGMA busy_timeout=5000")
+            if read_only:
+                # A second guard behind the ``mode=ro`` connection: SQLite itself
+                # refuses any statement that would write.
+                await db.execute("PRAGMA query_only=ON")
             db.row_factory = aiosqlite.Row
+
+            if read_only:
+                await cls._require_head_schema_for_read_only(db)
 
             hooks = resolve_hooks(config.hooks_class)
 
@@ -2176,8 +2209,10 @@ class SqliteEngravaCore:
             # only when dreaming is enabled AND its ``access_tracking_enabled``
             # flag is set (the default). With dreaming off, tracking stays off,
             # so the retrieval and scoring paths are byte-identical to today.
+            # A read-only open never stages an access-count write.
             access_tracking_enabled = (
-                config.dreaming is not None
+                not read_only
+                and config.dreaming is not None
                 and config.dreaming.enabled
                 and config.dreaming.access_tracking_enabled
             )
@@ -2191,7 +2226,7 @@ class SqliteEngravaCore:
                 search_config=config.search,
                 journal_enabled=config.journal.enabled,
                 ttl_strategy=config.ttl.strategy,
-                ttl_check_every_n=config.ttl.check_every_n_operations,
+                ttl_check_every_n=0 if read_only else config.ttl.check_every_n_operations,
                 ttl_default_seconds=config.ttl.default_ttl_seconds,
                 metrics_config=config.metrics,
                 manifests=manifests,
@@ -2218,7 +2253,11 @@ class SqliteEngravaCore:
 
                 store.attach_dreaming_extension(compose_dreaming_consolidator(config.dreaming))
 
-            if migrate:
+            if read_only:
+                # The head stamp was checked above, and a read-only open never
+                # runs ``ensure_schema()`` or an extension migration.
+                schema_at_head = True
+            elif migrate:
                 await store.ensure_schema()
                 schema_at_head = True
             else:
@@ -2253,7 +2292,11 @@ class SqliteEngravaCore:
                     )
 
             await store._configure_vector_backend(
-                backend_name=config.vector_backend,
+                backend_name=(
+                    cls._read_only_vector_backend_name(config.vector_backend, db_path)
+                    if read_only
+                    else config.vector_backend
+                ),
                 embedding_dimension=config.embedding_dimension,
             )
         except BaseException:
@@ -2269,6 +2312,56 @@ class SqliteEngravaCore:
             raise
 
         return store
+
+    @staticmethod
+    async def _require_head_schema_for_read_only(db: aiosqlite.Connection) -> None:
+        """Refuse a database whose stamped schema is not this build's head.
+
+        The first read of the file in a read-only open. The library's reads
+        assume the head schema and a read-only open never migrates, so any other
+        stamp is refused before anything is wired.
+
+        Args:
+            db: The open ``mode=ro`` connection.
+
+        Raises:
+            SchemaVersionError: With reason ``"newer_than_head"`` when the
+                stamp is above head, or ``"behind_head_read_only"`` when it is
+                below.
+
+        """
+        cursor = await db.execute("PRAGMA user_version")
+        row = await cursor.fetchone()
+        stamped = int(row[0]) if row else 0
+        if stamped > CORE_SCHEMA_HEAD_VERSION:
+            raise SchemaVersionError.newer_than_head(stamped, CORE_SCHEMA_HEAD_VERSION)
+        if stamped < CORE_SCHEMA_HEAD_VERSION:
+            raise SchemaVersionError.behind_head_read_only(stamped, CORE_SCHEMA_HEAD_VERSION)
+
+    @staticmethod
+    def _read_only_vector_backend_name(configured: str, db_path: Path) -> str:
+        """Return the vector backend a read-only open uses: always NumPy.
+
+        An existing sqlite-vec index can be empty or stale (a writer on the NumPy
+        backend re-embeds a row in place without touching it), and setting one up
+        writes. NumPy reads the ``embedding`` table, so its results are right
+        whatever state the index is in. A configured ``sqlite-vec`` logs one line.
+
+        Args:
+            configured: The backend name the configuration asks for.
+            db_path: The database file, named in the log line.
+
+        Returns:
+            ``"numpy"``.
+
+        """
+        if isinstance(configured, str) and own_str(configured) == "sqlite-vec":
+            logger.info(
+                "Read-only open of %s uses the NumPy vector backend, not the "
+                "configured sqlite-vec index",
+                db_path,
+            )
+        return "numpy"
 
     @classmethod
     async def from_config(

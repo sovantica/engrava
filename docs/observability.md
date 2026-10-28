@@ -18,21 +18,15 @@ storage footprint, and a rolling-window search-latency histogram.
 ## Quick Example
 
 ```python
-from engrava import SqliteEngravaCore
-import aiosqlite
+from engrava import open_store
 
 
 async def main() -> None:
-    conn = await aiosqlite.connect("engrava.db")
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn)
-    try:
+    async with open_store("engrava.db") as store:
         metrics = await store.metrics()
         print(metrics.thoughts.total)
         print(metrics.edges.by_type)
         print(metrics.search_latency.p95_ms)
-    finally:
-        await conn.close()
 ```
 
 ## Configuration

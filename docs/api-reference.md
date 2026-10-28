@@ -4,6 +4,95 @@ Complete reference for engrava's public API.
 
 ## Core Store
 
+### Open a store from a path
+
+`open_store()` and `open_read_only()` open a store from a database path in one
+`async with`. Each is an async context manager only: there is no awaited form,
+because the read-only view has no `close()` and an awaited form would hand out
+a store nobody can close. A long-lived caller, such as a server, enters the
+opener on an `contextlib.AsyncExitStack`.
+
+```python
+from engrava import open_read_only, open_store
+
+async with open_store("memory.db") as store:
+    await store.remember("The harbour opens at six.")
+
+async with open_read_only("memory.db") as view:
+    result = await view.recall("when does the harbour open?")
+```
+
+**The `database` argument** (both functions) is always a filesystem path, a
+`str` or `os.PathLike`, never a URI: a string that begins with `file:` is a file
+name like any other. A relative path resolves against the current working
+directory when the file is opened. `open_store(":memory:")` opens a private
+in-memory database; `open_read_only(":memory:")` raises `ValueError`, because an
+empty private database cannot be read-only and useful.
+
+#### `open_store(database, *, config=None, embedding_provider=None, cycle_provider=None, write_lock_acquire_timeout_seconds=..., close_timeout_seconds=...)`
+
+Opens a read-write store and yields it. It creates the file if it does not
+exist (the parent directory must exist) and brings an existing database to the
+current schema, running the extension migrations the configuration names, the
+same open `SqliteEngravaCore.from_config()` does.
+
+- `config`: an `EngravaConfig` whose settings are wired. Its `database_path` is
+  ignored; `database` is the file opened. `None` means every setting at its
+  default, which is the store a configuration file holding only `database.path`
+  gives: the default `SearchConfig`, WAL, no embedding provider. For a
+  configuration file, pass `config=load_config("engrava.yaml")`.
+- `embedding_provider`: a pre-built provider used instead of one resolved from
+  `config.embeddings`.
+- `cycle_provider`, `write_lock_acquire_timeout_seconds` and
+  `close_timeout_seconds`: forwarded to the store; the timeouts default to the
+  constructor's own values.
+- On exit the store closes with its own rules: a failure of the body wins over
+  an ordinary failure to close, and a cancellation is never swallowed.
+- Raises `sqlite3.OperationalError` when the file cannot be opened (for example,
+  its directory does not exist), `SchemaVersionError` when the database cannot
+  be brought to the current schema, `ConfigError` for an unresolvable class path
+  in `config`, and `JournalIntegrityError` when `journal.verify_on_open` is on
+  and the hash chain fails.
+
+#### `open_read_only(database, *, config=None, embedding_provider=None, cycle_provider=None, close_timeout_seconds=...)`
+
+Opens an existing database read-only and yields a `ReadOnlyEngrava` over it
+(see [`ReadOnlyEngrava`](#readonlyengrava)). The connection is a SQLite
+`mode=ro` connection, so SQLite itself refuses a write, and a write method on the
+view raises `ReadOnlyViolationError` before it reaches SQLite. Reads stage no
+access-count write.
+
+The open never writes the database's content. It does not switch the journal
+mode, run `ensure_schema()` or an extension migration, create a file, verify the
+embedding model, set up or sync a vector index, or run TTL clean-up. A
+configured journal with `verify_on_open` is checked (that only reads), and every
+other setting is wired as configured. SQLite's own sidecar files (`-shm`, `-wal`)
+may appear beside a WAL database in a writable directory; that is SQLite's
+locking, not a content write.
+
+- The stamped schema version is read first. A database written by a newer engrava
+  raises `SchemaVersionError` with reason `"newer_than_head"`. A database whose
+  schema is behind this build raises it with reason `"behind_head_read_only"`,
+  naming both versions: open it once read-write (`open_store`, or
+  `engrava migrate`), then open it read-only. The library's reads assume the
+  current schema.
+- A file that does not exist raises `ReadOnlyOpenError`; a read-only open never
+  creates one.
+- A WAL database in a directory this process cannot write, with no writer holding
+  it open, raises `ReadOnlyOpenError`: SQLite needs to create the `-shm` file a
+  WAL reader uses. The message names the cause and the three ways out: make the
+  directory writable, open the database while the writing application holds it
+  open, or switch the database to the rollback journal. The open never falls back
+  to SQLite's `immutable=1`, which takes no locks and so reads inconsistently once
+  a writer appears. Any other failure to open propagates as it does from
+  `open_store`.
+- The vector backend is always NumPy, which reads vectors from the `embedding`
+  table, so results are correct whatever state an sqlite-vec index is in. A
+  configured `sqlite-vec` backend logs one line saying so. NumPy costs memory and
+  latency on a large store (see
+  [Deployment: Serving a database read-only](deployment.md#serving-a-database-read-only)).
+- On exit the store closes with the same rules as `open_store`.
+
 ### `SqliteEngravaCore`
 
 The main persistence engine. All operations are async.
@@ -481,6 +570,16 @@ and ownership methods (`close`, `ensure_schema`, `from_config`,
 `verify_embedding_model`, `suspend_auto_commit` and `verify_journal`) are not
 part of the view at all.
 
+Every forwarded read accepts exactly the keywords of the store method it
+forwards (`search_hybrid(include_reflections=...)`, `get_edges(limit=...)` and the
+rest), and a test compares the signatures so they cannot drift. Besides the
+protocol's reads, the view forwards `count_thoughts`, `search_reflections_only`,
+`consolidated_member_ids`, `consolidated_source_statuses`,
+`reflections_consolidated_from` and `thought_exists_by_source`, plus the two
+read-only properties `fts_match_failure_count` and
+`vector_arm_degradation_count`. These stay off `EngravaReadProtocol`, which is
+unchanged. `open_read_only()` yields this view over a read-only store.
+
 The guarantee is **behavioural, not structural**. `ReadOnlyEngrava` implements
 the narrower `EngravaReadProtocol`, but also exposes signature-compatible write
 methods whose only behaviour is to raise. Because `EngravaCoreProtocol` is a
@@ -887,6 +986,7 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 | `ReferentialIntegrityError` | `EngravaError` | `create_edge` named an endpoint (`from_thought_id` or `to_thought_id`) that is not an existing thought |
 | `DuplicateEdgeError` | `EngravaError` | The directed `(from_thought_id, to_thought_id, edge_type)` relationship already exists |
 | `ReadOnlyViolationError` | `EngravaError` | Write attempt on read-only store |
+| `ReadOnlyOpenError` | `EngravaError` | `open_read_only()` refused the open on purpose: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the shared-memory file (`-shm`) a reader needs. The message names the cause and, for the second case, the ways out (make the directory writable, open while the writing application holds the database open, or switch the database to the rollback journal); the original `sqlite3` error is chained as `__cause__`. The open never falls back to `immutable=1`, which takes no locks and reads inconsistently once a writer appears |
 | `EngineOwnedFieldError` | `EngravaError` | `update_thought` or `update_edge` was called with an engine-owned field: `confirmation_count`, `access_count`, `last_accessed_at` or `action_outcome_score`. Raised before anything is read or written, whatever the value, so nothing changes. Carries `entity_type` (`"ThoughtRecord"` or `"EdgeRecord"`) and `fields`, the sorted tuple of the engine-owned names the call passed. Recover by dropping those fields from the call; use `confirm_thought()` to record a confirmation |
 | `MalformedRestoreEpochError` | `ValueError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer, so it cannot be trusted to tell a restore from no restore. Raised by `get_thought_versioned`, `get_edge_versioned` and `get_action_versioned` when the row exists, and by `update_thought` / `restore_thought` / `invalidate_thought` / `upsert_by_hash` / `update_edge` / `invalidate_edge` / `update_action` when `expected_revision` is given, and by `delete_thought` / `delete_edge` when `expected_revision` is given, at their initial read (a value that turns malformed after it raises `StaleDataError`). The `engrava restore` CLI command does not raise this class: it reports a corrupt epoch as a CLI error (exit `1`). The database is corrupt, not the call: it is not a caller error and retrying does not help. Correct the row to the highest epoch the database has reached, as the message says |
 | `InvalidRevisionTokenError` | `EngravaError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id. A mistake in the call's arguments, raised before anything is read or written (in `upsert_by_hash`, after the content-hash probe, with nothing written); a well-formed token that is out of date raises `StaleDataError` instead. Carries `reason`. Recover by passing the unchanged token a versioned read of the same entity returned |
@@ -909,7 +1009,7 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 | `WriteContentionError` | `EngravaError` | Two distinct raise sites. (1) The dedup probe-and-insert window (`create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and `bulk_store(deduplicate=True)` per row: sharing the same internal dedup-insert path `create_thought(deduplicate=True)` uses, not a call to the public `create_thought()` itself, but `bulk_store`'s whole batch runs inside one transaction, so only its *first* row opens this window; later rows in the same batch share the window the first row already holds) could not get the cross-connection write lock: `PRAGMA busy_timeout` already waits out normal contention on *each* `BEGIN IMMEDIATE` attempt, and the store's own bounded retries with backoff are exhausted on top of that (`attempts` counts these). (2) A `revision`-guarded write (`update_thought`, `restore_thought`, `update_edge`, `update_action`) reports lock contention on its single `UPDATE`; there is no application-level retry here, so `attempts` is always `1`. Carries `operation` and `attempts`; from `bulk_store`, `operation` reads `"create_thought"` (that shared path's fixed label, not evidence the public method ran), not `"bulk_store"`: a caller branching on `operation` should account for that. Retrying the call outright is safe in both cases: nothing was read or written under the failed attempt |
 | `WriteLockTimeoutError` | `EngravaError` | A task could not acquire the store's in-process write lock within `write_lock_acquire_timeout_seconds`. Usually a task spawned and awaited from inside another task's own `suspend_auto_commit()` window (an out-of-contract deadlock this store ends by raising, rather than hanging); can also mean that bound is configured too small for a legitimately slow embedding provider (see [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang)) |
 | `DedupLockReentryError` | `EngravaError` | The current task already holds the store's dedup lock and tried to acquire it again: same-task reentry into `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, or `bulk_store(deduplicate=True)` while one of those is still mid-window on this task, most concretely an `update_thought` override (reached from `upsert_by_hash`'s hit branch, which calls it when a mutable field differs, while `_write_lock` and `_dedup_lock` are held) that calls back into one of those same four entry points. A plain, non-reentrant lock would block that second acquisition on itself forever; this is raised instead, the same "raise, don't hang" policy `WriteLockTimeoutError` applies to a *different* task's wait (see [Extension hooks section 1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch)) |
-| `SchemaVersionError` | `EngravaError` | `ensure_schema()` refused the database: a populated sub-floor schema (below the bootstrap floor, but already carrying a row, not safe to silently stamp current), a sub-floor schema whose core tables hold zero rows but already exist under an older shape the bootstrap script's `CREATE ... IF NOT EXISTS` statements would leave untouched, or one stamped above this build's head version (nothing to migrate; opening it would understand less than it claims to). Carries `current_version` and `reason` (`"populated_sub_floor"`, `"stale_shape_sub_floor"`, or `"newer_than_head"`). Reachable anywhere `ensure_schema()` runs, which includes `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command. See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) |
+| `SchemaVersionError` | `EngravaError` | `ensure_schema()` refused the database: a populated sub-floor schema (below the bootstrap floor, but already carrying a row, not safe to silently stamp current), a sub-floor schema whose core tables hold zero rows but already exist under an older shape the bootstrap script's `CREATE ... IF NOT EXISTS` statements would leave untouched, or one stamped above this build's head version (nothing to migrate; opening it would understand less than it claims to). Carries `current_version` and `reason` (`"populated_sub_floor"`, `"stale_shape_sub_floor"`, `"newer_than_head"`, or `"behind_head_read_only"`). Reachable anywhere `ensure_schema()` runs, which includes `open_store()`, `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command. `open_read_only()` never migrates, so it raises this error instead of opening a database it cannot read as it stands: `"newer_than_head"`, and `"behind_head_read_only"` for a database whose schema is behind this build (open it once read-write first). See [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated) |
 | `CoreMigrationError` | `EngravaError` | `ensure_schema()` upgraded the on-disk schema but a migration step's own postcondition (a required column, table, index, foreign key, or trigger) did not hold afterward. Carries the target schema version and what was missing. The version is **not** stamped past the last fully-applied step, so the next call to `ensure_schema()` retries the remaining steps rather than silently treating a half-migrated database as current. In practice this means the on-disk file or the running build is not one this version of engrava can safely bring current: replace the database from a backup, or use a build that matches its schema history. Reachable anywhere `ensure_schema()` runs: `from_config()`, `EngravaManager.get_store()`, and the CLI's `migrate` command |
 | `ConfigError` | `ValueError` | YAML or direct config construction violates a documented configuration invariant |
 | `MindQLParseError` | `Exception` | `parse()` rejects invalid MindQL syntax (see [Discovery and parsing helpers](#discovery-and-parsing-helpers)) |

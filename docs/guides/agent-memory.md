@@ -40,18 +40,25 @@ production pass a real provider such as `SentenceTransformerProvider` or
 [`engrava.yaml`](../configuration.md)):
 
 ```python
-import aiosqlite
-from engrava import SqliteEngravaCore, CallbackProvider
+from pathlib import Path
+
+from engrava import CallbackProvider, EmbeddingConfig, EngravaConfig, open_store
 
 provider = CallbackProvider(
     callback=my_embed_fn,       # swap in a real provider in production
     dimension=64,
     model_name="demo",
 )
-conn = await aiosqlite.connect("agent-memory.db")   # a file persists across runs
-conn.row_factory = aiosqlite.Row
-store = SqliteEngravaCore(conn, embedding_provider=provider, auto_embed=True)
-await store.ensure_schema()
+# auto_embed lives in the configuration; open_store's first argument names the
+# database, so the configuration's own path is ignored.
+config = EngravaConfig(
+    database_path=Path("agent-memory.db"),
+    embeddings=EmbeddingConfig(auto_embed=True),
+)
+# A file path persists across runs; the schema is applied when it opens and the
+# connection closes when the block ends.
+async with open_store("agent-memory.db", config=config, embedding_provider=provider) as store:
+    ...  # run the agent loop here, for the lifetime of the agent
 ```
 
 `auto_embed=True` means thoughts are embedded on write. At search time you may
@@ -98,8 +105,8 @@ async def store_percept(store, text, cycle, user_id, session_id, turn_index):
 
 Before calling the LLM, pull the most relevant prior memories with
 `search_hybrid`. Pass `current_cycle` so the recency signal works: this
-guide's own plain `SqliteEngravaCore(conn, ...)` constructor (no
-`search_config`) resolves the recency weight to the same `0.10`
+guide's own store (opened with `open_store`, with no `SearchConfig` of its own)
+resolves the recency weight to the same `0.10`
 `SearchConfig.default_recency_weight` documented in [Search](../search.md) as
 every other construction path; pass an explicit `recency_weight` per call (or
 a `SearchConfig` with a different `default_recency_weight`) if you want a

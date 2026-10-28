@@ -483,6 +483,30 @@ and negative values as a usage error.
 
 **What you see.** An exception where a call used to return too many or too few rows.
 
+**New: open a store from a path in one `async with`, read-write or read-only.**
+
+**Who is affected.** Nobody who does not call the new functions: the manual constructor and
+`SqliteEngravaCore.from_config()` are unchanged.
+
+**What is new.** `engrava.open_store(database)` opens a read-write store on a database path, with no configuration
+file and no hand-opened connection: `async with open_store("memory.db") as store:`. It applies the same pragmas and the
+same migration as `from_config()`, and it takes `config=`, `embedding_provider=` and the other store keywords.
+`engrava.open_read_only(database)` opens an existing database through a SQLite `mode=ro` connection and yields a
+`ReadOnlyEngrava`. It never switches the journal mode, migrates, creates a file or writes: a database whose schema is
+behind this build raises `SchemaVersionError` with the new reason `"behind_head_read_only"` (open it once read-write
+first), a missing file raises the new `ReadOnlyOpenError`, and so does a WAL database in a directory the process cannot
+write while no writer holds it open. A read-only open always uses the NumPy vector backend, whatever `vector_backend`
+says. Both are async context managers only; there is no awaited form. See
+[Open a store from a path](api-reference.md#open-a-store-from-a-path) and
+[Serving a database read-only](deployment.md#serving-a-database-read-only).
+
+**New: the read-only view forwards the reads a read-only consumer needs, with the store's full keywords.**
+`ReadOnlyEngrava` gains `count_thoughts()`, `search_reflections_only()`, `consolidated_member_ids()`,
+`consolidated_source_statuses()`, `reflections_consolidated_from()`, `thought_exists_by_source()` and the read-only
+properties `fts_match_failure_count` and `vector_arm_degradation_count`. Its `search_hybrid()` now accepts
+`include_reflections`, `priority_weight`, `graph_weight`, `graph_edge_decay` and `reflection_boost`, and its
+`get_edges()` accepts `limit`, as the store's methods do. `SchemaVersionError` is now picklable.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

@@ -196,6 +196,28 @@ class ReadOnlyViolationError(EngravaError):
         super().__init__(f"Write operation blocked on read-only store: {operation}")
 
 
+class ReadOnlyOpenError(EngravaError):
+    """Raised when a database cannot be opened read-only.
+
+    Raised by :func:`engrava.open_read_only` for the two cases a read-only open
+    refuses on purpose instead of working around:
+
+    * the database file does not exist (a read-only open never creates one);
+    * the database is in WAL mode, its directory is not writable by this
+      process, and no other connection holds it open, so SQLite cannot create
+      the shared-memory file (``-shm``) a WAL reader needs. The open never
+      falls back to ``immutable=1``, which takes no locks and would read
+      inconsistently once a writer appears.
+
+    The message names the cause and, for the second case, the ways out. The
+    original ``sqlite3`` error is chained as ``__cause__``.
+
+    Args:
+        message: Human-readable description of the cause.
+
+    """
+
+
 class EmbeddingProviderContractError(EngravaError):
     """Raised when a configured embedding provider omits a required protocol member.
 
@@ -631,10 +653,12 @@ class CoreMigrationError(EngravaError):
 
 
 class SchemaVersionError(EngravaError):
-    """Raised when ``ensure_schema`` refuses to open a database as-is.
+    """Raised when ``ensure_schema`` or a read-only open refuses a database as-is.
 
-    Three distinct refusals share this type, all because the engine has been
-    handed a database it cannot safely bring to a known state on its own:
+    Four distinct refusals share this type, all because the engine has been
+    handed a database it cannot safely bring to a known state on its own, or,
+    for the last, one it will not bring to a known state because the open is
+    read-only:
 
     * ``"populated_sub_floor"`` — the stamped ``user_version`` is below the
       version the bootstrap script assumes (empty), but the file already
@@ -653,15 +677,23 @@ class SchemaVersionError(EngravaError):
       this build's head version. The migration registry has no step to run
       and nothing tells the caller that the file was written by a newer
       engrava.
+    * ``"behind_head_read_only"``: raised by :func:`engrava.open_read_only`
+      only: the stamped ``user_version`` is lower than this build's head
+      version. A read-only open never migrates, and the library's reads assume
+      the head schema, so it refuses instead of reading a schema it does not
+      understand. Open the database once read-write (or run
+      ``engrava migrate``) first.
 
-    Constructed via :meth:`populated_sub_floor`, :meth:`stale_shape_sub_floor`
-    or :meth:`newer_than_head` rather than directly, so the message is always
-    built from the same version numbers the caller already has.
+    Constructed via :meth:`populated_sub_floor`, :meth:`stale_shape_sub_floor`,
+    :meth:`newer_than_head` or :meth:`behind_head_read_only` rather than
+    directly, so the message is always built from the same version numbers the
+    caller already has.
 
     Args:
         current_version: The database's stamped ``user_version``.
         reason: Which refusal this is — ``"populated_sub_floor"``,
-            ``"stale_shape_sub_floor"`` or ``"newer_than_head"``.
+            ``"stale_shape_sub_floor"``, ``"newer_than_head"`` or
+            ``"behind_head_read_only"``.
         message: Human-readable description, built by the named constructor.
 
     """
@@ -670,6 +702,10 @@ class SchemaVersionError(EngravaError):
         self.current_version = current_version
         self.reason = reason
         super().__init__(message)
+
+    def __reduce__(self) -> tuple[type[SchemaVersionError], tuple[int, str, str]]:
+        """Rebuild from all three constructor arguments, so a copy or a pickle round-trips."""
+        return (type(self), (self.current_version, self.reason, self.message))
 
     @classmethod
     def populated_sub_floor(cls, current_version: int, floor_version: int) -> SchemaVersionError:
@@ -748,6 +784,27 @@ class SchemaVersionError(EngravaError):
             "to open it — upgrade engrava before opening this database."
         )
         return cls(current_version, "newer_than_head", message)
+
+    @classmethod
+    def behind_head_read_only(cls, current_version: int, head_version: int) -> SchemaVersionError:
+        """Build the refusal for a read-only open of a database behind this build's head.
+
+        Args:
+            current_version: The database's stamped ``user_version``.
+            head_version: This build's head core schema version.
+
+        Returns:
+            A :class:`SchemaVersionError` describing the refusal.
+
+        """
+        message = (
+            f"Database is stamped user_version={current_version}, behind this "
+            f"engrava build's head version (v{head_version}). A read-only open "
+            "never migrates and this build's reads assume the head schema. "
+            "Open the database once read-write (engrava.open_store) or run "
+            "'engrava migrate' first, then open it read-only."
+        )
+        return cls(current_version, "behind_head_read_only", message)
 
 
 class DerivedRecordError(EngravaError):

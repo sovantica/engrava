@@ -16,6 +16,7 @@ Engrava does not make every write idempotent.
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
+| `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
 | `EngineOwnedFieldError` | `update_thought()` or `update_edge()` named an engine-owned field (`confirmation_count`, `access_count`, `last_accessed_at` or `action_outcome_score`); rejected before anything was read or written | Drop the field; use `confirm_thought()` for confirmations | No |
 | `InvalidRevisionTokenError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id; rejected before anything was read or written (in `upsert_by_hash()`, after the content-hash probe, with nothing written) | Pass the unchanged token a versioned read of the same entity returned | No |
 | `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()`, `get_edge_versioned()` and `get_action_versioned()` and, with `expected_revision`, by the four thought writes, `update_edge()`, `invalidate_edge()`, `update_action()` and the two deletes, before anything is written (for the two deletes, at their initial read: a value that turns malformed after it raises `StaleDataError`); `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
@@ -28,7 +29,7 @@ Engrava does not make every write idempotent.
 | Rising `fts_match_failure_count` | Search retried with sanitized FTS syntax; the vector and other hybrid arms can still contribute | Inspect warning logs and offending queries | Engrava already retries the FTS arm once |
 | Rising `vector_arm_degradation_count` | The vector arm returned no results for an all-zero or non-finite query vector, or an empty one on a store that declares no embedding dimension | Fix query embedding generation | No; the same vector degrades again |
 | `EmbeddingGenerationError` from single-item create/update | If this call owns its outermost transaction, the thought/update is committed; embedding is missing (create), or, only if the row already had one, left in place and now stale (update), otherwise still none. Nested inside the caller's own `suspend_auto_commit()`, nothing is durable yet: the *outermost* window's exit decides, and rollback reverts to whatever existed when that outermost window opened, not just to before this call: an earlier write to the same thought inside the same window is undone too, and a thought created inside that window no longer exists at all after rollback | If this call owned its transaction: look up the thought and repair its embedding, do not recreate it. If it was nested and the outer window rolled back, do not assume based on which call you issued; look the thought up by id first: absent means nothing this window wrote for it survived, including an earlier create in the same window: create it; present means it reverted to whatever state existed before the window opened: reissue the write against that state (a blind create instead raises `ValueError` on the still-existing id) | Only when durable: retry embedding, not creation/update. Otherwise, look the thought up first and branch on what you find: create it if absent, or reissue the update if it is present; do not retry blindly based on which call you originally issued |
-| `JournalIntegrityError`, `ExtensionMigrationError`, `SchemaVersionError`, `CoreMigrationError` | Store opening or migration was rejected; `CoreMigrationError` leaves the schema version at the last fully applied step | Stop writes, preserve the files, diagnose or restore. For `SchemaVersionError`, read `reason`: `newer_than_head` needs a newer Engrava; for the two sub-floor reasons, do not delete or re-initialise the file (see below) | No |
+| `JournalIntegrityError`, `ExtensionMigrationError`, `SchemaVersionError`, `CoreMigrationError` | Store opening or migration was rejected; `CoreMigrationError` leaves the schema version at the last fully applied step | Stop writes, preserve the files, diagnose or restore. For `SchemaVersionError`, read `reason`: `newer_than_head` needs a newer Engrava; `behind_head_read_only` (a read-only open of a database behind this build) needs one read-write open first; for the two sub-floor reasons, do not delete or re-initialise the file (see below) | No |
 | `EngravaError` caught as the base class | Depends on the subclass; the base type says nothing about what committed | Handle the specific subclasses above first and put a base-class handler after them; treat anything that reaches it as unclassified | Not on the base type alone |
 | `ConnectionQuarantinedError` | The store instance is terminally unusable | Close it, create a new store over a fresh connection, then reconcile durable state | Never on the same store |
 
@@ -127,11 +128,23 @@ carries `current_version` and a `reason`:
 
 - `newer_than_head`: the file was written by a newer Engrava. `engrava migrate`
   cannot help; upgrade Engrava before opening it.
+- `behind_head_read_only`: raised only by `open_read_only()`, which never
+  migrates. The file's schema is behind this build, and the library's reads
+  assume the current schema. Nothing was written. Open the database once
+  read-write (`open_store()`, or `engrava migrate`), then open it read-only.
 - `populated_sub_floor` and `stale_shape_sub_floor`: the file is stamped below
   the bootstrap floor and this build cannot tell which older version produced
   it, so it refuses instead of stamping it current. Do not delete or
   re-initialise it (even when no core table holds a row, it may carry data
   outside the core tables); preserve it and follow Backup & Recovery.
+
+`ReadOnlyOpenError` is the other refusal `open_read_only()` raises on purpose,
+for a missing file and for a WAL database in a directory the process cannot
+write while no writer holds it open (SQLite cannot create the `-shm` file a
+reader needs). Neither is a fault in the database, and nothing was written. The
+message names the cause and the ways out; the original `sqlite3` error is its
+`__cause__`. The open never falls back to `immutable=1`, which takes no locks and
+would read inconsistently once a writer appears.
 
 `CoreMigrationError` means a migration step returned without leaving the
 structure it targets (a column, table, index, foreign key, or trigger) in place.

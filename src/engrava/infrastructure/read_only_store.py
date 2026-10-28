@@ -21,12 +21,19 @@ The view rejects every application write the store offers, whether or not the
 protocols declare it: besides the core protocol's writes it blocks
 :meth:`invalidate_thought`, :meth:`invalidate_edge`, :meth:`run_hygiene`,
 :meth:`consolidate`, :meth:`retire_orphan_reflections` and
-:meth:`flush_access_buffer`.  The one forwarded method that lies outside the
-read protocol is :meth:`execute_mindql`, and it is forwarded only without
-extension commands: a non-empty ``extensions`` map is arbitrary caller code the
-view cannot vouch for, so it is refused.  The two sets of names beyond the
-protocols are declared below as ``_WRITES_BEYOND_THE_CORE_PROTOCOL`` and
-``_READS_BEYOND_THE_READ_PROTOCOL``.
+:meth:`flush_access_buffer`.  Besides the read protocol's reads it forwards
+:meth:`execute_mindql` (only without extension commands: a non-empty
+``extensions`` map is arbitrary caller code the view cannot vouch for, so it is
+refused) and the reads a read-only consumer needs that the protocol does not
+declare: :meth:`count_thoughts`, :meth:`search_reflections_only`,
+:meth:`consolidated_member_ids`, :meth:`consolidated_source_statuses`,
+:meth:`reflections_consolidated_from` and :meth:`thought_exists_by_source`, plus
+the two counters :attr:`fts_match_failure_count` and
+:attr:`vector_arm_degradation_count`.  Every forwarded read accepts exactly the
+keywords of the store method it forwards.  The sets of names beyond the
+protocols are declared below as ``_WRITES_BEYOND_THE_CORE_PROTOCOL``,
+``_READS_BEYOND_THE_READ_PROTOCOL`` and
+``_READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL``.
 
 Setup and ownership are not part of the view at all: ``close``,
 ``ensure_schema``, ``from_config``, ``verify_embedding_model``,
@@ -99,7 +106,23 @@ _WRITES_BEYOND_THE_CORE_PROTOCOL: frozenset[str] = frozenset(
 )
 
 # Guarded reads the view forwards beyond the read protocol's.
-_READS_BEYOND_THE_READ_PROTOCOL: frozenset[str] = frozenset({"execute_mindql"})
+_READS_BEYOND_THE_READ_PROTOCOL: frozenset[str] = frozenset(
+    {
+        "execute_mindql",
+        "count_thoughts",
+        "search_reflections_only",
+        "consolidated_member_ids",
+        "consolidated_source_statuses",
+        "reflections_consolidated_from",
+        "thought_exists_by_source",
+    }
+)
+
+# Read-only properties the view forwards beyond the read protocol's: in-memory
+# health counters of the wrapped store, so they need no suppression block.
+_READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL: frozenset[str] = frozenset(
+    {"fts_match_failure_count", "vector_arm_degradation_count"}
+)
 
 
 @runtime_checkable
@@ -137,6 +160,110 @@ class _MindQLStore(Protocol):
         extensions: dict[str, MindQLExtension] | None = None,
     ) -> MindQLResult:
         """Execute an already-parsed MindQL query."""
+        ...
+
+
+class _StoreReadsBeyondTheProtocol(Protocol):
+    """The slice of a store that holds what the read protocol does not declare.
+
+    That is the reads it omits, and the keywords it leaves out of
+    ``search_hybrid`` and ``get_edges``.  Private and narrower than the
+    constructor's requirement on purpose, for the same reason as
+    :class:`_MindQLStore`: the constructor accepts any
+    :class:`_SuppressibleReadStore`, so each such call narrows the wrapped store
+    to this protocol.  Every store accepted before is still accepted; a call on
+    one without the method or keyword raises the error a direct call would.
+    """
+
+    @property
+    def fts_match_failure_count(self) -> int:
+        """Return the store's cumulative primary-``MATCH`` failure count."""
+        ...
+
+    @property
+    def vector_arm_degradation_count(self) -> int:
+        """Return the store's cumulative degenerate-query-vector count."""
+        ...
+
+    async def get_edges(
+        self,
+        thought_id: str,
+        *,
+        direction: str = "BOTH",
+        limit: int | None = None,
+    ) -> list[EdgeRecord]:
+        """Retrieve edges connected to a thought."""
+        ...
+
+    async def search_hybrid(
+        self,
+        query_text: str,
+        query_vector: list[float] | None = None,
+        *,
+        top_k: int = 10,
+        fts_weight: float | None = None,
+        vector_weight: float | None = None,
+        recency_weight: float | None = None,
+        recency_half_life: int | None = None,
+        current_cycle: int | None = None,
+        recency_now: str | None = None,
+        recency_now_half_life: int | None = None,
+        fts_top_k: int = 50,
+        vector_top_k: int = 50,
+        priority_weight: float | None = None,
+        graph_weight: float | None = None,
+        graph_edge_decay: float | None = None,
+        include_reflections: bool = True,
+        reflection_boost: float | None = None,
+        thought_type: str | None = None,
+        lifecycle_status: str | None = None,
+        priority: str | None = None,
+        filters: MetadataFilter | None = None,
+        visibility: VisibilityQueryFilter | None = None,
+        collapse_key: str | Sequence[str] | None = None,
+        collapse_max_per_unit: int | None = None,
+        include_archived: bool = False,
+    ) -> HybridSearchResult:
+        """Hybrid search combining FTS5 + vector + recency + priority + graph signals."""
+        ...
+
+    async def count_thoughts(
+        self,
+        *,
+        lifecycle_status: str | None = None,
+        thought_type: str | None = None,
+        priority: str | None = None,
+        include_expired: bool = False,
+        filters: MetadataFilter | None = None,
+    ) -> int:
+        """Count thoughts matching the given filters."""
+        ...
+
+    async def search_reflections_only(
+        self,
+        query_text: str,
+        query_vector: list[float] | None = None,
+        *,
+        top_k: int = 10,
+        current_cycle: int | None = None,
+    ) -> HybridSearchResult:
+        """Return only REFLECTION thoughts ranked by cosine similarity."""
+        ...
+
+    async def consolidated_member_ids(self, reflection_id: str) -> list[str]:
+        """Return the source-thought ids a REFLECTION was consolidated from."""
+        ...
+
+    async def consolidated_source_statuses(self, reflection_id: str) -> list[str]:
+        """Return the lifecycle statuses of a REFLECTION's source thoughts."""
+        ...
+
+    async def reflections_consolidated_from(self, source_id: str) -> list[str]:
+        """Return REFLECTION ids that were consolidated from a source thought."""
+        ...
+
+    async def thought_exists_by_source(self, *, source: str, thought_type_value: str) -> bool:
+        """Check whether any thought with an exact source and thought_type exists."""
         ...
 
 
@@ -182,6 +309,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     ``run_hygiene``, ``consolidate``, ``retire_orphan_reflections`` and
     ``flush_access_buffer``).  ``execute_mindql`` is forwarded as a guarded read
     when called without extension commands and refused when called with any.
+    The reads a read-only consumer needs beyond the read protocol
+    (``count_thoughts``, ``search_reflections_only``, ``consolidated_member_ids``,
+    ``consolidated_source_statuses``, ``reflections_consolidated_from``,
+    ``thought_exists_by_source`` and the two health counters) are forwarded the
+    same way, and every forwarded read accepts the store method's full keyword set.
 
     Args:
         inner: The Engrava store to wrap.  Must expose the
@@ -378,6 +510,39 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 offset=offset,
             )
 
+    async def count_thoughts(
+        self,
+        *,
+        lifecycle_status: str | None = None,
+        thought_type: str | None = None,
+        priority: str | None = None,
+        include_expired: bool = False,
+        filters: MetadataFilter | None = None,
+    ) -> int:
+        """Count thoughts matching the given filters (delegated read).
+
+        Args:
+            lifecycle_status: Filter by lifecycle status.
+            thought_type: Filter by thought type.
+            priority: Filter by priority level.
+            include_expired: If True, include expired thoughts.
+            filters: Optional metadata filter, the same one ``list_thoughts``
+                takes, forwarded verbatim.
+
+        Returns:
+            Number of thoughts matching the filters.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.count_thoughts(
+                lifecycle_status=lifecycle_status,
+                thought_type=thought_type,
+                priority=priority,
+                include_expired=include_expired,
+                filters=filters,
+            )
+
     async def search_similar(
         self,
         query_vector: list[float],
@@ -455,6 +620,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         recency_now_half_life: int | None = None,
         fts_top_k: int = 50,
         vector_top_k: int = 50,
+        priority_weight: float | None = None,
+        graph_weight: float | None = None,
+        graph_edge_decay: float | None = None,
+        include_reflections: bool = True,
+        reflection_boost: float | None = None,
         thought_type: str | None = None,
         lifecycle_status: str | None = None,
         priority: str | None = None,
@@ -486,6 +656,13 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             vector_top_k: Minimum candidate pool from vector search before
                 fusion; raised to ``top_k`` when smaller, before any
                 collapse-pool widening. Same range and errors as ``top_k``.
+            priority_weight: Optional priority fusion-weight override.
+            graph_weight: Optional graph signal fusion-weight override.
+            graph_edge_decay: Optional graph edge decay override.
+            include_reflections: When ``False``, REFLECTION thoughts are
+                excluded from results.
+            reflection_boost: Multiplier applied to REFLECTION thought scores.
+                ``None`` uses the store's configured value.
             thought_type: Optional exact-equality filter, forwarded verbatim.
             lifecycle_status: Optional exact-equality filter, forwarded
                 verbatim.
@@ -501,8 +678,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             backends.
 
         """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
         async with self._reading():
-            return await self._inner.search_hybrid(
+            return await store.search_hybrid(
                 query_text,
                 query_vector,
                 top_k=top_k,
@@ -515,6 +693,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 recency_now_half_life=recency_now_half_life,
                 fts_top_k=fts_top_k,
                 vector_top_k=vector_top_k,
+                priority_weight=priority_weight,
+                graph_weight=graph_weight,
+                graph_edge_decay=graph_edge_decay,
+                include_reflections=include_reflections,
+                reflection_boost=reflection_boost,
                 thought_type=thought_type,
                 lifecycle_status=lifecycle_status,
                 priority=priority,
@@ -525,10 +708,66 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 include_archived=include_archived,
             )
 
+    async def search_reflections_only(
+        self,
+        query_text: str,
+        query_vector: list[float] | None = None,
+        *,
+        top_k: int = 10,
+        current_cycle: int | None = None,
+    ) -> HybridSearchResult:
+        """Return only REFLECTION thoughts ranked by cosine similarity (delegated read).
+
+        Args:
+            query_text: Text used for auto-embedding when no ``query_vector`` is
+                supplied and the wrapped store has an embedding provider.
+            query_vector: Embedding vector for cosine similarity ranking.
+            top_k: Maximum number of results to return.
+            current_cycle: Current cycle for optional recency blending.
+
+        Returns:
+            A ``HybridSearchResult`` containing only REFLECTION thoughts.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.search_reflections_only(
+                query_text,
+                query_vector,
+                top_k=top_k,
+                current_cycle=current_cycle,
+            )
+
     async def metrics(self) -> EngravaMetrics:
         """Return a point-in-time metrics snapshot from the wrapped store."""
         async with self._reading():
             return await self._inner.metrics()
+
+    @property
+    def fts_match_failure_count(self) -> int:
+        """Return how many primary FTS5 ``MATCH`` executions have failed.
+
+        The wrapped store's in-memory health counter, read as it stands; it is
+        not a database read, so it needs no access-tracking suppression.
+
+        Returns:
+            The cumulative primary-``MATCH`` failure count of the wrapped store.
+
+        """
+        return cast("_StoreReadsBeyondTheProtocol", self._inner).fts_match_failure_count
+
+    @property
+    def vector_arm_degradation_count(self) -> int:
+        """Return how many vector-arm searches degraded to an empty result.
+
+        The wrapped store's in-memory health counter, read as it stands; it is
+        not a database read, so it needs no access-tracking suppression.
+
+        Returns:
+            The cumulative degenerate-query-vector count of the wrapped store.
+
+        """
+        return cast("_StoreReadsBeyondTheProtocol", self._inner).vector_arm_degradation_count
 
     async def max_cycle(self) -> int:
         """Return the wrapped store's cognitive-cycle high-water mark.
@@ -567,19 +806,24 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         thought_id: str,
         *,
         direction: str = "BOTH",
+        limit: int | None = None,
     ) -> list[EdgeRecord]:
         """Retrieve edges connected to a thought.
 
         Args:
             thought_id: UUID of the thought.
             direction: 'IN', 'OUT', or 'BOTH'.
+            limit: If given, bound the result to this many edges, keeping the
+                highest-``weight`` ones first. ``None`` returns every matching
+                edge. Forwarded verbatim.
 
         Returns:
             List of matching edge records.
 
         """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
         async with self._reading():
-            return await self._inner.get_edges(thought_id, direction=direction)
+            return await store.get_edges(thought_id, direction=direction, limit=limit)
 
     async def list_edges(
         self,
@@ -663,6 +907,65 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         """
         async with self._reading():
             return await self._inner.get_actions(thought_id)
+
+    async def consolidated_member_ids(self, reflection_id: str) -> list[str]:
+        """Return the source-thought ids a REFLECTION was consolidated from (delegated read).
+
+        Args:
+            reflection_id: UUID of the REFLECTION.
+
+        Returns:
+            The source thought ids; empty when the REFLECTION has none.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.consolidated_member_ids(reflection_id)
+
+    async def consolidated_source_statuses(self, reflection_id: str) -> list[str]:
+        """Return the lifecycle statuses of a REFLECTION's source thoughts (delegated read).
+
+        Args:
+            reflection_id: UUID of the REFLECTION.
+
+        Returns:
+            The ``lifecycle_status`` of each source thought.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.consolidated_source_statuses(reflection_id)
+
+    async def reflections_consolidated_from(self, source_id: str) -> list[str]:
+        """Return REFLECTION ids that were consolidated from a source thought (delegated read).
+
+        Args:
+            source_id: UUID of the source thought.
+
+        Returns:
+            The ids of the REFLECTIONs that name *source_id* as a source.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.reflections_consolidated_from(source_id)
+
+    async def thought_exists_by_source(self, *, source: str, thought_type_value: str) -> bool:
+        """Check whether any thought with an exact source and thought_type exists (delegated read).
+
+        Args:
+            source: Exact ``source`` field value to match.
+            thought_type_value: ``thought_type`` enum string (e.g. ``"REFLECTION"``).
+
+        Returns:
+            ``True`` if at least one matching thought exists.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.thought_exists_by_source(
+                source=source, thought_type_value=thought_type_value
+            )
 
     async def execute_mindql(
         self,

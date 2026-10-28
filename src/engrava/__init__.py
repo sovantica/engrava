@@ -66,6 +66,7 @@ from engrava.domain.exceptions import (
     InvalidRevisionTokenError,
     InvalidTransitionError,
     JournalIntegrityError,
+    ReadOnlyOpenError,
     ReadOnlyViolationError,
     RecencyModeConflictError,
     ReferentialIntegrityError,
@@ -130,6 +131,7 @@ from engrava.embeddings.sentence_transformer import SentenceTransformerProvider
 from engrava.extensions.discovery import discover_manifests
 from engrava.extensions.dreaming import DreamingExtension
 from engrava.extensions.structural_split import SplitMode, StructuralSplitProducer
+from engrava.infrastructure.opener import open_read_only, open_store
 from engrava.infrastructure.read_only_store import ReadOnlyEngrava
 from engrava.infrastructure.service_manager import EngravaManager
 from engrava.infrastructure.sqlite.core.restore_epoch import MalformedRestoreEpochError
@@ -245,6 +247,7 @@ __all__ = [
     "ReadOnlyCursor",
     "ReadOnlyEngrava",
     "ReadOnlyMindStore",
+    "ReadOnlyOpenError",
     "ReadOnlyViolationError",
     "RecencyModeConflictError",
     "RecencySignal",
@@ -281,6 +284,8 @@ __all__ = [
     "WriteLockTimeoutError",
     "discover_manifests",
     "load_config",
+    "open_read_only",
+    "open_store",
     "parse",
     "percept",
     "resolve_embedding_provider",

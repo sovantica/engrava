@@ -127,53 +127,32 @@ reports the REFLECTION coverage dreaming produces. See
 
 ```python
 import asyncio
-import sys
-import aiosqlite
-from engrava import SqliteEngravaCore
 
-
-async def _close_quietly(conn: aiosqlite.Connection) -> None:
-    """Close *conn*, reporting rather than raising if the close itself fails.
-
-    ``aiosqlite.Connection.__aexit__`` is an unconditional ``await
-    close()``, so a bare ``async with aiosqlite.connect(...)`` would let a
-    close failure here replace whatever the block above actually raised.
-    Used only from the exception path below -- the ordinary success-path
-    close still propagates a genuine failure normally.
-    """
-    try:
-        await conn.close()
-    except Exception as exc:  # noqa: BLE001 - deliberately broad: never replace the real error
-        print(f"warning: failed to close the database connection: {exc}", file=sys.stderr)
+from engrava import open_store
 
 
 async def main() -> None:
-    # SqliteEngravaCore wraps an open aiosqlite connection.
-    # Use ":memory:" for experimentation, or a file path to persist.
-    conn = await aiosqlite.connect(":memory:")
-    try:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
+    # open_store opens the database, applies the schema, and closes the
+    # connection when the block ends. Use ":memory:" for experimentation, or a
+    # file path to persist.
+    async with open_store(":memory:") as store:
         print("Store ready!")
-    except BaseException:
-        await _close_quietly(conn)
-        raise
-    else:
-        await conn.close()
 
 asyncio.run(main())
 ```
 
-> The rest of this page assumes you are inside the `try` block above, so
-> `store` and `conn` are in scope. For a configuration-driven alternative,
-> use `await SqliteEngravaCore.from_config("engrava.yaml")` (it opens and owns
-> the connection for you). A bare `async with aiosqlite.connect(...)` looks
-> like a shortcut for the same thing, but its `__aexit__` unconditionally
-> calls `close()`: if the block raised, a close failure there replaces the
-> real error. See ["Graceful shutdown"](deployment.md#graceful-shutdown) for
-> why the explicit `try`/`except`/`else` shape above is what production code
-> should use instead.
+> The rest of this page assumes you are inside the `async with` block above, so
+> `store` is in scope. For a configuration-driven alternative, pass the
+> configuration: `open_store("memory.db", config=load_config("engrava.yaml"))`
+> (the first argument is the database path; the configuration's own
+> `database.path` is ignored). If the block raises, a failure to close the
+> connection is logged rather than allowed to replace the real error. To read a
+> database without ever writing to it, use `open_read_only("memory.db")`; see
+> [Open a store from a path](api-reference.md#open-a-store-from-a-path). If you
+> need to own the connection yourself, `SqliteEngravaCore(conn)` over an
+> `aiosqlite` connection still works; see
+> ["Graceful shutdown"](deployment.md#graceful-shutdown) for the close shape
+> that keeps a close failure from hiding the real error.
 
 ## Store and search a memory: the short way
 
@@ -319,19 +298,18 @@ for thought_id, score in await store.search_similar(vector, top_k=5):
 ## Query with MindQL
 
 ```python
-from engrava import MindQLExecutor, parse
+from engrava import parse
 
-# MindQLExecutor runs against an aiosqlite connection; parse the string first.
-executor = MindQLExecutor(conn)
+# The store runs a parsed query; parse the string first.
 
 # Find observations
-result = await executor.execute(
+result = await store.execute_mindql(
     parse("FIND thoughts WHERE thought_type = 'OBSERVATION' LIMIT 10")
 )
 print(f"Found {len(result.rows)} thoughts")
 
 # Count active thoughts
-result = await executor.execute(
+result = await store.execute_mindql(
     parse("COUNT thoughts WHERE lifecycle_status = 'ACTIVE'")
 )
 print(f"Active thoughts: {result.count}")

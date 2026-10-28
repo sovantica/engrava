@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import quote
 
 import aiosqlite
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: Seconds of event-loop time after which :func:`connect` starts no new poll of
 #: aiosqlite's worker thread after a failed connect.
@@ -41,6 +45,29 @@ async def connect(
     except BaseException:
         await _wait_for_worker_stop(_stopping_worker_thread(conn))
         raise
+
+
+def read_only_uri(path: Path) -> str:
+    """Return the SQLite URI that opens *path* read-only, for ``connect(..., uri=True)``.
+
+    The path is made absolute (a relative one resolves against the current
+    working directory at the time of the call) and percent-encoded, so a space,
+    ``%``, ``?``, ``#`` or a non-ASCII character in a file name is part of the
+    name and never URI syntax. The URI carries ``mode=ro`` and nothing else:
+    ``immutable`` is never set, because it takes no locks and reads a database
+    inconsistently once a writer appears.
+
+    Args:
+        path: The database file. Need not exist; opening it read-only then fails.
+
+    Returns:
+        A ``file:`` URI ending in ``?mode=ro``.
+
+    """
+    posix = path.resolve().as_posix()
+    if not posix.startswith("/"):
+        posix = f"/{posix}"
+    return f"file:{quote(posix)}?mode=ro"
 
 
 def _stopping_worker_thread(conn: object) -> threading.Thread | None:

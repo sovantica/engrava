@@ -78,18 +78,14 @@ to assemble:
 ```python
 import asyncio
 
-import aiosqlite
-
-from engrava import SqliteEngravaCore
+from engrava import open_store
 
 
 async def main() -> None:
-    # SqliteEngravaCore wraps an open aiosqlite connection.
-    async with aiosqlite.connect(":memory:") as conn:
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
-
+    # open_store opens the database, applies the schema, and closes the
+    # connection when the block ends. Use ":memory:" for experimentation, or a
+    # file path to persist.
+    async with open_store(":memory:") as store:
         await store.remember("Python is great for AI agents")
         await store.remember("SQLite needs no server")
 
@@ -118,6 +114,13 @@ From here, link thoughts with [typed edges](#edge-based-knowledge-graph),
 query them with [MindQL](#mindql-query-language), or run the full
 ingest, dream and search tour in the [Quick Start guide](https://github.com/sovantica/engrava/blob/main/docs/quickstart.md).
 
+`open_store("memory.db")` creates the file if it does not exist and brings an
+existing database to the current schema. To read a database without ever
+writing to it (no migration, no journal-mode switch, no new file), use
+`open_read_only("memory.db")`, which yields a view whose writes raise
+`ReadOnlyViolationError`; see the
+[API reference](https://github.com/sovantica/engrava/blob/main/docs/api-reference.md#open-a-store-from-a-path).
+
 ### Configuration-Driven Setup
 
 ```python
@@ -128,6 +131,10 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
     # The schema is already applied by from_config.
     thought = await store.get_thought("some-id")
 ```
+
+To use the same configuration with `open_store`, pass it as `config`:
+`open_store("memory.db", config=load_config("engrava.yaml"))`. The database
+path is the first argument; the configuration's own `database.path` is ignored.
 
 See [docs/configuration.md](https://github.com/sovantica/engrava/blob/main/docs/configuration.md) for the full YAML schema.
 

@@ -127,20 +127,26 @@ a complete reference consumer: it splits a thought's content into paragraphs and
 derives one linked child per paragraph, running purely on the stored text: no
 model, no network, no external service.
 
-```python
-import aiosqlite
-from engrava import DeriveGates, SqliteEngravaCore, StructuralSplitProducer
+The configuration names the hooks class by its dotted import path, and the
+store instantiates it with its default arguments (to pass a configured instance,
+build the store with the `hooks=` constructor keyword instead):
 
-conn = await aiosqlite.connect("engrava.db")
-conn.row_factory = aiosqlite.Row
-store = SqliteEngravaCore(
-    conn,
-    hooks=StructuralSplitProducer(),
-    derive_gates=DeriveGates(enabled=True),
+```python
+from pathlib import Path
+
+from engrava import DeriveGates, EngravaConfig, open_store
+
+# open_store's first argument names the database, so the configuration's own
+# path is ignored.
+config = EngravaConfig(
+    database_path=Path("engrava.db"),
+    hooks_class="engrava.extensions.structural_split.StructuralSplitProducer",
+    derive=DeriveGates(enabled=True),
 )
-await store.ensure_schema()
-# Storing a multi-paragraph thought now also persists one derived child per
-# paragraph, each carrying a DERIVED_FROM edge back to the source.
+async with open_store("engrava.db", config=config) as store:
+    # Storing a multi-paragraph thought now also persists one derived child per
+    # paragraph, each carrying a DERIVED_FROM edge back to the source.
+    ...
 ```
 
 To write your own, subclass `DefaultEngravaHooks` and add `derive_records`:

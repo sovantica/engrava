@@ -48,7 +48,7 @@ async def main() -> None:
 
 ## The database files on disk
 
-In WAL mode (the default for file databases opened via `from_config`), SQLite
+In WAL mode (the default for file databases opened via `from_config` or `open_store`), SQLite
 keeps **three** files side by side:
 
 | File | Purpose |
@@ -225,6 +225,49 @@ matters for your deployment, treat a `ConnectionQuarantinedError` from
 `close()` as a signal to end the process explicitly (rather than trusting the
 ordinary shutdown path): that is a choice about how you exit, not a fix to
 either delay.
+
+## Serving a database read-only
+
+A component that only reads a database another application writes (a dashboard,
+a retrieval sidecar, an MCP server in read-only mode) opens it with
+[`open_read_only()`](api-reference.md#open-a-store-from-a-path). The connection is
+a SQLite `mode=ro` connection, so the process needs no write access to the
+database file, and the open never switches the journal mode, migrates, or
+creates a file.
+
+- **File and directory permissions.** A rollback-journal database opens with read
+  permission on the file alone, even in a directory the process cannot write. A
+  WAL database is different: SQLite keeps a shared-memory file (`-shm`) beside it
+  that every reader must be able to open. While the writing application holds the
+  database open, `-shm` and `-wal` exist, and a read-only process that can open
+  them (run it as the same user, or give it the same group access) reads normally
+  from a directory it cannot write. When no writer holds it open (the writer closed it
+  cleanly, so `-shm` and `-wal` are gone) and the directory is not writable,
+  SQLite cannot create `-shm`, and `open_read_only()` raises `ReadOnlyOpenError`
+  naming that cause. Make the directory writable by the reading process, serve
+  the database while the writer is running, or switch the database to the
+  rollback journal (`PRAGMA journal_mode=DELETE`, from a process that can write
+  it). The open never falls back to SQLite's `immutable=1`: it takes no locks, so
+  a writer that appears later would be read inconsistently.
+- **Sidecar files.** In a writable directory, a read-only open of a WAL database
+  may create `-shm` and `-wal` beside it. That is SQLite's locking, not a write to
+  the database's content.
+- **The schema must be current.** A database whose schema is behind this build
+  raises `SchemaVersionError` (reason `"behind_head_read_only"`): the library's
+  reads assume the current schema and a read-only open never migrates. Open it
+  once with `open_store()`, or run `engrava migrate`, from the application that
+  owns the database, then serve it read-only. A database written by a newer
+  engrava raises it with reason `"newer_than_head"`.
+- **Vectors are read from the `embedding` table.** A read-only open always uses
+  the NumPy vector backend, even when the configuration names `sqlite-vec`, and
+  logs one line saying so. An existing sqlite-vec index can be empty or stale (a
+  writer on the NumPy backend re-embeds a row without touching the index), and
+  setting one up is a write, so a reader does not trust it. NumPy reads every
+  vector from the table, so results are correct, at a cost in memory and latency
+  that grows with the store: in the project's own measurements the NumPy backend
+  took about 1.5 seconds per query at 100,000 thoughts and ran out of memory at
+  about a million. For a store that size, serve queries from the process that owns
+  the sqlite-vec index.
 
 ## See also
 

@@ -7,8 +7,8 @@ which writer topologies are supported.
 
 ## WAL: many readers, one writer
 
-File databases opened via `from_config` use **WAL** (write-ahead logging) mode
-**by default**: it is the `database.wal_mode` setting. Setting it to `false`
+File databases opened via `from_config` or `open_store` use **WAL** (write-ahead
+logging) mode **by default**: it is the `database.wal_mode` setting. Setting it to `false`
 skips this pragma: a brand-new database then keeps SQLite's own default
 rollback journal, but an existing database that is already in WAL mode stays
 in WAL mode, since engrava issues no pragma to change it back. Outside WAL,
@@ -358,7 +358,8 @@ store = SqliteEngravaCore(
 )
 ```
 
-or via `from_config(..., write_lock_acquire_timeout_seconds=...)`. Raise it
+or via `open_store(..., write_lock_acquire_timeout_seconds=...)` or
+`from_config(..., write_lock_acquire_timeout_seconds=...)`. Raise it
 if your own provider's or batch's worst case is close to or above the
 default: a legitimate hold longer than the configured value fails loudly
 instead of completing, and that failure looks identical to the deadlock case
@@ -636,7 +637,7 @@ it), SQLite waits up to the **busy timeout** before giving up with
 
 How the timeout is set depends on how the store opened its connection:
 
-- **`from_config` and `EngravaManager`** (engrava owns the connection) open it
+- **`open_store`, `from_config` and `EngravaManager`** (engrava owns the connection) open it
   with `PRAGMA busy_timeout=5000` **explicitly**: a second connection waits up to
   **5 s** for a lock instead of failing immediately. These paths also set
   `PRAGMA synchronous=NORMAL`, the documented-safe companion to WAL (durable
@@ -835,6 +836,37 @@ taken, `WriteLockTimeoutError` when a task cannot get this store's own write
 lock. For every path that has no such guard, treat **one writer per database
 file** as the contract. If you need multiple independent writers, give each its
 own database (next section).
+
+## A read-only reader beside a writing application
+
+A second process that only reads a database another application writes should
+open it with [`open_read_only()`](api-reference.md#open-a-store-from-a-path)
+instead of opening it read-write. Its connection is a SQLite `mode=ro`
+connection: it takes SQLite's read locks like any reader, so under WAL it never
+blocks the writer and sees a consistent snapshot, and it never writes the
+database's content, switches the journal mode or migrates the schema. This is
+the supported shape for the "many readers" half of the model above; it is not a
+second writer, so it does not fall under the single-writer limit in
+[Multiple stores, one database file](#multiple-stores-one-database-file).
+
+- **The `-shm` requirement.** A reader of a WAL database must be able to open the
+  shared-memory file (`-shm`) beside it. While the writer holds the database open
+  the file exists, and a reader that can open it (the same user, or the same group
+  access) works from a directory it cannot write. If the
+  writer has closed it cleanly, `-shm` and `-wal` are gone, and in a directory the
+  reader cannot write SQLite cannot create them: `open_read_only()` raises
+  `ReadOnlyOpenError`. Make the directory writable by the reader, switch the
+  database to the rollback journal, or start the reader while the writer is
+  running. It never falls back to `immutable=1`, which takes no locks and would
+  read a database a writer later changes inconsistently.
+- **Sidecar files.** In a writable directory the reader may create `-shm` and
+  `-wal` itself. That is SQLite's locking, not a content write.
+- **A writer's changes after the open.** The reader sees each commit the writer
+  makes as it happens, as any WAL reader does; it does not need to reopen. It
+  keeps no vector index of its own, so a vector search reads the `embedding` table
+  every time (see [Deployment](deployment.md#serving-a-database-read-only)).
+- **A schema behind this build** raises `SchemaVersionError` with reason
+  `"behind_head_read_only"`; the reader never migrates.
 
 ## Per-service isolation
 
