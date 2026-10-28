@@ -356,7 +356,9 @@ restore began, and a repeated copy of an id within one snapshot, come back above
 row keeps the snapshot's revision.
 
 **What you see.** A restored row's `revision` can be higher than the one in the snapshot file. Nothing else in a
-restore's output changes.
+restore's output changes. A restore takes longer, because keeping revisions moving forward costs two extra
+statements for every thought, edge and action record. In one measurement, 20,000 thoughts took about 70% longer to
+restore into an empty database, and about a third longer onto rows the database already held.
 
 **Behaviour change: `ReadOnlyEngrava` rejects every store write with `ReadOnlyViolationError`, and forwards
 `execute_mindql` without extensions.**
