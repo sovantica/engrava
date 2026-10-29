@@ -78,19 +78,18 @@ jobs:
   dependency-audit:
     name: Dependency CVE audit
     runs-on: ubuntu-latest
+    env:
+      # The auditor lives in its own environment, outside the one it audits.
+      AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
-      # Install the package NON-editable so pip-audit can resolve and audit the
-      # engrava distribution itself. An editable install (`-e`) builds an
-      # `*.editable` wheel that pip-audit reports as a SkippedDependency, and
-      # `--strict` hard-fails on ANY skip ("distribution marked as editable").
-      # A plain `pip install .` produces a normal, auditable distribution, so
-      # --strict still fails on a real CVE or collection failure — without
-      # tripping on the self-package.
+      # Install the package NON-editable so the audited environment holds the
+      # declared dependency set and the installed engrava distribution, not a
+      # development checkout.
       - name: Install package
         run: |
           # Upgrade pip first: pip-audit --strict audits the whole environment,
@@ -99,10 +98,18 @@ jobs:
           # to the latest pip clears it for real rather than ignoring the finding.
           python -m pip install --upgrade pip
           pip install .
+      # pip-audit is installed into a venv of its own and pointed at the audited
+      # environment's site-packages. Installing it into the audited environment
+      # would let its own dependencies (requests, certifi, urllib3, ...) upgrade a
+      # pinned, vulnerable distribution before the audit looks at it.
+      - name: Install pip-audit in its own environment
+        run: |
+          python -m venv "${AUDIT_VENV}"
+          "${AUDIT_VENV}/bin/pip" install pip-audit
       - name: Run pip-audit
         run: |
-          pip install pip-audit
-          pip-audit --strict
+          audited_purelib="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          "${AUDIT_VENV}/bin/pip-audit" --strict --path "${audited_purelib}"
 
   # Warm the HuggingFace model cache exactly once before the test matrix.
   # The benchmark tests load a real sentence-transformers model
@@ -270,3 +277,50 @@ jobs:
             exit 0
           fi
           python3 scripts/check_publish_denylist.py --tree
+
+  # Runs the suite with every runtime dependency at the lowest version
+  # pyproject.toml declares, on the lowest supported Python, so a floor that
+  # the code no longer works with fails here and not in a user's environment.
+  # The floors are not written a second time: scripts/floor_constraints.py reads
+  # them from [project] dependencies. Each install step below takes the
+  # constraints file, and the check right before pytest compares the installed
+  # versions with the floors, because a step that missed the file (or a test
+  # dependency that wants a newer runtime dependency) would otherwise let the
+  # suite run above the floors while this job claims it ran at them. Same cache
+  # warm-up and offline rules as the `test` job.
+  min-versions:
+    name: Minimum dependency versions
+    needs: warm-hf-cache
+    runs-on: ubuntu-latest
+    env:
+      CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Restore HuggingFace models
+        id: hf-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-sentence-transformers-minilm-l6-l12-v1
+      - name: Write the floor constraints
+        run: python scripts/floor_constraints.py > "${CONSTRAINTS_FILE}"
+      - name: Install CPU-only torch
+        run: python -m pip install -c "${CONSTRAINTS_FILE}" --no-deps torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install dependencies
+        run: pip install -c "${CONSTRAINTS_FILE}" -e ".[dev]"
+      - name: Check CPU-only torch
+        run: python scripts/check_cpu_only_torch.py
+      - name: Check the runtime dependencies are at their floors
+        run: python scripts/floor_constraints.py --check
+      - name: Run tests
+        env:
+          HF_HUB_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          TRANSFORMERS_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: pytest --cov --cov-fail-under=90 -q

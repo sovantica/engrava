@@ -29,6 +29,7 @@ import aiosqlite
 import pytest
 
 from engrava import ConnectionQuarantinedError, SqliteEngravaCore
+from tests._aiosqlite_worker import settle_quarantined_connection
 from tests.test_partial_field_updates import _thought
 
 if TYPE_CHECKING:
@@ -168,11 +169,9 @@ async def _in_memory_store() -> SqliteEngravaCore:
     ``db``/``store`` helpers elsewhere in this suite for the pattern) --
     otherwise aiosqlite's non-daemon connection worker thread is never told to
     stop and the test process hangs at interpreter shutdown. A test that
-    *does* quarantine the connection does not need to: ``_quarantine_connection``
-    already schedules the real connection's own close, matching the existing
-    quarantine tests elsewhere in this suite (e.g.
-    ``tests/test_referential_integrity.py``), which likewise never call
-    ``close()`` themselves after quarantining.
+    *does* quarantine the connection does not call ``close()``:
+    ``_quarantine_connection`` already schedules the real connection's own close.
+    It waits for that close instead, with ``settle_quarantined_connection``.
     """
     db = await aiosqlite.connect(":memory:")
     db.row_factory = aiosqlite.Row
@@ -238,15 +237,17 @@ class TestFailedCommitRollsBackTheTransaction:
 class TestFailedRollbackAfterFailedCommitQuarantines:
     """When the compensating rollback itself cannot be trusted either.
 
-    Neither test here closes the store's connection explicitly: quarantining
-    already schedules the real connection's own close (see
-    ``_in_memory_store``'s docstring).
+    Quarantining schedules the real connection's own close and returns without
+    waiting for it, so each test here waits for that close and for the worker to
+    exit before it ends (``settle_quarantined_connection``): a worker still
+    answering when the test's event loop closes dies on aiosqlite 0.20.
     """
 
     async def test_quarantines_and_chains_both_failures(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         store = await _in_memory_store()
+        conn = store._db
         commit_error = sqlite3.OperationalError("database is locked")
         rollback_error = sqlite3.OperationalError("disk I/O error")
 
@@ -259,17 +260,21 @@ class TestFailedRollbackAfterFailedCommitQuarantines:
         monkeypatch.setattr(store._db, "commit", failing_commit)
         monkeypatch.setattr(store._db, "rollback", failing_rollback)
 
-        with pytest.raises(sqlite3.OperationalError) as excinfo:
-            await store.create_thought(_thought("t-1"))
+        try:
+            with pytest.raises(sqlite3.OperationalError) as excinfo:
+                await store.create_thought(_thought("t-1"))
 
-        assert excinfo.value is commit_error
-        assert excinfo.value.__cause__ is rollback_error
-        assert store._connection_quarantined is True
+            assert excinfo.value is commit_error
+            assert excinfo.value.__cause__ is rollback_error
+            assert store._connection_quarantined is True
+        finally:
+            await settle_quarantined_connection(store, conn)
 
     async def test_quarantined_connection_refuses_further_writes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         store = await _in_memory_store()
+        conn = store._db
         commit_error_message = "database is locked"
         rollback_error_message = "disk I/O error"
 
@@ -282,11 +287,14 @@ class TestFailedRollbackAfterFailedCommitQuarantines:
         monkeypatch.setattr(store._db, "commit", failing_commit)
         monkeypatch.setattr(store._db, "rollback", failing_rollback)
 
-        with pytest.raises(sqlite3.OperationalError):
-            await store.create_thought(_thought("t-1"))
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await store.create_thought(_thought("t-1"))
 
-        with pytest.raises(ConnectionQuarantinedError):
-            await store.create_thought(_thought("t-unrelated-after-quarantine"))
+            with pytest.raises(ConnectionQuarantinedError):
+                await store.create_thought(_thought("t-unrelated-after-quarantine"))
+        finally:
+            await settle_quarantined_connection(store, conn)
 
 
 # ---------------------------------------------------------------------------
@@ -327,10 +335,11 @@ class TestCancellationDuringCommit:
         caller must see that cancellation, not the original commit error, and
         the connection must still be quarantined since the transaction's real
         state was never confirmed. Does not close the connection explicitly --
-        quarantining already schedules that (see ``_in_memory_store``'s
-        docstring).
+        quarantining already schedules that -- but waits for it (see
+        ``_in_memory_store``'s docstring).
         """
         store = await _in_memory_store()
+        conn = store._db
         commit_error_message = "database is locked"
 
         async def failing_commit() -> None:
@@ -342,7 +351,10 @@ class TestCancellationDuringCommit:
         monkeypatch.setattr(store._db, "commit", failing_commit)
         monkeypatch.setattr(store._db, "rollback", cancelling_rollback)
 
-        with pytest.raises(asyncio.CancelledError):
-            await store.create_thought(_thought("t-1"))
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await store.create_thought(_thought("t-1"))
 
-        assert store._connection_quarantined is True
+            assert store._connection_quarantined is True
+        finally:
+            await settle_quarantined_connection(store, conn)

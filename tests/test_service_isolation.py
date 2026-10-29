@@ -11,7 +11,6 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import datetime
 import hashlib
 import json
@@ -60,6 +59,7 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _close_quietly,
     _run_cleanup_step_quietly,
 )
+from tests._aiosqlite_worker import stop_worker, wait_for_worker_exit, worker_is_alive
 
 
 def _entry_names(directory: Path) -> list[str]:
@@ -622,10 +622,10 @@ class TestEngravaManager:
             # signal to bridge into asyncio, so a short busy-wait is the
             # correct tool here, not an ``asyncio.Event``.
             deadline = time.monotonic() + 2.0
-            while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
 
-            assert not conn._thread.is_alive(), (
+            assert not worker_is_alive(conn), (
                 "aiosqlite's non-daemon connection worker thread survived the "
                 "cancellation -- it will block interpreter shutdown exactly "
                 "like the corrupt-file hang this fix addresses"
@@ -635,12 +635,7 @@ class TestEngravaManager:
             # worker thread running past this test. It is not a daemon, so
             # if it survived, it would otherwise block interpreter shutdown,
             # turning "this one test fails" into "the process hangs at exit".
-            if conn._thread.is_alive():
-                stopped = conn.stop()
-                if stopped is not None:
-                    with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(stopped, timeout=5)
-                conn._thread.join(timeout=5)
+            await stop_worker(conn)
 
     async def test_close_all_continues_past_a_cancelled_store_and_reraises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -676,19 +671,14 @@ class TestEngravaManager:
             with pytest.raises(asyncio.CancelledError):
                 await mgr.close_all()
 
-            assert not conn_a._thread.is_alive(), "store A's own worker survived its own close"
-            assert not conn_b._thread.is_alive(), (
+            assert await wait_for_worker_exit(conn_a), "store A's own worker survived its own close"
+            assert await wait_for_worker_exit(conn_b), (
                 "store B's worker survived -- close_all() abandoned it after "
                 "store A's close raised a cancellation"
             )
         finally:
             for conn in (conn_a, conn_b):
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
 
     async def test_create_store_failure_survives_a_failing_cleanup_close(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -754,10 +744,10 @@ class TestEngravaManager:
             conn = opened[0]
 
             deadline = time.monotonic() + 2.0
-            while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
 
-            assert not conn._thread.is_alive(), (
+            assert not worker_is_alive(conn), (
                 "the connection's non-daemon worker thread survived a "
                 "failing cleanup close -- a leaked-worker regression here "
                 "would otherwise be left to interpreter shutdown instead "
@@ -765,12 +755,7 @@ class TestEngravaManager:
             )
         finally:
             for conn in opened:
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
 
     async def test_peek_schema_version_failure_survives_a_failing_cleanup_close(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2489,9 +2474,9 @@ class TestManagerLifecycleLockOrdering:
         assert db_path.exists(), "the store's schema was written before its connection closed"
 
         deadline = time.monotonic() + 2.0
-        while store._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store._db._thread.is_alive(), (
+        assert not worker_is_alive(store._db), (
             "close_all must close a store whose creation was already in "
             "flight when it started -- otherwise its connection (and its "
             "non-daemon worker thread) outlives shutdown"
@@ -2547,9 +2532,9 @@ class TestManagerLifecycleLockOrdering:
             assert not db_path.with_suffix(suffix).exists()
 
         deadline = time.monotonic() + 2.0
-        while store._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store._db._thread.is_alive(), (
+        assert not worker_is_alive(store._db), (
             "delete_service must close the connection it deletes the file for"
         )
 
@@ -2604,10 +2589,10 @@ class TestManagerLifecycleLockOrdering:
         assert (data_dir / "second.db").exists()
 
         deadline = time.monotonic() + 2.0
-        while store_first._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store_first._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store_first._db._thread.is_alive(), "close_all must still close the first store"
-        assert store_second._db._thread.is_alive(), (
+        assert not worker_is_alive(store_first._db), "close_all must still close the first store"
+        assert worker_is_alive(store_second._db), (
             "the concurrently created second store must survive this close_all call"
         )
 
@@ -2622,9 +2607,9 @@ class TestManagerLifecycleLockOrdering:
         # -- and wait for the thread to actually exit before returning.
         await mgr.close_all()
         deadline = time.monotonic() + 2.0
-        while store_second._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store_second._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store_second._db._thread.is_alive(), (
+        assert not worker_is_alive(store_second._db), (
             "the second store's connection must not outlive this test"
         )
 

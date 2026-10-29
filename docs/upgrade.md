@@ -743,6 +743,10 @@ wrong-width refusal above for stores that declare a dimension.
 **What you see.** In dreaming, the refused centroid takes the rollback described above: the reflection is deleted and
 the cluster is retried on the next pass.
 
+**Requirement: click 8.2.0 or later.** engrava now requires click 8.2.0 or later. It declared 8.1.0 before, a version
+no test ran against. Every runtime dependency floor is now tested in CI. If you pin click below 8.2, raise the pin
+before you upgrade.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

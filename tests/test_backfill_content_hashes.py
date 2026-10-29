@@ -10,12 +10,12 @@ the body actually raised.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 from typing import TYPE_CHECKING
 
 import aiosqlite
 import pytest
+
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -141,7 +141,7 @@ class TestBackfillCleanupClose:
                 "assertion below would then be trivially true, so this "
                 "pins the precondition instead"
             )
-            assert conn._thread.is_alive(), (
+            assert worker_is_alive(conn), (
                 "the worker thread has already stopped even though the "
                 "close spy raised before doing any cleanup -- the point "
                 "of this test is that a close failing this way is *not* "
@@ -156,12 +156,7 @@ class TestBackfillCleanupClose:
             # join it directly rather than through the (deliberately
             # broken) patched ``close``.
             for conn in opened:
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
 
     async def test_close_happens_on_the_success_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

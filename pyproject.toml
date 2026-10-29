@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "engrava"
 version = "0.7.2"
 description = "A queryable memory graph with bi-temporal valid-time predicates - in an in-process Python library over one SQLite file, with no generative-model call in the core write path."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{name = "Sovantica", email = "hello@sovantica.ai"}]
 keywords = [
@@ -18,7 +19,6 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -39,7 +39,7 @@ dependencies = [
     # mypy floor below: raised to the oldest version that still parses the
     # newest resolvable numpy's stubs at the 3.11 target.
     "numpy>=1.26.0",
-    "click>=8.1.0",
+    "click>=8.2.0",
     "PyYAML>=6.0",
 ]
 

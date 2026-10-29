@@ -28,7 +28,6 @@ because ``close_all`` keeps waiting on a creation after it is cancelled.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import gc
 import logging
 import time
@@ -45,6 +44,7 @@ from engrava import (
 )
 from engrava.infrastructure import service_manager as service_manager_module
 from engrava.infrastructure.service_manager import EngravaManager
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -184,9 +184,9 @@ async def _close_all_outcome(closer: asyncio.Task[None]) -> None:
 async def _worker_exited(conn: aiosqlite.Connection) -> bool:
     """Return whether *conn*'s aiosqlite worker thread has exited (it is not a daemon)."""
     deadline = time.monotonic() + 2.0
-    while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+    while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(0.01)
-    return not conn._thread.is_alive()
+    return not worker_is_alive(conn)
 
 
 async def _assert_store_works(store: SqliteEngravaCore) -> None:
@@ -250,12 +250,7 @@ async def opened(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[aiosqlit
     monkeypatch.setattr(service_manager_module.aiosqlite, "connect", _recording_connect)
     yield connections
     for conn in connections:
-        if conn._thread.is_alive():
-            stopped = conn.stop()
-            if stopped is not None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stopped, timeout=_BOUND_SECONDS)
-            conn._thread.join(timeout=_BOUND_SECONDS)
+        await stop_worker(conn, wait_seconds=_BOUND_SECONDS)
 
 
 @pytest.fixture

@@ -90,6 +90,30 @@ CI runs, plus a check that the local git hooks are still wired. Measured at
 ~70 seconds on a reference machine, dominated by `mypy --strict`. `make
 check` runs the full set, tests included.
 
+### Minimum dependency versions
+
+CI also runs the whole suite, on the lowest supported Python, with every
+runtime dependency (the `[project] dependencies` in `pyproject.toml`, not the
+extras) at the lowest version `pyproject.toml` declares: the `min-versions` job.
+`scripts/floor_constraints.py` reads those lower bounds, so a change to one in
+`pyproject.toml` moves the job with it. To run the same steps locally, in a
+fresh virtual environment on that Python, after the CPU build of torch from
+Development Setup:
+
+```bash
+python scripts/floor_constraints.py > floors.txt
+python -m pip install -c floors.txt -e ".[dev]"
+python scripts/floor_constraints.py --check
+pytest --cov --cov-fail-under=90
+```
+
+Give the constraints file to every `pip install` into that environment. The
+`--check` step fails when a runtime dependency is installed at any version but
+its floor, which is how an install that missed the file shows up. If the suite
+fails at the floors, either the code needs a newer version of that dependency
+(raise its lower bound, and say so in the upgrade guide) or a test relies on
+something newer (fix the test).
+
 ## Git Hooks
 
 `make install` (in addition to installing dependencies) points git at this

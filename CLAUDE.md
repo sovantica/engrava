@@ -47,18 +47,16 @@ pytest --cov --cov-fail-under=90
 ## Testing conventions (python)
 
 - Layout: mirror the source tree under `tests/` (e.g. `tests/domain/`, `tests/infrastructure/`).
-- **A test's level is defined by what it touches**, not by its size or speed:
-  - **unit** — in-process only, I/O confined to `tmp_path`. Unmarked; this is the default.
-  - **integration** — real local resources (on-disk database, real file layout, a subprocess of this
-    project's own CLI). Marker: `integration`.
-  - **external** — network, third-party APIs, package indexes. Marker: `external`; exclude it from the
-    default selection, and put anything that costs money behind an explicit environment-variable opt-in.
-- Turn strict marker checking on, so that an unregistered marker is an error. Set **both** `--strict-markers` in
-  `addopts` and the `strict_markers` ini key. Measured 2026-09-01 on one unregistered marker: pytest
-  8.4.2 honours the flag and ignores the ini key, 9.0.3 does the reverse, 9.1.1 honours both. Neither
-  alone enforced on all three versions, so set both. `slow` means
-  **> 5 s wall clock** and is orthogonal to level — a fast integration test carries no `slow`, a slow
-  unit test does.
+- **A test's marker is defined by what it touches**, not by its size or speed. `integration` is the one
+  registered marker: real local resources (an on-disk database, a real file layout, a subprocess of this
+  project's own CLI). A test that stays in-process, with its I/O confined to `tmp_path`, carries no marker.
+  The `unit` and `external` levels are not used and have no marker; put anything that costs money behind an
+  explicit environment-variable opt-in.
+- Strict marker checking is on, so that an unregistered marker is an error: `--strict-markers` in
+  `addopts` and the `strict_markers` ini key are both set. Measured 2026-09-01 on one unregistered marker:
+  pytest 8.4.2 honours the flag and ignores the ini key, 9.0.3 does the reverse, 9.1.1 honours both.
+  Neither alone enforced on all three versions, so set both. No `slow` marker is registered; if one is
+  added, it means **> 5 s wall clock**, whatever else the test touches.
 - **Error-path tests assert the error type *and* the state.** Use the real exception type (never bare
   `Exception`, never a base class where the code raises a subclass) and assert that nothing was written.
   Assert resulting state **before** the return value: a return-value assertion placed first aborts there

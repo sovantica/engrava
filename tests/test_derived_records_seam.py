@@ -69,6 +69,7 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _essence_from_content,
     _is_unique_violation,
 )
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -2220,10 +2221,10 @@ async def test_close_cancellation_during_flush_still_closes_the_connection(
         # briefly for the rare case where the OS thread's actual exit lags
         # a hair behind.
         deadline = time.monotonic() + 2.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
 
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the connection's non-daemon worker thread survived a "
             "cancellation during the access-buffer flush -- the close "
             "below it never ran"
@@ -2233,12 +2234,7 @@ async def test_close_cancellation_during_flush_still_closes_the_connection(
         # worker thread running past this test -- it is not a daemon, so
         # it would otherwise block interpreter shutdown for the entire
         # suite.
-        if conn._thread.is_alive():
-            stopped = conn.stop()
-            if stopped is not None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stopped, timeout=5)
-            conn._thread.join(timeout=5)
+        await stop_worker(conn)
 
 
 async def test_close_cancellation_during_flush_outranks_a_failing_close(
@@ -2293,21 +2289,16 @@ async def test_close_cancellation_during_flush_outranks_a_failing_close(
 
     try:
         deadline = time.monotonic() + 2.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
 
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the connection's worker thread survived -- the close must "
             "still run to completion even when a cancellation is already "
             "pending"
         )
     finally:
-        if conn._thread.is_alive():
-            stopped = conn.stop()
-            if stopped is not None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stopped, timeout=5)
-            conn._thread.join(timeout=5)
+        await stop_worker(conn)
 
 
 async def test_close_after_quarantine_shares_the_close_task_and_returns_promptly(
@@ -2512,9 +2503,9 @@ async def test_close_bound_expires_on_a_genuinely_unresponsive_worker() -> None:
         with contextlib.suppress(BaseException):
             await asyncio.wait_for(close_task, timeout=5.0)
         deadline = time.monotonic() + 5.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the aiosqlite worker thread survived past the test -- it is "
             "not a daemon and would otherwise block interpreter shutdown "
             "for the rest of the suite"
@@ -2565,9 +2556,9 @@ async def test_close_bound_expires_again_on_a_second_call_without_a_second_physi
         with contextlib.suppress(BaseException):
             await asyncio.wait_for(close_task, timeout=5.0)
         deadline = time.monotonic() + 5.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the aiosqlite worker thread survived past the test -- it is "
             "not a daemon and would otherwise block interpreter shutdown "
             "for the rest of the suite"
@@ -2623,9 +2614,9 @@ async def test_close_cancelled_while_draining_a_wedged_worker_still_quarantines(
         with contextlib.suppress(BaseException):
             await asyncio.wait_for(close_task, timeout=5.0)
         deadline = time.monotonic() + 5.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the aiosqlite worker thread survived past the test -- it is "
             "not a daemon and would otherwise block interpreter shutdown "
             "for the rest of the suite"
@@ -2685,9 +2676,9 @@ async def test_close_bound_covers_the_access_buffer_flush_too() -> None:
             with contextlib.suppress(BaseException):
                 await asyncio.wait_for(close_task, timeout=5.0)
         deadline = time.monotonic() + 5.0
-        while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not conn._thread.is_alive(), (
+        assert not worker_is_alive(conn), (
             "the aiosqlite worker thread survived past the test -- it is "
             "not a daemon and would otherwise block interpreter shutdown "
             "for the rest of the suite"
