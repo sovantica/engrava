@@ -63,6 +63,7 @@ from engrava.domain.exceptions import (
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core.schema_constants import CORE_SCHEMA_HEAD_VERSION
 from engrava.infrastructure.sqlite.engrava_core import (
     SqliteEngravaCore,
     _close_quietly,
@@ -175,7 +176,7 @@ class TestForeignKeysActuallyEnforced:
         cursor = await store._db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert row[0] == 21
+        assert row[0] == 22
 
 
 class TestCreateEdgeRejectsOrphans:
@@ -1798,7 +1799,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, expected in (("edge", 1), ("embedding", 1), ("action", 1), ("thought", 2)):
                 row = await (
                     await db.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
@@ -1883,7 +1884,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()  # second pass — must converge without error
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             # FK declarations must still be exactly 2 on edge, not duplicated.
             rows = list(await (await db.execute("PRAGMA foreign_key_list(edge)")).fetchall())
             assert len(rows) == 2
@@ -2037,7 +2038,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, expected in (("edge", 1), ("embedding", 1), ("action", 1), ("thought", 2)):
                 row = await (
                     await db.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
@@ -2199,7 +2200,7 @@ class TestBootstrapAtomicity:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table in ("thought", "edge", "embedding", "action", "_metadata", "thought_fts"):
                 row = await (
                     await db.execute(
@@ -2233,8 +2234,8 @@ class TestBootstrapAtomicity:
         against that file it leaves the pre-existing v20-shape ``thought`` /
         ``edge`` / ``action`` tables — missing the ``revision`` column —
         completely untouched, while its own unconditional trailing
-        ``PRAGMA user_version = 21`` would otherwise stamp the database
-        current anyway. ``ensure_schema`` must instead refuse, and leave the
+        ``PRAGMA user_version`` stamp (the head version) would otherwise mark
+        the database current anyway. ``ensure_schema`` must instead refuse, and leave the
         version off head so a later open keeps refusing rather than reading
         the database as fully migrated.
         """
@@ -2260,7 +2261,7 @@ class TestBootstrapAtomicity:
 
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] != 21, (
+            assert version_row[0] != CORE_SCHEMA_HEAD_VERSION, (
                 "must not be left stamped head over a schema missing `revision`"
             )
             cols_after = {
@@ -2275,7 +2276,7 @@ class TestBootstrapAtomicity:
                 await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] != 21
+            assert version_row[0] != CORE_SCHEMA_HEAD_VERSION
 
 
 class TestBootstrapShapeCheckIsSelfUpdating:
@@ -2459,7 +2460,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, column in (
                 ("edge", "from_thought_id"),
                 ("edge", "to_thought_id"),

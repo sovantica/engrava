@@ -382,4 +382,4 @@ CREATE INDEX IF NOT EXISTS idx_thought_prov_actor
 -- current. A DDL failure above leaves ``user_version = 0`` so the next
 -- ``ensure_schema()`` re-runs this idempotent bootstrap rather than skipping
 -- every migration against an incomplete schema (postcondition-before-stamp).
-PRAGMA user_version = 21;
+PRAGMA user_version = 22;

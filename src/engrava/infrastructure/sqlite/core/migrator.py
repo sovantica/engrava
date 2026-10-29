@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 from importlib import resources
 from typing import TYPE_CHECKING
 
@@ -61,6 +62,40 @@ def _not_canonical_condition(column: str) -> str:
         f"{column} IS NOT NULL AND NOT ({column} GLOB ? "
         f"OR ({column} GLOB ? AND {column} NOT GLOB ?))"
     )
+
+
+#: SQL comments, which a stored table declaration keeps inside its text.
+_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+#: The start of a ``CHECK`` constraint in a table declaration.
+_CHECK_OPEN = re.compile(r"\bCHECK\s*\(", re.IGNORECASE)
+
+
+def _check_constraints(declaration: str) -> list[str]:
+    """Return the text inside the brackets of every ``CHECK`` in a table declaration.
+
+    Comments are dropped first. The brackets are matched by counting, so a
+    bracket inside a quoted literal in the constraint ends it early; that is
+    the one case this does not read, and for the declarations engrava has ever
+    shipped (which hold no ``CHECK`` at all) it cannot arise.
+
+    Args:
+        declaration: The ``CREATE TABLE`` text stored in ``sqlite_master``.
+
+    Returns:
+        One string per constraint, in order of appearance.
+
+    """
+    text = _SQL_COMMENT.sub(" ", declaration)
+    constraints: list[str] = []
+    for opening in _CHECK_OPEN.finditer(text):
+        depth = 1
+        end = opening.end()
+        while end < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        constraints.append(text[opening.end() : end - 1])
+    return constraints
 
 
 class CoreSchemaMigrator:
@@ -164,7 +199,7 @@ class CoreSchemaMigrator:
         Returns:
             Entries ordered by ascending target version, contiguous from the
             first post-bootstrap step (``v2 -> v3`` rebuilds the FTS index) up
-            to the head version (``v20 -> v21``).
+            to the head version (``v21 -> v22``).
 
         """
         return (
@@ -187,6 +222,7 @@ class CoreSchemaMigrator:
             (19, self._migrate_core_v18_to_v19),
             (20, self._migrate_core_v19_to_v20),
             (21, self._migrate_core_v20_to_v21),
+            (22, self._migrate_core_v21_to_v22),
         )
 
     async def _run_pending_core_migrations(self, current_version: int) -> None:
@@ -1559,6 +1595,32 @@ class CoreSchemaMigrator:
         await self._normalise_stored_timestamps()
         await self._require_timestamps_canonical(21)
 
+    async def _migrate_core_v21_to_v22(self) -> None:
+        """Admit the ``SUPERSEDES`` edge type and stamp the schema that holds it (core-22).
+
+        Changes no table, index or row. ``edge.edge_type`` is free text with no
+        list of values in the schema, so a database written at core-21 already
+        stores the new type; the version is the whole change. It exists for the
+        older builds: a 0.7.x build reads an edge's type as one of the seven
+        members it knows and fails on the first edge it reads with another, so
+        stamping 22 makes such a build refuse the database up front
+        (``SchemaVersionError``, reason ``newer_than_head``) instead.
+
+        What the stamp vouches for is that this database can store the new type,
+        so the postcondition checks the one thing in a declaration that could
+        stop it: a ``CHECK`` constraint on ``edge_type``. No build has shipped
+        one. A database that carries one is refused, with the version left at
+        21, rather than stamped over a table the new verb could not write to.
+
+        An ``edge`` table absent in a partial bootstrap (a thought-only
+        database) is skipped, as every earlier edge step skips it: the base DDL
+        is the only thing that creates it from nothing, and that DDL declares
+        no constraint on ``edge_type``.
+        """
+        if not await self._table_exists("edge"):
+            return
+        await self._require_edge_type_unrestricted(22)
+
     async def _normalise_stored_timestamps(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
         """Rewrite stored timestamps without the canonical shape into the canonical UTC form.
@@ -1934,6 +1996,38 @@ class CoreSchemaMigrator:
         if row is None or "tokenchars '-_'" not in str(row[0]):
             raise CoreMigrationError(
                 target_version, "thought_fts is not declared with the hyphen-aware tokenizer"
+            )
+
+    async def _require_edge_type_unrestricted(self, target_version: int) -> None:
+        """Raise :class:`CoreMigrationError` while a ``CHECK`` constrains ``edge.edge_type``.
+
+        Reads the stored declaration of ``edge`` and looks at every ``CHECK``
+        in it: one that names ``edge_type`` could refuse a ``SUPERSEDES`` edge
+        when the verb writes it, so the step does not stamp the version over it.
+        The table's ``UNIQUE`` clause names the column too but is not a
+        ``CHECK``, so it does not count.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+
+        Raises:
+            CoreMigrationError: If a ``CHECK`` constraint on ``edge`` names
+                ``edge_type``.
+
+        """
+        cursor = await self._core._db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edge'"
+        )
+        row = await cursor.fetchone()
+        declaration = str(row[0]) if row is not None and row[0] is not None else ""
+        if any(
+            re.search(r"\bedge_type\b", constraint, re.IGNORECASE)
+            for constraint in _check_constraints(declaration)
+        ):
+            raise CoreMigrationError(
+                target_version,
+                "edge.edge_type is restricted by a CHECK constraint, "
+                "so an edge of the type SUPERSEDES could not be stored",
             )
 
     async def _count(self, sql: str, params: tuple[object, ...] = ()) -> int:

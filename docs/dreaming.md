@@ -360,6 +360,16 @@ duplicate edges.  Before creating an edge, the extension checks whether
 the promoted thought already has any edge connecting it to the
 candidate neighbour (regardless of type).
 
+### Superseded thoughts
+
+A `SUPERSEDES` edge written by `supersede_thought()` is an edge like any other to
+the check above, so a superseded pair never gets a dreamed `ASSOCIATED` edge
+between its two thoughts. Superseding a REFLECTION moves none of its
+`CONSOLIDATED_FROM` memberships to its successor: they stay with the replaced
+REFLECTION, and a successor REFLECTION that has none is judged by the
+[orphan sweep](#orphan-sweep) like any other REFLECTION without memberships (it
+is retired only if dreaming created it and it is not protected).
+
 ### Edge weight formula
 
 ```

@@ -20,6 +20,7 @@ from engrava.domain.models.metrics import (
 )
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.search import HybridSearchResult
+from engrava.domain.models.supersession import SupersessionResult
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
 
@@ -42,6 +43,7 @@ __all__ = [
     "MetadataValue",
     "ProvenanceContext",
     "StorageFootprint",
+    "SupersessionResult",
     "ThoughtCounts",
     "ThoughtRecord",
     "VisibilityQueryFilter",

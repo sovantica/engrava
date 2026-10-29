@@ -78,6 +78,7 @@ from engrava.domain.exceptions import (
     SchemaVersionError,
     SourceThoughtNotFoundError,
     StaleDataError,
+    SupersessionError,
     ThoughtNotFoundError,
     VectorDimensionMismatchError,
     WriteContentionError,
@@ -88,12 +89,14 @@ from engrava.domain.models._revision_token import (
     decode_revision_token,
     encode_revision_token,
 )
+from engrava.domain.models._temporal import canonical_timestamp, parse_iso8601_to_utc
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.embedding import EmbeddingBackfillResult, EmbeddingRecord
 from engrava.domain.models.filters import compile_effective_predicate
 from engrava.domain.models.journal import JournalIntegrityResult
 from engrava.domain.models.provenance import ProvenanceContext
+from engrava.domain.models.supersession import SupersessionResult
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
 from engrava.domain.models.ttl import CleanupResult
 from engrava.domain.models.versioned import Versioned
@@ -284,6 +287,7 @@ if TYPE_CHECKING:
         MetricsConfig,
         SearchConfig,
     )
+    from engrava.domain.exceptions import SupersessionReason
     from engrava.domain.manifest import ExtensionManifest
     from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
     from engrava.domain.models.metrics import EngravaMetrics
@@ -5295,6 +5299,11 @@ class SqliteEngravaCore:
           a direct call follows.
         * :meth:`remember` — through its own :meth:`create_thought` call, so the
           :meth:`create_thought` count above applies.
+        * :meth:`supersede_thought`: once per call that passes its argument
+          checks, on the successor, before the call takes its write lock. The
+          successor checks (its id, ``valid_from`` and ``valid_until``) are made
+          on the record this method returns, and a rejection here stops the
+          call before anything is read or written.
 
         **Never one this call itself acquires — on any entry point — but not
         "never any lock at all".** Neither ``_dedup_lock`` nor ``_write_lock``
@@ -8466,6 +8475,266 @@ class SqliteEngravaCore:
             valid_until=valid_until,
             expected_revision=expected_revision,
         )
+
+    async def supersede_thought(
+        self,
+        predecessor_id: str,
+        successor: ThoughtRecord,
+        *,
+        at: str | None = None,
+        expected_revision: RevisionToken | None = None,
+    ) -> SupersessionResult:
+        # Write-lock classification: under _write_lock, taken here for the whole
+        # graph write; the successor's preparation and follow-up run outside it.
+        """Replace a thought with its successor at one instant, in one transaction.
+
+        Three writes, made together: the predecessor's ``valid_until`` becomes
+        the instant ``at``, the successor is stored with its ``valid_from`` set
+        to ``at``, and a ``SUPERSEDES`` edge links the successor to the
+        predecessor (weight ``1.0``, ``valid_from = at``, ``created_cycle`` and
+        ``source`` the successor's). Valid-time intervals are half open, so a
+        query ``valid_at`` just before ``at`` finds the predecessor and one at
+        ``at`` finds the successor, with no gap between them. An empty interval
+        is allowed: ``at`` equal to the predecessor's ``valid_from``, or a
+        successor whose ``valid_until`` equals ``at``.
+
+        The writes go through the store's own update, insert and edge paths, so
+        each makes its journal entry (``UPDATE_THOUGHT``, ``INSERT_THOUGHT``,
+        ``INSERT_EDGE``, in that order) and the successor passes through the
+        same pre-insert seam, :meth:`prepare_thought_for_insert`, as
+        :meth:`create_thought`, once, before this call takes the write lock.
+        The successor is always inserted as a new row: there is no
+        deduplication.
+
+        **Atomic, with a savepoint of its own.** The three writes and their
+        journal entries run inside one savepoint under the write lock. A
+        failure in any of them rolls the savepoint back and is re-raised: the
+        predecessor is open again at its old revision, there is no successor,
+        no edge and no journal entry of this call. Inside a caller's
+        :meth:`suspend_auto_commit` window the caller's earlier writes stay
+        pending and are untouched, whether or not the caller catches the error
+        and commits. Outside a window the call commits once, after the
+        savepoint is released; inside one it joins the window and commits
+        nothing.
+
+        **The successor's follow-up is create_thought's.** After the writes, in
+        the same context as :meth:`create_thought`: auto-embedding, expired
+        cleanup, the ``on_store`` hook and, at the top level only, derived
+        records. At the top level these run after the commit, a failure in them
+        leaves the supersession durable and is reported as
+        :meth:`create_thought` reports it. Inside a caller's window they run
+        before the caller's commit and derivation is skipped; an error that
+        escapes the window rolls the whole window back, supersession included,
+        and one the caller catches leaves the supersession in the window with
+        whatever follow-up effects completed before the error.
+
+        **One writer, no more.** This is a single-caller atomicity guarantee
+        on this store's documented transaction behaviour. It adds no claim
+        about concurrent writers to the same file.
+
+        **Lineage edges are ordinary edges.** :meth:`update_edge` and
+        :meth:`delete_edge` can change or remove the ``SUPERSEDES`` edge, and
+        the guarantee that a thought has at most one successor holds only while
+        callers leave lineage edges alone. When automatic expiry cleanup is
+        enabled, it can run during the close, as after any
+        :meth:`update_thought`, and then belongs to the same savepoint.
+
+        Args:
+            predecessor_id: UUID of the thought to replace.
+            successor: The new thought. Its ``valid_from`` must be unset or
+                equal to ``at``; its ``valid_until``, if set, must not be before
+                ``at``. Its id must be new.
+            at: ISO-8601 instant of the replacement, read like every valid-time
+                value (an offset is converted to UTC, no offset means UTC).
+                ``None`` (the default) means now.
+            expected_revision: Keyword-only. A token from
+                :meth:`get_thought_versioned` for the predecessor. The call is
+                refused if the predecessor changed (or ``engrava restore`` ran)
+                since the token was read. ``None`` (the default) leaves the
+                call exactly as it was.
+
+        Returns:
+            A frozen :class:`~engrava.domain.models.supersession.SupersessionResult`
+            with the predecessor as stored, the successor (the record
+            :meth:`create_thought` would return) and the lineage edge.
+
+        Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` is malformed,
+                has an unknown version prefix, or was issued for another entity
+                type or another id. Raised before anything is read.
+            ValueError: If ``at`` is not a valid ISO-8601 timestamp, has no UTC
+                form within the supported ``datetime`` range, or if the
+                successor's metadata or provenance is invalid.
+            ThoughtNotFoundError: If the predecessor does not exist.
+            StaleDataError: With ``expected_revision``, if the token's revision
+                or restore epoch is not the current one; or if the guarded close
+                matches no row. Nothing is written when it is raised.
+            SupersessionError: If the replacement is refused; ``reason`` says
+                why (see the error's own documentation). Raised before any
+                write.
+            MalformedRestoreEpochError: With ``expected_revision``, if the
+                stored restore epoch is not a non-negative integer.
+            WriteContentionError: The guarded write could not proceed because
+                the connection reported lock contention.
+            ConnectionQuarantinedError: When the connection has been quarantined.
+
+        """
+        expectation = self._decode_thought_token(expected_revision, thought_id=predecessor_id)
+        instant = None if at is None else canonical_timestamp(at)
+        self._ensure_connection_usable()
+        # Preparation first, once, holding no lock this call acquires: the seam
+        # may run arbitrary caller code, and what it returns is what gets checked
+        # and stored.
+        prepared = await self._prepare_for_create(successor)
+        async with self._write_lock:
+            async with self._write_readback_savepoint("supersede_thought", begin="IMMEDIATE"):
+                # The composed update, insert and edge paths each call
+                # ``_maybe_commit``; suppressing it task-locally keeps all three
+                # inside this one savepoint. The single commit is below.
+                suppress_token = _SUPPRESS_NESTED_AUTO_COMMIT.set(True)
+                try:
+                    closed, stored, lineage = await self._write_supersession(
+                        predecessor_id, prepared, instant, expectation
+                    )
+                finally:
+                    _SUPPRESS_NESTED_AUTO_COMMIT.reset(suppress_token)
+            await self._maybe_commit()
+        # The successor's follow-up, in the context ``create_thought`` would run
+        # it in: after the commit at the top level, inside the window otherwise.
+        enriched = await self._finish_create_thought(stored)
+        return SupersessionResult(predecessor=closed, successor=enriched, lineage=lineage)
+
+    async def _write_supersession(
+        self,
+        predecessor_id: str,
+        prepared: ThoughtRecord,
+        instant: str | None,
+        expectation: DecodedRevisionToken | None,
+    ) -> tuple[ThoughtRecord, ThoughtRecord, EdgeRecord]:
+        # Write-lock classification: runs under the _write_lock and the savepoint
+        # that supersede_thought holds; it opens neither.
+        """Check a supersession against the stored predecessor, then write its three parts.
+
+        Args:
+            predecessor_id: UUID of the thought to replace.
+            prepared: The successor as the pre-insert seam returned it.
+            instant: The caller's normalized ``at``, or ``None`` for now.
+            expectation: The caller's ``expected_revision`` decoded, or ``None``;
+                checked when the predecessor is read, under the write lock, in the
+                transaction the close then writes in.
+
+        Returns:
+            The closed predecessor, the stored successor (before its follow-up)
+            and the lineage edge.
+
+        Raises:
+            ThoughtNotFoundError: If the predecessor does not exist.
+            StaleDataError: If the token is stale or the guarded close matches
+                no row.
+            SupersessionError: If the replacement is refused.
+
+        """
+        predecessor_row, _ = await self._read_thought_row_for_write(predecessor_id, expectation)
+        if instant is None:
+            instant = datetime.datetime.now(datetime.UTC).isoformat()
+        await self._refuse_unsupersedable(predecessor_row, prepared, instant)
+
+        closed = await self.update_thought(predecessor_id, valid_until=instant)
+        successor = prepared
+        if successor.valid_from is None:
+            successor = type(prepared).model_validate(
+                {**prepared.model_dump(), "valid_from": instant}
+            )
+        stored = await self._insert_new_thought_row(successor, expires_after_seconds=None)
+        lineage = await self.create_edge(
+            EdgeRecord(
+                edge_id=str(_uuid.uuid4()),
+                from_thought_id=stored.thought_id,
+                to_thought_id=predecessor_id,
+                edge_type=EdgeType.SUPERSEDES,
+                weight=1.0,
+                created_cycle=stored.created_cycle,
+                source=stored.source_type,
+                valid_from=instant,
+            )
+        )
+        return closed, stored, lineage
+
+    async def _refuse_unsupersedable(
+        self,
+        predecessor_row: aiosqlite.Row,
+        prepared: ThoughtRecord,
+        instant: str,
+    ) -> None:
+        # Write-lock classification: read-only; its caller holds _write_lock.
+        """Raise :class:`SupersessionError` when the replacement may not be written.
+
+        The checks run in a fixed order, each on the stored predecessor or the
+        prepared successor, and none writes: self-supersession, a predecessor
+        that already has a successor, a predecessor closed at or before the
+        instant, an instant before the predecessor's start, a successor whose
+        ``valid_from`` is another instant, a successor that ends before the
+        instant, and a successor id that is already stored.
+
+        Args:
+            predecessor_row: The stored predecessor row.
+            prepared: The successor as the pre-insert seam returned it.
+            instant: The canonical instant of the replacement.
+
+        Raises:
+            SupersessionError: With the ``reason`` of the first check that fails.
+            ValueError: If a stored bound of the predecessor cannot be read as
+                an instant.
+
+        """
+        predecessor_id = str(predecessor_row["thought_id"])
+        successor_id = prepared.thought_id
+
+        def refuse(reason: SupersessionReason, message: str) -> NoReturn:
+            raise SupersessionError(reason, predecessor_id, successor_id, message)
+
+        if successor_id == predecessor_id:
+            refuse("self_supersession", f"Thought {predecessor_id} cannot supersede itself")
+        cursor = await self._db.execute(
+            "SELECT 1 FROM edge WHERE to_thought_id = ? AND edge_type = ? LIMIT 1",
+            (predecessor_id, EdgeType.SUPERSEDES.value),
+        )
+        if await cursor.fetchone() is not None:
+            refuse(
+                "predecessor_superseded",
+                f"Thought {predecessor_id} already has a successor: a SUPERSEDES edge points at it",
+            )
+        moment = parse_iso8601_to_utc(instant)
+        valid_until = predecessor_row["valid_until"]
+        if valid_until is not None and parse_iso8601_to_utc(valid_until) <= moment:
+            refuse(
+                "predecessor_closed",
+                f"Thought {predecessor_id} is already valid only until {valid_until}, "
+                f"at or before {instant}",
+            )
+        valid_from = predecessor_row["valid_from"]
+        if valid_from is not None and moment < parse_iso8601_to_utc(valid_from):
+            refuse(
+                "instant_before_start",
+                f"The instant {instant} is before thought {predecessor_id} became valid "
+                f"({valid_from})",
+            )
+        if prepared.valid_from is not None and parse_iso8601_to_utc(prepared.valid_from) != moment:
+            refuse(
+                "successor_valid_from_mismatch",
+                f"The successor's valid_from ({prepared.valid_from}) is not the instant {instant}",
+            )
+        if prepared.valid_until is not None and parse_iso8601_to_utc(prepared.valid_until) < moment:
+            refuse(
+                "successor_interval_inverted",
+                f"The successor's valid_until ({prepared.valid_until}) is before the instant "
+                f"{instant}",
+            )
+        if await self._get_thought_row(successor_id) is not None:
+            refuse(
+                "successor_exists",
+                f"Thought {successor_id} already exists; a supersession inserts a new thought",
+            )
 
     async def list_thoughts(  # noqa: C901
         self,

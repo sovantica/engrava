@@ -180,10 +180,11 @@ EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
     ("README.md", "async def main() -> None:"),
     ("docs/quickstart.md", 'print("Store ready!")'),
     ("docs/guides/migrating-from-other-memory.md", "Imported {total} thoughts."),
-    # docs/bitemporal.md — three self-contained valid-time examples.
+    # docs/bitemporal.md: four self-contained valid-time examples.
     ("docs/bitemporal.md", "# valid_until omitted -> open upper bound -> still valid"),
     ("docs/bitemporal.md", "assert len(march.rows) == 1  # inside the valid window"),
     ("docs/bitemporal.md", "await store.invalidate_thought("),
+    ("docs/bitemporal.md", "await store.supersede_thought("),
     # docs/evidence-and-conflicts.md — the end-to-end single-value-slot conflict
     # workflow: create evidence + claims, detect the conflict with a caller-owned
     # rule, record a CONTESTED_BY edge, and open a clarification task.

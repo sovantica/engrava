@@ -1147,6 +1147,27 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         msg = "restore_thought"
         raise ReadOnlyViolationError(msg)
 
+    async def supersede_thought(
+        self,
+        predecessor_id: str,  # noqa: ARG002
+        successor: ThoughtRecord,  # noqa: ARG002
+        *,
+        at: str | None = None,  # noqa: ARG002
+        expected_revision: RevisionToken | None = None,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        Replacing a thought closes its valid time, inserts a thought and an edge;
+        the wrapped store's keywords are accepted so a pass-through call raises
+        a coherent ``ReadOnlyViolationError`` rather than an opaque ``TypeError``.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "supersede_thought"
+        raise ReadOnlyViolationError(msg)
+
     async def cleanup_expired(
         self,
         now: str | None = None,  # noqa: ARG002

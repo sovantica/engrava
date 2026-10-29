@@ -544,6 +544,8 @@ _ALL_BASELINE = frozenset(
         "StaticCycleProvider",
         "StorageFootprint",
         "StructuralSplitProducer",
+        "SupersessionError",
+        "SupersessionResult",
         "TTLConfig",
         "ThoughtCounts",
         "ThoughtNotFoundError",

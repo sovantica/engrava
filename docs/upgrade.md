@@ -747,6 +747,36 @@ the cluster is retried on the next pass.
 no test ran against. Every runtime dependency floor is now tested in CI. If you pin click below 8.2, raise the pin
 before you upgrade.
 
+**New, additive: `supersede_thought()` replaces a fact in one call, with a new `SUPERSEDES` edge type. Schema change: `user_version` 21 -> 22.**
+
+**Who is affected.** Nobody who does not call the verb, with three exceptions that apply to every 0.8.0 upgrade: the
+first read-write open (or `engrava migrate`) stamps the database 22, and a 0.7.x build then refuses it; code that
+enumerates `EdgeType` meets a new member; and a snapshot taken once the verb has been used can hold an edge a 0.7.x
+build cannot read.
+
+**What is new.** `supersede_thought(predecessor_id, successor, *, at=None, expected_revision=None)` closes the
+predecessor's valid time at `at` (now when omitted), stores `successor` valid from `at`, and links the two with a
+`SUPERSEDES` edge from the successor to the predecessor. The three writes and their journal entries succeed or fail
+together, at the top level and inside your own `suspend_auto_commit()` window. It returns a `SupersessionResult`; a
+refused call raises `SupersessionError` before writing anything. `EngravaCoreProtocol` declares the verb and
+`ReadOnlyEngrava` blocks it. A `SUPERSEDES` edge gives no graph boost and a superseded thought stays searchable.
+See [Supersede a fact](bitemporal.md#supersede-a-fact).
+
+**The schema step.** `user_version` 21 -> 22 changes no table, index or row: `edge.edge_type` is free text, so a 21
+database already stores the new type. The version is the whole change, and it is there to keep older builds out: a
+0.7.x build that opens a 22 database raises `SchemaVersionError` (`newer_than_head`) instead of failing on the first
+`SUPERSEDES` edge it reads. The step refuses, and leaves the version at 21, a database whose `edge` table carries a
+`CHECK` constraint on `edge_type`, which no release has shipped.
+
+**Going back to 0.7.x.** Restore, into a 0.7.x database, a snapshot taken **before** the upgrade. A snapshot taken
+after 0.8.0 opened the database records schema 22 and, once `supersede_thought()` has run, can contain a `SUPERSEDES`
+edge that 0.7.x cannot read. Setting `user_version` back by hand is not a rollback.
+
+**What to check.** Code that lists or switches over every `EdgeType` member (a validator, a filter in a UI, a `match`
+with no default case) now meets `SUPERSEDES`; `engrava link --type` accepts it too. A lineage edge is an ordinary
+edge: `update_edge()` and `delete_edge()` can change or remove it, and the rule that a thought has at most one
+successor holds only while lineage edges are left alone.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

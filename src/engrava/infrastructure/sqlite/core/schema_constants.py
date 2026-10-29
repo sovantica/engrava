@@ -24,7 +24,7 @@ _CORE_SCHEMA_BOOTSTRAP_FLOOR = 2
 #: caller that has not opened a store yet — the CLI's schema-state gate, in
 #: particular — can compare a database's stamped ``user_version`` against
 #: head without one.
-CORE_SCHEMA_HEAD_VERSION = 21
+CORE_SCHEMA_HEAD_VERSION = 22
 
 #: Target version of the one core-migration step that manages its own
 #: transaction boundaries rather than running inside the single explicit

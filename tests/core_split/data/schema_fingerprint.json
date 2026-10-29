@@ -266,7 +266,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "11": {
     "rows": [
@@ -535,7 +535,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "12": {
     "rows": [
@@ -804,7 +804,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "13": {
     "rows": [
@@ -1073,7 +1073,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "14": {
     "rows": [
@@ -1342,7 +1342,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "15": {
     "rows": [
@@ -1611,7 +1611,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "16": {
     "rows": [
@@ -1880,7 +1880,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "17": {
     "rows": [
@@ -2149,7 +2149,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "18": {
     "rows": [
@@ -2418,7 +2418,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "19": {
     "rows": [
@@ -2687,7 +2687,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "2": {
     "rows": [
@@ -2956,7 +2956,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "20": {
     "rows": [
@@ -3225,7 +3225,276 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
+  },
+  "21": {
+    "rows": [
+      [
+        "index",
+        "idx_action_source_thought",
+        "action",
+        "CREATE INDEX idx_action_source_thought ON action(source_thought_id)"
+      ],
+      [
+        "index",
+        "idx_edge_to_thought",
+        "edge",
+        "CREATE INDEX idx_edge_to_thought ON edge(to_thought_id)"
+      ],
+      [
+        "index",
+        "idx_edge_type_from",
+        "edge",
+        "CREATE INDEX idx_edge_type_from ON edge(edge_type,from_thought_id)"
+      ],
+      [
+        "index",
+        "idx_edge_type_to",
+        "edge",
+        "CREATE INDEX idx_edge_type_to ON edge(edge_type,to_thought_id)"
+      ],
+      [
+        "index",
+        "idx_edge_valid_from",
+        "edge",
+        "CREATE INDEX idx_edge_valid_from ON edge(valid_from)"
+      ],
+      [
+        "index",
+        "idx_edge_valid_range",
+        "edge",
+        "CREATE INDEX idx_edge_valid_range ON edge(valid_from,valid_until)"
+      ],
+      [
+        "index",
+        "idx_edge_valid_until",
+        "edge",
+        "CREATE INDEX idx_edge_valid_until ON edge(valid_until)WHERE valid_until IS NOT NULL"
+      ],
+      [
+        "index",
+        "idx_embedding_owner",
+        "embedding",
+        "CREATE INDEX idx_embedding_owner ON embedding(owner_id)"
+      ],
+      [
+        "index",
+        "idx_journal_seq",
+        "journal_entry",
+        "CREATE INDEX idx_journal_seq ON journal_entry(sequence_number)"
+      ],
+      [
+        "index",
+        "idx_journal_target",
+        "journal_entry",
+        "CREATE INDEX idx_journal_target ON journal_entry(target_id,sequence_number)"
+      ],
+      [
+        "index",
+        "idx_journal_type",
+        "journal_entry",
+        "CREATE INDEX idx_journal_type ON journal_entry(mutation_type)"
+      ],
+      [
+        "index",
+        "idx_thought_content_hash",
+        "thought",
+        "CREATE INDEX idx_thought_content_hash ON thought(content_hash)"
+      ],
+      [
+        "index",
+        "idx_thought_expires",
+        "thought",
+        "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
+      ],
+      [
+        "index",
+        "idx_thought_prov_actor",
+        "thought",
+        "CREATE INDEX idx_thought_prov_actor ON thought(json_extract(provenance,'$.actor_id'))"
+      ],
+      [
+        "index",
+        "idx_thought_prov_session",
+        "thought",
+        "CREATE INDEX idx_thought_prov_session ON thought(json_extract(provenance,'$.session_id'))"
+      ],
+      [
+        "index",
+        "idx_thought_type",
+        "thought",
+        "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_updated_cycle",
+        "thought",
+        "CREATE INDEX idx_thought_updated_cycle ON thought(updated_cycle)"
+      ],
+      [
+        "index",
+        "idx_thought_valid_from",
+        "thought",
+        "CREATE INDEX idx_thought_valid_from ON thought(valid_from)"
+      ],
+      [
+        "index",
+        "idx_thought_valid_range",
+        "thought",
+        "CREATE INDEX idx_thought_valid_range ON thought(valid_from,valid_until)"
+      ],
+      [
+        "index",
+        "idx_thought_valid_until",
+        "thought",
+        "CREATE INDEX idx_thought_valid_until ON thought(valid_until)WHERE valid_until IS NOT NULL"
+      ],
+      [
+        "index",
+        "sqlite_autoindex__metadata_1",
+        "_metadata",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_action_1",
+        "action",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_edge_1",
+        "edge",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_edge_2",
+        "edge",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_embedding_1",
+        "embedding",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_extension_schema_versions_1",
+        "extension_schema_versions",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_journal_entry_1",
+        "journal_entry",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_journal_entry_2",
+        "journal_entry",
+        null
+      ],
+      [
+        "index",
+        "sqlite_autoindex_thought_1",
+        "thought",
+        null
+      ],
+      [
+        "table",
+        "_metadata",
+        "_metadata",
+        "CREATE TABLE _metadata(key TEXT PRIMARY KEY,value TEXT)"
+      ],
+      [
+        "table",
+        "action",
+        "action",
+        "CREATE TABLE action(action_id TEXT PRIMARY KEY,source_thought_id TEXT NOT NULL,action_type TEXT NOT NULL,intent TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PLANNED',verification_status TEXT NOT NULL DEFAULT 'PENDING',raw_metrics_json TEXT,revision INTEGER NOT NULL DEFAULT 0,FOREIGN KEY(source_thought_id)REFERENCES thought(thought_id)ON DELETE CASCADE)"
+      ],
+      [
+        "table",
+        "edge",
+        "edge",
+        "CREATE TABLE edge(edge_id TEXT PRIMARY KEY,from_thought_id TEXT NOT NULL,to_thought_id TEXT NOT NULL,edge_type TEXT NOT NULL,weight REAL NOT NULL DEFAULT 0.5,created_cycle INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'EXPERIENCE',decay_multiplier REAL NOT NULL DEFAULT 1.0,valid_from TEXT,valid_until TEXT,metadata_json TEXT NOT NULL DEFAULT '{}',revision INTEGER NOT NULL DEFAULT 0,UNIQUE(from_thought_id,to_thought_id,edge_type),FOREIGN KEY(from_thought_id)REFERENCES thought(thought_id)ON DELETE CASCADE,FOREIGN KEY(to_thought_id)REFERENCES thought(thought_id)ON DELETE CASCADE)"
+      ],
+      [
+        "table",
+        "embedding",
+        "embedding",
+        "CREATE TABLE embedding(embedding_id TEXT PRIMARY KEY,owner_type TEXT NOT NULL,owner_id TEXT NOT NULL,model_name TEXT NOT NULL,dimension INTEGER NOT NULL,vector_blob BLOB NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(owner_id)REFERENCES thought(thought_id)ON DELETE CASCADE)"
+      ],
+      [
+        "table",
+        "extension_schema_versions",
+        "extension_schema_versions",
+        "CREATE TABLE extension_schema_versions(extension_name TEXT PRIMARY KEY,version INTEGER NOT NULL DEFAULT 0,applied_at REAL NOT NULL,migration_file TEXT,extension_version TEXT)"
+      ],
+      [
+        "table",
+        "journal_entry",
+        "journal_entry",
+        "CREATE TABLE journal_entry(entry_id TEXT PRIMARY KEY,sequence_number INTEGER NOT NULL UNIQUE,mutation_type TEXT NOT NULL,target_id TEXT,delta TEXT NOT NULL,parent_hash TEXT,entry_hash TEXT NOT NULL,created_at TEXT NOT NULL)"
+      ],
+      [
+        "table",
+        "thought",
+        "thought",
+        "CREATE TABLE thought(thought_id TEXT PRIMARY KEY,thought_type TEXT NOT NULL,essence TEXT NOT NULL,content TEXT NOT NULL,content_hash TEXT,priority TEXT NOT NULL,lifecycle_status TEXT NOT NULL DEFAULT 'CREATED',created_cycle INTEGER NOT NULL DEFAULT 0,updated_cycle INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'human',confidence REAL,embedding_ref TEXT,source_type TEXT NOT NULL DEFAULT 'EXPERIENCE',confirmation_count INTEGER NOT NULL DEFAULT 0,consolidated_from TEXT,visibility TEXT NOT NULL DEFAULT 'selective',access_count INTEGER NOT NULL DEFAULT 0,last_accessed_at TEXT,created_at TEXT,updated_at TEXT,expires_at TEXT,metadata_json TEXT NOT NULL DEFAULT '{}',valid_from TEXT,valid_until TEXT,action_outcome_score REAL,provenance TEXT,pinned INTEGER NOT NULL DEFAULT 0,archived_at_cycle INTEGER,archived_at TEXT,revision INTEGER NOT NULL DEFAULT 0)"
+      ],
+      [
+        "table",
+        "thought_fts",
+        "thought_fts",
+        "CREATE VIRTUAL TABLE thought_fts USING fts5(essence,content,tokenize = \"unicode61 tokenchars '-_'\",content='thought',content_rowid='rowid')"
+      ],
+      [
+        "table",
+        "thought_fts_config",
+        "thought_fts_config",
+        "CREATE TABLE 'thought_fts_config'(k PRIMARY KEY,v)WITHOUT ROWID"
+      ],
+      [
+        "table",
+        "thought_fts_data",
+        "thought_fts_data",
+        "CREATE TABLE 'thought_fts_data'(id INTEGER PRIMARY KEY,block BLOB)"
+      ],
+      [
+        "table",
+        "thought_fts_docsize",
+        "thought_fts_docsize",
+        "CREATE TABLE 'thought_fts_docsize'(id INTEGER PRIMARY KEY,sz BLOB)"
+      ],
+      [
+        "table",
+        "thought_fts_idx",
+        "thought_fts_idx",
+        "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "thought_fts_delete",
+        "thought",
+        "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
+      ],
+      [
+        "trigger",
+        "thought_fts_insert",
+        "thought",
+        "CREATE TRIGGER thought_fts_insert AFTER INSERT ON thought BEGIN INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_fts_update",
+        "thought",
+        "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ]
+    ],
+    "user_version": 22
   },
   "3": {
     "rows": [
@@ -3494,7 +3763,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "4": {
     "rows": [
@@ -3763,7 +4032,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "5": {
     "rows": [
@@ -4032,7 +4301,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "6": {
     "rows": [
@@ -4301,7 +4570,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "7": {
     "rows": [
@@ -4570,7 +4839,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "8": {
     "rows": [
@@ -4839,7 +5108,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "9": {
     "rows": [
@@ -5108,7 +5377,7 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   },
   "None": {
     "rows": [
@@ -5377,6 +5646,6 @@
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
       ]
     ],
-    "user_version": 21
+    "user_version": 22
   }
 }

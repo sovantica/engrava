@@ -547,7 +547,7 @@ class TestMigrationCoreV3ToV4:
         cursor = await conn.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert int(row[0]) == 21
+        assert int(row[0]) == 22
 
         await conn.close()
 

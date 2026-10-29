@@ -307,6 +307,13 @@ Key properties:
   takes a neighbour slot from a valid one. `create_edge()` and `update_edge()`
   refuse a self-edge; one already stored stays readable and is ignored here. An
   edge valid until a future instant, or with no end, boosts as before.
+- **A `SUPERSEDES` edge gives no boost**: it records that one thought replaced
+  another, not that the two are associated, and a boost across it would lift the
+  replaced thought whenever its successor matches. It is left out before the
+  `max_neighbors` cap too, so a thought with many lineage edges still gets its
+  associated neighbours. A superseded thought stays searchable (search does not
+  filter on valid time); to read only current facts, query with `valid_now` (see
+  [Supersede a fact](bitemporal.md#supersede-a-fact)).
 
 ### Configuration
 

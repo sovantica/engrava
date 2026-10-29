@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.action import ActionRecord
     from engrava.domain.models.edge import EdgeRecord
     from engrava.domain.models.embedding import EmbeddingRecord
+    from engrava.domain.models.supersession import SupersessionResult
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
     from engrava.domain.models.ttl import CleanupResult
     from engrava.domain.models.versioned import RevisionToken
@@ -338,6 +339,48 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 guarded write bumped the row's ``revision``, or deleted it; see
                 :meth:`update_thought`), or, with ``expected_revision``, the
                 token's revision or restore epoch is not the current one.
+
+        """
+        ...
+
+    async def supersede_thought(
+        self,
+        predecessor_id: str,
+        successor: ThoughtRecord,
+        *,
+        at: str | None = None,
+        expected_revision: RevisionToken | None = None,
+    ) -> SupersessionResult:
+        """Replace a thought with its successor at one instant, in one transaction.
+
+        Closes the predecessor's valid time at ``at``, stores ``successor`` with
+        its ``valid_from`` set to ``at``, and links the two with a ``SUPERSEDES``
+        edge from the successor to the predecessor. The three writes, with
+        their journal entries, succeed or fail together; the fact is never
+        neither valid nor superseded between them.
+
+        Args:
+            predecessor_id: UUID of the thought to replace.
+            successor: The new thought. It is always inserted as a new row;
+                its ``valid_from`` must be unset or equal to ``at``.
+            at: ISO-8601 instant of the replacement, read like every valid-time
+                value (a value without an offset is UTC). ``None`` (the
+                default) means now.
+            expected_revision: Keyword-only. A token from a versioned read of
+                the predecessor. The call is refused if it changed since that
+                read. ``None`` (the default) leaves the call exactly as it was.
+
+        Returns:
+            The stored predecessor, the stored successor and the lineage edge.
+
+        Raises:
+            InvalidRevisionTokenError: If ``expected_revision`` cannot belong to
+                this call. Raised before anything is read.
+            ValueError: If ``at`` is not a valid ISO-8601 instant.
+            ThoughtNotFoundError: If the predecessor does not exist.
+            StaleDataError: If ``expected_revision`` is stale.
+            SupersessionError: If the replacement is refused; see its reasons.
+                Nothing is written when it is raised.
 
         """
         ...

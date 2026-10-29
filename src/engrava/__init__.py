@@ -75,6 +75,7 @@ from engrava.domain.exceptions import (
     SchemaVersionError,
     SourceThoughtNotFoundError,
     StaleDataError,
+    SupersessionError,
     ThoughtNotFoundError,
     VectorDimensionMismatchError,
     WriteContentionError,
@@ -102,6 +103,7 @@ from engrava.domain.models.metrics import (
 from engrava.domain.models.mutation_type import MutationType
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.search import HybridSearchResult
+from engrava.domain.models.supersession import SupersessionResult
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.domain.models.thought import ThoughtRecord as CoreThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
@@ -277,6 +279,8 @@ __all__ = [
     "StaticCycleProvider",
     "StorageFootprint",
     "StructuralSplitProducer",
+    "SupersessionError",
+    "SupersessionResult",
     "TTLConfig",
     "ThoughtCounts",
     "ThoughtNotFoundError",

@@ -6,6 +6,19 @@ carries structured context for logging and debugging.
 
 from __future__ import annotations
 
+from typing import Literal
+
+#: Why ``supersede_thought`` refused a call; see :class:`SupersessionError`.
+SupersessionReason = Literal[
+    "predecessor_superseded",
+    "predecessor_closed",
+    "instant_before_start",
+    "successor_valid_from_mismatch",
+    "successor_interval_inverted",
+    "successor_exists",
+    "self_supersession",
+]
+
 
 class EngravaError(Exception):
     """Base exception for all engrava domain errors.
@@ -207,6 +220,69 @@ class EngineOwnedFieldError(EngravaError):
         if entity_type == "ThoughtRecord" and "confirmation_count" in self.fields:
             message += "; use confirm_thought() to record a confirmation"
         super().__init__(message)
+
+
+class SupersessionError(EngravaError, ValueError):
+    """Raised when ``supersede_thought`` refuses a call before it writes anything.
+
+    The call replaces a predecessor thought with a successor at one instant.
+    It is refused, with nothing written, in one of seven cases, told apart by
+    ``reason``:
+
+    * ``"self_supersession"``: the successor has the predecessor's id.
+    * ``"predecessor_superseded"``: a ``SUPERSEDES`` edge already points at the
+      predecessor, whatever its instant. A thought has at most one successor
+      through this verb, so a chain cannot branch.
+    * ``"predecessor_closed"``: the predecessor's ``valid_until`` is set and is
+      at or before the instant. A ``valid_until`` after the instant (a planned
+      end, or one set by ``invalidate_thought``) is not a refusal: the
+      supersession moves it back to the instant.
+    * ``"instant_before_start"``: the instant is before the predecessor's
+      ``valid_from``.
+    * ``"successor_valid_from_mismatch"``: the successor carries a
+      ``valid_from`` that is not the instant.
+    * ``"successor_interval_inverted"``: the successor's ``valid_until`` is
+      before the instant.
+    * ``"successor_exists"``: a thought with the successor's id already exists.
+      A supersession always inserts a new row and never deduplicates.
+
+    The successor checks are made on the record as the store's pre-insert seam
+    returned it. A missing predecessor raises :class:`ThoughtNotFoundError` and
+    a stale token raises :class:`StaleDataError`, as for ``invalidate_thought``.
+    It is also a :class:`ValueError`, like the other refusals of an argument
+    the caller can correct.
+
+    Args:
+        reason: Which refusal this is.
+        predecessor_id: The id of the thought to supersede.
+        successor_id: The id of the successor record, as the call checked it.
+        message: Human-readable description.
+
+    """
+
+    def __init__(
+        self,
+        reason: SupersessionReason,
+        predecessor_id: str,
+        successor_id: str,
+        message: str,
+    ) -> None:
+        self.reason: SupersessionReason = reason
+        self.predecessor_id = predecessor_id
+        self.successor_id = successor_id
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[type[SupersessionError], tuple[str, str, str, str]]:
+        """Rebuild from all four constructor arguments, so a copy or a pickle round-trips.
+
+        Returns:
+            The class and the constructor arguments that recreate this error.
+
+        """
+        return (
+            type(self),
+            (self.reason, self.predecessor_id, self.successor_id, self.message),
+        )
 
 
 class ReadOnlyViolationError(EngravaError):

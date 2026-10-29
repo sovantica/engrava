@@ -91,9 +91,11 @@ exception, twice over.** `graph_expansion_enabled` (default `True`) traverses
 `CONSOLIDATED_FROM` edges from top-ranked REFLECTIONs to pull in their source
 OBSERVATIONs with a propagated score, regardless of what any other edge type
 means. And once a search config sets `graph_weight > 0`, the 1-hop graph
-signal builds adjacency from **every** edge in the pool in both directions,
-type-agnostic: a `CONTESTED_BY` edge boosts a neighbour's score exactly like
-any other. Both of these are separate from ranking's absence of edge-type
+signal builds adjacency from the edges in the pool in both directions,
+whatever their type, except the ones the search guide's
+[eligibility rules](search.md#graph-aware-ranking) leave out (self-edges, ended
+edges and `SUPERSEDES` edges): a `CONTESTED_BY` edge boosts a neighbour's score
+exactly like any other eligible edge. Both of these are separate from ranking's absence of edge-type
 awareness above: specific edge types do drive specific non-ranking workflow
 behavior elsewhere: an outgoing `DERIVED_FROM` edge marks a thought as
 already derived, so `derive_existing()` skips it, and `CONSOLIDATED_FROM`

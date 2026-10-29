@@ -1,6 +1,6 @@
 """Schema-fingerprint baseline, captured at the base before any collaborator move.
 
-For every historical core schema version (2 through 20) plus a fresh bootstrap
+For every historical core schema version (2 through 21) plus a fresh bootstrap
 at head, ``ensure_schema`` is run to completion and the resulting
 ``PRAGMA user_version`` and the sorted, whitespace-normalised ``sqlite_master``
 rows are recorded. This does not assert fresh-equals-migrated structural
@@ -27,7 +27,7 @@ from tests.test_migration_upgrade_chains import (
 )
 
 _DATA_PATH = Path(__file__).parent / "data" / "schema_fingerprint.json"
-_SEED_VERSIONS: list[int | None] = [None, *range(2, 21)]
+_SEED_VERSIONS: list[int | None] = [None, *range(2, 22)]
 
 
 async def _fingerprint_for(seed: int | None) -> dict[str, object]:

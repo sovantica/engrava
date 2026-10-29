@@ -51,7 +51,10 @@ from tests.test_migration_upgrade_chains import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-_HEAD_VERSION = 21
+_HEAD_VERSION = 22
+
+# The version the timestamp rewrite is stamped at: the step these tests break.
+_REWRITE_VERSION = 21
 
 _THOUGHT_COLUMNS = (
     "created_at",
@@ -380,7 +383,7 @@ async def test_the_rewrite_rolls_back_with_its_step(
     async def _fail_the_v21_stamp(
         sql: str, parameters: tuple[object, ...] | None = None
     ) -> aiosqlite.Cursor:
-        if sql.strip() == f"PRAGMA user_version = {_HEAD_VERSION}":
+        if sql.strip() == f"PRAGMA user_version = {_REWRITE_VERSION}":
             message = "injected failure at the v21 stamp"
             raise sqlite3.OperationalError(message)
         return await real_execute(sql, parameters)
@@ -391,7 +394,7 @@ async def test_the_rewrite_rolls_back_with_its_step(
         await store.ensure_schema()
     monkeypatch.undo()
 
-    assert await _user_version(v20_db) == _HEAD_VERSION - 1
+    assert await _user_version(v20_db) == _REWRITE_VERSION - 1
     assert await _read_rows(v20_db, "thought", "thought_id", _THOUGHT_COLUMNS) == before
     assert await _read_rows(v20_db, "edge", "edge_id", _EDGE_COLUMNS) == edges_before
 
@@ -560,7 +563,7 @@ async def test_a_rewrite_that_leaves_a_value_non_canonical_fails_the_step(
     with pytest.raises(CoreMigrationError, match=r"thought\.created_at still holds"):
         await SqliteEngravaCore(v20_db).ensure_schema()
 
-    assert await _user_version(v20_db) == _HEAD_VERSION - 1
+    assert await _user_version(v20_db) == _REWRITE_VERSION - 1
     assert await _read_rows(v20_db, "thought", "thought_id", _THOUGHT_COLUMNS) == before
 
 

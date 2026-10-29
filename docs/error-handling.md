@@ -20,7 +20,8 @@ Engrava does not make every write idempotent.
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
 | `EngineOwnedFieldError` | `update_thought()` or `update_edge()` named an engine-owned field (`confirmation_count`, `access_count`, `last_accessed_at` or `action_outcome_score`); rejected before anything was read or written | Drop the field; use `confirm_thought()` for confirmations | No |
 | `InvalidRevisionTokenError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id; rejected before anything was read or written (in `upsert_by_hash()`, after the content-hash probe, with nothing written) | Pass the unchanged token a versioned read of the same entity returned | No |
-| `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()`, `get_edge_versioned()` and `get_action_versioned()` and, with `expected_revision`, by the four thought writes, `update_edge()`, `invalidate_edge()`, `update_action()` and the two deletes, before anything is written (for the two deletes, at their initial read: a value that turns malformed after it raises `StaleDataError`); `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
+| `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()`, `get_edge_versioned()` and `get_action_versioned()` and, with `expected_revision`, by the four thought writes, `supersede_thought()` (on the predecessor's token), `update_edge()`, `invalidate_edge()`, `update_action()` and the two deletes, before anything is written (for the two deletes, at their initial read: a value that turns malformed after it raises `StaleDataError`); `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
+| `SupersessionError` | `supersede_thought()` refused the call before any write; `reason` names the check (`self_supersession`, `predecessor_superseded`, `predecessor_closed`, `instant_before_start`, `successor_valid_from_mismatch`, `successor_interval_inverted` or `successor_exists`). Nothing was written | Fix the argument or the stored state the reason names: a successor id that is new, an instant inside the predecessor's valid time, a predecessor that has no successor yet. After `predecessor_superseded`, supersede the successor instead | No |
 | `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the thought, edge or action changed, or `engrava restore` ran, since the read that issued it); a conditional delete (`delete_thought()` or `delete_edge()` with `expected_revision`) raises it when the row is gone or has changed, because an absent row is stale there, not `False`; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone; for a delete, decide again whether it is still wanted | No, not without re-reading |
 | Remote embedding timeout, network error, `408`, `409`, `425`, `429`, or selected `5xx` | Depends on the operation; a single thought/update may already be committed | Let the provider exhaust its bounded retry policy, then reconcile by thought ID | Not the whole write blindly |
 | SQLite `OperationalError` containing `locked` or `busy` | The operation did not complete successfully; reconcile durable state when the write boundary is ambiguous | Reduce writer contention or increase `busy_timeout`; retry only an operation known to converge | Only with operation-specific proof |
@@ -327,6 +328,39 @@ but:
 Re-read the thought and repair/recompute enrichment. Do not replay the update
 unchanged and assume that doing so re-embeds: an update that no longer changes
 `essence` or `content` does not enter the re-embedding branch.
+
+### Superseding a thought
+
+`supersede_thought()` makes three writes: the predecessor's closed valid time,
+the successor row and the `SUPERSEDES` edge, each with its journal entry. They
+run in one savepoint of their own and succeed or fail together. A failure at any
+of the three, a failed journal append included, leaves the predecessor open at
+its old revision, with no successor, no edge and no journal entry of the call.
+That holds at the top level, where the call commits once at its end, and inside a
+caller's `suspend_auto_commit()` window, where the caller's earlier writes stay
+pending and a failure the caller catches undoes the supersession alone.
+
+The successor's follow-up (auto-embedding, TTL cleanup, `on_store` and
+automatic derivation) is `create_thought()`'s, in the same context:
+
+- At the top level the call commits first and the follow-up runs afterward. A
+  failure there leaves the supersession durable and is reported as
+  `create_thought()` reports it: the provider's own exception, or
+  `EmbeddingGenerationError` in strict embedding mode. Re-read the successor and
+  repair its enrichment as for any created thought. Do not call
+  `supersede_thought()` again for the same predecessor: it already has its
+  successor, and the call raises `SupersessionError` (`predecessor_superseded`).
+- Inside a caller's window the follow-up runs before the caller commits, and
+  derivation is skipped. An error that leaves the window rolls the whole window
+  back, the supersession included. One the caller catches before the window
+  exits leaves the supersession committed, together with the follow-up effects
+  that completed before the error.
+
+A `SupersessionError` is raised before any write, so a refused call leaves the
+store as it was. With `expected_revision` (the predecessor's token) the token is
+checked once, under the write lock, when the predecessor is read; a stale token
+raises `StaleDataError`, and a malformed stored restore epoch
+`MalformedRestoreEpochError`, in either case before any `SupersessionError`.
 
 ### Bulk ingest
 

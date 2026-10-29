@@ -330,6 +330,7 @@ class TestLink:
             "BRIDGE",
             "CONSOLIDATED_FROM",
             "CONTESTED_BY",
+            "SUPERSEDES",
         ):
             assert valid in result.output
 

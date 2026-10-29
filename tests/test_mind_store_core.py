@@ -120,7 +120,8 @@ class TestEnums:
 
     def test_edge_type_values(self) -> None:
         assert EdgeType.ASSOCIATED.value == "ASSOCIATED"
-        assert len(EdgeType) == 7
+        assert EdgeType.SUPERSEDES.value == "SUPERSEDES"
+        assert len(EdgeType) == 8
 
     def test_action_status_transitions(self) -> None:
         assert ActionStatus.PLANNED.can_transition_to(ActionStatus.EXECUTING)
@@ -789,7 +790,7 @@ class TestFTS5Schema:
         cursor = await db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert int(row[0]) == 21
+        assert int(row[0]) == 22
 
     async def test_search_fts_lazy_probes_index(self, db: aiosqlite.Connection) -> None:
         """search_fts should work without an explicit _probe_fts call."""

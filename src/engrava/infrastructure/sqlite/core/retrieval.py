@@ -26,7 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from engrava.domain._page_bounds import require_non_negative_bound
-from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
+from engrava.domain.enums import EdgeType, LifecycleStatus, Priority, ThoughtType
 from engrava.domain.exceptions import (
     InvalidRecencyArgumentError,
     RecencyModeConflictError,
@@ -1049,8 +1049,9 @@ class RetrievalEngine:
 
         1. Builds every ``(candidate, neighbour, weight)`` triple touching a
            candidate in that chunk, from either edge direction, leaving out
-           self-edges and edges whose ``valid_until`` is at or before now
-           (an excluded edge never takes a neighbour slot).
+           self-edges, edges whose ``valid_until`` is at or before now and
+           ``SUPERSEDES`` edges (an excluded edge never takes a neighbour
+           slot).
         2. Ranks each candidate's triples by ``weight`` descending (ties
            broken by ``edge_id`` for a deterministic order) with a single
            ``ROW_NUMBER() OVER (PARTITION BY candidate_id ...)`` — one window
@@ -1088,11 +1089,14 @@ class RetrievalEngine:
         for i in range(0, len(all_ids), chunk_size):
             chunk = all_ids[i : i + chunk_size]
             placeholders = ", ".join("?" for _ in chunk)
-            # Both exclusions sit inside both arms, before ``ROW_NUMBER()``: an
+            # The exclusions sit inside both arms, before ``ROW_NUMBER()``: an
             # edge that cannot boost never takes one of the ``max_neighbors``
             # slots. A self-edge would also match both arms (counting twice for
-            # the one thought it touches), and an invalidated edge
-            # (``valid_until`` at or before now) is no longer true.
+            # the one thought it touches), an invalidated edge
+            # (``valid_until`` at or before now) is no longer true, and a
+            # ``SUPERSEDES`` edge records a replacement, not an association: a
+            # boost across it would lift the replaced thought whenever its
+            # successor matches.
             sql = (
                 "WITH matched AS ("  # noqa: S608
                 "  SELECT from_thought_id AS candidate_id, to_thought_id AS neighbour_id, "
@@ -1100,12 +1104,14 @@ class RetrievalEngine:
                 f"  FROM edge WHERE from_thought_id IN ({placeholders}) "
                 "  AND from_thought_id != to_thought_id "
                 "  AND (valid_until IS NULL OR valid_until > ?) "
+                "  AND edge_type != ? "
                 "  UNION ALL "
                 "  SELECT to_thought_id AS candidate_id, from_thought_id AS neighbour_id, "
                 "         weight, edge_id "
                 f"  FROM edge WHERE to_thought_id IN ({placeholders}) "
                 "  AND from_thought_id != to_thought_id "
                 "  AND (valid_until IS NULL OR valid_until > ?) "
+                "  AND edge_type != ? "
                 ") "
                 "SELECT candidate_id, neighbour_id, weight FROM ("
                 "  SELECT candidate_id, neighbour_id, weight, "
@@ -1116,7 +1122,16 @@ class RetrievalEngine:
                 ") WHERE rn <= ? "
                 "ORDER BY candidate_id, weight DESC"
             )
-            params: list[object] = [*chunk, now_iso, *chunk, now_iso, max_neighbors]
+            lineage = EdgeType.SUPERSEDES.value
+            params: list[object] = [
+                *chunk,
+                now_iso,
+                lineage,
+                *chunk,
+                now_iso,
+                lineage,
+                max_neighbors,
+            ]
             cursor = await self._core._db.execute(sql, params)
             rows = await cursor.fetchall()
             for r in rows:

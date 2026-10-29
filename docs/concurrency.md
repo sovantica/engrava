@@ -471,8 +471,9 @@ across calls. For thoughts: `get_thought_versioned(thought_id)` returns the
 record together with a `RevisionToken`, in a `Versioned(record, token)`
 envelope, and the four thought writes `update_thought`, `restore_thought`,
 `invalidate_thought` and `upsert_by_hash` take it back as the keyword-only
-`expected_revision`. The write is then refused with `StaleDataError` if the
-thought changed since the read. Read, think, write, and on `StaleDataError`
+`expected_revision`, as does `supersede_thought`, which takes the predecessor's
+token. The write is then refused with `StaleDataError` if the thought changed
+since the read. Read, think, write, and on `StaleDataError`
 read again:
 
 ```python
@@ -542,6 +543,17 @@ edge, `ActionNotFoundError` for an action); step 3 is a stale token; step 4 is t
 checks of `update_edge`, the transition check of `update_action` and the
 interval ordering of `invalidate_edge`. `invalidate_edge` checks the token at
 its first read and forwards it to `update_edge`, as `invalidate_thought` does.
+
+**`supersede_thought` with a token** takes the predecessor's token and checks it
+once, when it reads the predecessor under the write lock, in the transaction the
+close then writes in; the close does not check it again. The order is the one
+above, with the call's own validation in front: a token that cannot belong to the
+call, then a malformed `at`, then the successor's own validation and the
+pre-insert seam, all before the predecessor is read; an absent predecessor
+(`ThoughtNotFoundError`); a stale token (`StaleDataError`, or
+`MalformedRestoreEpochError` if the stored restore epoch is not a non-negative
+integer); and last the verb's own refusals (`SupersessionError`). A stale token is
+therefore reported even for a call the stored row would have refused.
 
 **A call that changes nothing, under a token.** `update_action` and
 `update_edge` return the stored record untouched when the change they are given
@@ -901,6 +913,7 @@ for when to choose per-service isolation over in-store filtering.
 | Two tasks moving one row through its state machine | yes | Each transition is validated against the row the *previous, now-completed* call actually left: a forbidden composite move is rejected instead of silently landing. |
 | Two auto-embed provider calls for the same thought complete out of order | yes (rejected) | Each completion re-checks the thought's current `essence`/`content` against what it embedded before installing the vector; a completion for now-superseded content is dropped instead of overwriting a newer vector. |
 | `suspend_auto_commit()` with another writer on that store | yes | The window now holds a task-reentrant lock for its duration; a different task's write waits instead of joining the window's transaction. |
+| `supersede_thought()` (close, insert and edge as one write) | yes, for one caller | The three writes and their journal entries succeed or fail together, in a savepoint of their own, at the top level and inside the same task's `suspend_auto_commit()` window. The successor's follow-up is `create_thought()`'s: after the commit at the top level, before the window's commit inside one. This is a single-caller guarantee on the transaction behaviour above and adds nothing for concurrent writers: tasks on one store are serialised by the write lock as for every guarded write, and two stores writing one file stay unsupported. |
 | One store across multiple event loops | no | The store's `asyncio.Lock`s bind to one loop; one store per loop. |
 | Many processes reading the same file | yes | WAL supports concurrent readers. |
 | Many stores/processes **writing** the same file | no | Not supported: one writer per file; use `EngravaManager`. |

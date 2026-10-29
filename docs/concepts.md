@@ -122,8 +122,8 @@ behavior.
 An **edge** (`EdgeRecord`) is a typed, weighted, directional link between two
 thoughts: this is what makes Engrava a *graph*, not just a table. The
 `EdgeType` set includes `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`,
-`MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, and `CONTESTED_BY`. `weight` (0.0-1.0)
-expresses how strong the relation is.
+`MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY`, and `SUPERSEDES`.
+`weight` (0.0-1.0) expresses how strong the relation is.
 
 Create edges when a relationship between two memories is itself meaningful:
 e.g. one thought supports, contradicts, or depends on another. Dreaming also

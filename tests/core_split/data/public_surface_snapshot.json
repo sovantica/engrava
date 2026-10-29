@@ -212,6 +212,10 @@
       "kind": "coroutine function",
       "signature": "(self, thought_id: 'str', vector: 'list[float]', *, model_name: 'str' = 'all-MiniLM-L12-v2', embedding_id: 'str | None' = None) -> 'EmbeddingRecord'"
     },
+    "supersede_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, predecessor_id: 'str', successor: 'ThoughtRecord', *, at: 'str | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'SupersessionResult'"
+    },
     "suppress_access_tracking": {
       "kind": "async context manager",
       "signature": "(self) -> 'AsyncIterator[None]'"

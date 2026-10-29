@@ -78,7 +78,8 @@ MOVED_NAMES = frozenset(
     {
         "_LatencyRingBuffer",
         "_run_cleanup_step_quietly",
-        "CORE_SCHEMA_HEAD_VERSION",
+        # CORE_SCHEMA_HEAD_VERSION is not listed: the facade's read-only schema
+        # gate reads it through its own import, so it stays patchable here.
         "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
         "_FK_RECREATE_TARGET_VERSION",
         "_CORE_TABLE_NAMES",
@@ -276,10 +277,10 @@ def _name_violates(roles: frozenset[str], name: str) -> bool:
 
     A ``MOVED_NAMES`` name patched through the module that defines it is not
     checked. Such a patch reaches the defining module's own reads, but not a
-    module that imported the name. Ten of these names are also read by
-    another ``src`` module through its own import: the nine from
+    module that imported the name. Nine of these names are also read by
+    another ``src`` module through its own import: the eight from
     ``schema_constants`` and ``_run_cleanup_step_quietly`` from ``_cleanup``,
-    all by ``migrator``, two of them by the CLI too. No test patches one of
+    all by ``migrator``, one of them by the CLI too. No test patches one of
     those through its defining module, and this file does not check that case.
 
     *roles* is a set rather than one role, because the alias-to-module map

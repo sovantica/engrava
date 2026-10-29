@@ -334,6 +334,7 @@ identically to a raw `create_thought` call inside your own
 | `upsert_by_hash` | Same as `get_or_create` |
 | `bulk_store` | Once per item, in input order until one call raises: run for the *whole batch*, holding no lock this call itself acquires (see the nesting note above), before `bulk_store` takes any lock for its insert transaction; not "through" a per-item `create_thought` call the way the other counts might suggest |
 | `remember` | Through its own `create_thought` call, so the `create_thought` row applies |
+| `supersede_thought` | Once per call that passes its argument checks, on the successor, before the call takes its write lock; the successor checks (its id, `valid_from` and `valid_until`) are made on the record the seam returns, and a rejection stops the call before anything is read or written |
 
 The returned record is revalidated (metadata, provenance) before the decisive
 probe or any row write (for `get_or_create` / `upsert_by_hash`, this

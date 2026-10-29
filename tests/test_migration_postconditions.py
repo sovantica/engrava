@@ -20,6 +20,10 @@ this module closes the other half, the step itself:
   ``_EQUIVALENT`` with the reason the statement is redundant, and the list is held
   exact in both directions.
 
+A step whose whole effect is the version stamp (``_STAMP_ONLY``) is held to that
+instead: no fixture may show it changing a table or a row, it has no statement to
+remove, and the check it runs has to refuse a database the stamp would misdescribe.
+
 The databases (``_Fixture``) are chosen so every conditional effect fires: rows in
 every table a step copies, backfills or rebuilds, the partial states a step is
 written to resume from, and the orphan rows a purge exists for.
@@ -305,6 +309,38 @@ async def _non_canonical_timestamps(db: aiosqlite.Connection, step: int) -> None
     await db.commit()
 
 
+def _with_check(create: str, expression: str) -> str:
+    """``create`` (a ``CREATE TABLE`` ending in a newline and a bracket) plus one constraint."""
+    assert create.endswith("\n)")
+    return f"{create[:-2]},\n  CHECK ({expression})\n)"
+
+
+#: What a table that pins the seven edge types of an older build would declare.
+_OLD_EDGE_TYPES = (
+    "edge_type IN ('ASSOCIATED', 'DEPENDS_ON', 'DERIVED_FROM', 'MESSAGE_OF', "
+    "'BRIDGE', 'CONSOLIDATED_FROM', 'CONTESTED_BY')"
+)
+
+
+async def _edge_with_a_check(db: aiosqlite.Connection, step: int, expression: str) -> None:
+    """``v22``: the ``edge`` table declares one more constraint, rows kept."""
+    await _populated(db, step)
+    await _swap_in_foreign_key_table(
+        db, "edge", _with_check(_edge_table(step - 1), expression), index=None
+    )
+    await db.commit()
+
+
+async def _edge_with_an_unrelated_check(db: aiosqlite.Connection, step: int) -> None:
+    """``v22``: a ``CHECK`` on another column, which the new edge type does not meet."""
+    await _edge_with_a_check(db, step, "weight BETWEEN 0 AND 1")
+
+
+async def _edge_type_restricted(db: aiosqlite.Connection, step: int) -> None:
+    """``v22``: a ``CHECK`` that lists the old edge types only, so a new one is refused."""
+    await _edge_with_a_check(db, step, _OLD_EDGE_TYPES)
+
+
 _GENERIC = (
     _Fixture("empty", _empty),
     _Fixture("populated", _populated),
@@ -328,6 +364,7 @@ _SPECIFIC: dict[int, tuple[_Fixture, ...]] = {
     ),
     14: (_Fixture("legacy_thought_columns", _legacy_thought_columns),),
     21: (_Fixture("non_canonical_timestamps", _non_canonical_timestamps),),
+    22: (_Fixture("edge_with_an_unrelated_check", _edge_with_an_unrelated_check),),
 }
 
 
@@ -550,6 +587,7 @@ def _spies(sink: list[_Check]) -> dict[str, object]:
         "_require_trigger": lambda name: ("trigger", name),
         "_require_fk": lambda table, column: ("fk", table, column),
         "_require_fts_tokenizer": lambda: ("redefined", "table", "thought_fts"),
+        "_require_edge_type_unrestricted": lambda: ("unrestricted", "edge", "edge_type"),
     }
     patches: dict[str, object] = {
         name: _recording(name, names_of, sink)
@@ -871,6 +909,12 @@ _REQUIRED_EFFECTS: dict[int, frozenset[Effect]] = {
     21: frozenset(("data", table, column) for table, column in _REWRITTEN_COLUMNS),
 }
 
+#: Steps whose whole effect is the version stamp, with the check each must run on a
+#: database that has an ``edge`` table. They change no table and no row on any fixture,
+#: so there is nothing for an effect check to name and no statement to remove; what
+#: keeps the stamp honest is the check, which the tests at the end of this module run.
+_STAMP_ONLY: dict[int, Effect] = {22: ("unrestricted", "edge", "edge_type")}
+
 _STEP_FIXTURES = [
     pytest.param(step, fixture, id=f"v{step}-{fixture.name}")
     for step in _STEPS
@@ -911,6 +955,9 @@ async def test_the_fixtures_between_them_fire_every_effect_the_step_is_written_f
     for fixture in _fixtures_for(step):
         produced |= (await _run(step, fixture)).effects
 
+    if step in _STAMP_ONLY:
+        assert not produced, f"v{step} is listed as stamp-only but makes {sorted(produced)}"
+        return
     assert produced, f"v{step} changes nothing on any fixture"
     missing = _REQUIRED_EFFECTS.get(step, frozenset()) - produced
     assert not missing, f"no fixture makes these effects of v{step}: {sorted(missing)}"
@@ -1030,6 +1077,9 @@ async def test_removing_any_statement_of_a_step_is_noticed_unless_it_is_redundan
 ) -> None:
     """Every removal that changes an end state fails the step; the rest are justified."""
     outcomes = await _outcomes_of_step(step)
+    if step in _STAMP_ONLY:
+        assert not outcomes, f"v{step} is listed as stamp-only but has statements to remove"
+        return
     assert outcomes, f"v{step} has no statement to remove"
 
     broken = [o.mutation.key for o in outcomes if o.verdict == "broken"]
@@ -1219,3 +1269,65 @@ async def test_v21_still_accepts_the_legacy_values_it_cannot_read() -> None:
             column,
             value,
         )
+
+
+# ---------------------------------------------------------------------------
+# v22 changes no table: the stamp is honest because its check can refuse
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step", sorted(_STAMP_ONLY))
+async def test_a_stamp_only_step_runs_its_check_exactly_where_the_table_exists(step: int) -> None:
+    """The check is recorded on every database with an ``edge`` table, and on no other."""
+    for fixture in _fixtures_for(step):
+        run = await _run(step, fixture)
+
+        assert run.error is None, f"v{step} failed on {fixture.name}: {run.error!r}"
+        recorded = _STAMP_ONLY[step] in {check.names for check in run.checks}
+        assert recorded == ("edge" in run.before.tables), fixture.name
+        assert run.after.user_version == step
+
+
+async def test_v22_refuses_an_edge_table_that_pins_the_old_edge_types() -> None:
+    """A ``CHECK`` listing the seven old types would refuse a ``SUPERSEDES`` edge: no stamp."""
+    run = await _run(22, _Fixture("edge_type_restricted", _edge_type_restricted))
+
+    assert isinstance(run.error, CoreMigrationError), repr(run.error)
+    assert run.error.target_version == 22
+    assert re.search(r"edge\.edge_type is restricted by a CHECK constraint", str(run.error))
+    assert run.after == run.before, "a refused step leaves the database as it found it"
+    assert run.after.user_version == 21
+
+
+async def test_v22_refusal_comes_from_its_own_check_and_from_nothing_else() -> None:
+    """Without the check the same database is stamped, so the check is what refuses it."""
+
+    async def no_check(self: CoreSchemaMigrator, target_version: int) -> None:
+        del self, target_version
+
+    with _patched(_require_edge_type_unrestricted=no_check):
+        run = await _run(22, _Fixture("edge_type_restricted", _edge_type_restricted))
+
+    assert run.error is None, repr(run.error)
+    assert run.after.user_version == 22
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        ("CREATE TABLE t (a INTEGER, b TEXT UNIQUE)", []),
+        (
+            "CREATE TABLE t (a INTEGER CHECK (a > 0), b TEXT, CHECK(b IN ('x', 'y')))",
+            ["a > 0", "b IN ('x', 'y')"],
+        ),
+        ("CREATE TABLE t (a INTEGER, check\n  (length(a) < (2 + 3)))", ["length(a) < (2 + 3)"]),
+        ("CREATE TABLE t (a INTEGER, -- CHECK (a > 0)\n b TEXT /* CHECK (b = 'x') */)", []),
+        ("CREATE TABLE t (precheck (1), checked INTEGER)", []),
+    ],
+    ids=["none", "two", "case-and-nesting", "in-comments", "inside-a-word"],
+)
+def test_check_constraints_reads_the_constraints_a_declaration_makes(
+    declaration: str, expected: list[str]
+) -> None:
+    """Brackets are matched by counting; comments and longer words are not constraints."""
+    assert migrator_module._check_constraints(declaration) == expected

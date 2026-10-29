@@ -159,6 +159,63 @@ Reach for `invalidate` when reality changed (the user moved cities, a price was
 updated, a status closed). Reach for `delete` only when a fact was an outright
 mistake and you want it gone, history and all.
 
+## Supersede a fact
+
+`invalidate_thought` ends a fact; replacing it is a second call, and between the
+two the fact is neither valid nor superseded. `supersede_thought(old_id,
+new_record, at=...)` does both at one instant, in one transaction, and returns a
+`SupersessionResult` holding the closed predecessor, the stored successor and
+the lineage edge (worked example (d) below):
+
+- **The instant.** `at` (now, when you leave it out) becomes the predecessor's
+  `valid_until` and the successor's `valid_from`. Intervals are half open, so
+  when both intervals are non-empty a query `valid_at` just before `at` finds the
+  predecessor and one at `at` finds the successor: at each instant around the
+  boundary exactly one of them is valid. `at` is read like every valid-time
+  value above (an offset is converted to UTC, no offset means UTC). Empty
+  intervals are allowed, and they are the exceptions: `at` may equal the
+  predecessor's `valid_from`, which makes the predecessor's interval empty, so
+  it is never valid and just before `at` neither thought is; and the successor
+  may end at `at`, which makes its interval empty, so neither is valid at `at`.
+  A predecessor that already has a later `valid_until` (a planned end, or one
+  set by `invalidate_thought`) is superseded, and its `valid_until` moves back to
+  `at`.
+- **The edge.** A `SUPERSEDES` edge runs from the successor to the predecessor
+  (weight `1.0`, `valid_from` the instant), so `get_edges(old_id, direction="IN")`
+  finds what replaced a fact. It is an ordinary edge: `update_edge` and
+  `delete_edge` can change or remove it, and the rule below that a thought has
+  one successor holds only while you leave lineage edges alone. Search gives it
+  no [graph boost](search.md#graph-aware-ranking), and a superseded thought
+  stays searchable, as an invalidated one does; to read only current facts,
+  query with `valid_now`.
+- **One write.** The close, the new thought and the edge, with their journal
+  entries, succeed or fail together: a failure in any of them leaves the
+  predecessor open at its old revision, with no successor and no edge, at the
+  top level and inside your own `suspend_auto_commit()` window (where your other
+  writes are left alone). The successor goes through `prepare_thought_for_insert`
+  like any new thought, and is always inserted as a new row. See
+  [Error handling](error-handling.md#superseding-a-thought) for what a failure
+  of its embedding or hooks leaves behind, and [Concurrency](concurrency.md#summary)
+  for what the guarantee does not cover.
+- **Refusals.** A thought has one successor through this verb, and the call is
+  refused, with nothing written, as `SupersessionError` with a `reason`:
+
+  | `reason` | The call was refused because |
+  |---|---|
+  | `self_supersession` | the successor has the predecessor's id |
+  | `predecessor_superseded` | a `SUPERSEDES` edge already points at the predecessor, at any instant, so a chain cannot branch |
+  | `predecessor_closed` | the predecessor's `valid_until` is set and at or before `at` |
+  | `instant_before_start` | `at` is before the predecessor's `valid_from` |
+  | `successor_valid_from_mismatch` | the successor carries a `valid_from` that is not `at` |
+  | `successor_interval_inverted` | the successor's `valid_until` is before `at` |
+  | `successor_exists` | a thought with the successor's id is already stored |
+
+  A missing predecessor raises `ThoughtNotFoundError`, and a stale
+  `expected_revision` token raises `StaleDataError`, as for `invalidate_thought`.
+
+Supersession is not a MindQL command and not a delete: both thoughts and the
+edge stay on file.
+
 ## Reflections inherit their members' extent
 
 A `REFLECTION` is created by [dreaming](dreaming.md) from a cluster of member
@@ -179,7 +236,7 @@ itself still true.
 
 ## Worked examples
 
-The three snippets below are complete, runnable scripts. Each opens an in-memory
+The four snippets below are complete, runnable scripts. Each opens an in-memory
 database, so you can paste any one of them into a file and run it directly.
 
 ### (a) Set valid time on a new fact
@@ -335,6 +392,78 @@ async def main() -> None:
         assert still_there is not None
         assert still_there.valid_until == "2026-06-01T00:00:00+00:00"
         print("valid_now before:", len(before.rows), "after:", len(after.rows))
+
+
+asyncio.run(main())
+```
+
+### (d) Replace a fact, then ask who was valid when
+
+`supersede_thought` closes the old fact and opens the new one at the same
+instant, so the half-open intervals meet without a gap. A query for the instant
+just before `at` returns the old fact, and one at `at` returns the new one; the
+`SUPERSEDES` edge records which replaced which:
+
+```python
+import asyncio
+import uuid
+
+from engrava import (
+    EdgeType,
+    LifecycleStatus,
+    Priority,
+    ThoughtRecord,
+    ThoughtType,
+    open_store,
+    parse,
+)
+
+
+def belief(essence: str, **valid_time: str) -> ThoughtRecord:
+    return ThoughtRecord(
+        thought_id=str(uuid.uuid4()),
+        thought_type=ThoughtType.BELIEF,
+        essence=essence,
+        content=essence,
+        priority=Priority.P2,
+        lifecycle_status=LifecycleStatus.ACTIVE,
+        created_cycle=10,
+        updated_cycle=10,
+        source="onboarding",
+        **valid_time,
+    )
+
+
+async def main() -> None:
+    async with open_store(":memory:") as store:
+        berlin = await store.create_thought(
+            belief("The user lives in Berlin", valid_from="2026-01-01T00:00:00+00:00"),
+        )
+
+        # The user moved on 2026-06-01: one call closes Berlin and opens Lisbon.
+        result = await store.supersede_thought(
+            berlin.thought_id,
+            belief("The user lives in Lisbon"),
+            at="2026-06-01T00:00:00+00:00",
+        )
+        lisbon = result.successor
+
+        assert result.predecessor.valid_until == "2026-06-01T00:00:00+00:00"
+        assert lisbon.valid_from == "2026-06-01T00:00:00+00:00"
+
+        last_moment = "2026-05-31T23:59:59.999999+00:00"
+        before = await store.execute_mindql(parse(f"FIND thoughts WHERE valid_at '{last_moment}'"))
+        at_move = await store.execute_mindql(
+            parse("FIND thoughts WHERE valid_at '2026-06-01T00:00:00+00:00'"),
+        )
+        assert [row["thought_id"] for row in before.rows] == [berlin.thought_id]
+        assert [row["thought_id"] for row in at_move.rows] == [lisbon.thought_id]
+
+        # The edge says which replaced which; both thoughts stay on file.
+        (edge,) = await store.get_edges(berlin.thought_id, direction="IN")
+        assert edge.edge_type is EdgeType.SUPERSEDES
+        assert (edge.from_thought_id, edge.to_thought_id) == (lisbon.thought_id, berlin.thought_id)
+        print("before the move:", before.rows[0]["essence"], "| after:", at_move.rows[0]["essence"])
 
 
 asyncio.run(main())

@@ -140,7 +140,7 @@ object.
 
 ```bash
 $ engrava --db old.db gc
-Database schema is at version 11; this engrava build's head version is 21. Run 'engrava migrate' before running 'gc' on it.
+Database schema is at version 11; this engrava build's head version is 22. Run 'engrava migrate' before running 'gc' on it.
 $ echo $?
 1
 ```
@@ -189,7 +189,7 @@ command-specific options.
 ```bash
 engrava --db engrava.db info
 # Database: engrava.db
-# Metrics schema version: 2 (database schema version: 21)
+# Metrics schema version: 2 (database schema version: 22)
 # Thoughts: 128 ({'OBSERVATION': 100, 'REFLECTION': 28})
 # ...
 ```
@@ -347,7 +347,7 @@ schema-version refusal is not covered either: it is a plain message on stderr
 (see [Schema-version checks](#schema-version-checks)).
 
 ```json
-{"schema": "engrava.cli.error.v1", "error": "invalid_edge_type", "message": "Invalid edge type 'MADE_UP'; valid values: ASSOCIATED, DEPENDS_ON, DERIVED_FROM, MESSAGE_OF, BRIDGE, CONSOLIDATED_FROM, CONTESTED_BY"}
+{"schema": "engrava.cli.error.v1", "error": "invalid_edge_type", "message": "Invalid edge type 'MADE_UP'; valid values: ASSOCIATED, DEPENDS_ON, DERIVED_FROM, MESSAGE_OF, BRIDGE, CONSOLIDATED_FROM, CONTESTED_BY, SUPERSEDES"}
 ```
 
 `schema` is a plain version string (not a URL): there is no schema registry
@@ -525,7 +525,7 @@ Creates a typed edge from `FROM` to `TO` and prints its id. Builds an
 |---|---|---|---|
 | `FROM` | positional | required | Source thought id. |
 | `TO` | positional | required | Target thought id. |
-| `--type` | edge type | required | One of `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY`. |
+| `--type` | edge type | required | One of `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY`, `SUPERSEDES`. |
 | `--weight` | float | `1.0` | Relation strength, `0.0`-`1.0`. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.link.v1`) instead of a bare id. |
 
@@ -546,6 +546,8 @@ link: from_thought_id 'ghost-id' does not reference an existing thought.
 $ echo $?
 4
 ```
+
+A `SUPERSEDES` edge made with `link` is a plain edge, not checked the way `supersede_thought()` checks the lineage edge it writes (one successor per thought, the shared instant), so a hand-made one can break the one-successor rule.
 
 `--json` output:
 

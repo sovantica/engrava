@@ -1,6 +1,6 @@
 """Whole-ladder schema migration hardening for ``ensure_schema``.
 
-``ensure_schema`` migrates a database up to the head ``user_version`` (21)
+``ensure_schema`` migrates a database up to the head ``user_version`` (22)
 through an ordered migration registry plus a loop over a chain of per-version
 ``_migrate_core_v*`` helpers. Existing suites cover single rungs (the
 v13->v14 hot-path indexes and the v18->v19 edge metadata column); this module
@@ -11,17 +11,17 @@ undetected.
 Four properties are asserted:
 
 * **Exhaustive convergence.** For every seed version ``v`` in
-  ``{fresh, 2..20}`` a *real-shape* schema-at-``v`` fixture (the actual tables,
+  ``{fresh, 2..21}`` a *real-shape* schema-at-``v`` fixture (the actual tables,
   columns, indexes and FTS tokenizer that version shipped — reconstructed from
   the migration helpers and cross-checked against the historical
   ``schema_core.sql``) is stamped, pre-migration rows are written, and
-  ``ensure_schema`` must land at v21, be idempotent on a second run, and leave
+  ``ensure_schema`` must land at v22, be idempotent on a second run, and leave
   every pre-existing thought / edge / embedding queryable through the public
   read surface (get / list / FTS / hybrid). A post-migration API write must
   also succeed — the exact failure mode ("a missing column makes the first
   write raise") the ladder hardening guards against.
 
-* **Fresh-vs-migrated parity.** A database bootstrapped fresh at v20 and one
+* **Fresh-vs-migrated parity.** A database bootstrapped fresh at the head and one
   migrated up from an old version must be structurally equivalent — same
   columns (name, type, nullability, default, PK), same foreign keys (with
   their update action), same indexes (by definition, string literals included,
@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
-_HEAD_VERSION = 21
+_HEAD_VERSION = 22
 
 # The user (non-shadow) tables that exist at head v20, compared column-by-column
 # for fresh-vs-migrated parity. This list mirrors a source of truth (the tables a
@@ -780,7 +780,7 @@ async def _assert_api_roundtrip(store: SqliteEngravaCore) -> None:
 # 1. Exhaustive version-ladder convergence matrix
 # ---------------------------------------------------------------------------
 
-_LADDER_SEEDS: list[int | None] = [None, *range(2, 21)]
+_LADDER_SEEDS: list[int | None] = [None, *range(2, 22)]
 
 
 @pytest.mark.parametrize(
@@ -851,11 +851,12 @@ async def test_core_tables_list_matches_the_bootstrapped_schema() -> None:
 
 
 async def test_fresh_equals_migrated_from_v2() -> None:
-    """A fresh v21 database is structurally equivalent to one migrated from v2.
+    """A fresh head database is structurally equivalent to one migrated from v2.
 
     This walks the entire ladder (v2 rebuilds FTS, v11->v12 recreates the FK
     tables, v18->v19 adds the edge metadata column, v19->v20 adds the
-    thought.archived_at column, v20->v21 adds the revision columns) and
+    thought.archived_at column, v20->v21 adds the revision columns, v21->v22
+    only stamps the version) and
     asserts the end state matches a clean bootstrap column-for-column,
     FK-for-FK, index-for-index, trigger-for-trigger, and on the FTS config.
     """
@@ -871,7 +872,7 @@ async def test_fresh_equals_migrated_from_v2() -> None:
         await migrated.close()
 
 
-@pytest.mark.parametrize("seed_version", list(range(2, 21)))
+@pytest.mark.parametrize("seed_version", list(range(2, 22)))
 async def test_fresh_equals_migrated_every_seed(seed_version: int) -> None:
     """Parity holds for every seed version, not just v2.
 
@@ -890,7 +891,7 @@ async def test_fresh_equals_migrated_every_seed(seed_version: int) -> None:
         await migrated.close()
 
 
-@pytest.mark.parametrize("seed_version", list(range(12, 21)))
+@pytest.mark.parametrize("seed_version", list(range(12, 22)))
 async def test_fresh_equals_migrated_strict_column_order_public_range(seed_version: int) -> None:
     """Full cid-order column parity holds across the public (v12+) range.
 
@@ -1171,11 +1172,11 @@ async def test_parity_check_detects_a_unique_constraint_over_different_columns()
 async def test_migration_registry_is_contiguous_and_ordered(
     fresh_db: aiosqlite.Connection,
 ) -> None:
-    """The registry is the single source of upgrade order: contiguous 3..21.
+    """The registry is the single source of upgrade order: contiguous 3..22.
 
     Every entry's target version is strictly greater than the previous one and
     the sequence is gap-free from the first post-bootstrap step (``v2 -> v3``)
-    to head (``v20 -> v21``), so the loop applies exactly the right tail for any
+    to head (``v21 -> v22``), so the loop applies exactly the right tail for any
     starting version and a future migration is one appended entry.
     """
     store = SqliteEngravaCore(fresh_db)

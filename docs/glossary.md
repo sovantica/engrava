@@ -28,8 +28,9 @@ See [Core Concepts: essence vs content](concepts.md#essence-vs-content-two-text-
 
 A typed, weighted, directional link between two thoughts: what makes Engrava a
 *graph* rather than a flat table. The `EdgeType` set is `ASSOCIATED`,
-`DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, and
-`CONTESTED_BY`; `weight` (0.0-1.0) expresses how strong the relation is. See
+`DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`,
+`CONTESTED_BY`, and `SUPERSEDES`; `weight` (0.0-1.0) expresses how strong the
+relation is. See
 [Core Concepts: Edge](concepts.md#edge).
 
 ### Embedding
