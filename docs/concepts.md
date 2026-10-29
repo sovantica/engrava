@@ -368,6 +368,38 @@ responsibility** (Engrava won't stop you from reading a `private` thought: it
 records the intent so your agent can respect it). Use it to keep a privacy
 boundary between what the agent knows and what it's allowed to say.
 
+## Memory scopes
+
+A scope keeps one group of memories apart from another inside one store file: one role's notes from another's, or
+a team's from a shared pool. The scope of a thought is the string at `metadata["scope"]`. There is no column, no
+index and no migration.
+
+- **The grammar.** A scope matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`: lowercase letters, digits and the characters
+  `_ . : -`, starting with a letter or a digit, at most 64 characters. It is flat and opaque: there is no hierarchy
+  and no wildcard.
+- **The default scope.** A thought with no `scope` key, or with `scope` set to `null`, is in the default scope. A
+  store that never sets a scope is one default scope, and it behaves as it always did.
+- **Checked on write.** A write that stores a `scope` outside the grammar raises `ValueError`, naming the value, and
+  writes nothing. That covers a number, a boolean, an object, a list, the empty string and a string outside the
+  grammar. The check runs on `create_thought()`, `remember()`, `get_or_create()`, `upsert_by_hash()` and
+  `bulk_store()`, and on `update_thought()` when the call passes `metadata`. It does not run on edges, which have
+  no scope. Rows that are already stored are not rewritten: a row holding an off-grammar scope stays as it is until an
+  `update_thought()` that passes `metadata` gives it a valid scope or drops the key.
+- **What stays inside a scope.** Deduplication by content hash (`create_thought(deduplicate=True)`,
+  `get_or_create()`, `bulk_store(deduplicate=True)` and `upsert_by_hash()`) matches only a thought of the same scope,
+  so identical content in two scopes is two thoughts, and `upsert_by_hash()` never re-tags another scope's row.
+  A thought that a derived-records producer derives takes its source's scope (see
+  [the derived-records seam](extension-hooks.md#1a-derived-records-extension-seam)).
+- **Reading a scope.** Pass a `MetadataFilter` on `$.scope` (see [Scoped retrieval](search.md#scoped-retrieval)):
+  `FieldPredicate("$.scope", FieldOp.EQ, "team-a")` for one scope, or
+  `FieldPredicate("$.scope", FieldOp.IN, ("team-a", None))` for a scope plus the default one.
+- **A convention, not enforcement.** Engrava checks the grammar and keeps deduplication and derivation apart, but it
+  does not stop a caller from reading another scope, and a search without a filter ranks across every scope. When
+  isolation has to hold, give each tenant its own store file
+  ([`EngravaManager`](concurrency.md#per-service-isolation)).
+- **Restore.** `engrava restore` puts a snapshot's rows back exactly as the snapshot holds them, an off-grammar scope
+  included, because a backup has to restore what it holds.
+
 ## Reliability: `confidence` vs `confirmation_count`
 
 A thought carries **two different** notions of how much to trust it, and they

@@ -66,6 +66,7 @@ from engrava.cli.main import (
 from engrava.cli.store_resolution import ResolvedStore, resolve_store_target
 from engrava.config_validation import ConfigError
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.engrava_core import _validate_metadata, _validate_thought_scope
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -74,6 +75,7 @@ if TYPE_CHECKING:
     import aiosqlite
 
     from engrava.cli.config import EngravaCLIConfig
+    from engrava.domain.models.thought import MetadataValue
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +233,49 @@ def _refuse_equal_link_endpoints(from_id: str, to_id: str, *, as_json: bool) -> 
         )
 
 
+def _refuse_invalid_metadata(metadata: dict[str, str], *, command: str, as_json: bool) -> None:
+    """Classify ``--meta`` metadata the store would refuse as a usage error.
+
+    Runs the store's own metadata checks (the shape and size rules, then the
+    scope grammar of ``scope``) on the parsed ``--meta`` pairs *before* the
+    database is resolved or opened, so a refusal writes nothing and creates no
+    database file. Without it the store's ``ValueError`` reaches
+    :func:`_error_boundary` and is reported as ``unexpected_error``.
+
+    Args:
+        metadata: The parsed ``--meta`` pairs.
+        command: The command name, named in the message.
+        as_json: Whether the invoking command was given ``--json``.
+
+    Raises:
+        _CliError: Kind ``invalid_metadata``, exit code ``2``, when the store
+            would refuse the metadata -- via :func:`_fail`, for
+            :func:`_error_boundary` to act on. The message names the offending
+            part (``scope``) and shows at most the value the user typed, cut
+            short when it is long.
+
+    """
+    candidate: dict[str, MetadataValue] = {**metadata}
+    try:
+        _validate_metadata(candidate)
+    except ValueError as exc:
+        _fail(
+            as_json=as_json,
+            kind="invalid_metadata",
+            message=f"{command}: --meta is invalid: {exc}",
+            code=2,
+        )
+    try:
+        _validate_thought_scope(candidate)
+    except ValueError as exc:
+        _fail(
+            as_json=as_json,
+            kind="invalid_metadata",
+            message=f"{command}: --meta scope is invalid: {exc}",
+            code=2,
+        )
+
+
 class _ResolvedDatabasePath:
     """Single-slot mutable box for the database path a command body resolves.
 
@@ -308,7 +353,7 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
     ``ConfigError`` instance in :func:`_resolve_for_command`, an *exact*
     ``ReferentialIntegrityError`` instance in ``link``'s body, and every
     validation check that calls :func:`_fail` directly (``empty_text``,
-    ``malformed_meta``, ``invalid_top_k``, ...) all raise ``_CliError``
+    ``malformed_meta``, ``invalid_metadata``, ``invalid_top_k``, ...) all raise ``_CliError``
     with their own specific kind and exit code already decided; the
     ``except _CliError`` clause below emits exactly that, unchanged. Both
     ``ConfigError`` and ``ReferentialIntegrityError`` are public library
@@ -919,6 +964,11 @@ def remember(
     this build understands. Both exit ``1`` with a plain message on stderr,
     under ``--json`` too, and leave the file untouched.
 
+    ``--meta`` values are stored as strings. A ``--meta`` that the store would
+    refuse (a ``scope`` outside ``^[a-z0-9][a-z0-9_.:-]{0,63}$``, or metadata
+    over the size cap) is a usage error: kind ``invalid_metadata``, exit ``2``,
+    with nothing written and no database created.
+
     The whole body below runs under :func:`_error_boundary`: a validation
     failure this function checks for itself keeps its own specific ``error``
     kind and exit code, but any *other* exception — a corrupt database, an
@@ -937,6 +987,7 @@ def remember(
             )
 
         metadata = _parse_kv_pairs(meta_pairs, option_name="--meta", as_json=as_json)
+        _refuse_invalid_metadata(metadata, command="remember", as_json=as_json)
         cfg, resolved = _resolve_for_command(ctx, as_json=as_json)
         boundary_database.path = resolved.db_path
 

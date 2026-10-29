@@ -144,8 +144,10 @@ These failures require a changed request, not backoff:
   [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang)
   and
   [Extension hooks](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch).
-- `DerivedRecordError` means a producer violated a derivation gate or collided
-  with an unrelated identity. The source thought is already durable on the
+- `DerivedRecordError` means a producer violated a derivation gate, named a
+  scope other than its source's, or collided with an unrelated identity (or
+  with a stored thought of another scope), or the source holds a scope outside
+  the grammar. The source thought is already durable on the
   automatic post-store path; some earlier derived children may also be durable.
 
 `JournalIntegrityError` and `ExtensionMigrationError` are operator failures,

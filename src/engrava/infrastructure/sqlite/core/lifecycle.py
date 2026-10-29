@@ -1215,6 +1215,7 @@ class LifecycleService:
             priority_clause = f"  AND priority NOT IN ({placeholders}) "
             params.extend(policy.protected_priorities)
         params.append(policy.max_evictions_per_run)
+        await self._core._database_codec()
         cursor = await self._core._db.execute(
             "SELECT * FROM thought "  # noqa: S608 - interpolation is only ``?`` placeholders
             "WHERE lifecycle_status = ? "

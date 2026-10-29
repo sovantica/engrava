@@ -276,6 +276,12 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         "json_extract(metadata_json",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
     ),
+    (
+        "docs/upgrade.md",
+        "sql",
+        "json_each(metadata_json) WHERE key = 'scope'",
+        ExemptionReason.RAW_SQL_ILLUSTRATION,
+    ),
     # `json` block -- a sample hygiene decision transcript.
     (
         "docs/memory-hygiene.md",

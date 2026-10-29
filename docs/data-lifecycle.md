@@ -90,7 +90,7 @@ neither per-call nor per-record expiry was supplied.
 a `datetime`; `0`, a negative number or an oversized value raises `ValueError`
 naming the argument, before anything is looked up or written. The same check
 applies to `create_thought(..., deduplicate=True)`, `get_or_create()` and
-`upsert_by_hash()`, on a content-hash hit as on a miss. A hit returns the
+`upsert_by_hash()`, on a content-hash hit in the same scope as on a miss. A hit returns the
 existing row with its own `expires_at` unchanged (the confirmation count is still
 bumped by `create_thought(..., deduplicate=True)` and `get_or_create()`); to put a
 TTL on that row, update it.

@@ -67,7 +67,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 applies only to a row this call inserts: a deduplication hit
                 returns the existing row with its own ``expires_at`` unchanged.
                 The value is checked on the hit path too.
-            deduplicate: When ``True`` and an existing thought with the
+            deduplicate: When ``True`` and an existing thought of the same
+                scope (``metadata["scope"]``) with the
                 same SHA-256 ``content_hash`` already exists,
                 implementations should increment its
                 ``confirmation_count`` and return the existing record

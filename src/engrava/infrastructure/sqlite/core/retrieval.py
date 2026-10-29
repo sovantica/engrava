@@ -32,7 +32,7 @@ from engrava.domain.exceptions import (
     RecencyModeConflictError,
     VectorDimensionMismatchError,
 )
-from engrava.domain.models.filters import compile_effective_predicate
+from engrava.domain.models.filters import compile_effective_predicate, compile_path_read
 from engrava.infrastructure.sqlite.core._logging import CORE_LOGGER_NAME
 from engrava.infrastructure.sqlite.core._task_flags import _SUPPRESS_SEARCH_METRICS
 from engrava.infrastructure.sqlite.core.collapse import (
@@ -1624,7 +1624,7 @@ class RetrievalEngine:
     ) -> dict[str, tuple[object, ...] | None]:
         """Fetch the de-fragmentation unit key per candidate id.
 
-        Issues one ``SELECT thought_id, json_extract(metadata_json, ?)[, …]``
+        Issues one ``SELECT thought_id, <path read>[, ...]``
         over the candidate ids (same shape as the existing REFLECTION id
         lookup). Each component is ``json_valid``-guarded, so a row holding
         malformed ``metadata_json`` yields all-NULL components and is treated
@@ -1645,15 +1645,19 @@ class RetrievalEngine:
         if not thought_ids:
             return {}
         placeholders = ", ".join("?" for _ in thought_ids)
-        # Each path projects ``CASE WHEN json_valid(metadata_json) THEN
-        # json_extract(metadata_json, ?) ELSE NULL END`` so malformed JSON
-        # never aborts the query and folds to a NULL component. ``paths`` and
-        # ``thought_ids`` bind as parameters; the column is a fixed literal.
+        # Each path projects ``CASE WHEN json_valid(metadata_json) THEN <read>
+        # ELSE NULL END`` so malformed JSON never aborts the query and folds to
+        # a NULL component. ``<read>`` is ``compile_path_read``'s expression:
+        # an exact key read for a one-key path, ``json_extract`` otherwise.
+        # ``paths`` and ``thought_ids`` bind as parameters; the column is a
+        # fixed literal.
+        reads = [compile_path_read("metadata_json", path) for path in paths]
         projections = ", ".join(
-            "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, ?) ELSE NULL END"
-            for _ in paths
+            f"CASE WHEN json_valid(metadata_json) THEN {read_sql} ELSE NULL END"
+            for read_sql, _ in reads
         )
-        params: list[object] = [*paths, *thought_ids]
+        params: list[object] = [*(param for _, read_params in reads for param in read_params)]
+        params.extend(thought_ids)
         cursor = await self._core._db.execute(
             f"SELECT thought_id, {projections} FROM thought"  # noqa: S608
             f" WHERE thought_id IN ({placeholders})",

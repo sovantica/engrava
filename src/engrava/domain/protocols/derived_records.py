@@ -56,16 +56,22 @@ class DerivedRecord:
 
     Attributes:
         content: Full derived content. Must be non-empty. Its deterministic
-            content hash becomes the persisted thought's identity, so two derived
-            records with byte-identical content collapse to a single stored
-            thought. Core also derives the thought's compact ``essence`` from
-            this content at persist time.
+            content hash, together with the source's scope, becomes the persisted
+            thought's identity, so two derived records with byte-identical
+            content in one scope collapse to a single stored thought (the same
+            content in two scopes is two thoughts). Core also derives the
+            thought's compact ``essence`` from this content at persist time.
         thought_type: Classification of the derived thought.
         priority: Priority level assigned to the derived thought.
-        metadata: Extensible structured attribute payload copied verbatim onto
-            the persisted thought's ``metadata``. Same leaf-value rules as
+        metadata: Extensible structured attribute payload copied onto the
+            persisted thought's ``metadata``. Same leaf-value rules as
             :class:`~engrava.domain.models.thought.ThoughtRecord.metadata`
-            (scalars or nested string-keyed maps). Defaults to empty.
+            (scalars or nested string-keyed maps). Defaults to empty. The
+            derived thought always takes its **source's** scope
+            (``metadata["scope"]``): a record that sets a different ``scope``
+            is rejected with
+            :class:`~engrava.domain.exceptions.DerivedRecordError`, and one that
+            sets none gets its source's.
         attach_provenance_edge: When ``True`` (default) core attaches the single
             ``DERIVED_FROM`` edge from the derived thought to its source,
             recording content-level provenance. Set ``False`` to persist the

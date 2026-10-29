@@ -63,6 +63,11 @@ FilterScalar = str | int | float | bool | None
 #: a contract check, not the sole injection guard.
 _PATH_RE: Final = re.compile(r"^\$(\.[A-Za-z0-9_]+|\[[0-9]+\])*$")
 
+#: A path that names one key of the top-level object (``$.scope``). Such a path
+#: is read key by key (see :meth:`FieldPredicate.compile`), because SQLite's path
+#: lookup treats a key with an escaped NUL as equal to the key it starts with.
+_SINGLE_KEY_PATH_RE: Final = re.compile(r"^\$\.([A-Za-z0-9_]+)$")
+
 #: SQLite stores integers in a signed 64-bit cell. A Python ``int`` outside
 #: this range cannot bind and would fail at execution time, so it is
 #: rejected at construction to preserve the "never mid-query" contract.
@@ -139,6 +144,50 @@ def _validate_path(path: object) -> None:
     """
     if not isinstance(path, str) or not _PATH_RE.fullmatch(path):
         raise InvalidFilterPathError(path if isinstance(path, str) else repr(path))
+
+
+def compile_path_read(column: str, path: str) -> tuple[str, list[object]]:
+    """Return the SQL expression that reads ``path`` from ``column``, and its params.
+
+    The one place a metadata path is read in SQL. A path that names one key of the
+    top-level object (``$.k``) is read **exactly**: SQLite's path lookup treats a
+    key that starts with ``k`` and goes on with an escaped NUL character as the
+    key ``k``, which Python does not, so a reader that used it alone could report
+    another value than the decoded record carries. A document without the
+    six-character escape for NUL cannot hold such a key, so the cheap
+    ``json_extract`` is exact for it; a document with the escape is read key by
+    key over ``json_each`` (the first value of a repeated key counts, as in the
+    decoded record). The test for the escape is a ``GLOB``, which SQLite scans
+    faster than ``instr`` and which has no escape character of its own, so the
+    backslash in the pattern is literal. Only a TEXT value takes the cheap path:
+    a SQLite built with ``LIKE_DOESNT_MATCH_BLOBS`` (the system library of some
+    Linux distributions) never lets ``GLOB`` match a BLOB, so the test cannot
+    see the escape in one. A BLOB, which only hand-written SQL stores, is read
+    key by key, which is exact for it in any database encoding; a NULL reads as
+    NULL on either path. Every other path (more than one segment, or an index)
+    is read with ``json_extract``.
+
+    The caller guards the expression with ``json_valid`` where the column may
+    hold malformed JSON.
+
+    Args:
+        column: SQL column expression holding the JSON document.
+        path: A JSONPath already checked against the filter path grammar.
+
+    Returns:
+        A ``(sql_expression, params)`` pair; ``params`` are positional, in
+        expression order.
+
+    """
+    single = _SINGLE_KEY_PATH_RE.fullmatch(path)
+    if single is None:
+        return (f"json_extract({column}, ?)", [path])
+    sql = (
+        f"CASE WHEN typeof({column}) = 'text' AND {column} NOT GLOB '*\\u0000*' "  # noqa: S608
+        f"THEN json_extract({column}, ?) "
+        f"ELSE (SELECT value FROM json_each({column}) WHERE key = ? LIMIT 1) END"
+    )
+    return (sql, [path, single.group(1)])
 
 
 class FieldOp(enum.Enum):
@@ -241,6 +290,11 @@ class FieldPredicate:
         the caller wraps the whole effective predicate once (see
         :func:`compile_effective_predicate`).
 
+        The path is read through :func:`compile_path_read`: a one-key path
+        (``$.k``) matches the key exactly, so a filter cannot select a row whose
+        decoded ``k`` is another value, or none; every other path is read with
+        ``json_extract``.
+
         Args:
             column: SQL column expression holding the JSON document.
 
@@ -249,6 +303,7 @@ class FieldPredicate:
             in fragment order.
 
         """
+        value_sql, value_params = compile_path_read(column, self.path)
         if self.op is FieldOp.IN:
             elements = self.value if isinstance(self.value, tuple) else ()
             # Empty IN matches nothing. Use a contradiction rather than an
@@ -264,24 +319,22 @@ class FieldPredicate:
                 # json_each — no per-element bind-variable cost. ``column`` is
                 # a fixed internal literal (never user input); the path and
                 # values are bound parameters.
-                terms.append(
-                    f"json_extract({column}, ?) IN (SELECT value FROM json_each(?))"  # noqa: S608
-                )
-                params.append(self.path)
+                terms.append(f"{value_sql} IN (SELECT value FROM json_each(?))")  # noqa: S608
+                params.extend(value_params)
                 params.append(json.dumps(non_null))
             if has_null:
-                # A NULL member folds into the IS NULL branch (json_extract
-                # returns NULL for both a missing path and a JSON null).
-                terms.append(f"json_extract({column}, ?) IS NULL")
-                params.append(self.path)
+                # A NULL member folds into the IS NULL branch (the lookup
+                # yields NULL for both a missing path and a JSON null).
+                terms.append(f"{value_sql} IS NULL")
+                params.extend(value_params)
             fragment = "(" + " OR ".join(terms) + ")"
             return (fragment, params)
 
         # EQ
         if self.value is None:
             # SQL ``NULL = NULL`` is NULL, so EQ None must compile to IS NULL.
-            return (f"json_extract({column}, ?) IS NULL", [self.path])
-        return (f"json_extract({column}, ?) = ?", [self.path, self.value])
+            return (f"{value_sql} IS NULL", value_params)
+        return (f"{value_sql} = ?", [*value_params, self.value])
 
 
 @dataclass(frozen=True)
@@ -475,15 +528,17 @@ class VisibilityQueryFilter:
         params: list[object] = []
         if self.allowed:
             # Sorted for a deterministic, stable bound JSON-array param.
-            # ``column`` is a fixed internal literal; ``'$.visibility'`` is a
-            # constant path; the array is a bound parameter.
-            terms.append(
-                f"json_extract({column}, '$.visibility') "  # noqa: S608
-                "IN (SELECT value FROM json_each(?))"
-            )
+            # ``column`` is a fixed internal literal; ``$.visibility`` is a
+            # constant path, read like any other one-key path; the array is a
+            # bound parameter.
+            visibility_sql, visibility_params = compile_path_read(column, "$.visibility")
+            terms.append(f"{visibility_sql} IN (SELECT value FROM json_each(?))")  # noqa: S608
+            params.extend(visibility_params)
             params.append(json.dumps(sorted(self.allowed)))
         if self.owner is not None:
-            terms.append(f"json_extract({column}, '$.owner') = ?")
+            owner_sql, owner_params = compile_path_read(column, "$.owner")
+            terms.append(f"{owner_sql} = ?")
+            params.extend(owner_params)
             params.append(self.owner)
         return ("(" + " OR ".join(terms) + ")", params)
 

@@ -23,6 +23,12 @@ Two supported ways to isolate:
 Choose file-per-tenant when tenants must never share a file; use scoped filters
 for soft, in-file partitioning.
 
+## Metadata paths below the top level
+
+A filter or a collapse key on a top-level metadata key (`$.scope`, `$.owner`) reads the key exactly. A path with more
+than one segment, or with an index (`$.a.b`, `$.tags[0]`), is read by SQLite's own path rules, so a key below the top
+level that holds an escaped NUL character is read as the shorter key there.
+
 ## Dreaming / consolidation: mechanism, not a proven retrieval lift
 
 The built-in `DreamingExtension`'s default signals make no LLM calls, and

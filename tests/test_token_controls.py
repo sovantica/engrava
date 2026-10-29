@@ -118,9 +118,11 @@ class _SeamCounting(SqliteEngravaCore):
         self.seam_calls += 1
         return await super().prepare_thought_for_insert(thought)
 
-    async def _get_thought_by_content_hash(self, content_hash: str) -> ThoughtRecord | None:
+    async def _get_thought_by_content_hash(
+        self, content_hash: str, *, scope: str | None
+    ) -> ThoughtRecord | None:
         self.probe_calls += 1
-        return await super()._get_thought_by_content_hash(content_hash)
+        return await super()._get_thought_by_content_hash(content_hash, scope=scope)
 
 
 class TestUpsertWithoutAnExpectationKeepsBothProbes:

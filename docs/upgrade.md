@@ -854,6 +854,116 @@ the whole word is rare. The rule runs one way: a query for `metrics router` stil
 keep exact matching, quote the word (`"metrics-router"`). See
 [Keyword query syntax](search.md#keyword-query-syntax-fts).
 
+**Behaviour change: a thought write that stores an off-grammar `scope` now raises.**
+
+**Who is affected.** Any caller that writes `metadata["scope"]` with a value outside
+`^[a-z0-9][a-z0-9_.:-]{0,63}$`: a number, a boolean, an object, the empty string, or a string with an
+uppercase letter, a space or another character the pattern does not allow, or longer than 64 characters. A list was
+already refused anywhere in metadata, and still is. A store that never writes a `scope` key (or writes `null`) is not
+affected.
+
+**What changed.** `create_thought()`, `remember()`, `get_or_create()`, `upsert_by_hash()` and `bulk_store()` used to
+store those values. They now raise `ValueError`, naming the value, and write nothing (`bulk_store()` rolls the
+batch back, as for any other validation error). `update_thought()` does the same when the call passes `metadata`; an
+update that passes none, such as a priority change, leaves a stored off-grammar scope as it is. Edge metadata is not
+checked, and `engrava restore` still puts a snapshot's rows back exactly as they are. Rows that are already stored are
+not rewritten. `engrava remember` with a `--meta` value the store refuses (an off-grammar `scope`, or metadata over
+the size limit) now exits `2` with the error kind `invalid_metadata`, before the database is opened; it used to exit
+`1` as `unexpected_error`. See [Memory scopes](concepts.md#memory-scopes).
+
+**What you see.** A write that used to succeed raises `ValueError`. To list the rows that already hold an off-grammar
+scope, run this against the store file; a row whose `metadata_json` is not valid JSON is skipped, as it has no scope
+to read:
+
+```sql
+WITH scopes AS (
+  SELECT thought_id,
+         (SELECT type FROM json_each(metadata_json) WHERE key = 'scope' LIMIT 1) AS kind,
+         (SELECT value FROM json_each(metadata_json) WHERE key = 'scope' LIMIT 1) AS scope
+  FROM thought
+  WHERE json_valid(metadata_json)
+)
+SELECT thought_id, scope
+FROM scopes
+WHERE kind IS NOT NULL
+  AND kind <> 'null'
+  AND NOT (
+    kind = 'text'
+    AND length(scope) BETWEEN 1 AND 64
+    AND instr(scope, char(0)) = 0
+    AND scope GLOB '[a-z0-9]*'
+    AND scope NOT GLOB '*[^a-z0-9_.:-]*'
+  );
+```
+
+A listed row keeps working, and it is never matched by deduplication (see below). To repair one, call
+`update_thought(thought_id, metadata=...)` with metadata that gives it a valid scope, or leaves the key out.
+
+**Behaviour change: deduplication by content hash stays inside a scope.**
+
+**Who is affected.** Any caller that stores the same content under different `metadata["scope"]` values and relied on
+one row serving both, through `get_or_create()`, `create_thought(deduplicate=True)`, `bulk_store(deduplicate=True)` or
+`upsert_by_hash()`. A store that uses one scope, or none, behaves as before.
+
+**What changed.** The hash lookup used to match any row with the same content. It now matches only a row of the
+candidate's own scope; the absent key and `null` are one default scope.
+
+**What you see.** Identical content in two scopes is two rows. `get_or_create()` from one scope no longer returns
+another scope's row or raises its `confirmation_count`, `create_thought(deduplicate=True)` inserts instead of
+confirming it, and `upsert_by_hash()` from one scope no longer overwrites, or re-tags, another scope's row. A row that
+holds an off-grammar scope is never matched. A row whose stored metadata or
+provenance cannot be read back as a thought (only hand-written SQL can leave one) is skipped too, and the lookup goes
+on to the next row with that content, instead of aborting the write.
+
+**Behaviour change: a derived record takes its source's scope, and a derived child in a non-default scope has a new id.**
+
+**Who is affected.** Producers of derived records ([the derived-records seam](extension-hooks.md#1a-derived-records-extension-seam))
+on a store that uses scopes, and any producer whose records set `metadata["scope"]`.
+
+**What changed.** A derived child used to take the scope its record's `metadata` named, and its id was the content
+address of its content, so identical content derived in two scopes was one row. A child now takes its source's scope.
+A record that sets a different `scope`, and a source that holds a scope outside the grammar, are a
+`DerivedRecordError`, raised or logged per `DeriveGates.on_error`. In the default scope the id is unchanged; in any
+other scope it is a scoped content address in a namespace of its own. Reusing an existing row now needs its scope to
+equal the source's, with or without the provenance edge; otherwise it is an identity collision, and no edge is
+attached.
+
+**What you see.** In a non-default scope, the next derivation of a source writes its child at a new id. The child an
+earlier release wrote stays where it was, still reachable, with its edge; a backfill still recognises it as a derived
+record. Identical derived content in two scopes is two rows, and every `DERIVED_FROM` edge joins two thoughts of one
+scope. A store that uses only the default scope sees no change unless a record sets `scope`.
+
+**Behaviour change: a stored metadata document that repeats a key is read first-wins.**
+
+**Who is affected.** Only a row written by hand, in SQL: a Python `dict` has no repeated key, so the store never
+writes one.
+
+**What changed.** A thought's or an edge's stored `metadata_json` was decoded with Python's JSON decoder, which keeps
+the *last* value of a repeated key, while SQLite's `json_extract` (behind every metadata filter and the by-hash
+lookup) keeps the *first*. The metadata now keeps the first value of a repeated key, at every depth, so a record agrees
+with every filter and lookup on the same row. A repeated `scope` key could otherwise put one row in two scopes.
+
+**What you see.** `get_thought()` and the other reads return the first value of a repeated key where they used to
+return the last. Nothing is rewritten: the row stays as stored until an update passes `metadata`. A row with a NUL
+byte followed by more text still cannot be decoded, as before; the by-hash lookup of deduplication now skips it, like
+any other malformed row, instead of selecting it and failing.
+
+**Behaviour change: a metadata filter on one top-level key matches the key exactly.**
+
+**Who is affected.** Only a row whose metadata has a key that starts with the filtered key and goes on with a NUL
+character (`scope` and `scope` followed by NUL, say). The store accepts such a key; nothing else is affected.
+
+**What changed.** SQLite's path lookup reads the longer key as the shorter one, so a filter on `$.scope` could select a
+row whose decoded `scope` was another value, or none, and deduplication could confirm, or an upsert re-tag, a row of
+another scope. A `FieldPredicate` on a one-key path (`$.k`) now matches the key exactly, and the first value of a
+repeated key counts. So do the `visibility` and `owner` keys of a `VisibilityQueryFilter` and the collapse key of a
+search. The by-hash lookup of deduplication uses the same match, so a filter, the lookup and the decoded record agree.
+A path with more than one segment, or an index, is read as before (see
+[Known limitations](known-limitations.md#metadata-paths-below-the-top-level)). A row whose text has no NUL escape is
+read as it always was.
+
+**What you see.** Such a row is selected by a filter on the key it really has, and no longer by the shorter key.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

@@ -96,6 +96,16 @@ The `DERIVED_FROM` edge records **content-level** provenance ("this content was
 produced by deriving from the source"), so a child that reuses an existing row
 is linked, not duplicated.
 
+**Scope.** A derived child takes its **source's** scope (`metadata["scope"]`; see
+[Memory scopes](concepts.md#memory-scopes)), and its identity includes it. In the default scope the id is the
+content address, as it has always been. In any other scope it is a scoped content address in a namespace of its own.
+The same derived content in two scopes is therefore two thoughts, and a `DERIVED_FROM` edge always joins two thoughts
+of one scope. A record that sets no `scope` gets its source's. Two cases are a `DerivedRecordError`, handled per
+`on_error` like the other rejections: a record that sets a `scope` other than its source's, and a source that holds a
+scope outside the grammar. When an existing row is reused, with or without the provenance edge, its scope must equal
+the source's; otherwise it is an identity collision and no edge is attached. The content comparison is unchanged: it
+runs only for a record that attaches the edge.
+
 **When derivation fires.** Only on a **durably auto-committed** create: a normal
 `create_thought` (dispatched inline right after its own commit) or a `bulk_store`
 insert (dispatched after the batch commits, per genuinely-new record: dedup /
@@ -265,8 +275,8 @@ print(result.thought_id, result.created, result.reused, result.skipped)
 - Raises `SourceThoughtNotFoundError` when `thought_id` does not exist (a
   precondition failure, distinct from the clean empty result returned for an
   ineligible, already-derived source). Raises `DerivedRecordError` if the
-  producer's return violates the seam's deterministic contract (over cap, or an
-  identity collision) under `on_error="raise"`.
+  producer's return violates the seam's deterministic contract (over cap, an
+  identity collision, or a scope rule, see [1A.2](#1a2-persistence-model)) under `on_error="raise"`.
 - A source that is itself a derived record is never re-derived. A backfill recognises one by an outgoing
   `DERIVED_FROM` edge, or, for a child stored without its edge (`attach_provenance_edge=False`, which is
   `attach_edges=False` on the shipped producer), because its id is the content address of its own content. The
@@ -274,6 +284,9 @@ print(result.thought_id, result.created, result.reused, result.skipped)
   and a backfill treats it as a source again, which is right for new content. A thought you gave its content
   address on purpose is skipped by a backfill in the same way; the automatic on-store trigger consults no such
   marker.
+- The content address a backfill checks is the one the seam names a child with: the plain address for a child in the
+  default scope, and the scoped address, computed for the thought's own scope, for a child in any other scope. The
+  plain address is skipped in every scope, so a child an earlier release wrote into a scope is still recognised.
 - Unlike the automatic on-store trigger, `derive_existing` does not defer inside
   a caller-held `suspend_auto_commit()` window (or a raw `BEGIN`): the source is
   already durable, so the children simply join that transaction. A failed child

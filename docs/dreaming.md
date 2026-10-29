@@ -48,7 +48,7 @@ Walking the journey:
 1. **Ingest.** You store memories as thoughts (typically `OBSERVATION`s) on the
    normal write path. Dreaming does nothing yet.
 2. **Confirm.** As the same knowledge recurs, its `confirmation_count` rises:
-   automatically when you write with `deduplicate=True` (identical content
+   automatically when you write with `deduplicate=True` (identical content in one scope
    collapses and bumps the count), or via `confirm_thought()`. This is *evidence the
    memory matters*, and it feeds dreaming's confirmation signal. (Distinct from
    `confidence`, the static belief-strength you set: see

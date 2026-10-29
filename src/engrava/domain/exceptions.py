@@ -1013,7 +1013,10 @@ class DerivedRecordError(EngravaError):
     Covers the deterministic, content-independent failure modes of the seam:
     a returned sequence that exceeds ``DeriveGates.max_derived_per_source``,
     or a derived record whose core-assigned identity would collide with its
-    own source thought (a self-referential ``DERIVED_FROM`` edge). It is
+    own source thought (a self-referential ``DERIVED_FROM`` edge). It also
+    covers the scope rules: a derived child takes its source's scope, so a
+    record that sets another ``metadata.scope``, a source holding a scope outside
+    the scope grammar, and a reused row of another scope are all rejected. It is
     **not** used for producer-internal exceptions (those propagate or are
     logged verbatim per ``DeriveGates.on_error``).
 

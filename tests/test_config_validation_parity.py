@@ -1067,6 +1067,7 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.domain.protocols.derived_records.DerivedRecord": "a record a producer emits",
     "engrava.domain.protocols.hooks.MindQLExtension": "an extension registration",
     "engrava.domain.protocols.hooks.ScoringContext": "per-query scoring inputs",
+    "engrava.domain.scope.ScopeKey": "a stored scope's partition key, a value and not settings",
     "engrava.infrastructure.sqlite.core.lifecycle._HygieneGcOutcome": (
         "one hygiene GC stage's outcome -- what it deleted, retired and wrote, not settings"
     ),

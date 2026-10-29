@@ -26,10 +26,11 @@ import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass
 from itertools import islice
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, NoReturn, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Self, cast
 
 import aiosqlite
 import numpy as np
+from pydantic import TypeAdapter, ValidationError
 
 from engrava.config_validation import (
     ConfigError,
@@ -110,6 +111,15 @@ from engrava.domain.protocols.derived_records import (
 from engrava.domain.protocols.dreaming import DreamingConsolidatorProtocol
 from engrava.domain.protocols.embedding_provider import RoleAwareEmbeddingProvider
 from engrava.domain.protocols.hooks import DefaultEngravaHooks, EngravaHooksProtocol
+from engrava.domain.scope import (
+    MALFORMED_SCOPE_KEY,
+    SCOPE_KEY,
+    ScopeKey,
+    first_pair_wins,
+    scope_key_of_json,
+    scope_key_of_value,
+    scope_of,
+)
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
 from engrava.infrastructure.sqlite.core._cleanup import (
@@ -275,9 +285,10 @@ from engrava.infrastructure.sqlite.hygiene import (
     HygieneResult,
 )
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
+from engrava.infrastructure.sqlite.json_depth import sqlite_json_max_depth
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from engrava.config import (
@@ -401,11 +412,14 @@ class _DeleteExpectation(NamedTuple):
 
 
 #: Fixed namespaces for the deterministic identities the derived-records seam
-#: assigns. A derived thought's ``thought_id`` is ``uuid5`` over its content, so
-#: byte-identical derived content maps to one stored thought and re-running
-#: derivation is idempotent; the provenance edge id is ``uuid5`` over its
-#: endpoints + type, so a re-run reuses the same edge row.
+#: assigns. A derived thought's ``thought_id`` is ``uuid5`` over its content (in
+#: the default scope) or over its scope and content (in any other scope, in a
+#: namespace of its own), so byte-identical derived content in one scope maps to
+#: one stored thought and re-running derivation is idempotent; the provenance
+#: edge id is ``uuid5`` over its endpoints + type, so a re-run reuses the same
+#: edge row.
 _DERIVED_THOUGHT_NAMESPACE = _uuid.UUID("d1f5e6a2-3b4c-5d6e-8f90-a1b2c3d4e5f6")
+_DERIVED_SCOPED_THOUGHT_NAMESPACE = _uuid.UUID("c4a8d9e1-6f70-5b82-9a13-d5e6f7a8b9c0")
 _DERIVED_EDGE_NAMESPACE = _uuid.UUID("e2a6f7b3-4c5d-6e7f-9a01-b2c3d4e5f6a7")
 
 #: Upper bound on a derived thought's ``essence`` (matches the
@@ -466,6 +480,99 @@ def _derived_thought_id(content: str) -> str:
 
     """
     return str(_uuid.uuid5(_DERIVED_THOUGHT_NAMESPACE, content))
+
+
+def _scoped_derived_thought_id(scope: str, content: str) -> str:
+    """Return the deterministic identity of a derived thought in a non-default scope.
+
+    A ``uuid5`` over the scope, a NUL character and the content, in a namespace of
+    its own. The scope grammar has no NUL character, so the name splits
+    unambiguously, and the separate namespace keeps this domain apart from
+    :func:`_derived_thought_id`: default-scope content that reads ``a``, NUL,
+    ``body`` and the content ``body`` in scope ``a`` cannot collide.
+
+    Args:
+        scope: The scope, a name within the scope grammar (never the default).
+        content: The derived thought's full content.
+
+    Returns:
+        A canonical UUID string usable as a ``thought_id``.
+
+    """
+    return str(_uuid.uuid5(_DERIVED_SCOPED_THOUGHT_NAMESPACE, f"{scope}\x00{content}"))
+
+
+def _derived_child_id(scope: str | None, content: str) -> str:
+    """Return a derived child's identity: content-addressed, and scoped outside the default.
+
+    Args:
+        scope: The child's scope (its source's), or ``None`` for the default
+            scope.
+        content: The derived thought's full content.
+
+    Returns:
+        :func:`_derived_thought_id` for the default scope, so no existing id
+        changes, and :func:`_scoped_derived_thought_id` for any other scope.
+
+    """
+    if scope is None:
+        return _derived_thought_id(content)
+    return _scoped_derived_thought_id(scope, content)
+
+
+def _has_derived_identity(thought_id: str, content: str, scope_key: ScopeKey) -> bool:
+    """Return whether ``thought_id`` is the content address of ``content``.
+
+    A derived child's id is the content address of its content: the default one
+    for a child in the default scope, and the scoped one, computed for the
+    thought's own scope, for a child in any other scope. The default content
+    address is accepted whatever the scope, so a child a pre-0.8.0 store wrote
+    into a non-default scope is still recognised.
+
+    Args:
+        thought_id: The stored thought's id.
+        content: The stored thought's content.
+        scope_key: The stored thought's partition key (see
+            :func:`_scope_key_of_stored`).
+
+    Returns:
+        ``True`` when the id equals either content address.
+
+    """
+    if thought_id == _derived_thought_id(content):
+        return True
+    key = scope_key
+    if not key.is_valid or key.is_default:
+        return False
+    scope = key.name
+    return scope is not None and thought_id == _scoped_derived_thought_id(scope, content)
+
+
+def _derived_scope(source: ThoughtRecord, record: DerivedRecord) -> str | None:
+    """Return the scope a derived child takes, which is its source's.
+
+    Args:
+        source: The source thought.
+        record: The producer's derived record.
+
+    Returns:
+        The source's scope, or ``None`` for the default scope.
+
+    Raises:
+        DerivedRecordError: If the source holds a scope outside the scope
+            grammar, or the record sets a ``metadata.scope`` other than its
+            source's.
+
+    """
+    try:
+        scope = scope_of(source.metadata)
+    except ValueError as exc:
+        msg = "source thought holds a scope outside the scope grammar"
+        raise DerivedRecordError(source.thought_id, msg) from exc
+    if SCOPE_KEY in record.metadata and record.metadata[SCOPE_KEY] != scope:
+        msg = "derived record sets a scope other than its source's"
+        raise DerivedRecordError(source.thought_id, msg)
+    return scope
 
 
 def _derived_edge_id(from_thought_id: str, to_thought_id: str) -> str:
@@ -1715,6 +1822,15 @@ class SqliteEngravaCore:
         self._close_timeout_seconds: float = close_timeout_seconds
         self._fts_available: bool = False
         self._fts_probed: bool = False
+        # The by-hash lookup's select list (see ``_candidate_select_list``),
+        # built from the table's own columns on first use and dropped when the
+        # schema is (re)ensured.
+        self._candidate_columns_sql: str | None = None
+        # The codec that reads the bytes of a stored payload, read from the
+        # database encoding once (see ``_database_codec``), before the first row
+        # is fetched for hydration, and dropped with the select list above.
+        # ``None`` until then.
+        self._payload_codec: str | None = None
         # Count of primary FTS5 ``MATCH`` executions that raised an
         # ``OperationalError`` (a malformed MATCH expression) before the
         # bare-mode fallback retry ran. Surfaced read-only via
@@ -3086,6 +3202,8 @@ class SqliteEngravaCore:
 
         """
         await self._migrator.ensure_core()
+        self._candidate_columns_sql = None
+        self._payload_codec = None
 
         # Ensure referential integrity is enforced for the lifetime of this
         # connection. SQLite ships with foreign_keys=OFF by default, so any
@@ -4400,9 +4518,8 @@ class SqliteEngravaCore:
         valid_from_raw = row["valid_from"] if "valid_from" in keys else None
         valid_until_raw = row["valid_until"] if "valid_until" in keys else None
         metadata_json_raw = row["metadata_json"] if "metadata_json" in keys else "{}"
-        metadata_decoded: dict[str, MetadataValue] = (
-            json.loads(metadata_json_raw) if metadata_json_raw else {}
-        )
+        codec = self._payload_codec
+        metadata_decoded = _decode_stored_metadata(metadata_json_raw, codec=codec)
         provenance_raw = row["provenance"] if "provenance" in keys else None
         pinned_raw = row["pinned"] if "pinned" in keys else 0
         archived_at_cycle_raw = row["archived_at_cycle"] if "archived_at_cycle" in keys else None
@@ -4438,7 +4555,7 @@ class SqliteEngravaCore:
             valid_from=valid_from_raw,
             valid_until=valid_until_raw,
             metadata=metadata_decoded,
-            provenance=_decode_provenance(provenance_raw),
+            provenance=_decode_provenance(provenance_raw, codec=codec),
             pinned=bool(pinned_raw),
             archived_at_cycle=(
                 int(archived_at_cycle_raw) if archived_at_cycle_raw is not None else None
@@ -4456,8 +4573,29 @@ class SqliteEngravaCore:
             Raw SQLite row, or ``None`` if not found.
 
         """
+        await self._database_codec()
         cursor = await self._db.execute("SELECT * FROM thought WHERE thought_id = ?", (thought_id,))
         return await cursor.fetchone()
+
+    async def _fetch_thought_rows(
+        self, sql: str, params: Sequence[object]
+    ) -> Iterable[aiosqlite.Row]:
+        """Fetch rows of ``thought`` that the caller will hydrate.
+
+        Reads the database encoding first (see :meth:`_database_codec`), which the
+        synchronous mapper cannot do itself.
+
+        Args:
+            sql: A ``SELECT`` over the ``thought`` table, with ``?`` placeholders.
+            params: The values bound to the placeholders.
+
+        Returns:
+            The rows.
+
+        """
+        await self._database_codec()
+        cursor = await self._db.execute(sql, params)
+        return await cursor.fetchall()
 
     async def _get_thought_row_versioned(self, thought_id: str) -> _VersionedThoughtRow | None:
         """Fetch a raw thought row together with the restore epoch, in one statement.
@@ -4483,6 +4621,7 @@ class SqliteEngravaCore:
                 is not a non-negative integer.
 
         """
+        await self._database_codec()
         cursor = await self._db.execute(
             "SELECT thought.*, "  # noqa: S608 -- the interpolated SQL is a module constant; every value is bound
             "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
@@ -4900,32 +5039,158 @@ class SqliteEngravaCore:
     async def _get_thought_by_content_hash(
         self,
         content_hash: str,
+        *,
+        scope: str | None,
     ) -> ThoughtRecord | None:
-        """Return the first thought whose ``content_hash`` matches.
+        """Return the first usable thought of ``scope`` whose ``content_hash`` matches.
 
         Used by opt-in ingest deduplication to detect existing rows
-        with identical content.  Pre-core-10 thoughts whose hash has
-        not been backfilled have ``content_hash IS NULL`` and are
-        therefore not eligible for deduplication.
+        with identical content *in the candidate's own scope*: identical
+        content in two scopes is two rows. The scope is the string at
+        ``metadata["scope"]``; the default scope (an absent key or a JSON
+        ``null``) matches only rows of the default scope, through SQL ``IS``.
+        A row holding an off-grammar scope, or a ``metadata_json`` that is not
+        valid JSON, is never a match, because every candidate's scope is
+        grammar-valid or the default. Text with a NUL byte is not valid JSON
+        here either: SQLite reads the part before the NUL and calls it valid,
+        but the row cannot be decoded, so the scan skips it like any other row
+        whose payloads do not decode.
+        Pre-core-10 thoughts whose hash has not been backfilled have
+        ``content_hash IS NULL`` and are therefore not eligible for deduplication.
+
+        The query narrows by the indexed ``content_hash`` first and tests the
+        scope on the few rows that remain, with the same exact key match the
+        scope's own selector uses (see
+        :meth:`~engrava.domain.models.filters.FieldPredicate.compile`), so the
+        scope SQL reads is the scope the decoded record carries. The candidates
+        are fetched **one at a time**, in the order SQLite yields them, and the
+        scan stops at the first usable one: a row is usable when its two stored
+        payloads, ``metadata_json`` and ``provenance``, decode and validate
+        (see :meth:`_candidate_decodes`). In a UTF-8 database those two columns
+        travel as bytes (see :meth:`_candidate_select_list`), so text the driver
+        could not decode reaches that check instead of failing the fetch. A
+        candidate whose payloads do not decode is skipped; the mapper
+        :meth:`_row_to_thought` then runs on the usable row **outside** that
+        check, so its own errors, and a failure in any other column, propagate.
 
         Args:
             content_hash: Lowercase hex SHA-256 digest of the candidate
                 thought's content.
+            scope: The candidate's scope, or ``None`` for the default scope.
 
         Returns:
-            The matching ``ThoughtRecord`` or ``None`` if no row
-            matches.  When more than one row shares the hash the first
-            match in B-tree order is returned.
+            The first usable matching ``ThoughtRecord``, or ``None`` if no row
+            matches or none has payloads that decode.
 
         """
-        cursor = await self._db.execute(
-            "SELECT * FROM thought WHERE content_hash = ? LIMIT 1",
-            (content_hash,),
+        columns = await self._candidate_select_list()
+        scope_clause = compile_effective_predicate(
+            scope_key_of_value(scope).selector(), None, column="metadata_json"
         )
-        row = await cursor.fetchone()
-        if row is None:
-            return None
-        return self._row_to_thought(row)
+        if scope_clause is None:
+            msg = f"scope must be None or a name within the scope grammar, got {scope!r}"
+            raise ValueError(msg)
+        scope_sql, scope_params = scope_clause
+        cursor = await self._db.execute(
+            f"SELECT {columns} FROM thought WHERE content_hash = ? AND {scope_sql}",  # noqa: S608 - columns come from the schema
+            (content_hash, *scope_params),
+        )
+        try:
+            while (row := await cursor.fetchone()) is not None:
+                if self._candidate_decodes(row):
+                    return self._row_to_thought(row)
+        finally:
+            await cursor.close()
+        return None
+
+    async def _candidate_select_list(self) -> str:
+        """Return the by-hash lookup's select list: every column, the payloads safe to read.
+
+        In a **UTF-8** database ``metadata_json`` and ``provenance`` are selected
+        as ``CAST(... AS BLOB)`` under their own names, so the driver never
+        converts their text: bytes that are not valid UTF-8 would otherwise fail
+        the fetch of the row, before the lookup could decide to skip it. A cast
+        TEXT value arrives as UTF-8 bytes and a BLOB value as the bytes stored,
+        which are read as UTF-8 too.
+
+        In a **UTF-16** database a cast would hand back UTF-16 bytes, so the two
+        columns are selected as they are: SQLite converts a TEXT value to UTF-8
+        for the driver and repairs malformed UTF-16 while doing it, so the fetch
+        cannot fail on the text and a TEXT payload arrives as text, as everywhere
+        else. A BLOB value arrives as the bytes stored, which SQLite reads as
+        UTF-16 text there, and so does :func:`_stored_text`. The database encoding
+        is read once (see :meth:`_database_codec`); the column list is kept until
+        the schema is ensured again.
+
+        Returns:
+            A comma-separated select list for the ``thought`` table.
+
+        """
+        if self._candidate_columns_sql is None:
+            is_utf8 = await self._database_codec() == _PAYLOAD_CODECS["UTF-8"]
+            cursor = await self._db.execute("PRAGMA table_info(thought)")
+            names = [str(row[1]) for row in await cursor.fetchall()]
+            self._candidate_columns_sql = ", ".join(
+                f'CAST("{name}" AS BLOB) AS "{name}"'
+                if is_utf8 and name in _STORED_PAYLOAD_COLUMNS
+                else f'"{name}"'
+                for name in names
+            )
+        return self._candidate_columns_sql
+
+    async def _database_codec(self) -> str:
+        """Return the codec that reads this database's stored payload bytes.
+
+        SQLite reads a BLOB as text in the database encoding, so a payload stored
+        as one is read here in that encoding: ``utf-8``, ``utf-16-le`` or
+        ``utf-16-be``. ``PRAGMA encoding`` is read once per store and kept until
+        the schema is ensured again (first reads that overlap may each read it;
+        they agree); a database's encoding is fixed once it has a table. Every
+        async path that fetches a row for hydration awaits this first (the row
+        fetchers do), because the mapper that decodes the row is synchronous and
+        cannot read it.
+
+        Returns:
+            The Python codec name for the database encoding.
+
+        """
+        if self._payload_codec is None:
+            cursor = await self._db.execute("PRAGMA encoding")
+            encoding_row = await cursor.fetchone()
+            # ``PRAGMA encoding`` always answers with one row.
+            name = str(encoding_row[0]) if encoding_row is not None else "UTF-8"
+            self._payload_codec = _PAYLOAD_CODECS[name.upper()]
+        return self._payload_codec
+
+    def _candidate_decodes(self, row: aiosqlite.Row) -> bool:
+        """Return whether a by-hash candidate row's two stored payloads can become a record.
+
+        Decodes and validates ``metadata_json`` and ``provenance`` exactly as
+        hydration does (see :func:`_validate_stored_payloads`) and nothing else:
+        the overridable mapper is not called here, and no other column is read.
+        Hand-written SQL can leave a row that SQLite accepts but whose payloads
+        no record can hold: invalid UTF-8, an integer past Python's digit
+        limit, an array in the metadata, nesting past the recursion limit, or
+        provenance that is not a provenance object.
+
+        Args:
+            row: A candidate row from :meth:`_get_thought_by_content_hash`.
+
+        Returns:
+            ``True`` when both payloads decode and validate, ``False`` when
+            either raises one of the decoding or validation errors (a
+            ``UnicodeDecodeError``, any ``ValueError`` -- which covers
+            ``JSONDecodeError`` and the integer digit limit --, a pydantic
+            ``ValidationError``, or a ``RecursionError``).
+
+        """
+        try:
+            _validate_stored_payloads(
+                row["metadata_json"], row["provenance"], codec=self._payload_codec
+            )
+        except (UnicodeDecodeError, ValueError, ValidationError, RecursionError):
+            return False
+        return True
 
     async def _increment_confirmation(
         self,
@@ -5511,6 +5776,7 @@ class SqliteEngravaCore:
         ):
             existing = await self._get_thought_by_content_hash(
                 _compute_content_hash(thought.content),
+                scope=scope_of(thought.metadata),
             )
             if existing is not None:
                 return await self._increment_confirmation(existing)
@@ -5542,9 +5808,11 @@ class SqliteEngravaCore:
 
         Content-hash deduplication is opt-in via ``deduplicate=True``:
         when an existing thought with the same SHA-256 hash of
-        ``content`` is found, its ``confirmation_count`` is incremented
-        and the existing record is returned instead of creating a
-        duplicate.  The default ``deduplicate=False`` preserves the
+        ``content`` **in the same scope** (``metadata["scope"]``; an absent
+        key and ``null`` are the default scope) is found, its
+        ``confirmation_count`` is incremented and the existing record is
+        returned instead of creating a duplicate.  Identical content in two
+        scopes is two rows.  The default ``deduplicate=False`` preserves the
         legacy create-on-every-call behaviour.
 
         Args:
@@ -5557,8 +5825,8 @@ class SqliteEngravaCore:
                 ``expires_at`` unchanged (only the confirmation bump happens),
                 so a caller who wants a TTL on that row updates it.  The
                 argument is checked on the hit path too.
-            deduplicate: When True, check for an existing thought with
-                identical ``content`` (via the indexed SHA-256
+            deduplicate: When True, check for an existing thought of the same
+                scope with identical ``content`` (via the indexed SHA-256
                 ``content_hash`` column).  If a match is found, that
                 thought's ``confirmation_count`` is incremented (its
                 ``updated_at`` and ``revision`` are left alone) and the
@@ -5588,7 +5856,9 @@ class SqliteEngravaCore:
         Raises:
             ValueError: If a thought with the same ID already exists, if
                 ``thought.metadata`` violates the metadata-shape or size
-                invariants enforced by :func:`_validate_metadata`, if
+                invariants enforced by :func:`_validate_metadata`, if its
+                ``scope`` is outside the scope grammar (per
+                :func:`_validate_thought_scope`), if
                 ``thought.provenance`` is not a
                 :class:`~engrava.domain.models.provenance.ProvenanceContext`
                 (per :func:`_validate_provenance`), or if
@@ -5651,10 +5921,12 @@ class SqliteEngravaCore:
         """
         self._ensure_connection_usable()
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
 
         thought = await self.prepare_thought_for_insert(thought)
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
         return thought
 
@@ -6000,6 +6272,9 @@ class SqliteEngravaCore:
         that hold stays through the follow-up work instead — see
         :meth:`_insert_new_thought_row` / :meth:`_finish_create_thought`'s
         docstring for both cases.
+        A hit or a miss is decided inside the candidate's scope
+        (``metadata["scope"]``; an absent key and ``null`` are the default
+        scope): a thought of another scope with the same content is not a hit.
         The content hash is the same byte-exact SHA-256 of ``content`` used by
         ``create_thought(deduplicate=True)``:
 
@@ -6054,7 +6329,8 @@ class SqliteEngravaCore:
 
         Raises:
             ValueError: If ``thought.metadata`` violates the metadata-shape or
-                size invariants (validated up front on both the hit and miss
+                size invariants, or names a ``scope`` outside the scope grammar
+                (validated up front on both the hit and miss
                 paths, matching ``create_thought(deduplicate=True)`` which
                 validates before it branches), if ``expires_after_seconds`` is
                 not a positive ``int`` whose expiry fits a ``datetime``
@@ -6075,6 +6351,7 @@ class SqliteEngravaCore:
         # (it validates at the top, ahead of the dedup branch). ``create_thought``
         # re-validates on the miss/insert path; that is cheap and harmless.
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
         _validate_expires_after_seconds(expires_after_seconds)
 
@@ -6085,6 +6362,7 @@ class SqliteEngravaCore:
             async with self._serialize_dedup_probe(operation="get_or_create"):
                 existing = await self._get_thought_by_content_hash(
                     _compute_content_hash(thought.content),
+                    scope=scope_of(thought.metadata),
                 )
                 if existing is not None:
                     return await self._increment_confirmation(existing), False
@@ -6096,6 +6374,7 @@ class SqliteEngravaCore:
 
         thought = await self.prepare_thought_for_insert(thought)
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
 
         # Phase 2 -- decisive probe: reacquired from scratch, keyed on the
@@ -6107,6 +6386,7 @@ class SqliteEngravaCore:
         ):
             existing = await self._get_thought_by_content_hash(
                 _compute_content_hash(thought.content),
+                scope=scope_of(thought.metadata),
             )
             if existing is not None:
                 # Another writer won the race between the two probes -- the
@@ -6170,6 +6450,12 @@ class SqliteEngravaCore:
           ``thought_type``) from ``thought`` and returns the updated record. It
           does **not** bump ``confirmation_count``: the call expresses "make the
           stored thought look like this", not "I saw this again".
+
+        The match is scoped: only a row of the candidate's own scope
+        (``metadata["scope"]``; an absent key and ``null`` are the default
+        scope) with the same content hash is updated. A row of another scope is
+        never matched and never re-tagged, so identical content in two scopes
+        is two rows.
 
         ``content`` itself is never written on the match branch — it is the hash
         key, so a match already has byte-identical content. Identity and
@@ -6255,7 +6541,8 @@ class SqliteEngravaCore:
 
         Raises:
             ValueError: If ``thought.metadata`` violates the metadata-shape or
-                size invariants (validated up front on both the hit and miss
+                size invariants, or names a ``scope`` outside the scope grammar
+                (validated up front on both the hit and miss
                 paths), if ``expires_after_seconds`` is not a positive ``int``
                 whose expiry fits a ``datetime`` (checked at the same point,
                 before the probe), or if :meth:`prepare_thought_for_insert`
@@ -6289,6 +6576,7 @@ class SqliteEngravaCore:
         # Validate up front so an invalid-metadata candidate raises consistently
         # on both the hit (update) and miss (insert) branches.
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
         _validate_expires_after_seconds(expires_after_seconds)
 
@@ -6300,6 +6588,7 @@ class SqliteEngravaCore:
             async with self._serialize_dedup_probe(operation="upsert_by_hash"):
                 existing = await self._get_thought_by_content_hash(
                     _compute_content_hash(thought.content),
+                    scope=scope_of(thought.metadata),
                 )
                 if expectation is not None:
                     await self._check_upsert_expectation(
@@ -6320,6 +6609,7 @@ class SqliteEngravaCore:
 
         thought = await self.prepare_thought_for_insert(thought)
         _validate_metadata(thought.metadata)
+        _validate_thought_scope(thought.metadata)
         _validate_provenance(thought.provenance)
 
         # Phase 2 -- decisive probe: reacquired from scratch, keyed on the
@@ -6332,6 +6622,7 @@ class SqliteEngravaCore:
             async with self._serialize_dedup_probe(operation="upsert_by_hash"):
                 existing = await self._get_thought_by_content_hash(
                     _compute_content_hash(thought.content),
+                    scope=scope_of(thought.metadata),
                 )
                 if existing is None:
                     # Insert-only, inside the window; auto-embed / on_store /
@@ -6564,8 +6855,9 @@ class SqliteEngravaCore:
             The persisted records in input order.
 
         Raises:
-            ValueError: If any thought has a duplicate id or metadata that
-                violates the shape/size invariants. Rolls the whole batch
+            ValueError: If any thought has a duplicate id, metadata that
+                violates the shape/size invariants, or a ``scope`` outside the
+                scope grammar. Rolls the whole batch
                 back when this call's own :meth:`suspend_auto_commit` window
                 is the outermost one; nested inside a caller's own window,
                 only that outermost window's exit decides commit or rollback
@@ -6744,6 +7036,7 @@ class SqliteEngravaCore:
                     # holding no lock this call itself acquires, in phase 1
                     # above.
                     _validate_metadata(thought.metadata)
+                    _validate_thought_scope(thought.metadata)
                     _validate_provenance(thought.provenance)
                     record = await self._create_thought_from_prepared(
                         thought,
@@ -6874,7 +7167,9 @@ class SqliteEngravaCore:
         Raises:
             SourceThoughtNotFoundError: If ``thought_id`` does not exist.
             DerivedRecordError: If the producer's return violates the seam's
-                deterministic contract (over cap, or an identity collision) and
+                deterministic contract (over cap, an identity collision, a record
+                naming a scope other than its source's, or a source holding a
+                scope outside the scope grammar) and
                 ``DeriveGates.on_error="raise"``.
             ConnectionQuarantinedError: When the connection has been quarantined.
 
@@ -6895,10 +7190,15 @@ class SqliteEngravaCore:
             return DeriveResult(thought_id=thought_id)
         producer: DerivedRecordProducerProtocol = self._hooks
         # A source that is itself a derived record is never re-derived. A derived
-        # child's id is the content address of its content, which marks one stored
-        # without its provenance edge and costs no query; an outgoing DERIVED_FROM
-        # edge is the structural marker for the rest.
-        if thought_id == _derived_thought_id(row["content"]):
+        # child's id is the content address of its content (scoped, outside the
+        # default scope), which marks one stored without its provenance edge and
+        # costs no query; an outgoing DERIVED_FROM edge is the structural marker
+        # for the rest.
+        if _has_derived_identity(
+            thought_id,
+            row["content"],
+            _scope_key_of_stored(row["metadata_json"], codec=self._payload_codec),
+        ):
             return DeriveResult(thought_id=thought_id)
         if await self._has_outgoing_derived_edge(thought_id):
             return DeriveResult(thought_id=thought_id)
@@ -7231,10 +7531,20 @@ class SqliteEngravaCore:
             reused (conflict-as-reuse). A skipped child never returns — it raises
             (surfaced per ``on_error`` by the caller).
 
+        **Scope.** A child takes its **source's** scope, and its identity includes
+        it (see :func:`_derived_child_id`): the default scope keeps the plain
+        content address, any other scope a scoped one. On every reuse, with or
+        without a provenance edge, the stored row's scope must equal the
+        source's; otherwise it is a collision. The content comparison below is
+        unchanged: it runs only for a record that attaches the edge.
+
         Raises:
-            DerivedRecordError: When the derived identity would collide with the
-                source thought itself, or when a conflict-as-reuse hit lands on a
-                pre-existing row whose stored content differs from the derived
+            DerivedRecordError: When the source holds a scope outside the scope
+                grammar, when the record sets a ``metadata.scope`` other than
+                its source's, when the derived identity would collide with the
+                source thought itself, or when a conflict-as-reuse hit lands on
+                a pre-existing row of another scope, or (for a record that
+                attaches the edge) whose stored content differs from the derived
                 record (a foreign-identity collision — no provenance edge is
                 attached and the collision is surfaced per ``on_error``).
             ConnectionQuarantinedError: When a step's own unit could not unwind
@@ -7242,15 +7552,17 @@ class SqliteEngravaCore:
                 :meth:`_write_readback_savepoint`).
 
         """
-        child_id = _derived_thought_id(record.content)
+        scope = _derived_scope(source, record)
+        child_id = _derived_child_id(scope, record.content)
         if child_id == source.thought_id:
             # Pure pre-check — no database work has happened yet, nothing to undo.
             raise DerivedRecordError(
                 source.thought_id,
                 "derived record identity collides with its source thought",
             )
-        child = self._build_derived_thought(record, child_id, ctx, source)
+        child = self._build_derived_thought(record, child_id, ctx, source, scope)
         reused_foreign = False
+        collision = "derived record identity collides with an unrelated stored thought"
         # Each step below undoes only itself on failure — no compensating
         # rollback here at all. `_insert_derived_row` and `_insert_derived_edge`
         # each wrap their own insert + journal append in their own
@@ -7273,18 +7585,33 @@ class SqliteEngravaCore:
             # a conflict-as-reuse hit it may be a foreign row a caller
             # pre-created at this deterministic id.
             stored_row = await self._get_thought_row(child_id)
+            # Scope guard, on every reuse and whether or not an edge is
+            # attached: a child moved to another scope after it was derived, or
+            # a row of another scope pre-created at this identity, is not this
+            # source's child. Its row is left untouched (not even embedded), and
+            # no edge joins two scopes.
+            foreign_scope = (
+                not inserted
+                and stored_row is not None
+                and _scope_key_of_stored(stored_row["metadata_json"], codec=self._payload_codec)
+                != scope_key_of_value(scope)
+            )
             if (
                 self._auto_embed
                 and self._embedding_provider is not None
                 and not self._suppress_auto_embed
                 and stored_row is not None
+                and not foreign_scope
                 and await self.get_embedding(child_id) is None
             ):
                 # Embed the persisted row's actual content — not the
                 # producer's — so a reused foreign row never receives a
                 # producer-content vector.
                 await self._auto_embed_thought(self._row_to_thought(stored_row))
-        if record.attach_provenance_edge:
+        if foreign_scope:
+            reused_foreign = True
+            collision = "derived record identity collides with a stored thought of another scope"
+        if record.attach_provenance_edge and not reused_foreign:
             # Provenance guard: only attach the ``DERIVED_FROM`` edge when the
             # stored row's content actually matches the derived record. A
             # caller can pre-create a thought whose id equals
@@ -7310,10 +7637,7 @@ class SqliteEngravaCore:
             # cleanly and any stored-row embedding already committed) — so
             # ``_run_derivation`` applies ``on_error`` (log→skip this child /
             # raise→abort remaining), exactly like the source-id collision.
-            raise DerivedRecordError(
-                source.thought_id,
-                "derived record identity collides with an unrelated stored thought",
-            )
+            raise DerivedRecordError(source.thought_id, collision)
         return inserted
 
     def _build_derived_thought(
@@ -7322,27 +7646,33 @@ class SqliteEngravaCore:
         child_id: str,
         ctx: DeriveContext,
         source: ThoughtRecord,
+        scope: str | None,
     ) -> ThoughtRecord:
         """Assemble the core ``ThoughtRecord`` for a derived child.
 
         Core owns every system-managed field: identity (the deterministic
         content hash), the ``essence`` (derived from content), timestamps, cycle
         (from ``ctx``), and a ``CREATED`` lifecycle status. Provenance origin
-        (``source``/``source_type``) is inherited from the source thought. The
-        producer contributes only content, type, priority, and the metadata
-        payload.
+        (``source``/``source_type``) and the scope are inherited from the source
+        thought. The producer contributes only content, type, priority, and the
+        metadata payload.
 
         Args:
             record: The producer-owned derived record.
             child_id: The deterministic child identity.
             ctx: The derivation context (supplies the cycle).
             source: The source thought (supplies provenance origin fields).
+            scope: The source's scope, which the child takes; ``None`` for the
+                default scope.
 
         Returns:
             A fully-populated core :class:`ThoughtRecord`.
 
         """
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        metadata = dict(record.metadata)
+        if scope is not None:
+            metadata[SCOPE_KEY] = scope
         return ThoughtRecord(
             thought_id=child_id,
             thought_type=record.thought_type,
@@ -7354,7 +7684,7 @@ class SqliteEngravaCore:
             updated_cycle=ctx.cycle_at_derivation,
             source=source.source,
             source_type=source.source_type,
-            metadata=dict(record.metadata),
+            metadata=metadata,
             created_at=now_iso,
             updated_at=now_iso,
         )
@@ -8275,7 +8605,11 @@ class SqliteEngravaCore:
                 stored restore epoch is not a non-negative integer.
             ValueError: If the post-``evolve`` metadata violates the
                 metadata-shape or size invariants enforced by
-                :func:`_validate_metadata`, or if the post-``evolve``
+                :func:`_validate_metadata`, if the call supplies ``metadata``
+                whose ``scope`` is outside the scope grammar (per
+                :func:`_validate_thought_scope`; a call that does not supply
+                ``metadata`` leaves a legacy off-grammar scope as it is), or if
+                the post-``evolve``
                 provenance is not a
                 :class:`~engrava.domain.models.provenance.ProvenanceContext`
                 (per :func:`_validate_provenance`).
@@ -8298,6 +8632,11 @@ class SqliteEngravaCore:
             updated = current.evolve(**changes)
 
             _validate_metadata(updated.metadata)
+            if "metadata" in changes:
+                # Only a call that writes metadata is held to the scope grammar: a
+                # priority change, or the orphan sweep's archive, leaves a legacy
+                # off-grammar scope as it is.
+                _validate_thought_scope(updated.metadata)
             _validate_provenance(updated.provenance)
 
             columns = self._thought_update_columns(current, updated)
@@ -8930,8 +9269,7 @@ class SqliteEngravaCore:
         )
         params.extend([limit, offset])
 
-        cursor = await self._db.execute(sql, params)
-        rows = await cursor.fetchall()
+        rows = await self._fetch_thought_rows(sql, params)
         thoughts = [self._row_to_thought(r) for r in rows]
         return [await self._hooks.on_retrieve(t) for t in thoughts]
 
@@ -12926,8 +13264,11 @@ def _row_to_edge(row: aiosqlite.Row) -> EdgeRecord:
     # ``metadata={}`` for ``current``, so ``update_edge``'s merge would silently
     # wipe stored edge metadata on every partial update.
     metadata_json_raw = row["metadata_json"] if "metadata_json" in keys else "{}"
+    # First repeat wins, as in SQLite's ``json_extract`` (see ``_row_to_thought``).
     metadata_decoded: dict[str, MetadataValue] = (
-        json.loads(metadata_json_raw) if metadata_json_raw else {}
+        json.loads(metadata_json_raw, object_pairs_hook=first_pair_wins)
+        if metadata_json_raw
+        else {}
     )
     return EdgeRecord(
         edge_id=row["edge_id"],
@@ -13094,23 +13435,169 @@ def _encode_provenance(value: ProvenanceContext | None) -> str | None:
     return value.model_dump_json()
 
 
-def _decode_provenance(raw: str | None) -> ProvenanceContext | None:
+#: The two columns of a ``thought`` row that hold JSON payloads decoded on
+#: hydration. In a UTF-8 database the by-hash lookup selects them as bytes (see
+#: :meth:`SqliteEngravaCore._candidate_select_list`).
+_STORED_PAYLOAD_COLUMNS: Final = frozenset({"metadata_json", "provenance"})
+
+#: Validates a decoded ``metadata_json`` against the type of the
+#: ``ThoughtRecord.metadata`` field itself, so a check made before hydration and
+#: the record's own validation cannot disagree.
+_THOUGHT_METADATA_ADAPTER: Final[TypeAdapter[Any]] = TypeAdapter(
+    cast("Any", ThoughtRecord.model_fields["metadata"].annotation)
+)
+
+
+#: The codec that reads a stored payload's bytes, by the encoding ``PRAGMA
+#: encoding`` reports. SQLite reads a BLOB as text in the database encoding, so
+#: the bytes are read the same way here.
+_PAYLOAD_CODECS: Final = {"UTF-8": "utf-8", "UTF-16LE": "utf-16-le", "UTF-16BE": "utf-16-be"}
+
+
+def _stored_text(raw: str | bytes, *, codec: str | None) -> str:
+    """Return a stored payload as text; bytes are decoded strictly in ``codec``.
+
+    SQLite reads a payload stored as a BLOB, or selected with ``CAST(... AS
+    BLOB)``, as text in the database encoding, so ``codec`` is the one of the
+    database (see :data:`_PAYLOAD_CODECS`): strict UTF-8 in a UTF-8 database,
+    strict UTF-16 of the database's byte order in a UTF-16 one. No byte order mark
+    is sniffed or skipped, and bytes the codec cannot decode (an odd length, a
+    lone surrogate) are an error, not a repaired text. There is no default: text
+    needs no codec, and bytes with none are a bug of the caller, which did not read
+    the database encoding before it fetched the row.
+
+    Args:
+        raw: The column value: text, or bytes when the row was selected with
+            ``CAST(... AS BLOB)`` or the value is stored as a BLOB.
+        codec: The Python codec of the database encoding, or ``None`` when the
+            store has not read it.
+
+    Returns:
+        The same text for a ``str``; the decoding for bytes.
+
+    Raises:
+        UnicodeDecodeError: If bytes are not valid in ``codec``.
+        RuntimeError: If ``raw`` is bytes and ``codec`` is ``None``.
+
+    """
+    if not isinstance(raw, bytes):
+        return raw
+    if codec is None:
+        msg = "stored payload bytes reached a decoder before the database encoding was read"
+        raise RuntimeError(msg)
+    return raw.decode(codec)
+
+
+def _scope_key_of_stored(raw: str | bytes | None, *, codec: str | None) -> ScopeKey:
+    """Return the partition key of a stored ``metadata_json`` column value.
+
+    As :func:`~engrava.domain.scope.scope_key_of_json`, for a value that may be
+    bytes: bytes the database encoding cannot decode are not JSON, so they get
+    :data:`~engrava.domain.scope.MALFORMED_SCOPE_KEY`, as for SQLite's ``json_valid``.
+    The nesting limit is the one measured on the running SQLite (see
+    :func:`~engrava.infrastructure.sqlite.json_depth.sqlite_json_max_depth`).
+
+    Args:
+        raw: The column value: text, bytes, or ``None``.
+        codec: The Python codec of the database encoding, or ``None`` when the
+            store has not read it.
+
+    Returns:
+        The partition key.
+
+    """
+    try:
+        text = None if raw is None else _stored_text(raw, codec=codec)
+    except UnicodeDecodeError:
+        return MALFORMED_SCOPE_KEY
+    return scope_key_of_json(text, max_depth=sqlite_json_max_depth())
+
+
+def _decode_stored_metadata(
+    raw: str | bytes | None, *, codec: str | None
+) -> dict[str, MetadataValue]:
+    """Decode a stored ``metadata_json`` the way hydration reads it.
+
+    First repeat wins, as in SQLite's ``json_extract``: a hand-written row that
+    repeats a key must read the same here as through every filter and lookup.
+    An empty or absent column is empty metadata. The result is not yet
+    validated; ``ThoughtRecord`` does that when the record is built.
+
+    Args:
+        raw: The ``metadata_json`` column, as text or bytes.
+        codec: The Python codec of the database encoding, for bytes; ``None``
+            when the store has not read it.
+
+    Returns:
+        The decoded metadata.
+
+    Raises:
+        UnicodeDecodeError: If bytes are not valid in ``codec``.
+        RuntimeError: If ``raw`` is bytes and ``codec`` is ``None``.
+        ValueError: If the text is not JSON (``JSONDecodeError``) or holds an
+            integer past Python's digit limit.
+        RecursionError: If the nesting is too deep to decode.
+
+    """
+    if not raw:
+        return {}
+    decoded: dict[str, MetadataValue] = json.loads(
+        _stored_text(raw, codec=codec), object_pairs_hook=first_pair_wins
+    )
+    return decoded
+
+
+def _decode_provenance(raw: str | bytes | None, *, codec: str | None) -> ProvenanceContext | None:
     """Decode a stored provenance JSON string back into the sub-model.
 
     A NULL column (``raw is None``) round-trips to ``None`` — the byte-identical
     default for a thought created without provenance.
 
     Args:
-        raw: JSON string from the ``provenance`` column, or ``None``.
+        raw: JSON from the ``provenance`` column, as text or bytes, or ``None``.
+        codec: The Python codec of the database encoding, for bytes; ``None``
+            when the store has not read it.
 
     Returns:
         The reconstructed :class:`~engrava.domain.models.provenance.ProvenanceContext`,
         or ``None``.
 
+    Raises:
+        UnicodeDecodeError: If bytes are not valid in ``codec``.
+        ValidationError: If the text is not a provenance object.
+
     """
     if raw is None:
         return None
-    return ProvenanceContext.model_validate_json(raw)
+    return ProvenanceContext.model_validate_json(_stored_text(raw, codec=codec))
+
+
+def _validate_stored_payloads(
+    metadata_raw: str | bytes | None, provenance_raw: str | bytes | None, *, codec: str | None
+) -> None:
+    """Decode and validate a row's two stored payloads, exactly as hydration does.
+
+    Uses the same decoders as :meth:`SqliteEngravaCore._row_to_thought`, then
+    validates the metadata against the ``ThoughtRecord.metadata`` field's own
+    type and the provenance against its model. It touches nothing else, so an
+    error that is not a payload's own cannot come from here.
+
+    Args:
+        metadata_raw: The ``metadata_json`` column, as text or bytes.
+        provenance_raw: The ``provenance`` column, as text or bytes, or ``None``.
+        codec: The Python codec of the database encoding, for bytes; ``None``
+            when the store has not read it.
+
+    Raises:
+        UnicodeDecodeError: If either payload is bytes that are not valid in
+            ``codec``.
+        ValueError: If a payload is not JSON, or holds an integer past Python's
+            digit limit. A pydantic ``ValidationError`` is one too.
+        RecursionError: If the nesting is too deep to decode or validate.
+
+    """
+    _THOUGHT_METADATA_ADAPTER.validate_python(_decode_stored_metadata(metadata_raw, codec=codec))
+    _decode_provenance(provenance_raw, codec=codec)
 
 
 def _compute_content_hash(content: str) -> str:
@@ -13255,6 +13742,27 @@ def _validate_metadata(metadata: dict[str, MetadataValue]) -> None:
             size_bytes,
             _METADATA_WARN_BYTES,
         )
+
+
+def _validate_thought_scope(metadata: dict[str, MetadataValue]) -> None:
+    """Refuse a thought's ``metadata["scope"]`` that is outside the scope grammar.
+
+    A thought's scope is the string at ``metadata["scope"]``, matching
+    ``^[a-z0-9][a-z0-9_.:-]{0,63}$``; an absent key and ``null`` are the default
+    scope. Run next to :func:`_validate_metadata` by every API write of thought
+    metadata. Never run on edge metadata (an edge has no scope), and never on a
+    whole-store copy, which restores rows verbatim.
+
+    Args:
+        metadata: The thought metadata, already shape-checked by
+            :func:`_validate_metadata`.
+
+    Raises:
+        ValueError: If ``scope`` is a number, boolean, object, array, the empty
+            string or a string outside the grammar. The message names the value.
+
+    """
+    scope_of(metadata)
 
 
 def _validate_provenance(provenance: ProvenanceContext | None) -> None:

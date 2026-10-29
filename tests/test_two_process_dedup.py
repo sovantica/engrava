@@ -178,8 +178,10 @@ class _RacingStore(SqliteEngravaCore):
         super().__init__(connection)
         self._probe_barrier = probe_barrier
 
-    async def _get_thought_by_content_hash(self, content_hash: str) -> CoreThoughtRecord | None:
-        result = await super()._get_thought_by_content_hash(content_hash)
+    async def _get_thought_by_content_hash(
+        self, content_hash: str, *, scope: str | None
+    ) -> CoreThoughtRecord | None:
+        result = await super()._get_thought_by_content_hash(content_hash, scope=scope)
         loop = asyncio.get_running_loop()
         with contextlib.suppress(threading.BrokenBarrierError):
             await loop.run_in_executor(

@@ -515,10 +515,10 @@ async def test_cancellation_inside_the_probe_releases_the_write_lock(db_path: st
         started = asyncio.Event()
         orig_probe = store._get_thought_by_content_hash
 
-        async def slow_probe(content_hash: str) -> ThoughtRecord | None:
+        async def slow_probe(content_hash: str, *, scope: str | None) -> ThoughtRecord | None:
             started.set()
             await asyncio.sleep(10)  # cancelled long before this would return
-            return await orig_probe(content_hash)
+            return await orig_probe(content_hash, scope=scope)
 
         store._get_thought_by_content_hash = slow_probe  # type: ignore[method-assign]
 

@@ -1064,7 +1064,7 @@ store-replacement guidance, see [Error handling and recovery](error-handling.md)
 | `InvalidFilterPathError` | `EngravaError` | Filter path does not match the allowed JSONPath grammar (`$`, `$.key`, `$[0]` only) |
 | `EmbeddingQueryPrefixMismatchError` | `EngravaError` | Active query prefix diverges from the corpus pairing, silently degrading ranking |
 | `JournalIntegrityError` | `EngravaError` | On-open journal check (`journal.verify_on_open`) found a broken hash chain; carries first-broken diagnostics |
-| `DerivedRecordError` | `EngravaError` | The derived-records seam rejected a producer result (over-cap return, or a derived identity colliding with its source); carries the failing `source_thought_id` |
+| `DerivedRecordError` | `EngravaError` | The derived-records seam rejected a producer result (over-cap return, a derived identity colliding with its source, a record naming a scope other than its source's, or a source holding a scope outside the grammar); carries the failing `source_thought_id` |
 | `SourceThoughtNotFoundError` | `EngravaError` | `derive_existing` targeted a source `thought_id` that does not exist; carries the failing `thought_id` |
 | `VectorDimensionMismatchError` | `EngravaError` | A vector-search query vector's length differs from the store's embedding dimension; carries `expected` / `actual`. **Not** a `ValueError`: catch this typed error (or `EngravaError`). Also raised by `store_embedding()` for a vector to be stored whose length differs from the declared dimension, with `thought_id` set. |
 | `CycleProviderError` | `EngravaError` | A configured cycle provider returned a boolean, non-integer, or negative value |

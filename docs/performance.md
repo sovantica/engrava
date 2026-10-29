@@ -212,7 +212,7 @@ async def bulk_load(store, items):
     return await store.count_thoughts()
 ```
 
-- **`deduplicate=True`** collapses identical `content` into one thought (bumping
+- **`deduplicate=True`** collapses identical `content` in one scope into one thought (bumping
   `confirmation_count`) instead of inserting duplicate rows: cheaper storage and
   fewer embeddings to compute. (Note the persistence default is
   `deduplicate=False`; opt in per call.)

@@ -355,14 +355,14 @@ class TestEncodeDecodeHelpers:
     def test_none_round_trips_to_none(self) -> None:
         """``None`` encodes to ``None`` (SQL NULL) and decodes back to ``None``."""
         assert _encode_provenance(None) is None
-        assert _decode_provenance(None) is None
+        assert _decode_provenance(None, codec="utf-8") is None
 
     def test_model_round_trips(self) -> None:
         """A model encodes to JSON and decodes back equal."""
         prov = _full_provenance()
         raw = _encode_provenance(prov)
         assert raw is not None
-        assert _decode_provenance(raw) == prov
+        assert _decode_provenance(raw, codec="utf-8") == prov
 
 
 # ---------------------------------------------------------------------------
