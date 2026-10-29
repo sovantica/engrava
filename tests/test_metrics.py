@@ -85,7 +85,7 @@ class TestLatencyRingBuffer:
 class TestMetricsSnapshot:
     async def test_defaults_schema(self) -> None:
         snapshot = EngravaMetrics()
-        assert snapshot.schema_version == 2
+        assert snapshot.schema_version == 3
         assert snapshot.measured is False
         assert snapshot.thoughts.total == 0
         assert snapshot.edges.total == 0

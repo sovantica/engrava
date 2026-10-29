@@ -1,10 +1,11 @@
 """The read-only view rejects every store write, not only the protocol's.
 
-``SqliteEngravaCore`` offers seven public methods that neither
-``EngravaReadProtocol`` nor ``EngravaCoreProtocol`` declares.  Six are writes
-(``invalidate_thought``, ``invalidate_edge``, ``run_hygiene``, ``consolidate``,
-``retire_orphan_reflections``, ``flush_access_buffer``) and one,
-``execute_mindql``, is a read unless an extension handler writes.  Before the
+``SqliteEngravaCore`` offers eight public methods that neither
+``EngravaReadProtocol`` nor ``EngravaCoreProtocol`` declares.  Seven are writes
+(``invalidate_thought``, ``invalidate_edge``, ``run_hygiene``,
+``backfill_embeddings``, ``consolidate``, ``retire_orphan_reflections``,
+``flush_access_buffer``) and one, ``execute_mindql``, is a read unless an
+extension handler writes.  Before the
 view handled them, calling one on a ``ReadOnlyEngrava`` raised an opaque
 ``AttributeError`` instead of ``ReadOnlyViolationError``.
 
@@ -70,6 +71,7 @@ _BLOCKED_WRITES = (
     "invalidate_thought",
     "invalidate_edge",
     "run_hygiene",
+    "backfill_embeddings",
     "consolidate",
     "retire_orphan_reflections",
     "flush_access_buffer",
@@ -95,6 +97,7 @@ _REAL_CALLS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaitable
     "invalidate_thought": lambda target: target.invalidate_thought("t-2", _FUTURE),
     "invalidate_edge": lambda target: target.invalidate_edge("e-1", _FUTURE),
     "run_hygiene": lambda target: target.run_hygiene(current_cycle=1000),
+    "backfill_embeddings": lambda target: target.backfill_embeddings(),
     "consolidate": lambda target: target.consolidate(current_cycle=1000),
     "retire_orphan_reflections": lambda target: target.retire_orphan_reflections(),
     "flush_access_buffer": lambda target: target.flush_access_buffer(),
@@ -102,7 +105,7 @@ _REAL_CALLS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaitable
 
 
 # ---------------------------------------------------------------------------
-# A journal-enabled store seeded with data every one of the six would change
+# A journal-enabled store seeded with data every one of the seven would change
 # ---------------------------------------------------------------------------
 
 
@@ -120,6 +123,22 @@ class _CountingExtension:
         self.runs += 1
         await store.create_thought(_thought("from-the-extension"))
         return ConsolidationResult(candidates_evaluated=0, promoted_count=0)
+
+
+class _StubProvider:
+    """A working embedding provider, so a backfill on the seeded store has vectors to store."""
+
+    dimension = 4
+    model_name = "stub-model"
+
+    async def embed(self, text: str) -> list[float]:
+        """Return the same vector for every text."""
+        del text
+        return [1.0, 0.0, 0.0, 0.0]
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        """Return the same vector for every text of the batch."""
+        return [await self.embed(text) for text in texts]
 
 
 def _thought(thought_id: str, **overrides: object) -> ThoughtRecord:
@@ -164,7 +183,9 @@ async def store(db: aiosqlite.Connection, extension: _CountingExtension) -> Sqli
       orphan sweep retires it;
     * ``t-2`` and ``e-1`` are what the two ``invalidate_*`` calls close;
     * one access to ``t-2`` is *pending* in the buffer, which is what
-      ``flush_access_buffer`` and ``consolidate`` would flush.
+      ``flush_access_buffer`` and ``consolidate`` would flush;
+    * auto-embed is off, so no thought has a vector, which is what
+      ``backfill_embeddings`` would store.
     """
     policy = HygienePolicyConfig(
         enabled=True,
@@ -175,7 +196,12 @@ async def store(db: aiosqlite.Connection, extension: _CountingExtension) -> Sqli
         gc_restore_window_seconds=0,
     )
     seeded = SqliteEngravaCore(
-        db, journal_enabled=True, access_tracking_enabled=True, hygiene_policy=policy
+        db,
+        journal_enabled=True,
+        access_tracking_enabled=True,
+        hygiene_policy=policy,
+        embedding_provider=_StubProvider(),
+        auto_embed=False,
     )
     seeded.attach_dreaming_extension(extension)
     await seeded.create_thought(_thought("t-1", action_outcome_score=0.0))
@@ -353,11 +379,11 @@ def test_the_wrapper_declares_exactly_these_names() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The six write blockers
+# The seven write blockers
 # ---------------------------------------------------------------------------
 
 
-class TestSixWritesAreRefused:
+class TestTheSevenWritesAreRefused:
     """Each write raises ``ReadOnlyViolationError`` and touches nothing."""
 
     @pytest.mark.parametrize("name", _BLOCKED_WRITES)

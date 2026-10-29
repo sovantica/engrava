@@ -20,6 +20,10 @@
       "kind": "function",
       "signature": "(self, extension: 'DreamingConsolidatorProtocol') -> 'None'"
     },
+    "backfill_embeddings": {
+      "kind": "coroutine function",
+      "signature": "(self, *, batch_size: 'int' = 64, limit: 'int | None' = None) -> 'EmbeddingBackfillResult'"
+    },
     "bulk_store": {
       "kind": "coroutine function",
       "signature": "(self, thoughts: 'list[ThoughtRecord]', *, deduplicate: 'bool' = False) -> 'list[ThoughtRecord]'"

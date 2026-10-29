@@ -997,6 +997,18 @@ def info(ctx: click.Context) -> None:
                 )
                 click.echo(f"Edges: {stats['edges']['total']} ({stats['edges']['by_type']})")
                 click.echo(f"Storage: {stats['storage']['total_bytes']} bytes")
+                embeddings = stats["embeddings"]
+                if embeddings is not None:
+                    identity = (
+                        f" (model: {embeddings['model_name']}, "
+                        f"dimension: {embeddings['dimension']})"
+                        if embeddings["model_name"] is not None
+                        else ""
+                    )
+                    click.echo(
+                        f"Embeddings: {embeddings['embedded']} of {embeddings['eligible']} "
+                        f"embedded, {embeddings['missing']} missing{identity}"
+                    )
                 click.echo(
                     "Search latency: "
                     f"n={stats['search_latency']['sample_count']} "

@@ -52,12 +52,51 @@ class StorageFootprint:
 
 
 @dataclass(frozen=True)
+class EmbeddingCoverage:
+    """How many thoughts that should own a vector do, and which model made them.
+
+    A thought is *eligible* when it is expected to own a vector: every thought
+    except a REFLECTION that dreaming wrote (one whose ``source_type`` is
+    ``DREAMING``, or that has an outgoing ``CONSOLIDATED_FROM`` edge), because
+    dreaming stores that thought's vector as a centroid of its members. A
+    thought is *embedded* when it owns at least one ``embedding`` row with
+    ``owner_type = 'THOUGHT'``, however many it owns. Dreaming reflections
+    count in neither ``eligible`` nor ``embedded``.
+
+    Args:
+        eligible: Thoughts that should own a vector.
+        embedded: Eligible thoughts that own at least one vector.
+        missing: Eligible thoughts without a vector (``eligible - embedded``).
+            Semantic search cannot find them; ``backfill_embeddings()`` embeds
+            them.
+        model_name: The embedding model recorded for the store's vectors, or
+            ``None`` when no model identity is stored yet.
+        dimension: The vector width recorded for the store's vectors, or
+            ``None`` when no model identity is stored yet.
+
+    Examples:
+        >>> coverage = EmbeddingCoverage(eligible=10, embedded=8, missing=2)
+        >>> coverage.missing
+        2
+        >>> coverage.model_name is None
+        True
+
+    """
+
+    eligible: int = 0
+    embedded: int = 0
+    missing: int = 0
+    model_name: str | None = None
+    dimension: int | None = None
+
+
+@dataclass(frozen=True)
 class EngravaMetrics:
     """Point-in-time snapshot of store health and workload metrics.
 
     ``schema_version``, ``snapshot_timestamp``, and ``measured`` describe the
-    snapshot itself; ``thoughts``, ``edges``, ``storage``, and
-    ``search_latency`` are what was (or, when ``measured`` is ``False``, was
+    snapshot itself; ``thoughts``, ``edges``, ``storage``, ``search_latency``
+    and ``embeddings`` are what was (or, when ``measured`` is ``False``, was
     not) measured.
 
     Args:
@@ -88,7 +127,7 @@ class EngravaMetrics:
             store as unmeasured, which is the same lie this flag exists to
             prevent, pointed the other way.
 
-            Deliberately declared **last**, not grouped with
+            Deliberately declared **after the first six**, not grouped with
             ``schema_version``/``snapshot_timestamp`` above despite
             describing the same thing: this field was added after the other
             six shipped, and a dataclass's field order is also its
@@ -115,13 +154,21 @@ class EngravaMetrics:
             earlier to "tidy up" the grouping, and do not treat this
             docstring as claiming subclass positional safety it cannot
             provide.
+        embeddings: How many thoughts that should own a vector do, and the
+            model recorded for them; ``None`` when the store has no embedding
+            provider and holds no embedding rows, and in an unmeasured
+            snapshot. Appended after ``measured`` for the same positional
+            reason ``measured`` follows the first six: it was added later,
+            and a field inserted earlier would rebind an existing
+            positional argument.
 
     """
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     snapshot_timestamp: float = 0.0
     thoughts: ThoughtCounts = field(default_factory=ThoughtCounts)
     edges: EdgeCounts = field(default_factory=EdgeCounts)
     storage: StorageFootprint = field(default_factory=StorageFootprint)
     search_latency: LatencyHistogram = field(default_factory=LatencyHistogram)
     measured: bool = False
+    embeddings: EmbeddingCoverage | None = None

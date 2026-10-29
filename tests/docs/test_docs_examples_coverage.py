@@ -507,6 +507,12 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/guides/embeddings.md",
+        "result = await store.backfill_embeddings(",
+        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
+        "assumes a store with a configured provider; asserted in test_embedding_backfill",
+    ),
+    (
+        "docs/guides/embeddings.md",
         "batch_size=32,",
         CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
         "constructs a provider that loads a real model; illustrative config",
@@ -776,7 +782,7 @@ _EXPECTED_COMPILE_ONLY_REASON_TALLY: dict[str, int] = {
     CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 8,
     CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 28,
     CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 2,
-    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 35,
+    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 36,
 }
 
 

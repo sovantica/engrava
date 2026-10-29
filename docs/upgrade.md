@@ -606,6 +606,54 @@ gains `thought_id`, and `EmbeddingProviderContractError` gains `expected_count` 
 fails on a mismatched `sqlite-vec` configuration instead of the first write. Vectors of the wrong width that an older
 build already stored stay where they are.
 
+**New, additive: embedding coverage in `metrics()` and `engrava info`. `EngravaMetrics.schema_version` moves
+`2 -> 3`.**
+
+**Who is affected.** Code that compares `EngravaMetrics.schema_version` or the CLI's `metrics_schema_version` with
+`2`, a type checker that reads the field as `Literal[2]`, and anything that persists or parses a serialized
+snapshot or the JSON of `engrava info`.
+
+**What is new.** `EngravaMetrics` has a new last field, `embeddings`: an `EmbeddingCoverage` with `eligible`,
+`embedded` and `missing` counts and the `model_name` and `dimension` the store recorded for its vectors, or `None`
+when the store has no embedding provider and holds no embedding row (an unmeasured snapshot carries `None` too, and
+runs no SQL). A thought is eligible unless it is a REFLECTION that dreaming wrote; it is embedded when it owns at
+least one vector of its own. `engrava info` prints an `Embeddings:` line when the section exists, and its JSON gains
+an `embeddings` key (`null` when there is none). The field is appended after `measured`, so a positional
+`EngravaMetrics(...)` call keeps its meaning. The shape version moves `2 -> 3` because a field was added; see
+[Observability](observability.md) and [Embeddings](guides/embeddings.md#finding-and-closing-the-gap).
+
+**What to do.** Update a literal `2` to `3`, or better, stop pinning it; a consumer that reads known keys only needs
+no change.
+
+**New, additive: `backfill_embeddings()`.**
+
+**Who is affected.** Nobody who does not call it. It is a new method on the store; the read-only view refuses it
+with `ReadOnlyViolationError`, and it is not on `EngravaCoreProtocol`.
+
+**What is new.** `await store.backfill_embeddings(batch_size=64, limit=None)` embeds the thoughts that own no
+vector, oldest first, and returns an `EmbeddingBackfillResult` with the IDs `embedded`, the IDs that `failed` with
+their error type, and the count `remaining`. It closes the gap a failed auto-embed leaves: the thought is committed
+without a vector and semantic search misses it. A second run finds nothing to do. See [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)
+and [Embedding Operations](api-reference.md#embedding-operations).
+
+**Behaviour change: `OpenAICompatibleProvider.embed_batch` splits a batch that exceeds the API's request limits.**
+
+**Who is affected.** Callers that embed more than 2,048 texts, or more than 300,000 tokens' worth of text, in one
+batch with `OpenAICompatibleProvider`, directly or through `bulk_store()`; and anything that counts the requests
+the provider sends.
+
+**What changed.** The provider sent the whole batch in one request, so a batch over the API's limits failed with a
+`400` and a `bulk_store()` of long texts rolled back. It now cuts the batch into consecutive requests of at most
+`max_inputs_per_request` texts (default `2048`) and `max_tokens_per_request` tokens (default `300000`), and returns
+the vectors in input order. A text counts as its UTF-8 byte length, which is never below its token count for a
+byte-level tokenizer, so a request cannot go over the limit but is cut about four times as often as a token count
+would need for English text. A single text over the limit goes in a request of its own, and the API's error surfaces.
+An empty batch now sends no request (it used to send one with no input).
+
+**What you see.** A batch that used to fail with a `400` now succeeds; a batch within the limits is cut where it
+used not to be, so the same call can send more requests. `ConfigError` names a limit given as anything but an
+integer of at least `1`.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

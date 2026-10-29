@@ -409,6 +409,42 @@ exists = await store.thought_exists_by_source(
 | `await store_embedding(thought_id, vector, *, model_name="all-MiniLM-L12-v2", embedding_id=None)` | `EmbeddingRecord` | Store an embedding vector (dimension derived from `len(vector)`). When the store declares an embedding dimension (the vector backend's, otherwise the provider's `dimension`) and `len(vector)` differs from it, raises `VectorDimensionMismatchError` before anything is written, for every `model_name` including the dreaming centroid tag. A store with neither leaves the width to the stored embedding identity (`EmbeddingModelMismatchError`) |
 | `await get_embedding(thought_id)` | `EmbeddingRecord \| None` | Retrieve embedding |
 | `await search_similar(query_vector, top_k=10, threshold=0.0, *, include_archived=False)` | `list[tuple[str, float]]` | Cosine similarity search -> `(thought_id, score)`. A candidate is kept only when its score is strictly greater than `threshold`, so the default `0.0` drops orthogonal and opposite vectors (pass a negative `threshold` to keep zero-cosine rows). Raises `VectorDimensionMismatchError` on a wrong-length query vector; a degenerate vector degrades to `[]` (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). |
+| `await backfill_embeddings(*, batch_size=64, limit=None)` | `EmbeddingBackfillResult` | Embed the thoughts that own no vector, oldest first, `batch_size` (at least 1) to a provider call, trying at most `limit` thoughts (`None` tries all; `0` tries none). Idempotent: a thought that has a vector is never embedded again. Raises `ValueError` for an invalid `batch_size` or `limit`, and `ConfigError` when the store has no embedding provider. See below. |
+
+##### `backfill_embeddings`
+
+When auto-embed fails, the thought stays committed without a vector and semantic
+search misses it. `metrics().embeddings` counts those thoughts and
+`backfill_embeddings()` closes the gap. It is not on `EngravaCoreProtocol`
+(like `run_hygiene`), and `ReadOnlyEngrava` refuses it.
+
+- **Which thoughts.** Every thought that owns no `embedding` row with
+  `owner_type = 'THOUGHT'`, archived ones included, except a REFLECTION that
+  dreaming wrote: one whose `source_type` is `DREAMING`, or that has an outgoing
+  `CONSOLIDATED_FROM` edge. Dreaming stores that thought's vector as a centroid of
+  its members and owns recomputing it, so its text is never embedded in its
+  place. A REFLECTION a caller made, and a thought created with
+  `auto_embed=False`, are embedded like any other.
+- **How.** Texts are built and sent the way auto-embed does it (the role-aware
+  document route when the provider has one), so the stored vector equals the one
+  auto-embed would have stored. Each vector goes through `store_embedding`, so the
+  model identity lock, the width check and the vector index apply. Candidates are
+  read a page at a time, oldest `created_at` first. The provider is called without
+  the write lock held, and a thought edited, deleted or embedded by someone else
+  while its batch was in flight is skipped, with no stale vector stored.
+- **Outcomes are per thought, and the run goes on.** A failed provider call fails
+  every thought of its batch; a vector the store refuses (a wrong width, a stored
+  dimension or document prefix that differs) fails that thought only. A model name
+  stored in the database that is not the provider's raises
+  `EmbeddingModelMismatchError` before the first provider call, with nothing
+  written. A failed thought is not tried again by the same run. Outside a
+  caller's transaction each stored vector is committed on its own, so an
+  exception or a cancellation ends the run with what it had stored kept; inside a
+  `suspend_auto_commit()` window, that window's exit decides. A quarantined
+  connection raises
+  `ConnectionQuarantinedError` instead of being reported thought by thought.
+
+The result is an [`EmbeddingBackfillResult`](#embeddingbackfillresult).
 
 #### Full-Text & Hybrid Search
 
@@ -519,7 +555,7 @@ result = await store.recall(
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `await metrics()` | `EngravaMetrics` | Snapshot of thought/edge counts, storage, and search-latency percentiles (see [Observability](observability.md)) |
+| `await metrics()` | `EngravaMetrics` | Snapshot of thought/edge counts, storage, search-latency percentiles, and embedding coverage (`embeddings`: how many thoughts own a vector, and which model made them; see [Observability](observability.md)) |
 | `await max_cycle()` | `int` | Cognitive-cycle high-water mark across `thought.updated_cycle` and `edge.created_cycle`; returns `0` for an empty store |
 | `await cleanup_expired(now=None, *, exclude_id=None)` | `CleanupResult` | Archive or delete thoughts past their `expires_at` |
 | `await run_hygiene(*, current_cycle=None, now=None)` | `HygieneResult` | Run one [Forgetting / Memory Hygiene](memory-hygiene.md) pass: archive cold thoughts (reversibly) and, when `auto_gc_enabled`, GC ones past both restore windows. A real run first flushes the access buffer, so a thought read a moment ago counts as accessed; a dry run (`dry_run=True`) writes nothing and drains nothing, and scores the stored rows with the buffered reads laid over them. Raises `RuntimeError` if no policy was supplied; returns an empty result when the supplied policy is disabled. |
@@ -556,9 +592,9 @@ tracking, so they do not stage deferred access-count mutations.
 
 Every application write the store offers raises `ReadOnlyViolationError`,
 whether or not a protocol declares it. That includes `invalidate_thought`,
-`invalidate_edge`, `run_hygiene`, `consolidate`, `retire_orphan_reflections`
-and `flush_access_buffer`, each of which takes the same arguments as on the
-store. `execute_mindql(query)` works: it runs on the wrapped store like any
+`invalidate_edge`, `run_hygiene`, `backfill_embeddings`, `consolidate`,
+`retire_orphan_reflections` and `flush_access_buffer`, each of which takes the
+same arguments as on the store. `execute_mindql(query)` works: it runs on the wrapped store like any
 other read, with access tracking suppressed. Passing a non-empty `extensions`
 map raises `ReadOnlyViolationError` before anything runs, because extension
 handlers are caller code the view cannot vouch for; omitted, `None` and `{}`
@@ -824,6 +860,14 @@ on the `edge` table since `user_version = 19`.
 | `dimension` | `int` | Vector dimensionality |
 | `vector_blob` | `bytes` | Serialized vector (packed floats) |
 | `created_at` | `str` | ISO-8601 creation timestamp |
+
+### `EmbeddingBackfillResult`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `embedded` | `list[str]` | IDs of the thoughts the run stored a vector for, in the order stored |
+| `failed` | `dict[str, str]` | For each thought the run tried and could not embed, its ID mapped to the name of the error's class. A thought skipped because it changed while its batch was in flight is in neither `embedded` nor `failed` |
+| `remaining` | `int` | Thoughts that should own a vector and still do not once the run is over: the failed ones, the skipped ones, and those a `limit` kept the run from reaching |
 
 ### `ActionRecord`
 
@@ -1226,7 +1270,7 @@ YAML examples.
 | `SentenceTransformerProvider` | Local sentence-transformers provider |
 | `HuggingFaceProvider` | Hugging Face inference/provider adapter |
 | `OllamaProvider` | Ollama embedding provider |
-| `OpenAICompatibleProvider` | Provider for OpenAI-compatible embedding endpoints |
+| `OpenAICompatibleProvider` | Provider for OpenAI-compatible embedding endpoints; `embed_batch` splits a long batch into requests within `max_inputs_per_request` (default 2048) and `max_tokens_per_request` (default 300000) |
 | `RoleAwareEmbeddingProvider` | Optional protocol for distinct query/document embedding paths |
 | `SqliteVecSearchBackend` | sqlite-vec `vec0` backend used by configured stores |
 
@@ -1256,6 +1300,8 @@ no-retrieval-accuracy-claim boundary.
 | `MutationType` | Journal mutation-kind enum |
 | `CleanupStrategy` | TTL cleanup enum: `ARCHIVE` or `DELETE` |
 | `ThoughtCounts`, `EdgeCounts` | Count components nested in `EngravaMetrics` |
+| `EmbeddingCoverage` | Embedding coverage nested in `EngravaMetrics.embeddings`: `eligible`, `embedded`, `missing`, and the `model_name` and `dimension` recorded for the store's vectors. `None` when the store has no provider and holds no embedding row |
+| `EmbeddingBackfillResult` | Result of `backfill_embeddings()` (see [`EmbeddingBackfillResult`](#embeddingbackfillresult)) |
 | `StorageFootprint` | Database, WAL, vector-index, and total byte counts |
 | `LatencyHistogram` | Rolling search-latency count and percentile summary |
 

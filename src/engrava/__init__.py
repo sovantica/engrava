@@ -83,7 +83,7 @@ from engrava.domain.exceptions import (
 from engrava.domain.manifest import ExtensionManifest
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
-from engrava.domain.models.embedding import EmbeddingRecord
+from engrava.domain.models.embedding import EmbeddingBackfillResult, EmbeddingRecord
 from engrava.domain.models.filters import (
     FieldOp,
     FieldPredicate,
@@ -93,6 +93,7 @@ from engrava.domain.models.filters import (
 from engrava.domain.models.journal import JournalEntry, JournalIntegrityResult
 from engrava.domain.models.metrics import (
     EdgeCounts,
+    EmbeddingCoverage,
     EngravaMetrics,
     LatencyHistogram,
     StorageFootprint,
@@ -188,7 +189,9 @@ __all__ = [
     "EdgeNotFoundError",
     "EdgeRecord",
     "EdgeType",
+    "EmbeddingBackfillResult",
     "EmbeddingConfig",
+    "EmbeddingCoverage",
     "EmbeddingDimensionUnknownError",
     "EmbeddingGenerationError",
     "EmbeddingModelMismatchError",

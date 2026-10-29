@@ -8,8 +8,8 @@ checked. "Collaborator module" means every ``*.py`` file directly under
 ``engrava/infrastructure/sqlite/core/`` except ``__init__.py`` and the shared
 helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py``,
 ``schema_constants.py``, ``fts_query.py``, ``scoring.py``, ``collapse.py``,
-``embedding_roles.py``, ``_task_flags.py`` and ``update_sql.py`` -- which every
-collaborator may import.
+``embedding_roles.py``, ``embedding_coverage.py``, ``_task_flags.py`` and
+``update_sql.py`` -- which every collaborator may import.
 
 Seven rules are enforced, each tied to one of the mechanics the staged
 collaborator-decomposition programme relies on for every extraction after
@@ -102,6 +102,7 @@ _HELPER_STEMS = frozenset(
         "scoring",
         "collapse",
         "embedding_roles",
+        "embedding_coverage",
         "_task_flags",
         "update_sql",
     }
@@ -649,6 +650,7 @@ def test_collaborator_modules_are_discovered() -> None:
     assert "scoring" not in stems
     assert "collapse" not in stems
     assert "embedding_roles" not in stems
+    assert "embedding_coverage" not in stems
     assert "_task_flags" not in stems
     # The guarded-UPDATE builder is read by the facade and by the lifecycle
     # collaborator, so it is a helper, not a collaborator.

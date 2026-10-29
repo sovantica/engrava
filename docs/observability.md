@@ -10,6 +10,11 @@ storage footprint, and a rolling-window search-latency histogram.
 - `edges`: counts by edge type
 - `storage`: on-disk footprint for the main SQLite database and WAL
 - `search_latency`: rolling-window p50/p95/p99 search latency
+- `embeddings`: how many thoughts own a vector (`eligible`, `embedded`,
+  `missing`) and the model and vector width the store recorded (`model_name`,
+  `dimension`); `None` when the store has no embedding provider and holds no
+  embedding row, and in an unmeasured snapshot. See
+  [Embeddings](guides/embeddings.md#finding-and-closing-the-gap).
 - `measured`: `True` only when this snapshot came from actually querying the
   store; `False` for the zero-filled placeholder returned when `metrics.enabled`
   is `False`. Check this before trusting a zero: an unmeasured snapshot and an
@@ -63,6 +68,12 @@ identical.
 engrava --db mydata.db info
 engrava --db mydata.db --format json info
 ```
+
+When the snapshot has an `embeddings` section, the text output adds a line such as
+`Embeddings: 7 of 12 embedded, 5 missing (model: all-MiniLM-L12-v2, dimension: 384)`
+and the JSON output carries the section as `embeddings` (`null` when there is
+none). `engrava info` opens the database without an embedding provider, so it
+counts from the rows alone.
 
 ## Notes
 
@@ -191,9 +202,10 @@ through that loop instead (e.g. a thread-safe future) rather than nesting
 The main metric groups on `EngravaMetrics` are `thoughts` (`total`, `by_type`,
 `by_status`), `edges` (`total`, `by_type`), `storage` (`db_bytes`, `wal_bytes`,
 `vec_index_bytes`, `total_bytes`), and `search_latency` (`sample_count`,
-`p50_ms`, `p95_ms`, `p99_ms`, `min_ms`, `max_ms`, `mean_ms`). The snapshot also
-carries `schema_version`, `snapshot_timestamp`, and `measured` for the
-snapshot itself: always check `measured` before trusting the rest.
+`p50_ms`, `p95_ms`, `p99_ms`, `min_ms`, `max_ms`, `mean_ms`), and `embeddings`
+(`eligible`, `embedded`, `missing`, `model_name`, `dimension`, or `None`). The
+snapshot also carries `schema_version`, `snapshot_timestamp`, and `measured` for
+the snapshot itself: always check `measured` before trusting the rest.
 
 ### Scrape cadence
 
@@ -210,6 +222,7 @@ SQL queries.
 | Storage growth | `storage.db_bytes`, `storage.total_bytes` | size approaches your disk budget, or grows unexpectedly fast |
 | WAL not checkpointing | `storage.wal_bytes` | the WAL keeps growing and never shrinks (checkpoints not happening) |
 | Search latency | `search_latency.p95_ms` / `p99_ms` | p95/p99 exceeds your budget: often the sign you've passed the brute-force vector ceiling (see [Performance](performance.md)) |
+| Embedding gap | `embeddings.missing` (when `embeddings` is not `None`) | the count rises or stays above zero: auto-embed has been failing, so those thoughts are invisible to vector search; run `backfill_embeddings()` (see [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)) |
 | Expired backlog | `count_thoughts(include_expired=True)` - `count_thoughts()` | the number of expired-but-not-cleaned thoughts grows (run `engrava gc --expired`): see [Data Lifecycle](data-lifecycle.md) |
 | Audit integrity | `store.journal.verify_integrity()` (journaling only) | the chain fails verification (tampering or corruption): see [Audit Trail](audit-trail.md) |
 

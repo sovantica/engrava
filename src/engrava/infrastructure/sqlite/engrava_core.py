@@ -38,6 +38,8 @@ from engrava.config_validation import (
     require_exact_type_or_none,
     require_int,
     require_int_or_none,
+    require_nonneg_int,
+    require_positive_int,
 )
 from engrava.domain._page_bounds import require_non_negative_bound
 from engrava.domain.dreaming import (
@@ -88,7 +90,7 @@ from engrava.domain.models._revision_token import (
 )
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
-from engrava.domain.models.embedding import EmbeddingRecord
+from engrava.domain.models.embedding import EmbeddingBackfillResult, EmbeddingRecord
 from engrava.domain.models.filters import compile_effective_predicate
 from engrava.domain.models.journal import JournalIntegrityResult
 from engrava.domain.models.provenance import ProvenanceContext
@@ -122,6 +124,13 @@ from engrava.infrastructure.sqlite.core.collapse import (
 )
 from engrava.infrastructure.sqlite.core.collapse import (
     _retain_ranked_by_unit as _retain_ranked_by_unit,  # noqa: PLC0414
+)
+from engrava.infrastructure.sqlite.core.embedding_coverage import (
+    BackfillCandidate,
+    count_missing,
+    read_backfill_page,
+    read_if_still_missing,
+    read_stored_identity,
 )
 from engrava.infrastructure.sqlite.core.embedding_roles import (
     _embed_query as _embed_query,  # noqa: PLC0414
@@ -7531,6 +7540,206 @@ class SqliteEngravaCore:
                 # like a failed call: logged, and raised as is or as
                 # EmbeddingGenerationError. The first refused row is the one named.
                 self._on_auto_embed_failure(record.thought_id, exc)
+
+    async def backfill_embeddings(
+        self,
+        *,
+        batch_size: int = 64,
+        limit: int | None = None,
+    ) -> EmbeddingBackfillResult:
+        """Embed the thoughts that have no vector, oldest first, in bounded batches.
+
+        When auto-embed fails (a provider outage, a rate limit), the thought is
+        already committed and stays without a vector, so semantic search misses
+        it. ``metrics().embeddings`` counts those thoughts; this method embeds
+        them. It is idempotent: a thought that has a vector is never embedded
+        again, so a second run with a working provider has nothing to do.
+
+        **Which thoughts.** Every thought that owns no ``embedding`` row with
+        ``owner_type = 'THOUGHT'``, except a REFLECTION that dreaming wrote (its
+        ``source_type`` is ``DREAMING``, or it has an outgoing
+        ``CONSOLIDATED_FROM`` edge): dreaming stores that thought's vector as a
+        centroid of its members and owns recomputing it. A REFLECTION a caller
+        made, and a thought created with ``auto_embed=False``, are embedded
+        like any other. Candidates are read a page at a time, oldest
+        ``created_at`` first, never as a whole table; each page scans the
+        thought table, since ``created_at`` has no index.
+
+        **How.** The text of each thought is built as auto-embed builds it, each
+        batch is embedded through the document-role route (so the vectors equal
+        the ones auto-embed stores), and each vector is stored through
+        :meth:`store_embedding`: the model identity lock, the width check and
+        the vector index apply to it as to any stored vector. The provider is
+        called without the write lock held; the lock is taken for each
+        thought's check-and-store only. Immediately before storing, the
+        thought's text is read again, as auto-embed does: a thought edited or
+        deleted since the read, or one that has gained a vector since, is
+        skipped and stores nothing (it appears in neither ``embedded`` nor
+        ``failed``). With journaling on, a stored vector journals as
+        :meth:`store_embedding` does, which is not at all.
+
+        **A stored model that differs ends the run first.** Before the first
+        provider call the model name recorded in ``_metadata`` is compared with
+        the provider's; a different name raises
+        :class:`~engrava.domain.exceptions.EmbeddingModelMismatchError` with no
+        provider call and nothing written. A store with no recorded identity is
+        not checked, and the check does not read the provider's ``dimension``,
+        which a lazy provider cannot answer before its first embedding.
+
+        **Outcomes are per item, and the run goes on.** A provider failure
+        fails every thought of its batch, and the run continues with the next
+        batch. A store refusal (a vector of the wrong width, a stored
+        dimension or document-prefix fingerprint that differs) fails that
+        thought only; the batch's other vectors are stored. A failed thought is
+        not tried again by the same run. Outside a caller's transaction each
+        stored vector is committed on its own, so an exception or a
+        cancellation ends the run with what it had stored kept; inside a
+        ``suspend_auto_commit()`` window, that window's exit decides. A closed
+        or quarantined connection ends the run with its own error instead of
+        being reported thought by thought.
+
+        Args:
+            batch_size: How many thoughts go to the provider in one call; at
+                least 1.
+            limit: The most thoughts the run tries, embedded or failed or
+                skipped, or ``None`` to try every candidate. ``0`` tries none.
+
+        Returns:
+            An :class:`~engrava.domain.models.embedding.EmbeddingBackfillResult`
+            with the IDs embedded, the IDs that failed with their error type,
+            and how many eligible thoughts still have no vector.
+
+        Raises:
+            ConfigError: If ``batch_size`` is not an integer of at least 1,
+                ``limit`` is neither ``None`` nor a non-negative integer (the
+                error is a :class:`ValueError`, so ``except ValueError`` catches
+                it), or the store has no embedding provider.
+            EmbeddingModelMismatchError: When the model name stored in
+                ``_metadata`` is not the provider's; raised before the first
+                provider call.
+            ConnectionQuarantinedError: When the connection has been quarantined.
+
+        Examples:
+            >>> result = await store.backfill_embeddings(limit=500)  # doctest: +SKIP
+            >>> result.remaining  # doctest: +SKIP
+            0
+
+        """
+        # Write-lock classification: the provider call runs outside
+        # _write_lock; each thought's re-read and store runs under it.
+        batch_size = require_positive_int(batch_size, "batch_size")
+        max_attempts = None if limit is None else require_nonneg_int(limit, "limit")
+        provider = self._embedding_provider
+        if provider is None:
+            msg = "no embedding provider is configured"
+            raise ConfigError(msg)
+        self._ensure_connection_usable()
+        await self._refuse_a_stored_model_that_differs(provider)
+
+        embedded: list[str] = []
+        failed: dict[str, str] = {}
+        attempted = 0
+        last: BackfillCandidate | None = None
+        while max_attempts is None or attempted < max_attempts:
+            page_size = (
+                batch_size if max_attempts is None else min(batch_size, max_attempts - attempted)
+            )
+            page = await read_backfill_page(self._db, after=last, size=page_size)
+            if not page:
+                break
+            last = page[-1]
+            attempted += len(page)
+            await self._backfill_batch(provider, page, embedded, failed)
+        return EmbeddingBackfillResult(
+            embedded=embedded,
+            failed=failed,
+            remaining=await count_missing(self._db),
+        )
+
+    async def _refuse_a_stored_model_that_differs(
+        self, provider: EmbeddingProviderProtocol
+    ) -> None:
+        """Raise when the model name recorded in ``_metadata`` is not the provider's.
+
+        Compares the name only. Unlike :meth:`verify_embedding_model` this
+        writes nothing when no identity is stored, and it does not require the
+        provider to know its ``dimension`` (a lazy provider does not before its
+        first embedding): the dimension and the document-prefix fingerprint stay
+        checked per vector by :meth:`store_embedding`.
+
+        Args:
+            provider: The store's embedding provider.
+
+        Raises:
+            EmbeddingModelMismatchError: When a model name is stored and
+                differs from ``provider.model_name``.
+
+        """
+        stored_model, stored_dimension = await read_stored_identity(self._db)
+        if stored_model is None:
+            return
+        configured_model = provider.model_name
+        if stored_model != configured_model:
+            raise EmbeddingModelMismatchError(
+                stored_model=stored_model,
+                configured_model=configured_model,
+                stored_dimension=0 if stored_dimension is None else stored_dimension,
+                configured_dimension=_provider_dimension_if_declared(provider),
+            )
+
+    async def _backfill_batch(
+        self,
+        provider: EmbeddingProviderProtocol,
+        page: list[BackfillCandidate],
+        embedded: list[str],
+        failed: dict[str, str],
+    ) -> None:
+        """Embed one page of backfill candidates and store each vector on its own.
+
+        Args:
+            provider: The store's embedding provider.
+            page: The candidates to embed, in order.
+            embedded: Collects the IDs of the vectors stored.
+            failed: Collects each failed ID with the name of its error's class.
+
+        """
+        texts = [_build_embed_input(c.essence, c.content) for c in page]
+        try:
+            vectors = await _embed_documents_batch(provider, texts)
+        except Exception as exc:  # noqa: BLE001 -- provider may raise any type; recorded per thought
+            error_type = type(exc).__name__
+            logger.warning(
+                "Embedding backfill: the provider failed for a batch of %d thoughts: %s",
+                len(page),
+                error_type,
+            )
+            failed.update(dict.fromkeys((c.thought_id for c in page), error_type))
+            return
+        model_name = provider.model_name
+        for candidate, vector in zip(page, vectors, strict=True):
+            async with self._write_lock:
+                current = await read_if_still_missing(self._db, candidate.thought_id)
+                if current != (candidate.essence, candidate.content):
+                    logger.debug(
+                        "Skipping backfill of %s: it was edited, deleted or embedded since "
+                        "it was read.",
+                        candidate.thought_id,
+                    )
+                    continue
+                try:
+                    await self.store_embedding(candidate.thought_id, vector, model_name=model_name)
+                except ConnectionQuarantinedError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- the store may refuse in several ways; recorded per thought
+                    error_type = type(exc).__name__
+                    logger.warning(
+                        "Embedding backfill: the store refused the vector of thought %s: %s",
+                        candidate.thought_id,
+                        error_type,
+                    )
+                    failed[candidate.thought_id] = error_type
+                    continue
+            embedded.append(candidate.thought_id)
 
     async def remember(
         self,

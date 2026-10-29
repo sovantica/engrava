@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import struct
+from dataclasses import dataclass, field
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -79,3 +80,40 @@ class EmbeddingRecord(BaseModel):
             )
             raise ValueError(msg)
         return self
+
+
+@dataclass(frozen=True)
+class EmbeddingBackfillResult:
+    """Outcome of one ``backfill_embeddings()`` run.
+
+    Outside a caller's transaction every vector the run stored is committed on
+    its own, so a run that ends early (an exception, a cancellation) keeps what
+    it had stored; inside a ``suspend_auto_commit()`` window, that window's exit
+    decides.
+
+    Args:
+        embedded: IDs of the thoughts whose vector the run stored, in the order
+            it stored them (oldest thought first).
+        failed: For each thought the run tried and could not embed, its ID
+            mapped to the name of the error's class. A provider failure fails
+            every thought of that batch; a store refusal (for example a vector
+            of the wrong width) fails that thought only. A thought that was
+            edited or deleted while its batch was in flight, or that gained a
+            vector from another writer, is skipped: it appears in neither
+            ``embedded`` nor ``failed``.
+        remaining: Thoughts that should own a vector and still do not once the
+            run is over: the failed ones, the skipped ones, and the ones a
+            ``limit`` kept the run from reaching.
+
+    Examples:
+        >>> result = EmbeddingBackfillResult(embedded=["t-1"], failed={"t-2": "TimeoutError"})
+        >>> result.remaining
+        0
+        >>> EmbeddingBackfillResult().embedded
+        []
+
+    """
+
+    embedded: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
+    remaining: int = 0

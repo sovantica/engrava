@@ -94,7 +94,8 @@ outermost transaction. On its own (the common case, no enclosing
 `suspend_auto_commit()` window), the insert has already committed, so if the
 embedding provider fails (network blip, rate limit, a crashing local model), the
 thought is already persisted: it just has no embedding, which means it is
-**invisible to vector search** until re-embedded. Nested inside the caller's
+**invisible to vector search** until re-embedded (see [Finding and closing the
+gap](#finding-and-closing-the-gap)). Nested inside the caller's
 own `suspend_auto_commit()` window, nothing is durable yet: the outermost
 window's exit decides: caught and exited cleanly, the row commits; uncaught,
 it rolls back with the rest of that window. This is surfaced two ways:
@@ -162,6 +163,41 @@ async def strict_ingest(provider: object, text: str) -> None:
             print(f"embed failed for {exc.thought_id}")
 ```
 
+### Finding and closing the gap
+
+`await store.metrics()` reports how much of memory is embedded. Its `embeddings`
+section counts the thoughts that should own a vector (`eligible`), those that do
+(`embedded`) and those that do not (`missing`), and names the model and vector
+width the store recorded (`model_name`, `dimension`). `engrava info` prints the
+same figures. The section is `None` for a store with no provider and no embedding
+row. A REFLECTION that dreaming wrote is in neither count, because dreaming stores
+its vector as a centroid of its members; every other thought is, including a
+REFLECTION you created yourself and a thought created with `auto_embed=False`. A
+thought is embedded when it owns at least one embedding row for itself, however
+many.
+
+A rising `missing` is the signal that auto-embed has been failing. Close the gap
+with `backfill_embeddings()`, which embeds exactly those thoughts, oldest first, in
+batches, and reports what happened to each:
+
+```python
+result = await store.backfill_embeddings(batch_size=64, limit=1000)
+print(len(result.embedded), result.failed, result.remaining)
+```
+
+The run is idempotent: a thought that has a vector is never embedded again, so a
+second run with a working provider finds nothing to do. It builds each text and
+sends it the way auto-embed does, so the stored vector is the one auto-embed would
+have stored, and each vector goes through `store_embedding`, so the model identity
+lock and the width check apply. A failed provider call fails the thoughts of that
+batch and the run continues; a vector the store refuses fails that thought only;
+a model name stored in the database that is not the provider's raises
+`EmbeddingModelMismatchError` before the first provider call, with nothing written;
+`result.failed` maps each failed ID to the name of the error's class, and
+`result.remaining` is the `missing` figure after the run. The store needs an
+embedding provider, or `backfill_embeddings()` raises `ConfigError`. See the [API
+reference](../api-reference.md#embedding-operations) for the details.
+
 ### Batch ingest embeds in one call
 
 `bulk_store` persists many thoughts in a single transaction that is
@@ -171,9 +207,10 @@ batch's already-inserted rows; see the [API reference](../api-reference.md))
 and, when `auto_embed` is on, embeds them all in **one** batch provider call (using
 the role-aware `embed_document_batch` when the provider exposes it, else
 `embed_batch`). Whether that call saves round trips depends on the provider:
-`OpenAICompatibleProvider` and `OllamaProvider` send the whole batch in one
-request per attempt (`OpenAICompatibleProvider` sends it again when it retries a
-transient failure; `OllamaProvider` does not retry), and
+`OllamaProvider` sends the whole batch in one request per attempt (it does not
+retry), `OpenAICompatibleProvider` sends it in as few requests as the API's
+limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
+and retries a request that fails transiently, and
 `SentenceTransformerProvider` encodes it in a single model call, but
 `HuggingFaceProvider` and `CallbackProvider` implement the batch as a loop that
 still calls the underlying API or callback once per text. A custom provider
@@ -306,6 +343,19 @@ provider = OpenAICompatibleProvider(
     base_retry_delay_s=0.5,   # linear backoff starting at 0.5s (attempt 2 waits 1.0s, ...)
 )
 ```
+
+**Batch limits.** The API accepts at most 2,048 inputs and 300,000 tokens in one
+request, so a longer `embed_batch` (a `bulk_store` of long texts, or
+`backfill_embeddings()`) is split into consecutive requests that each stay inside
+both limits, and the vectors come back in input order. Each request is retried on
+its own, and an empty batch sends nothing. Two keyword-only knobs set the limits:
+`max_inputs_per_request` (default `2048`) and `max_tokens_per_request` (default
+`300000`); each must be at least `1`. To stay under the token limit without a
+tokenizer, a text counts as its UTF-8 byte length. A byte-level tokenizer never
+produces more tokens than a text has bytes, so a request built that way cannot go
+over, but it is cut earlier than needed: about four times as often for ordinary
+English text. That costs a few more requests, not more tokens. A single text over the token limit is
+sent in a request of its own and the API's own error surfaces.
 
 ### `OllamaProvider`: local Ollama server
 

@@ -382,7 +382,9 @@ class EmbeddingModelMismatchError(EngravaError):
         stored_model: Model name recorded in ``_metadata``.
         configured_model: Model name from the current provider.
         stored_dimension: Dimension recorded in ``_metadata``.
-        configured_dimension: Dimension from the current provider.
+        configured_dimension: Dimension from the current provider, or ``None``
+            when the provider does not know it yet (a check that runs before
+            the provider's first embedding cannot ask it).
 
     """
 
@@ -391,16 +393,19 @@ class EmbeddingModelMismatchError(EngravaError):
         stored_model: str,
         configured_model: str,
         stored_dimension: int,
-        configured_dimension: int,
+        configured_dimension: int | None,
     ) -> None:
         self.stored_model = stored_model
         self.configured_model = configured_model
         self.stored_dimension = stored_dimension
         self.configured_dimension = configured_dimension
+        provider_dimension = (
+            "" if configured_dimension is None else f" (dim={configured_dimension})"
+        )
         super().__init__(
             f"Embedding model mismatch: database has '{stored_model}' "
-            f"(dim={stored_dimension}), but provider offers '{configured_model}' "
-            f"(dim={configured_dimension}). Use a new database or matching provider."
+            f"(dim={stored_dimension}), but provider offers '{configured_model}'"
+            f"{provider_dimension}. Use a new database or matching provider."
         )
 
 

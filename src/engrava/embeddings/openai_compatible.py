@@ -13,6 +13,7 @@ import logging
 import os
 from typing import Any
 
+from engrava.config_validation import require_positive_int
 from engrava.domain.exceptions import EmbeddingDimensionUnknownError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,12 @@ _RETRYABLE_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 _HTTP_OK = 200
 
+#: The most inputs OpenAI accepts in one embeddings request.
+_DEFAULT_MAX_INPUTS_PER_REQUEST = 2048
+
+#: The most tokens OpenAI accepts across the inputs of one embeddings request.
+_DEFAULT_MAX_TOKENS_PER_REQUEST = 300_000
+
 
 class OpenAICompatibleProvider:
     """Remote embedding provider using the OpenAI embeddings API.
@@ -55,6 +62,23 @@ class OpenAICompatibleProvider:
         base_retry_delay_s: Base delay in seconds for the linear backoff
             between retries (the n-th retry waits ``base_retry_delay_s * n``
             seconds). Keyword-only; defaults to ``1.0``.
+        max_inputs_per_request: The most texts ``embed_batch`` sends in one
+            request; a longer batch is split into several requests and the
+            vectors come back in input order. Keyword-only; at least ``1``;
+            defaults to ``2048``, the OpenAI limit.
+        max_tokens_per_request: The most tokens ``embed_batch`` sends in one
+            request. A text counts as its UTF-8 byte length, which is never
+            fewer than its tokens for a byte-level tokenizer (every token
+            covers at least one byte), so a request built from texts that each
+            fit stays under the endpoint's cap. The price is more requests
+            than a tokenizer-exact count would make: about four times as many
+            for English text. A single text above the cap is sent alone, and
+            the endpoint's own error surfaces. Keyword-only; at least ``1``;
+            defaults to ``300000``, the OpenAI limit.
+
+    Raises:
+        ConfigError: If ``max_inputs_per_request`` or ``max_tokens_per_request``
+            is not an integer of at least ``1``.
 
     Examples:
         >>> provider = OpenAICompatibleProvider(
@@ -76,6 +100,8 @@ class OpenAICompatibleProvider:
         *,
         max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
         base_retry_delay_s: float = _DEFAULT_BASE_RETRY_DELAY_S,
+        max_inputs_per_request: int = _DEFAULT_MAX_INPUTS_PER_REQUEST,
+        max_tokens_per_request: int = _DEFAULT_MAX_TOKENS_PER_REQUEST,
     ) -> None:
         self._model_name = model_name
         self._base_url = base_url.rstrip("/")
@@ -84,6 +110,12 @@ class OpenAICompatibleProvider:
         self._client: Any = None
         self._max_attempts = max(1, max_attempts)
         self._base_retry_delay_s = max(0.0, base_retry_delay_s)
+        self._max_inputs_per_request = require_positive_int(
+            max_inputs_per_request, "max_inputs_per_request"
+        )
+        self._max_tokens_per_request = require_positive_int(
+            max_tokens_per_request, "max_tokens_per_request"
+        )
 
     def _get_client(self) -> Any:  # noqa: ANN401
         """Lazy-create the httpx async client.
@@ -166,17 +198,60 @@ class OpenAICompatibleProvider:
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Encode multiple texts via the OpenAI embeddings API.
 
+        A batch that exceeds ``max_inputs_per_request`` texts or
+        ``max_tokens_per_request`` tokens (see the class docstring for how a
+        text is counted) is split into consecutive requests, each within both
+        limits and each retried on its own. The vectors come back in input
+        order. An empty batch sends no request.
+
         Args:
             texts: List of input texts to embed.
 
         Returns:
-            List of embedding vectors.
+            List of embedding vectors, in the order of ``texts``.
 
         Raises:
-            RuntimeError: On API error.
+            RuntimeError: On API error. The error of any one request fails the
+                call; the vectors of the requests before it are dropped.
 
         """
-        return await self._request_embeddings(texts)
+        vectors: list[list[float]] = []
+        for request_texts in self._split_into_requests(texts):
+            vectors.extend(await self._request_embeddings(request_texts))
+        return vectors
+
+    def _split_into_requests(self, texts: list[str]) -> list[list[str]]:
+        """Cut a batch into consecutive requests that each fit both limits.
+
+        Packs the texts in order, closing a request when the next text would
+        take it over ``max_inputs_per_request`` texts or
+        ``max_tokens_per_request`` tokens. A text above the token limit on its
+        own gets a request of its own, between the requests for its neighbours.
+
+        Args:
+            texts: The batch, in order.
+
+        Returns:
+            The requests, in order; their concatenation is ``texts``.
+
+        """
+        requests: list[list[str]] = []
+        current: list[str] = []
+        current_tokens = 0
+        for text in texts:
+            tokens = len(text.encode("utf-8"))
+            if current and (
+                len(current) >= self._max_inputs_per_request
+                or current_tokens + tokens > self._max_tokens_per_request
+            ):
+                requests.append(current)
+                current = []
+                current_tokens = 0
+            current.append(text)
+            current_tokens += tokens
+        if current:
+            requests.append(current)
+        return requests
 
     async def _request_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Send a batch embedding request to the API.

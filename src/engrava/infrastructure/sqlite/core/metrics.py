@@ -15,9 +15,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from engrava.infrastructure.sqlite.core._task_flags import _SUPPRESS_SEARCH_METRICS
+from engrava.infrastructure.sqlite.core.embedding_coverage import (
+    count_eligible_and_embedded,
+    holds_embedding_rows,
+    read_stored_identity,
+)
 
 if TYPE_CHECKING:
-    from engrava.domain.models.metrics import EngravaMetrics, LatencyHistogram
+    from engrava.domain.models.metrics import EmbeddingCoverage, EngravaMetrics, LatencyHistogram
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
 
@@ -99,6 +104,29 @@ class MetricsCollector:
         total_bytes = db_bytes + wal_bytes + vec_index_bytes
         return (db_bytes, wal_bytes, vec_index_bytes, total_bytes)
 
+    async def _embedding_coverage(self) -> EmbeddingCoverage | None:
+        """Count the thoughts that own a vector and read the recorded model identity.
+
+        Returns:
+            The coverage section, or ``None`` when the store has no embedding
+            provider and holds no embedding row (nothing to cover).
+
+        """
+        from engrava.domain.models.metrics import EmbeddingCoverage  # noqa: PLC0415
+
+        db = self._core._db
+        if self._core._embedding_provider is None and not await holds_embedding_rows(db):
+            return None
+        eligible, embedded = await count_eligible_and_embedded(db)
+        model_name, dimension = await read_stored_identity(db)
+        return EmbeddingCoverage(
+            eligible=eligible,
+            embedded=embedded,
+            missing=eligible - embedded,
+            model_name=model_name,
+            dimension=dimension,
+        )
+
     async def snapshot(self) -> EngravaMetrics:
         """Return a point-in-time snapshot of store health and workload metrics."""
         import time  # noqa: PLC0415
@@ -142,6 +170,7 @@ class MetricsCollector:
 
         db_bytes, wal_bytes, vec_index_bytes, total_bytes = await self._storage_footprint()
         latency_snapshot = await self._latency_buffer.snapshot()
+        embeddings = await self._embedding_coverage()
 
         return EngravaMetrics(
             snapshot_timestamp=snapshot_ts,
@@ -159,4 +188,5 @@ class MetricsCollector:
                 total_bytes=total_bytes,
             ),
             search_latency=latency_snapshot,
+            embeddings=embeddings,
         )

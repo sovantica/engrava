@@ -1353,11 +1353,11 @@ class TestInfo:
         result = runner.invoke(cli, ["--db", str(populated_db), "info"])
         assert result.exit_code == 0
         expected_line = (
-            f"Metrics schema version: 2 (database schema version: {CORE_SCHEMA_HEAD_VERSION})"
+            f"Metrics schema version: 3 (database schema version: {CORE_SCHEMA_HEAD_VERSION})"
         )
         assert expected_line in result.output
         assert "Schema version:" not in result.output
-        assert CORE_SCHEMA_HEAD_VERSION != 2
+        assert CORE_SCHEMA_HEAD_VERSION != 3
 
     def test_info_json_format(self, runner: CliRunner, populated_db: Path) -> None:
         result = runner.invoke(cli, ["--db", str(populated_db), "--format", "json", "info"])
@@ -1365,7 +1365,7 @@ class TestInfo:
         data = json.loads(result.output)
         assert data["thoughts"]["total"] == 3
         assert data["edges"]["total"] == 1
-        assert data["metrics_schema_version"] == 2
+        assert data["metrics_schema_version"] == 3
         assert data["database_schema_version"] == CORE_SCHEMA_HEAD_VERSION
         assert "schema_version" not in data
         assert data["search_latency"]["sample_count"] == 0
@@ -1411,7 +1411,7 @@ class TestInfo:
         data = json.loads(result.stdout)
         assert data["database_schema_version"] == stamped_version
         assert data["database_schema_version"] != CORE_SCHEMA_HEAD_VERSION
-        assert data["metrics_schema_version"] == 2
+        assert data["metrics_schema_version"] == 3
 
     def test_info_missing_db(self, runner: CliRunner, tmp_path: Path) -> None:
         missing = tmp_path / "nonexistent.db"

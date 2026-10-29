@@ -20,11 +20,11 @@ write *raises* at call time, not that the names are absent.
 The view rejects every application write the store offers, whether or not the
 protocols declare it: besides the core protocol's writes it blocks
 :meth:`invalidate_thought`, :meth:`invalidate_edge`, :meth:`run_hygiene`,
-:meth:`consolidate`, :meth:`retire_orphan_reflections` and
-:meth:`flush_access_buffer`.  Besides the read protocol's reads it forwards
-:meth:`execute_mindql` (only without extension commands: a non-empty
-``extensions`` map is arbitrary caller code the view cannot vouch for, so it is
-refused) and the reads a read-only consumer needs that the protocol does not
+:meth:`backfill_embeddings`, :meth:`consolidate`,
+:meth:`retire_orphan_reflections` and :meth:`flush_access_buffer`.  Besides the
+read protocol's reads it forwards :meth:`execute_mindql` (only without extension
+commands: a non-empty ``extensions`` map is arbitrary caller code the view cannot
+vouch for, so it is refused) and the reads a read-only consumer needs that the protocol does not
 declare: :meth:`count_thoughts`, :meth:`search_reflections_only`,
 :meth:`consolidated_member_ids`, :meth:`consolidated_source_statuses`,
 :meth:`reflections_consolidated_from` and :meth:`thought_exists_by_source`, plus
@@ -100,6 +100,7 @@ _WRITES_BEYOND_THE_CORE_PROTOCOL: frozenset[str] = frozenset(
         "invalidate_thought",
         "invalidate_edge",
         "run_hygiene",
+        "backfill_embeddings",
         "consolidate",
         "retire_orphan_reflections",
         "flush_access_buffer",
@@ -307,9 +308,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
 
     Every application write the wrapped store offers is rejected, including the
     ones neither protocol declares (``invalidate_thought``, ``invalidate_edge``,
-    ``run_hygiene``, ``consolidate``, ``retire_orphan_reflections`` and
-    ``flush_access_buffer``).  ``execute_mindql`` is forwarded as a guarded read
-    when called without extension commands and refused when called with any.
+    ``run_hygiene``, ``backfill_embeddings``, ``consolidate``,
+    ``retire_orphan_reflections`` and ``flush_access_buffer``).  ``execute_mindql``
+    is forwarded as a guarded read when called without extension commands and
+    refused when called with any.
     The reads a read-only consumer needs beyond the read protocol
     (``count_thoughts``, ``search_reflections_only``, ``consolidated_member_ids``,
     ``consolidated_source_statuses``, ``reflections_consolidated_from``,
@@ -1358,6 +1360,25 @@ class ReadOnlyEngrava(EngravaReadProtocol):
 
         """
         msg = "run_hygiene"
+        raise ReadOnlyViolationError(msg)
+
+    async def backfill_embeddings(
+        self,
+        *,
+        batch_size: int = 64,  # noqa: ARG002
+        limit: int | None = None,  # noqa: ARG002
+    ) -> NoReturn:
+        """Blocked: read-only contexts do not allow writes.
+
+        A backfill stores a vector for each thought that has none, so it is a
+        write. The coverage figures it works from are readable through
+        :meth:`metrics`.
+
+        Raises:
+            ReadOnlyViolationError: Always.
+
+        """
+        msg = "backfill_embeddings"
         raise ReadOnlyViolationError(msg)
 
     async def consolidate(
