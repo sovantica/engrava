@@ -8,11 +8,18 @@ ineligible members before the size check and the hash: the rest of the cluster
 still consolidates, and new neighbours consolidate among themselves. Once that
 reflection is retired the exclusion ends, but the hash still finds it for an
 unchanged member set.
+
+The exclusion applies only when the members it leaves still number at least
+``min_cluster_size``. With none left the cluster is skipped (nothing new to
+summarise). With at least one but fewer than ``min_cluster_size`` left, the
+excluded members are kept and the whole cluster continues, so a lone newcomer is
+not left out of every reflection for good. The boundary tests below walk every
+regime.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import aiosqlite
 import pytest
@@ -65,6 +72,8 @@ def _extension(
     *,
     allowed_types: tuple[str, ...] = ("OBSERVATION",),
     gating: bool = True,
+    min_size: int = 3,
+    self_filter_mode: Literal["any", "self_only", "external_only"] = "any",
 ) -> DreamingExtension:
     """Clustering is deterministic: every pair of seeded members is above the threshold.
 
@@ -76,7 +85,7 @@ def _extension(
     gates = DreamingGates(
         min_confirmations=0,
         min_age_cycles=0,
-        min_cluster_size=3,
+        min_cluster_size=min_size,
         cluster_algorithm=algorithm,  # type: ignore[arg-type]
         cluster_allowed_types=allowed_types,
         clustering_min_new_candidates=0,
@@ -88,6 +97,7 @@ def _extension(
         config=DreamingConfig(
             enabled=True,
             promote_threshold=1.0,
+            self_filter_mode=self_filter_mode,
             gates=gates,
             edges=EdgeCreationConfig(enabled=False),
             clustering_backend="numpy",
@@ -403,37 +413,181 @@ class TestWhatCountsAsConsolidated:
         [new_members] = [m for rid, m in reflections.items() if rid != "prior"]
         assert new_members == frozenset("BCD")
 
-    async def test_the_size_check_counts_the_members_left_after_the_exclusion(
-        self, store: SqliteEngravaCore
+
+async def _reflected(store: SqliteEngravaCore, keys: str) -> None:
+    """Create an ACTIVE reflection ``prior`` that already consolidates ``keys``."""
+    await store.create_thought(_reflection("prior"))
+    for key in keys:
+        await _edge(store, "prior", key)
+
+
+# (min_cluster_size, cluster, members already in an active reflection, the new reflection's
+# members, or None when the cluster is skipped)
+_BOUNDARIES = [
+    pytest.param(3, "ABCD", "ABCD", None, id="min3-none-left-skipped"),
+    pytest.param(3, "ABCD", "ABC", "ABCD", id="min3-one-left-whole-cluster"),
+    pytest.param(3, "ABCDE", "ABC", "ABCDE", id="min3-two-left-whole-cluster"),
+    pytest.param(3, "ABCDEF", "ABC", "DEF", id="min3-exactly-min-left-only-the-rest"),
+    pytest.param(3, "ABCDEFG", "ABC", "DEFG", id="min3-more-than-min-left-only-the-rest"),
+    pytest.param(2, "ABC", "ABC", None, id="min2-none-left-skipped"),
+    pytest.param(2, "ABC", "AB", "ABC", id="min2-one-left-whole-cluster"),
+    pytest.param(2, "ABCD", "AB", "CD", id="min2-exactly-min-left-only-the-rest"),
+    pytest.param(3, "AB", "A", None, id="min3-cluster-too-small-before-the-exclusion"),
+    pytest.param(3, "AB", "AB", None, id="min3-small-cluster-none-left"),
+]
+
+
+class TestWhatTheExclusionLeaves:
+    """The exclusion applies only when the members it leaves still form a cluster."""
+
+    @pytest.mark.parametrize(("min_size", "cluster", "reflected", "expected"), _BOUNDARIES)
+    async def test_each_regime_of_members_left(
+        self,
+        store: SqliteEngravaCore,
+        min_size: int,
+        cluster: str,
+        reflected: str,
+        expected: str | None,
     ) -> None:
-        """Four members, two of them in an active reflection, leave two: below the size of three.
+        await _add(store, cluster)
+        await _reflected(store, reflected)
 
-        The cluster has four members before the exclusion, so a size check made first would
-        pass it and a reflection over the two left would be created.
-        """
-        await _add(store, "ABCD")
-        await store.create_thought(_reflection("prior"))
-        await _edge(store, "prior", "A")
-        await _edge(store, "prior", "B")
-
-        created = await _extension()._create_reflections(
-            store, [frozenset("ABCD")], current_cycle=5
+        created = await _extension(min_size=min_size)._create_reflections(
+            store, [frozenset(cluster)], current_cycle=5
         )
 
-        assert created == 0
-        assert set(await _reflections(store)) == {"prior"}
+        reflections = await _reflections(store)
+        assert reflections["prior"] == frozenset(reflected)
+        others = [members for rid, members in reflections.items() if rid != "prior"]
+        if expected is None:
+            assert created == 0
+            assert others == []
+        else:
+            assert created == 1
+            assert others == [frozenset(expected)]
+        assert await _status(store, "prior") is LifecycleStatus.ACTIVE
+        for key in cluster:
+            assert await _status(store, key) is LifecycleStatus.ACTIVE
 
-    async def test_control_the_same_cluster_without_the_exclusion_is_big_enough(
+    @pytest.mark.parametrize(("min_size", "cluster", "reflected", "expected"), _BOUNDARIES)
+    async def test_a_second_pass_over_the_same_cluster_creates_nothing(
+        self,
+        store: SqliteEngravaCore,
+        min_size: int,
+        cluster: str,
+        reflected: str,
+        expected: str | None,
+    ) -> None:
+        """A second pass over the unchanged cluster creates nothing."""
+        await _add(store, cluster)
+        await _reflected(store, reflected)
+        extension = _extension(min_size=min_size)
+        await extension._create_reflections(store, [frozenset(cluster)], current_cycle=5)
+        before = await _reflections(store)
+
+        created = await extension._create_reflections(store, [frozenset(cluster)], current_cycle=6)
+
+        assert created == 0
+        assert await _reflections(store) == before
+
+    async def test_the_whole_cluster_reflection_overlaps_the_earlier_one(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Without the active reflection the four members make a reflection."""
+        """One newcomer left of four: the new reflection also holds the three already reflected."""
         await _add(store, "ABCD")
+        await _reflected(store, "ABC")
 
         created = await _extension()._create_reflections(
             store, [frozenset("ABCD")], current_cycle=5
         )
 
         assert created == 1
+        reflections = await _reflections(store)
+        [new_id] = [rid for rid in reflections if rid != "prior"]
+        assert reflections[new_id] == frozenset("ABCD")
+        assert reflections[new_id] & reflections["prior"] == frozenset("ABC")
+        for key in "ABC":
+            incoming = await store.get_edges(key, direction="IN")
+            sources = {
+                e.from_thought_id for e in incoming if e.edge_type == EdgeType.CONSOLIDATED_FROM
+            }
+            assert sources == {"prior", new_id}
+
+    async def test_a_cluster_too_small_before_the_exclusion_stays_too_small(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """Restoring the excluded members brings back the cluster, not the size rule."""
+        await _add(store, "AB")
+        await _reflected(store, "A")
+
+        created = await _extension()._create_reflections(store, [frozenset("AB")], current_cycle=5)
+
+        assert created == 0
+        assert set(await _reflections(store)) == {"prior"}
+
+    async def test_the_other_eligibility_rules_still_apply_to_the_restored_cluster(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """A member the metadata filter rejects is not brought back with the reflected ones.
+
+        B is self-authored and the filter keeps external thoughts only, so the cluster A, B, C,
+        D has three eligible members. A and C are reflected, leaving only D, so the cluster
+        continues whole; "whole" means the three eligible members, never B.
+        """
+        await _add(store, "ABCD")
+        await store.update_thought(
+            "B", metadata={"source": {"is_self": True, "confidence": "high"}}
+        )
+        await _reflected(store, "AC")
+
+        created = await _extension(self_filter_mode="external_only")._create_reflections(
+            store, [frozenset("ABCD")], current_cycle=5
+        )
+
+        assert created == 1
+        reflections = await _reflections(store)
+        [new_members] = [m for rid, m in reflections.items() if rid != "prior"]
+        assert new_members == frozenset("ACD")
+
+
+class TestALoneNewcomerJoinsItsCluster:
+    """The case the amendment exists for, end to end on both clustering paths."""
+
+    @pytest.mark.parametrize("algorithm", _ALGORITHMS)
+    async def test_one_new_neighbour_is_consolidated_with_the_group_it_joins(
+        self, store: SqliteEngravaCore, algorithm: str
+    ) -> None:
+        extension = _extension(algorithm)
+        await _add(store, "ABC")
+        assert (await extension.run_consolidation(store, current_cycle=5)).reflections_created == 1
+        [abc_id] = await _reflections(store)
+        await _add(store, "D", linked_to="ABC")
+        assert await extension._build_clusters(store, 6) == [frozenset("ABCD")]
+
+        result = await extension.run_consolidation(store, current_cycle=6)
+
+        assert result.reflections_created == 1
+        reflections = await _reflections(store)
+        assert reflections[abc_id] == frozenset("ABC")
+        assert frozenset("ABCD") in reflections.values()
+        assert await _status(store, abc_id) is LifecycleStatus.ACTIVE
+        for key in "ABCD":
+            assert await _status(store, key) is LifecycleStatus.ACTIVE
+
+    @pytest.mark.parametrize("algorithm", _ALGORITHMS)
+    async def test_a_pass_that_changes_nothing_afterwards_creates_nothing(
+        self, store: SqliteEngravaCore, algorithm: str
+    ) -> None:
+        extension = _extension(algorithm)
+        await _add(store, "ABC")
+        await extension.run_consolidation(store, current_cycle=5)
+        await _add(store, "D", linked_to="ABC")
+        await extension.run_consolidation(store, current_cycle=6)
+
+        third = await extension.run_consolidation(store, current_cycle=7)
+
+        assert third.reflections_created == 0
+        assert len(await _reflections(store)) == 2
 
 
 _MEMBERS = [f"m-{i:02d}" for i in range(20)]

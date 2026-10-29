@@ -667,21 +667,26 @@ Which thoughts are promoted does not change: nothing after the cap was promoted 
 **What you see.** `len(result.scores) == result.candidates_evaluated`, and `skipped_gate_count` now covers the whole
 window.
 
-**Behaviour change: dreaming no longer consolidates the members of an active reflection again.**
+**Behaviour change: dreaming no longer consolidates the members of an active reflection again, unless that would
+leave a new member out.**
 
 **Who is affected.** Anyone running dreaming on a store that keeps growing, and anything that counts or reads the
 `REFLECTION` thoughts it creates.
 
 **What changed.** A thought with an inbound `CONSOLIDATED_FROM` edge from an `ACTIVE` `REFLECTION` of its own scope (the
-reflection's `metadata.scope` equals the thought's; no `scope` key means the default scope) is left out of later
-clusters before the size check and the idempotence hash. The rest of the cluster still consolidates. The exact-hash
-check is unchanged, so a retired reflection still deduplicates an unchanged member set. Reflections that dreaming
-creates carry no `scope` key, so they count for members in the default scope. See
+reflection's `metadata.scope` equals the thought's; a missing key matches a missing key) is left out of later
+clusters before the size check and the idempotence hash, but only when the members that remain still number at least
+`min_cluster_size`. If the exclusion would leave at least one but fewer than `min_cluster_size`, the excluded members
+are kept and the whole cluster consolidates as before, so a lone new neighbour of an already-reflected group still gets
+a reflection (one that overlaps the earlier one). If it would leave none, the cluster is skipped. The exact-hash check
+is unchanged, so a retired reflection still deduplicates an unchanged member set. Reflections that dreaming creates
+carry no `scope` key, so they count for members that have none. See
 [Dreaming](dreaming.md#members-of-an-active-reflection).
 
-**What you see.** Fewer, non-overlapping reflections on a growing store: where one new neighbour used to mint a second
-reflection over largely the same members, the next pass makes one over the new members only. The run reads one more
-edge list per eligible cluster member. Reflections already stored are not touched.
+**What you see.** Fewer overlapping reflections on a growing store: where several new neighbours used to mint a second
+reflection over largely the same members, the next pass makes one over the new members only. A single new neighbour of
+a group that already has a reflection still gets one, over the whole cluster. The run reads one more edge list per
+eligible cluster member. Reflections already stored are not touched.
 
 **Behaviour change: the cohesion gate refuses clusters it cannot measure, and scores extreme magnitudes correctly.**
 

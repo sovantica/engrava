@@ -647,15 +647,30 @@ duplicate REFLECTIONs.
 
 A thought that already has an inbound `CONSOLIDATED_FROM` edge from an
 `ACTIVE` REFLECTION of its own scope (the REFLECTION's `metadata.scope` equals
-the thought's, a missing `scope` key meaning the default scope) is not an
-eligible member of a later cluster. It is dropped with the other ineligible
-members, before the size check and the hash, and the rest of the cluster still
-consolidates. A REFLECTION summarises its members as they were, so a thought
-that joins a growing cluster later is consolidated among its new neighbours
-and does not mint a second REFLECTION over largely the same members: when A, B
-and C are consolidated and D, E and F are then added near them, the next pass
-creates one REFLECTION over D, E and F. A REFLECTION created by dreaming
-carries no `scope` key, so it counts for members in the default scope.
+the thought's, a missing `scope` key meaning the default scope) is not
+consolidated again, provided the cluster still has enough new members to stand
+on. A REFLECTION summarises its members as they were, so the thoughts that join
+a growing cluster later are consolidated among themselves and do not mint a
+second REFLECTION over largely the same members. How many eligible members the
+exclusion leaves decides what happens:
+
+- **At least `min_cluster_size` left.** The cluster continues with those
+  members alone, before the size check and the hash. When A, B and C are
+  consolidated and D, E and F are then added near them (with the default
+  `min_cluster_size` of `3`), the next pass creates one REFLECTION over D, E
+  and F.
+- **At least one, but fewer than `min_cluster_size`, left.** The excluded
+  members are kept and the whole cluster continues as it always did, so the
+  new REFLECTION overlaps the earlier one. A lone newcomer is summarised with
+  the neighbours it clusters with; excluding them would leave it unable to
+  form a cluster on its own, and it would stay out of every REFLECTION for
+  good. The cluster must still have `min_cluster_size` eligible members before
+  the exclusion, and the metadata filter and the other rules apply as before.
+- **None left.** Every eligible member is already in an active REFLECTION, so
+  there is nothing new to summarise and the cluster is skipped.
+
+A REFLECTION created by dreaming carries no `scope` key, so it counts for
+members in the default scope.
 
 When the REFLECTION is retired (every source left `ACTIVE`, or it is archived),
 the exclusion ends, but the idempotence hash above still finds the retired

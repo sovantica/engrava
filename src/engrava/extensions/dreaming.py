@@ -1114,6 +1114,14 @@ class DreamingExtension:
     ) -> int:
         """Create REFLECTION thoughts from clustered thought sets.
 
+        A member that already has an inbound ``CONSOLIDATED_FROM`` edge from an
+        ``ACTIVE`` REFLECTION of its own scope is left out of the cluster before
+        the steps below, so the REFLECTION summarises only what is new, provided
+        that still leaves ``min_cluster_size`` members. When it would leave
+        none, the cluster is skipped. When it would leave fewer than
+        ``min_cluster_size`` but at least one, the excluded members stay and
+        the whole cluster is processed, so a lone newcomer is not orphaned.
+
         For each cluster:
 
         1. Compute centroid embedding (mean of member vectors).
@@ -1309,7 +1317,16 @@ class DreamingExtension:
                 # reflection is retired the exclusion ends, and the idempotence
                 # hash below still finds it for an unchanged member set. The
                 # rule applies to whatever ``cluster_allowed_types`` admits.
-                eligible_member_ids = [
+                #
+                # The exclusion applies only when the members it leaves still
+                # form a cluster. With none left there is nothing new to
+                # summarise and the cluster is skipped. With at least one but
+                # fewer than ``min_cluster_size`` left, the excluded members are
+                # kept and the whole cluster continues as it always did, so a
+                # lone newcomer is summarised with its neighbours (in a
+                # reflection that overlaps the earlier one) instead of being
+                # left out of every reflection for good.
+                unreflected_ids = [
                     tid
                     for tid in eligible_member_ids
                     if not await _is_in_active_reflection(
@@ -1318,6 +1335,10 @@ class DreamingExtension:
                         reflection_cache,
                     )
                 ]
+                if not unreflected_ids:
+                    continue
+                if len(unreflected_ids) >= self._config.gates.min_cluster_size:
+                    eligible_member_ids = unreflected_ids
                 if len(eligible_member_ids) < self._config.gates.min_cluster_size:
                     continue
 
