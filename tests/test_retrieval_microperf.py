@@ -461,6 +461,8 @@ class TestHyphenPreservation:
         assert _format_fts_bare_fragment("co-work*", in_bare_query=True) == '"co-work"*'
 
     def test_normalize_keeps_hyphenated_term_whole(self) -> None:
-        """The full normaliser does not split a hyphenated term into pieces."""
-        assert _normalize_fts_query("well-being") == '"well-being"'
-        assert _normalize_fts_query("state-of-the-art system") == ('"state-of-the-art" OR system')
+        """The full normaliser keeps a hyphenated term whole, first, and adds its parts."""
+        assert _normalize_fts_query("well-being") == '"well-being" OR well OR being'
+        assert _normalize_fts_query("state-of-the-art system") == (
+            '"state-of-the-art" OR state OR of OR the OR art OR system'
+        )

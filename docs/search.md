@@ -244,6 +244,16 @@ relevant answers were missed.)
 hits = await store.search_fts("what was my sister doing", top_k=10)
 ```
 
+**A hyphenated or underscored word also matches its parts.** In a bare query, a word
+written with `-` or `_` is searched as written and by the parts between the
+separators too: `metrics-router` finds a thought that holds `metrics-router` and one
+that holds `metrics router`, and `snake_case` also finds `snake case`. The exact form
+usually ranks first where its parts are common words in your thoughts, but not
+always: on a small store, a thought that holds both parts can rank above it. The rule
+runs one way only: a query for the separate words (`metrics router`) does not find
+the joined token `metrics-router`. Expert syntax keeps exact matching: quote the word
+(`"metrics-router"`) to match only that exact token.
+
 **Expert syntax is preserved unchanged.** If your query uses FTS5 operators, it is
 passed through as written:
 

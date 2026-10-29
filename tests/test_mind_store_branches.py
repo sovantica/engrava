@@ -376,7 +376,8 @@ class TestNormalizeFtsToken:
         assert _normalize_fts_token("sister's", expert=False) == ["sister", "s"]
 
     def test_bare_hyphen_token_is_quoted(self) -> None:
-        assert _normalize_fts_token("REQ-FUNC", expert=False) == ['"REQ-FUNC"']
+        # The exact form stays phrase-quoted and first; its parts follow.
+        assert _normalize_fts_token("REQ-FUNC", expert=False) == ['"REQ-FUNC"', "REQ", "FUNC"]
 
     def test_bare_url_splits_into_fragments(self) -> None:
         # A pasted URL is never a column filter in bare mode; it splits on the

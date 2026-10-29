@@ -831,6 +831,24 @@ naming it at store creation; with `enabled: false` it is never imported. See
 infrastructure no longer imports the dreaming module. The private `_dreaming_extension` attribute remains the slot
 behind that method and carries no compatibility promise; write through `attach_dreaming_extension()`.
 
+**Behaviour change: a bare keyword query with a hyphenated or underscored word matches more documents.**
+
+**Who is affected.** Anyone who runs `search_fts()`, `search_hybrid()` or `recall()` with a plain query (no quotes, no
+uppercase `AND`/`OR`/`NOT`, no column filter) that contains a word with `-` or `_`, such as `metrics-router`,
+`snake_case` or `2026-10-29`.
+
+**What changed.** The index keeps `-` and `_` inside a token, so a query for `metrics-router` used to match only the
+token `metrics-router` and missed text written `metrics router`. The word is now searched as written and by its
+parts: `metrics-router` becomes the exact token plus `metrics` and `router` as extra `OR` terms. A trailing `*` stays
+on the whole word and goes on the last part too. A part that is already one of the query's own terms is not added
+again. Expert queries (quoted phrases, uppercase booleans, column filters), the index and the schema are unchanged.
+
+**What you see.** More documents match such a query. A thought that holds both parts can rank above the one that holds
+the exact token on a small or part-poor store: the exact token ranks first only where its parts are common words and
+the whole word is rare. The rule runs one way: a query for `metrics router` still does not find `metrics-router`. To
+keep exact matching, quote the word (`"metrics-router"`). See
+[Keyword query syntax](search.md#keyword-query-syntax-fts).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

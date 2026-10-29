@@ -3,16 +3,22 @@
 Classifies a raw query as expert FTS5 syntax or bare natural language: an
 expert query is normalized token-by-token and passed through for FTS5
 itself to accept or reject, while a bare query's tokens are sanitized into
-safe, OR-joined terms. An expert query can still make FTS5 raise on the
-resulting ``MATCH`` (``"forum"?``, a phrase followed by a character FTS5
-does not accept there, is one) -- the caller retries that failure through
-the bare path instead of treating this module's output as guaranteed
-valid.
+safe, OR-joined terms (a hyphenated or underscored word is followed by its
+parts, so it also matches text written apart). An expert query can still
+make FTS5 raise on the resulting ``MATCH`` (``"forum"?``, a phrase followed
+by a character FTS5 does not accept there, is one) -- the caller retries
+that failure through the bare path instead of treating this module's output
+as guaranteed valid.
 """
 
 from __future__ import annotations
 
 import re
+import string
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 #: A token is treated as an FTS5 column filter only when it targets a real
 #: indexed column. ``thought_fts`` indexes exactly ``essence`` and ``content``
@@ -21,6 +27,11 @@ import re
 #: non-existent column and raise, so it is sanitized as a bare token instead.
 _FTS_FIELD_FILTER_RE = re.compile(r"^(?:essence|content):.+", re.IGNORECASE)
 _FTS_UNSAFE_CHAR_RE = re.compile(r"[^\w\-*]")
+#: The characters the index tokenizer keeps inside a token (``tokenchars '-_'``).
+#: A bare fragment holding one is also searched by the parts between them.
+_FTS_PART_SEPARATOR_RE = re.compile(r"[-_]+")
+#: Folds ASCII capitals only; see :func:`_fts_term_identity`.
+_ASCII_LOWERCASE_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 #: Standalone uppercase boolean operators that switch a query into expert mode.
 #: Lowercase ``and``/``or``/``not`` are ordinary words, not operators.
 _FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
@@ -112,7 +123,10 @@ def _normalize_fts_query(query: str) -> str:
       with ``OR``. This lets a question match any document sharing a content
       word, instead of requiring every function word ("what", "was", "my") to
       appear. BM25 IDF weighting keeps uninformative tokens from dominating the
-      ranking, so no stopword list or stemmer is needed in any language.
+      ranking, so no stopword list or stemmer is needed in any language. A
+      fragment holding ``-`` or ``_`` (``metrics-router``) also contributes the
+      parts between them as extra terms (``metrics``, ``router``), so a query
+      for the joined word finds text that wrote the words apart.
 
     Unsafe characters (apostrophes, slashes, colons, ...) act as token
     boundaries rather than being deleted, so contractions and clitics like
@@ -126,12 +140,12 @@ def _normalize_fts_query(query: str) -> str:
         An FTS5 MATCH expression. May be empty when no usable term remains.
 
     """
-    expert = _query_is_expert_syntax(query)
+    if not _query_is_expert_syntax(query):
+        return " OR ".join(_normalize_fts_bare_terms(query))
     terms: list[str] = []
     for token in query.split():
-        terms.extend(_normalize_fts_token(token, expert=expert))
-    joiner = " " if expert else " OR "
-    return joiner.join(terms)
+        terms.extend(_normalize_fts_token(token, expert=True))
+    return " ".join(terms)
 
 
 def _normalize_fts_query_bare(query: str) -> str:
@@ -139,9 +153,10 @@ def _normalize_fts_query_bare(query: str) -> str:
 
     Every token is sanitized into safe FTS5 fragments -- unsafe characters are
     dropped and wildcards are reduced to valid prefix markers
-    (:func:`_collapse_fts_wildcards`) -- and the fragments are OR-joined. For any
-    input this yields a syntactically valid FTS5 MATCH expression (or the empty
-    string when no indexable term remains). This is the
+    (:func:`_collapse_fts_wildcards`) -- and the fragments are OR-joined, a
+    fragment holding ``-`` or ``_`` being followed by its parts exactly as in a
+    bare query. For any input this yields a syntactically valid FTS5 MATCH
+    expression (or the empty string when no indexable term remains). This is the
     execution-time fallback :meth:`SqliteEngravaCore.search_fts` retries with
     when the primary — possibly expert — normalization produced an expression
     that FTS5 rejected, so a stray hazardous character in an expert-looking
@@ -155,10 +170,7 @@ def _normalize_fts_query_bare(query: str) -> str:
         query holds no indexable term.
 
     """
-    terms: list[str] = []
-    for token in query.split():
-        terms.extend(_normalize_fts_token(token, expert=False))
-    return " OR ".join(terms)
+    return " OR ".join(_normalize_fts_bare_terms(query))
 
 
 def _strip_fts_boundary_punctuation(raw: str) -> str:
@@ -239,6 +251,145 @@ def _sanitize_fts_bare_token(raw: str) -> list[str]:
     return [fragment for fragment in collapsed if fragment]
 
 
+class _BareFtsTerm(NamedTuple):
+    """One bare fragment's term and the extra terms for its parts.
+
+    Attributes:
+        term: The fragment formatted as an FTS5 term, exactly as a bare query
+            has always emitted it.
+        parts: The formatted parts of a fragment holding ``-`` or ``_`` (empty
+            for any other fragment), in order, before any de-duplication.
+
+    """
+
+    term: str
+    parts: tuple[str, ...]
+
+
+def _bare_fts_fragment_parts(fragment: str) -> tuple[str, ...]:
+    """Return the formatted parts of a bare fragment holding ``-`` or ``_``.
+
+    The index tokenizer keeps ``-`` and ``_`` inside a token, so a query for
+    ``metrics-router`` matches only that exact token and misses text written
+    ``metrics router``. The fragment is therefore also searched by the parts
+    between its ``-``/``_`` runs. A trailing ``*`` prefix marker stays on the
+    last part (``metrics-rout*`` gives ``metrics`` and ``rout*``). A split
+    creates new boundaries, so every part's wildcards are reduced again
+    (:func:`_collapse_fts_wildcards`; ``foo-*bar`` gives ``bar``, not ``*bar``),
+    a part left empty is dropped, and each part is formatted as a bare fragment
+    (an uppercase ``AND``/``OR``/``NOT`` part is phrase-quoted).
+
+    Args:
+        fragment: A safe fragment from :func:`_sanitize_fts_bare_token`.
+
+    Returns:
+        The formatted parts, or an empty tuple when the fragment (without a
+        trailing ``*``) holds neither ``-`` nor ``_``.
+
+    """
+    body = fragment.removesuffix("*")
+    if not _FTS_PART_SEPARATOR_RE.search(body):
+        return ()
+    pieces = _FTS_PART_SEPARATOR_RE.split(body)
+    if body != fragment:
+        pieces[-1] += "*"
+    return tuple(
+        _format_fts_bare_fragment(part, in_bare_query=True)
+        for part in map(_collapse_fts_wildcards, pieces)
+        if part
+    )
+
+
+def _bare_fts_token_terms(token: str) -> list[_BareFtsTerm]:
+    """Sanitize one bare token into its fragments' terms and parts.
+
+    Args:
+        token: A whitespace-delimited token from the raw query.
+
+    Returns:
+        One entry per safe fragment of the token, in order. Empty when the token
+        holds no indexable characters.
+
+    """
+    raw = token.lstrip("(").rstrip(")")
+    return [
+        _BareFtsTerm(
+            term=_format_fts_bare_fragment(fragment, in_bare_query=True),
+            parts=_bare_fts_fragment_parts(fragment),
+        )
+        for fragment in _sanitize_fts_bare_token(raw)
+    ]
+
+
+def _fts_term_identity(term: str) -> str:
+    """Return the key under which two emitted terms count as one term.
+
+    The index folds case, so a part that differs from a query term only by case
+    (``Router`` beside a typed ``router``) is the same term to FTS5, and adding
+    it would make BM25 weight that term twice. Only ASCII capitals are folded,
+    because a wider fold can merge two terms the tokenizer keeps apart, and a
+    merged term is a lost match. Full case folding turns a German sharp s into
+    ``ss``, so a word spelled with it and its ``SS`` capitals become one key,
+    though the tokenizer keeps them distinct; ``str.lower()`` on non-ASCII text
+    merges letters (Cherokee and Georgian capitals, for one) that the
+    tokenizer's older case table does not. Leaving a non-ASCII case or
+    diacritic variant distinct (an accented capital beside its lowercase)
+    costs at most a duplicate term, never a match.
+
+    Args:
+        term: A term as emitted into the expression, quotes and ``*`` included.
+
+    Returns:
+        The term with ASCII capitals lowered, every other character unchanged.
+
+    """
+    return term.translate(_ASCII_LOWERCASE_TABLE)
+
+
+def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
+    """Flatten bare terms and their parts into the terms of one query.
+
+    Every term is emitted, in order, exactly as it always was, repeats and case
+    included. A part follows its term, but only when the same complete term
+    (``a`` and ``a*`` differ; ``a`` and ``A`` do not, see
+    :func:`_fts_term_identity`) is not already one of the query's own terms or
+    an earlier part, so the parts never repeat anything the query holds.
+
+    Args:
+        entries: The terms and parts of every fragment of the query, in order.
+
+    Returns:
+        The query's terms, ready to be joined with ``OR``.
+
+    """
+    emitted = {_fts_term_identity(entry.term) for entry in entries}
+    terms: list[str] = []
+    for entry in entries:
+        terms.append(entry.term)
+        for part in entry.parts:
+            identity = _fts_term_identity(part)
+            if identity not in emitted:
+                emitted.add(identity)
+                terms.append(part)
+    return terms
+
+
+def _normalize_fts_bare_terms(query: str) -> list[str]:
+    """Normalize a whole query through the bare path into its OR-joinable terms.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        The terms of every token, with the parts of hyphenated and underscored
+        fragments added once (see :func:`_expand_bare_fts_terms`).
+
+    """
+    return _expand_bare_fts_terms(
+        [entry for token in query.split() for entry in _bare_fts_token_terms(token)]
+    )
+
+
 def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:
     """Normalize a single token into zero or more FTS5 terms.
 
@@ -250,15 +401,18 @@ def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:
 
     Returns:
         The FTS5 terms this token contributes. A bare contraction may yield
-        several terms (``sister's`` -> ``["sister", "s"]``); an empty or
-        all-punctuation token yields ``[]``.
+        several terms (``sister's`` -> ``["sister", "s"]``), and a bare
+        hyphenated or underscored word is followed by its parts
+        (``metrics-router`` -> ``['"metrics-router"', "metrics", "router"]``);
+        an empty or all-punctuation token yields ``[]``. Expert mode adds no
+        parts.
 
     """
     if not token:
         return []
-    if expert and '"' in token:
-        return [token]
-    if expert and token in _FTS_BOOLEAN_OPERATORS:
+    if not expert:
+        return _expand_bare_fts_terms(_bare_fts_token_terms(token))
+    if '"' in token or token in _FTS_BOOLEAN_OPERATORS:
         return [token]
 
     leading = ""
@@ -271,21 +425,18 @@ def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:
         trailing = ")" + trailing
         raw = raw[:-1]
 
-    if expert and _FTS_FIELD_FILTER_RE.match(raw):
+    if _FTS_FIELD_FILTER_RE.match(raw):
         return [f"{leading}{raw}{trailing}"]
 
     fragments = _sanitize_fts_bare_token(raw)
     if not fragments:
         return []
 
-    terms = [
-        _format_fts_bare_fragment(fragment, in_bare_query=not expert) for fragment in fragments
-    ]
-    if expert:
-        # Expert mode keeps each original token as one term, re-attaching any
-        # parentheses the caller used for grouping.
-        terms[0] = f"{leading}{terms[0]}"
-        terms[-1] = f"{terms[-1]}{trailing}"
+    # Expert mode keeps each original token as one term, re-attaching any
+    # parentheses the caller used for grouping.
+    terms = [_format_fts_bare_fragment(fragment, in_bare_query=False) for fragment in fragments]
+    terms[0] = f"{leading}{terms[0]}"
+    terms[-1] = f"{terms[-1]}{trailing}"
     return terms
 
 
