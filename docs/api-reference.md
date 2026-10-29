@@ -1275,7 +1275,7 @@ specialist guide for operational detail.
 | `load_config(path)` | Parse and validate YAML into `EngravaConfig` |
 | `resolve_embedding_provider(config)` | Construct the provider selected by an `EmbeddingConfig` |
 | `resolve_hooks(hooks_class)` | Import and construct a dotted-path hooks class, or return default hooks for `None` |
-| `resolve_manifests(manifest_paths, *, discover=False)` | Load explicit manifest paths and optionally append entry-point discovery results |
+| `resolve_manifests(manifest_paths, *, discover=False)` | Load explicit manifest paths. `discover=True` is deprecated: it still appends entry-point discovery results and emits a `DeprecationWarning`; the store discovers when `manifests.discover` is set |
 
 See [Configuration](configuration.md) for the fields, defaults, validation, and
 YAML examples.
@@ -1327,7 +1327,7 @@ no-retrieval-accuracy-claim boundary.
 
 | Export | Purpose |
 |---|---|
-| `discover_manifests()` | Discover opt-in extension manifests from package entry points |
+| `discover_manifests(group="engrava.extensions", *, strict=False)` | Discover opt-in extension manifests from package entry points; a broken entry point is skipped with a warning, or raises `ConfigError` with `strict=True` |
 | `MindQLParseError` | Raised when `parse()` rejects invalid MindQL syntax |
 
 ### Deprecated compatibility aliases

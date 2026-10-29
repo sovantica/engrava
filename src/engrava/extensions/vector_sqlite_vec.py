@@ -1,4 +1,4 @@
-"""Backward-compatible alias for the relocated SQLite vector-search backend.
+"""Deprecated alias for the relocated SQLite vector-search backend.
 
 ``engrava.extensions.vector_sqlite_vec`` was never an extension in the
 architectural sense used by this package: it is a SQLite adapter, not an
@@ -16,12 +16,24 @@ downstream package built on this one — would silently fail to affect code
 that imports through the other. The alias makes both names resolve to the
 one object, so a patch applied through either path is observed through
 both.
+
+Importing this module emits a :class:`DeprecationWarning` naming the new path;
+the alias is removed in a later minor release.
 """
 
 from __future__ import annotations
 
 import sys
+import warnings
 
 from engrava.infrastructure.sqlite import vector_sqlite_vec as _vector_sqlite_vec
+
+warnings.warn(
+    "engrava.extensions.vector_sqlite_vec is deprecated and will be removed in a later minor "
+    "release; import from engrava.infrastructure.sqlite.vector_sqlite_vec (or from engrava) "
+    "instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 sys.modules[__name__] = _vector_sqlite_vec

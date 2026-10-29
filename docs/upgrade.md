@@ -777,6 +777,60 @@ with no default case) now meets `SUPERSEDES`; `engrava link --type` accepts it t
 edge: `update_edge()` and `delete_edge()` can change or remove it, and the rule that a thought has at most one
 successor holds only while lineage edges are left alone.
 
+**Behaviour change: with `manifests.discover` set, a broken installed extension now fails store creation.**
+
+**Who is affected.** Anyone who sets `manifests.discover: true` (`EngravaConfig.extension_discover`) and has an
+installed package in the `engrava.extensions` entry-point group whose entry point fails to load (its module or
+factory raises) or yields something other than an `ExtensionManifest`.
+
+**What changed.** The store used to skip such an entry point with a `WARNING` log and carry on with the manifests
+that did load, so a store could come up silently without an extension's hooks and migrations. Discovery still runs
+only when a store is built, never while an `EngravaConfig` is built, but the store itself now runs it (the config
+resolver no longer does) and runs it strictly: the first broken entry point raises a `ConfigError` that names the
+entry point and the cause, before the schema is written. `discover_manifests()` called directly keeps its lenient
+default (skip with a `WARNING`) and gains a keyword-only `strict=False`; `strict=True` raises the same error. The
+module moved to `engrava.infrastructure.extension_discovery`, so its logger is now named
+`engrava.infrastructure.extension_discovery` instead of `engrava.extensions.discovery`.
+
+**What you see.** A `ConfigError` from `from_config()` where a warning in the log used to be. A store with no
+broken extension is unchanged.
+
+**What to do.** Repair or uninstall the broken extension. To keep the old leniency, leave `manifests.discover`
+off and pass `manifests=discover_manifests()` to the store yourself. Update any log filter keyed on the old logger
+name.
+
+**Deprecated: `resolve_manifests(..., discover=True)`, and the `engrava.extensions.discovery` and
+`engrava.extensions.vector_sqlite_vec` import paths.**
+
+**Who is affected.** Code that passes `discover=True` to `resolve_manifests()`, or imports either module by its
+old path.
+
+**What changed.** `resolve_manifests(..., discover=True)` still appends the discovered manifests, skipping a broken
+one with a warning, but it now emits a `DeprecationWarning`; `discover=False`, the default, is unchanged and warns
+nothing. Importing `engrava.extensions.discovery` (now `engrava.infrastructure.extension_discovery`) or
+`engrava.extensions.vector_sqlite_vec` (now `engrava.infrastructure.sqlite.vector_sqlite_vec`) emits one
+`DeprecationWarning` naming the new path. Each old path is still the very same module object as the new one, so a
+patch applied through either is observed through the other, and `import engrava` imports neither. They are removed
+in a later minor release, after the downstream packages that still use them have moved.
+
+**What to do.** Import `discover_manifests` from `engrava`, and `SqliteVecSearchBackend` from `engrava` or from the
+new module path. Replace `resolve_manifests(paths, discover=True)` with `manifests.discover` in the configuration,
+or with the paths' manifests followed by `discover_manifests()`.
+
+**New, additive: `extensions.dreaming.implementation` names the dreaming implementation.**
+
+**Who is affected.** Nobody who does not set it: the default is `engrava.extensions.dreaming.DreamingExtension`,
+the implementation a store built from configuration always used.
+
+**What is new.** A dotted path the store imports when it is created with dreaming enabled, calls with the
+`DreamingConfig`, and requires to build a consolidator. A path that cannot be resolved raises a `ConfigError`
+naming it at store creation; with `enabled: false` it is never imported. See
+[Replacing the implementation](dreaming.md#replacing-the-implementation).
+
+**What changed underneath.** `from_config()` attaches the consolidator through `attach_dreaming_extension()` and
+infrastructure no longer imports the dreaming module. The private `_dreaming_extension` attribute remains the slot
+behind that method and carries no compatibility promise; write through `attach_dreaming_extension()`.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

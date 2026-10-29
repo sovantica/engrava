@@ -154,6 +154,29 @@ it runs only on positive cycle multiples while Dreaming is enabled and returns
 write. Explicit `store.consolidate()` and `run_consolidation()` calls remain
 unconditional.
 
+### Replacing the implementation
+
+The store does not name `DreamingExtension`. With dreaming enabled it resolves
+`extensions.dreaming.implementation`, a dotted path whose default is
+`engrava.extensions.dreaming.DreamingExtension`, the way it resolves
+`hooks.class`: it imports the module, calls the class or factory with the
+`DreamingConfig`, and requires an object with an async
+`run_consolidation(store, current_cycle)` method. Point the key at your own class
+or factory to replace dreaming for stores built from configuration:
+
+```yaml
+extensions:
+  dreaming:
+    enabled: true
+    implementation: my_package.dreaming.MyConsolidator
+```
+
+A path that cannot be imported, a name the module lacks, a name that is not
+callable, a call that raises, or a result without `run_consolidation` fails store
+creation with a `ConfigError` naming the path, before the schema is written. To
+turn dreaming off, set `enabled: false`: the implementation is then not imported
+at all, so the key can stay in the file.
+
 ## Gates
 
 A thought is scored against the promotion threshold regardless; it must pass
@@ -466,6 +489,7 @@ extensions:
     boilerplate_min_corpus_size: 5
     boilerplate_min_keyphrases_per_refl: 1
     access_tracking_enabled: true
+    implementation: engrava.extensions.dreaming.DreamingExtension
 
     gates:
       min_confirmations: 2

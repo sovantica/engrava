@@ -60,6 +60,13 @@ _KNOWN_MODULE_ALIASES: dict[str, Path] = {
         / "sqlite"
         / "vector_sqlite_vec.py"
     ),
+    "engrava.extensions.discovery": (
+        Path(__file__).parent.parent
+        / "src"
+        / "engrava"
+        / "infrastructure"
+        / "extension_discovery.py"
+    ),
 }
 
 # This is a memory database — it does not import LLM-framework runtimes.
@@ -561,6 +568,11 @@ class TestNoLLMInMigratedCoreModules:
     #: ``engrava.extensions.vector_sqlite_vec`` keeps the old import path (and
     #: a monkeypatch through it) working, but this is where its content is
     #: actually checked.
+    #:
+    #: ``extension_discovery.py`` -- the loader that finds installed
+    #: extensions, which the store builder calls and which therefore belongs
+    #: to infrastructure. Re-homed to ``infrastructure/``; the alias left at
+    #: ``engrava.extensions.discovery`` is deprecated.
     _MIGRATED_MODULES: ClassVar[dict[str, Path]] = {
         "engrava.infrastructure.sqlite.vector_sqlite_vec": (
             Path(__file__).parent.parent
@@ -570,12 +582,19 @@ class TestNoLLMInMigratedCoreModules:
             / "sqlite"
             / "vector_sqlite_vec.py"
         ),
+        "engrava.infrastructure.extension_discovery": (
+            Path(__file__).parent.parent
+            / "src"
+            / "engrava"
+            / "infrastructure"
+            / "extension_discovery.py"
+        ),
     }
 
     @pytest.mark.parametrize(
         ("dotted", "path"),
         sorted(_MIGRATED_MODULES.items()),
-        ids=list(_MIGRATED_MODULES),
+        ids=sorted(_MIGRATED_MODULES),
     )
     def test_no_forbidden_imports_anywhere(self, dotted: str, path: Path) -> None:
         """Same AST-import check the extension surface gets, aimed at the real file."""
@@ -588,7 +607,7 @@ class TestNoLLMInMigratedCoreModules:
     @pytest.mark.parametrize(
         ("dotted", "path"),
         sorted(_MIGRATED_MODULES.items()),
-        ids=list(_MIGRATED_MODULES),
+        ids=sorted(_MIGRATED_MODULES),
     )
     def test_no_forbidden_runtime_named_in_the_source(self, dotted: str, path: Path) -> None:
         """Same source-text check the extension surface gets, aimed at the real file."""

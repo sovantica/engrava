@@ -442,6 +442,7 @@ operations.
 | `boilerplate_min_corpus_size` | `int` | `5` | Minimum number of clusters before cross-cluster boilerplate filtering engages. |
 | `boilerplate_min_keyphrases_per_refl` | `int` | `1` | If filtering would leave fewer phrases, retain the unfiltered keyphrase list. `0` disables this fallback. |
 | `access_tracking_enabled` | `bool` | `true` | Buffer accesses from retrieval/get paths and flush them in batches for the `frequency` signal. Tracking is active only when dreaming itself is enabled. |
+| `implementation` | `str` | `"engrava.extensions.dreaming.DreamingExtension"` | Dotted path (`package.module.Name`) of the class or factory that builds the consolidator. The store imports it when it is created, calls it with the `DreamingConfig`, and requires the result to have an async `run_consolidation(store, current_cycle)` method; any failure is a `ConfigError` naming the path. Resolved only when `enabled` is `true`. See [Replacing the implementation](dreaming.md#replacing-the-implementation). |
 
 Default `signals`: `recency 0.25`, `staleness 0.20`, `confirmation 0.20`,
 `confidence 0.15`, `frequency 0.20`, `action_outcome 0.15`. These are relative
@@ -699,7 +700,7 @@ list of dotted paths, or a mapping with `discover` / `paths`. See
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `paths` | `list[str]` | `[]` | Dotted `module.path:ATTRIBUTE` references to `ExtensionManifest` objects |
-| `discover` | `bool` | `false` | Also scan the `engrava.extensions` entry-point group for manifests |
+| `discover` | `bool` | `false` | Also scan the `engrava.extensions` entry-point group for manifests. The store scans once, when it is created; an installed extension that fails to load fails the creation with a `ConfigError` naming it |
 
 ```yaml
 # list form

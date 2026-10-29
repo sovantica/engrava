@@ -658,6 +658,38 @@ class TestDreamingNestedTypeParity:
             DreamingConfig(edges=object())  # type: ignore[arg-type]
 
 
+class TestDreamingImplementationParity:
+    """``implementation`` accepts one dotted-path string and nothing else, on both paths."""
+
+    _BAD = (7, True, None, ["pkg.mod.Name"])
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_non_string_direct(self, bad: object) -> None:
+        with pytest.raises(ConfigError, match="implementation"):
+            DreamingConfig(implementation=bad)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_non_string_yaml(self, tmp_path: Path, bad: object) -> None:
+        doc = _build_doc(("extensions", "dreaming", "implementation"), bad)
+        with pytest.raises(ConfigError, match="implementation"):
+            _load(tmp_path, doc)
+
+    def test_a_dotted_path_is_kept_unchanged_on_both_paths(self, tmp_path: Path) -> None:
+        doc = _build_doc(("extensions", "dreaming", "implementation"), "pkg.mod.Name")
+        loaded = _load(tmp_path, doc).dreaming
+
+        assert loaded is not None
+        assert loaded.implementation == "pkg.mod.Name"
+        assert DreamingConfig(implementation="pkg.mod.Name").implementation == "pkg.mod.Name"
+
+    def test_the_default_is_the_same_on_both_paths(self, tmp_path: Path) -> None:
+        doc = _build_doc(("extensions", "dreaming", "enabled"), True)
+        loaded = _load(tmp_path, doc).dreaming
+
+        assert loaded is not None
+        assert loaded.implementation == DreamingConfig().implementation
+
+
 class TestYamlTypeErrorNormalized:
     """Malformed YAML raises ``ConfigError``."""
 

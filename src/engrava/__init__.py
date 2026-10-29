@@ -133,9 +133,9 @@ from engrava.embeddings.huggingface import HuggingFaceProvider
 from engrava.embeddings.ollama import OllamaProvider
 from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
 from engrava.embeddings.sentence_transformer import SentenceTransformerProvider
-from engrava.extensions.discovery import discover_manifests
 from engrava.extensions.dreaming import DreamingExtension
 from engrava.extensions.structural_split import SplitMode, StructuralSplitProducer
+from engrava.infrastructure.extension_discovery import discover_manifests
 from engrava.infrastructure.opener import open_read_only, open_store
 from engrava.infrastructure.read_only_store import ReadOnlyEngrava
 from engrava.infrastructure.service_manager import EngravaManager

@@ -1867,9 +1867,9 @@ class SqliteEngravaCore:
         # composition root when enabled. ``None`` for a manually built store or
         # dreaming-off configuration. The legacy private attribute name is kept
         # to avoid disrupting existing diagnostic integrations. This is the one
-        # slot both wiring routes target: ``from_config`` still writes it
-        # directly, and every other caller has ``attach_dreaming_extension``
-        # (below) as the supported door onto the same state.
+        # slot every wiring route targets: ``from_config`` and every other
+        # caller go through ``attach_dreaming_extension`` (below), the
+        # supported door onto this state.
         self._dreaming_extension: DreamingConsolidatorProtocol | None = None
         # Memory Hygiene (deterministic forgetting) policy. ``None`` (default)
         # or ``enabled=False`` ⇒ the forgetting loop never runs and no existing
@@ -2228,7 +2228,9 @@ class SqliteEngravaCore:
 
         Raises:
             ConfigError: If a dotted ``hooks_class`` / manifest path cannot be
-                resolved, an embedding provider cannot be instantiated, or the
+                resolved, ``extension_discover`` is set and an installed
+                extension fails to load or yields a non-manifest, an embedding
+                provider cannot be instantiated, or the
                 backend is ``sqlite-vec`` and its configured dimension differs
                 from the provider's declared ``dimension`` (checked before the
                 file is written to; see
@@ -2267,10 +2269,7 @@ class SqliteEngravaCore:
 
             hooks = resolve_hooks(config.hooks_class)
 
-            from engrava.config import (  # noqa: PLC0415
-                resolve_embedding_provider,
-                resolve_manifests,
-            )
+            from engrava.config import resolve_embedding_provider  # noqa: PLC0415
 
             emb_provider = (
                 embedding_provider
@@ -2295,10 +2294,7 @@ class SqliteEngravaCore:
             if config.wal_mode and not read_only:
                 await db.execute("PRAGMA journal_mode=WAL")
 
-            manifests = resolve_manifests(
-                config.extension_manifest_paths,
-                discover=config.extension_discover,
-            )
+            manifests = cls._resolve_manifests(config)
 
             # Access tracking feeds the dreaming ``frequency`` signal. It is on
             # only when dreaming is enabled AND its ``access_tracking_enabled``
@@ -2409,6 +2405,39 @@ class SqliteEngravaCore:
         return store
 
     @staticmethod
+    def _resolve_manifests(config: EngravaConfig) -> list[ExtensionManifest]:
+        """Return the manifests a store built from *config* is wired with.
+
+        The declared ``extension_manifest_paths`` come first. With
+        ``extension_discover`` set, the installed extensions follow: this is
+        where discovery runs, at store creation and nowhere earlier, and a
+        broken installed extension fails the build instead of being skipped
+        with a warning.
+
+        Args:
+            config: The configuration being wired.
+
+        Returns:
+            The declared manifests, then the discovered ones.
+
+        Raises:
+            ConfigError: If a declared path cannot be resolved, or discovery
+                is on and an installed extension fails to load or yields a
+                non-manifest.
+
+        """
+        from engrava.config import resolve_manifests  # noqa: PLC0415
+
+        manifests = resolve_manifests(config.extension_manifest_paths)
+        if config.extension_discover:
+            from engrava.infrastructure.extension_discovery import (  # noqa: PLC0415
+                discover_manifests,
+            )
+
+            manifests = [*manifests, *discover_manifests(strict=True)]
+        return manifests
+
+    @staticmethod
     async def _require_head_schema_for_read_only(db: aiosqlite.Connection) -> None:
         """Refuse a database whose stamped schema is not this build's head.
 
@@ -2499,9 +2528,11 @@ class SqliteEngravaCore:
             A configured ``SqliteEngravaCore`` with schema applied.
 
         Raises:
-            ConfigError: If the config file is invalid, or the vector backend
+            ConfigError: If the config file is invalid, the vector backend
                 is ``sqlite-vec`` and its configured dimension differs from
-                the embedding provider's declared ``dimension``.
+                the embedding provider's declared ``dimension``, or
+                ``manifests.discover`` is set and an installed extension
+                fails to load.
             JournalIntegrityError: If ``journal.verify_on_open`` is enabled
                 and the persisted hash chain fails verification.
 
@@ -12279,10 +12310,10 @@ class SqliteEngravaCore:
         This is the supported alternative to writing the private
         ``_dreaming_extension`` attribute directly — the two are the same
         underlying slot, so whichever one last ran wins and :meth:`consolidate`
-        cannot tell them apart. :meth:`from_config` itself still uses the
-        private write internally; this method exists for every other caller
-        (a hand-built store, a downstream integration, third-party code) that
-        today has no supported way to do what it is already doing.
+        cannot tell them apart. :meth:`from_config` attaches the consolidator
+        its configuration names through this method; it is also the door for
+        every other caller (a hand-built store, a downstream integration,
+        third-party code).
 
         Calling this again **replaces** whatever was attached before,
         including one installed by :meth:`from_config` — the same behaviour

@@ -271,7 +271,7 @@ works too and additionally returns the live counts.)
 The library logs through the standard `logging` module under the **`engrava.*`**
 namespace (each module uses `logging.getLogger(__name__)`, e.g.
 `engrava.extensions.dreaming`, `engrava.infrastructure.sqlite.vector_sqlite_vec`,
-`engrava.config`). As a general rule it logs at **`WARNING`** (degraded
+`engrava.infrastructure.extension_discovery`, `engrava.config`). As a general rule it logs at **`WARNING`** (degraded
 conditions, e.g. sqlite-vec unavailable, so the numpy fallback runs), **`INFO`**
 (dreaming progress), and **`DEBUG`** (detailed internals), and raises failures
 as typed exceptions for the caller to handle rather than logging them.

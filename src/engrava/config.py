@@ -19,6 +19,7 @@ import importlib
 import logging
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, final
@@ -134,6 +135,13 @@ run, not merely a uniform one — is dropped from the denominator), so the
 configured map is a set of relative priorities, not a probability distribution.
 In particular ``action_outcome`` is inactive in an action-free store, so the
 remaining five renormalise exactly as before this signal existed.
+"""
+
+_DEFAULT_DREAMING_IMPLEMENTATION = "engrava.extensions.dreaming.DreamingExtension"
+"""Dotted path of the shipped dreaming implementation.
+
+A declared default, not an import: the store resolves it at creation, so this
+module carries the path as data and never imports the extension it configures.
 """
 
 _DEFAULT_HYGIENE_SIGNALS: dict[str, float] = {
@@ -617,6 +625,13 @@ class DreamingConfig:
             Access counts are high-volume regenerable telemetry — they are
             **not** written to the hash-chain journal, and a crash before a
             flush undercounts (acceptable; it self-heals as access continues).
+        implementation: Dotted path (``"package.module.Name"``) of the class
+            or factory that builds the consolidator.  The store imports it at
+            creation, calls it with this ``DreamingConfig`` and requires the
+            result to satisfy ``DreamingConsolidatorProtocol``; any failure is
+            a ``ConfigError`` naming the path.  The default is the shipped
+            ``DreamingExtension``.  Only resolved when ``enabled`` is
+            ``True``.
 
     Examples:
         >>> cfg = DreamingConfig(enabled=True, promote_threshold=0.6)
@@ -650,6 +665,7 @@ class DreamingConfig:
     boilerplate_min_corpus_size: int = 5
     boilerplate_min_keyphrases_per_refl: int = 1
     access_tracking_enabled: bool = True
+    implementation: str = _DEFAULT_DREAMING_IMPLEMENTATION
 
     def __post_init__(self) -> None:
         """Validate every field invariant on construction.
@@ -724,6 +740,9 @@ class DreamingConfig:
             "DreamingConfig.boilerplate_min_keyphrases_per_refl",
         )
         _require_bool(self.access_tracking_enabled, "DreamingConfig.access_tracking_enabled")
+        if not isinstance(self.implementation, str):
+            msg = "DreamingConfig.implementation must be a string"
+            raise ConfigError(msg)
 
     def _validate_signals(self) -> None:
         """Validate ``signals`` keys/weights and warn on an implausible weight sum.
@@ -1712,9 +1731,11 @@ class EngravaConfig:
             entry must use the form ``"module.path:ATTRIBUTE"``.  Loaded
             manifests are passed to ``SqliteEngravaCore`` so that any
             ``schema_migrations`` they declare are applied automatically.
-        extension_discover: When ``True``, the ``engrava.extensions``
-            entry-point group is scanned for additional manifests at
-            startup.  Discovered manifests are appended after any
+        extension_discover: When ``True``, the store scans the
+            ``engrava.extensions`` entry-point group for additional manifests
+            when it is built (never while this configuration is built), and an
+            installed extension that fails to load fails the build with a
+            ``ConfigError``.  Discovered manifests are appended after any
             explicit ``extension_manifest_paths``.
 
     Examples:
@@ -2273,6 +2294,7 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
             "enabled",
             "excluded_content_types",
             "gates",
+            "implementation",
             "max_p1_fraction",
             "member_excerpt_max_chars",
             "min_source_confidence",
@@ -2402,6 +2424,11 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
         "extensions.dreaming.access_tracking_enabled",
     )
 
+    implementation = raw.get("implementation", _DEFAULT_DREAMING_IMPLEMENTATION)
+    if not isinstance(implementation, str):
+        msg = "'extensions.dreaming.implementation' must be a dotted path string"
+        raise ConfigError(msg)
+
     return DreamingConfig(
         enabled=enabled,
         schedule_every_n_cycles=schedule,
@@ -2426,6 +2453,7 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
         boilerplate_min_corpus_size=boilerplate_min_corpus_size,
         boilerplate_min_keyphrases_per_refl=boilerplate_min_keyphrases_per_refl,
         access_tracking_enabled=access_tracking_enabled,
+        implementation=implementation,
     )
 
 
@@ -3507,8 +3535,14 @@ def resolve_manifests(
 ) -> list[ExtensionManifest]:
     """Load ``ExtensionManifest`` objects from dotted import paths.
 
-    Optionally appends manifests discovered via the ``engrava.extensions``
-    entry-point group when *discover* is ``True``.
+    Passing ``discover=True`` is deprecated: it still appends manifests found
+    in the ``engrava.extensions`` entry-point group, skipping a broken entry
+    point with a warning, but it emits a :class:`DeprecationWarning` and will
+    be removed in a later minor release.  The store builder no longer takes
+    this route: with ``extension_discover`` set, it calls
+    :func:`~engrava.infrastructure.extension_discovery.discover_manifests`
+    itself, strictly.  A caller that wants discovery calls that function and
+    concatenates its result.
 
     This is a public entry point that decides which modules get imported, so it
     re-owns every path at its own boundary rather than trusting that some other
@@ -3521,8 +3555,9 @@ def resolve_manifests(
     Args:
         manifest_paths: List of ``"module.path:ATTRIBUTE"`` strings.  Each
             attribute must be an ``ExtensionManifest`` instance.
-        discover: When ``True``, the ``engrava.extensions`` entry-point
-            group is scanned and any found manifests are appended.
+        discover: Deprecated.  When ``True``, the ``engrava.extensions``
+            entry-point group is scanned and any found manifests are
+            appended; a broken entry point is skipped with a warning.
 
     Returns:
         Ordered list of ``ExtensionManifest`` instances.
@@ -3576,7 +3611,16 @@ def resolve_manifests(
         result.append(obj)
 
     if discover:
-        from engrava.extensions.discovery import discover_manifests  # noqa: PLC0415
+        warnings.warn(
+            "resolve_manifests(discover=True) is deprecated and will be removed in a later "
+            "minor release; set EngravaConfig.extension_discover and let the store discover "
+            "at creation, or call engrava.discover_manifests() and concatenate the result.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        from engrava.infrastructure.extension_discovery import (  # noqa: PLC0415
+            discover_manifests,
+        )
 
         result.extend(discover_manifests())
 

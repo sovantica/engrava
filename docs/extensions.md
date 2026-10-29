@@ -295,18 +295,45 @@ Or use the opt-in discovery helper to load all installed extensions into a
 library-created store:
 
 ```python
-from engrava import SqliteEngravaCore
-from engrava.extensions.discovery import discover_manifests
+from engrava import SqliteEngravaCore, discover_manifests
 
 store = SqliteEngravaCore(db, manifests=discover_manifests())
 await store.ensure_schema()
 ```
 
-> **Library boundary:** `SqliteEngravaCore` does not scan entry points by
-> itself. Library callers opt in by calling `discover_manifests()` or by setting
-> `manifests.discover: true` in a configuration loaded by `from_config()`.
-> Discovered manifests are then passed to the store, so their schema migrations
-> run during `ensure_schema()`.
+> **Library boundary:** the `SqliteEngravaCore` constructor does not scan entry
+> points by itself. A caller who builds the store by hand opts in by calling
+> `discover_manifests()`. A store built from a configuration (`from_config()`)
+> discovers when `manifests.discover: true` is set: the store itself calls
+> `discover_manifests(strict=True)` once, at creation, after it has loaded the
+> declared `manifests.paths`, and wires both lists in, so their schema
+> migrations run during `ensure_schema()`. Building an `EngravaConfig` only
+> records the setting; it scans nothing.
+
+`discover_manifests` lives in `engrava.infrastructure.extension_discovery` and is
+exported from `engrava`. The old `engrava.extensions.discovery` import path
+still resolves to the same module, but importing it emits a `DeprecationWarning`
+and it is removed in a later minor release.
+
+#### A broken installed extension
+
+An entry point that fails to load (its module raises on import, its factory
+raises) or that yields something other than an `ExtensionManifest` is a broken
+extension. What happens depends on who is discovering:
+
+- A store built with `manifests.discover: true` fails to be created. The
+  `ConfigError` names the entry point and the cause, and it is raised before
+  the schema is created or any extension migration runs.
+- `discover_manifests()` called directly keeps its lenient default: the entry
+  point is skipped with a `WARNING` log and the rest are returned.
+- `discover_manifests(strict=True)` raises the same `ConfigError` the store
+  does, for a caller that wants a broken extension to stop its own startup.
+
+`resolve_manifests(paths, discover=True)` is deprecated: it still appends the
+discovered manifests, skipping a broken one with a warning, but it emits a
+`DeprecationWarning` and is removed in a later minor release. Set
+`manifests.discover` and let the store discover, or call `discover_manifests()`
+and concatenate the result.
 
 ### YAML configuration
 
