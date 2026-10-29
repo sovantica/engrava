@@ -250,3 +250,23 @@ jobs:
           TRANSFORMERS_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           HF_HUB_DISABLE_TELEMETRY: "1"
         run: pytest --cov --cov-fail-under=90 -q
+
+  # The tracked tree against the maintainer-held denylist, so a private name
+  # is caught on the branch and not first at release time. The terms come from
+  # the PUBLISH_DENYLIST repository secret. Pull requests from forks get no
+  # secrets: the step then says so and succeeds. The release workflow does not
+  # skip; it fails closed when the secret is missing.
+  private-name-scan:
+    name: Private-name scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan the tracked tree for private names
+        env:
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: |
+          if [ -z "$PUBLISH_DENYLIST" ]; then
+            echo "::notice::PUBLISH_DENYLIST is not available to this run; the private-name scan is skipped."
+            exit 0
+          fi
+          python3 scripts/check_publish_denylist.py --tree

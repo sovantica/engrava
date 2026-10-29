@@ -10,8 +10,8 @@ directory grows, and reads exactly like a working guard in CI.
 
 Rationale: core infrastructure must not import or call LLM APIs; REFLECTION
 content is *structural* (centroid + keyword union + n-gram TF-IDF + regex
-entities) — no LLM prose.  Any LLM summary capability would live in a separate
-opt-in extension, never in this package.
+entities), with no LLM prose.  Any capability that summarises with a model would
+live in a separate opt-in extension, never in this package.
 
 A module can also leave ``extensions/`` for the opposite reason: it turns out
 to be core infrastructure, not an extension, and gets re-homed with a

@@ -174,6 +174,15 @@ Public Engrava artifacts must stay free of internal tier references.
 Before opening a PR, re-read your diff against the three rules above and remove any internal
 reference. Maintainers verify this invariant during review.
 
+## Releases
+
+Before a release is published, the tracked tree, the commit messages, the built wheel and
+sdist and the generated changelog are checked against a maintainer-held denylist, with
+`scripts/check_publish_denylist.py`. The check reads its terms from the `PUBLISH_DENYLIST`
+repository secret (one term per line), so a maintainer sets that secret before the first
+release from a repository. The release workflow fails when the secret is missing; CI on a pull
+request from a fork has no secrets and skips the check with a notice.
+
 ## Code Style
 
 - **Frozen Pydantic models** for all domain objects.

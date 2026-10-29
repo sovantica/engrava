@@ -13,7 +13,6 @@ the website.
 ## In scope
 
 - The `engrava` Python package on PyPI and its source in this repository.
-- Engrava Pro.
 - The `engrava.ai` website, including the `/docs` subpath once live.
 
 ## Out of scope
