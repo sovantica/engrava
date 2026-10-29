@@ -591,7 +591,8 @@ rejected by searches; on `sqlite-vec` the write failed with a raw `sqlite3.Opera
 `create_thought()`, `update_thought()` and `bulk_store()`) reports the refusal like a provider failure: a `WARNING`
 naming the thought, then the error, or `EmbeddingGenerationError` under `require_embedding`; a `bulk_store()` batch
 that owns its transaction persists nothing. A store with no vector backend and no provider, or whose provider
-exposes no public `dimension`, declares no dimension and behaves as before. Opening a store whose
+exposes no public `dimension`, declares no dimension and behaves as before, except for a dreaming centroid (see the
+item on centroid widths below). Opening a store whose
 backend is `sqlite-vec` with a provider that declares a different `dimension` (`from_config()`, `open_store()` or
 `EngravaManager`) now raises `ConfigError` naming both values, before the file is written; the NumPy backend ignores
 the configured dimension and is not checked, and neither is a provider that does not know its dimension yet (the
@@ -653,6 +654,94 @@ An empty batch now sends no request (it used to send one with no input).
 **What you see.** A batch that used to fail with a `400` now succeeds; a batch within the limits is cut where it
 used not to be, so the same call can send more requests. `ConfigError` names a limit given as anything but an
 integer of at least `1`.
+
+**Behaviour change: dreaming scores every candidate, whatever the promotion cap.**
+
+**Who is affected.** Anyone who reads `ConsolidationResult.scores` or `skipped_gate_count`, or the per-candidate scores
+a consolidation run logs, on a pool where more candidates qualify than `max_promoted_per_run` allows.
+
+**What changed.** The promotion loop used to stop at the first qualifying candidate beyond the cap, so the rest of the
+window was never scored while `candidates_evaluated` still counted it. It now keeps scoring and only stops promoting.
+Which thoughts are promoted does not change: nothing after the cap was promoted before either.
+
+**What you see.** `len(result.scores) == result.candidates_evaluated`, and `skipped_gate_count` now covers the whole
+window.
+
+**Behaviour change: dreaming no longer consolidates the members of an active reflection again.**
+
+**Who is affected.** Anyone running dreaming on a store that keeps growing, and anything that counts or reads the
+`REFLECTION` thoughts it creates.
+
+**What changed.** A thought with an inbound `CONSOLIDATED_FROM` edge from an `ACTIVE` `REFLECTION` of its own scope (the
+reflection's `metadata.scope` equals the thought's; no `scope` key means the default scope) is left out of later
+clusters before the size check and the idempotence hash. The rest of the cluster still consolidates. The exact-hash
+check is unchanged, so a retired reflection still deduplicates an unchanged member set. Reflections that dreaming
+creates carry no `scope` key, so they count for members in the default scope. See
+[Dreaming](dreaming.md#members-of-an-active-reflection).
+
+**What you see.** Fewer, non-overlapping reflections on a growing store: where one new neighbour used to mint a second
+reflection over largely the same members, the next pass makes one over the new members only. The run reads one more
+edge list per eligible cluster member. Reflections already stored are not touched.
+
+**Behaviour change: the cohesion gate refuses clusters it cannot measure, and scores extreme magnitudes correctly.**
+
+**Who is affected.** Anyone whose embeddings can carry a `nan` or `inf`, a zero vector, vectors of two widths, or
+components near `1e200` or `1e-200`; and anyone calling `cluster_cohesion_score()` or `is_low_cohesion()` directly.
+
+**What changed.** The cosine now divides each vector by its largest absolute component first, so finite input of any
+magnitude gives its true cosine. A pair whose squares overflowed used to score `nan`, which compared as not low and
+admitted the cluster; a tight cluster of tiny vectors used to score `0.0` and was refused. Before any cosine is
+computed, every embedding is checked, a lone one included: a non-finite component, a zero vector, or a second width
+makes the cluster unmeasurable. `cluster_cohesion_score()` returns `nan` for it and logs the reason at `DEBUG`;
+`is_low_cohesion()` reports `is_loose=True` whatever the threshold, and dreaming counts it with the cohesion
+rejections and logs the reason instead of a score. With `cluster_quality_gating_enabled=False` the same check still
+runs before the centroid is built, so such a cluster is skipped (reason at `DEBUG`) instead of raising `IndexError` or
+getting a truncated centroid. A zero vector no longer scores `0.0` against a valid one.
+
+**What you see.** Clusters holding such embeddings are no longer admitted (non-finite, mixed width) or scored by
+accident (zero vector, tiny or huge magnitudes). A `cluster_quality_cohesion_threshold` tuned on ordinary embeddings
+is unaffected.
+
+**Behaviour change: a reflection whose centroid could not be written is rolled back.**
+
+**Who is affected.** Anyone whose centroid write can fail during dreaming, for instance on a store that refuses a vector
+of the wrong width.
+
+**What changed.** A failed centroid write used to be logged at `DEBUG` and ignored: the reflection stayed without its
+centroid, got its lineage edges, was counted, and its source hash made every later pass skip the cluster. It is now
+undone as a failed `create_thought` is: the reflection thought is deleted (the enclosing transaction is not rolled
+back, so earlier clusters and the caller's own writes stay), no edge is written, the cluster is not counted in
+`reflections_created`, and the next pass tries it again. A delete that itself fails logs a `WARNING`.
+
+**Behaviour change: a derived child stored without its provenance edge is no longer re-derived by a backfill.**
+
+**Who is affected.** Producers that return `DerivedRecord(attach_provenance_edge=False)` (or
+`StructuralSplitProducer(attach_edges=False)`) and a caller that runs `derive_existing()` over the whole store.
+
+**What changed.** `derive_existing()` recognised a derived child by its outgoing `DERIVED_FROM` edge only, so a child
+stored without one was treated as a source and the producer ran over it on every backfill. It now also skips a thought
+whose id is the content address of its own content, which is how the seam names a child.
+
+**What you see.** Such a child counts as a clean skip (all-zero `DeriveResult`) and its producer is not called, so a
+backfill's `created`, `reused` and `skipped` totals fall by what it used to derive from those children. After a
+child's content is edited its id no longer matches and a backfill treats it as a source again. A thought you gave its
+content address on purpose is skipped by a backfill the same way; the automatic on-store trigger is unchanged. See
+[Backfilling an existing store](extension-hooks.md#1a6-backfilling-an-existing-store-derive_existing).
+
+**Behaviour change: a dreaming centroid of the wrong width is refused on a store with no declared dimension.**
+
+**Who is affected.** Stores with no vector backend and no provider that declares its `dimension` (a store that only
+ever received raw vectors) that run dreaming or call `store_embedding()` with the dreaming centroid model name.
+
+**What changed.** The centroid tag skips the embedding identity lock, and with no declared dimension nothing else held
+its width, so a width-4 centroid could be stored beside width-3 embeddings (a corpus `engrava restore` then refuses).
+`store_embedding()` now compares such a centroid with the width the store holds: the `embedding_dimension` lock, else
+one stored embedding row of any kind, and raises `VectorDimensionMismatchError` when it differs, before anything is
+written. A store with neither takes any width, as before. An ordinary embedding is unchanged. This completes the
+wrong-width refusal above for stores that declare a dimension.
+
+**What you see.** In dreaming, the refused centroid takes the rollback described above: the reflection is deleted and
+the cluster is retried on the next pass.
 
 ### 0.7.1 -> 0.7.2
 

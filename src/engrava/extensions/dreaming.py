@@ -15,6 +15,7 @@ extension-specific fields.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from typing import TYPE_CHECKING
 
@@ -508,8 +509,10 @@ class DreamingExtension:
                 continue
 
             if score > self._config.promote_threshold:
+                # Per-run cap reached - continue scoring but stop promoting, so
+                # ``scores`` covers every candidate of the window.
                 if len(promoted) >= self._config.gates.max_promoted_per_run:
-                    break
+                    continue
                 # Skip thoughts already at P1 — they are counted in
                 # ``current_p1_count`` and must not consume a new slot.
                 if thought.priority.value == "P1":
@@ -1168,6 +1171,7 @@ class DreamingExtension:
         from engrava.domain.models.edge import EdgeRecord  # noqa: PLC0415
         from engrava.domain.models.thought import ThoughtRecord  # noqa: PLC0415
         from engrava.extensions.dreaming_cluster_quality import (  # noqa: PLC0415
+            cosine_refusal_reason,
             has_consistent_entities,
             has_contradictory_members,
             has_duplicate_content_members,
@@ -1259,6 +1263,10 @@ class DreamingExtension:
         )
         total_clusters = len(clusters)
 
+        # Reflections read while checking members for an active reflection, by id
+        # (``None`` for a dangling edge), so each is read once per pass.
+        reflection_cache: dict[str, ThoughtRecord | None] = {}
+
         async with store.suspend_auto_commit():
             for cluster in clusters:
                 raw_member_ids = sorted(cluster)
@@ -1291,6 +1299,23 @@ class DreamingExtension:
                     and _is_eligible_for_dreaming(
                         resolved_thoughts[tid],
                         self._config,
+                    )
+                ]
+
+                # --- A member of an ACTIVE reflection is not consolidated again ---
+                # A reflection summarises its members as they were; new
+                # neighbours consolidate among themselves instead of minting a
+                # second reflection over largely the same members. Once the
+                # reflection is retired the exclusion ends, and the idempotence
+                # hash below still finds it for an unchanged member set. The
+                # rule applies to whatever ``cluster_allowed_types`` admits.
+                eligible_member_ids = [
+                    tid
+                    for tid in eligible_member_ids
+                    if not await _is_in_active_reflection(
+                        store,
+                        resolved_thoughts[tid],
+                        reflection_cache,
                     )
                 ]
                 if len(eligible_member_ids) < self._config.gates.min_cluster_size:
@@ -1363,11 +1388,20 @@ class DreamingExtension:
                     )
                     if is_loose:
                         gating_rejections["low_cohesion"] += 1
-                        logger.info(
-                            "Skipping cluster %s: cohesion %.3f below threshold",
-                            cluster,
-                            cohesion_score,
-                        )
+                        if math.isnan(cohesion_score):
+                            # Refused, not scored: say why instead of printing a
+                            # score that was never computed.
+                            logger.info(
+                                "Skipping cluster %s: embeddings cannot be measured (%s)",
+                                cluster,
+                                cosine_refusal_reason(member_vectors),
+                            )
+                        else:
+                            logger.info(
+                                "Skipping cluster %s: cohesion %.3f below threshold",
+                                cluster,
+                                cohesion_score,
+                            )
                         continue
 
                     is_homogeneous, external_fraction = is_external_source_homogeneous(
@@ -1420,6 +1454,21 @@ class DreamingExtension:
                     continue
 
                 if not member_vectors:
+                    continue
+
+                # The cohesion gate refuses embeddings that cannot be measured
+                # (a non-finite component, a zero vector, two widths), but it is
+                # switched off by ``cluster_quality_gating_enabled=False``. The
+                # centroid must not be built from them either way: a shorter
+                # member would raise ``IndexError``, a longer one would be
+                # silently truncated.
+                unmeasurable = cosine_refusal_reason(member_vectors)
+                if unmeasurable is not None:
+                    logger.debug(
+                        "Skipping cluster %s: embeddings cannot be measured (%s)",
+                        cluster,
+                        unmeasurable,
+                    )
                     continue
 
                 # Centroid = L2-normalized mean of member vectors. Shared with
@@ -1494,7 +1543,7 @@ class DreamingExtension:
                 )
                 try:
                     await store.create_thought(reflection)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     # By the time create_thought can fail here (most often
                     # the provider call behind auto-embed), its row can
                     # already be inserted-but-not-yet-durable: this whole
@@ -1511,18 +1560,11 @@ class DreamingExtension:
                     # nothing durable behind and the next pass re-attempts
                     # the same cluster from a clean slate.
                     logger.debug(
-                        "Could not create reflection thought %s; rolling back",
+                        "Could not create reflection thought %s (%s); rolling back",
                         reflection_id,
+                        type(exc).__name__,
                     )
-                    try:
-                        await store.delete_thought(reflection_id)
-                    except Exception:  # noqa: BLE001
-                        logger.warning(
-                            "Could not roll back partially created reflection "
-                            "%s after a failed create_thought; it may be left "
-                            "incomplete",
-                            reflection_id,
-                        )
+                    await _delete_incomplete_reflection(store, reflection_id, "create_thought")
                     continue
 
                 # --- Store centroid embedding ---
@@ -1532,8 +1574,25 @@ class DreamingExtension:
                         centroid,
                         model_name=CENTROID_MODEL_NAME,
                     )
-                except Exception:  # noqa: BLE001
-                    logger.debug("Could not store centroid embedding for %s", reflection_id)
+                except Exception as exc:  # noqa: BLE001
+                    # A reflection without the centroid its ranking and
+                    # staleness checks expect must not outlive the failure,
+                    # and its source hash would make every later pass skip the
+                    # cluster. Undo it exactly as a failed create_thought is
+                    # undone: delete the one thought (never roll back the
+                    # enclosing window, which would also undo earlier clusters
+                    # and the caller's own writes), write no lineage edges,
+                    # count nothing, and move on, so the next pass tries the
+                    # cluster again.
+                    logger.debug(
+                        "Could not store centroid embedding for %s (%s); rolling back",
+                        reflection_id,
+                        type(exc).__name__,
+                    )
+                    await _delete_incomplete_reflection(
+                        store, reflection_id, "store_embedding of the centroid"
+                    )
+                    continue
 
                 # --- Create CONSOLIDATED_FROM edges: REFLECTION → each member ---
                 for member_id in member_ids:
@@ -1580,6 +1639,88 @@ class DreamingExtension:
 # ------------------------------------------------------------------
 # Module-level helpers (no LLM)
 # ------------------------------------------------------------------
+
+
+async def _is_in_active_reflection(
+    store: DreamingStoreProtocol,
+    member: ThoughtRecord,
+    reflections: dict[str, ThoughtRecord | None],
+) -> bool:
+    """Return whether *member* is already consolidated into an ACTIVE reflection.
+
+    True when one of the member's incoming ``CONSOLIDATED_FROM`` edges comes
+    from a ``REFLECTION`` whose lifecycle status is ``ACTIVE`` and whose scope
+    equals the member's (``metadata["scope"]``, absent meaning the default
+    scope). A reflection in another scope, a retired reflection and a dangling
+    edge do not count.
+
+    Costs one edge read per call and one thought read per distinct reflection:
+    *reflections* caches every reflection read, so the caller keeps one mapping
+    for the whole pass.
+
+    Args:
+        store: The store to read edges and reflections from.
+        member: The cluster member to check.
+        reflections: Reflections read so far in this pass, by id; filled here.
+
+    Returns:
+        ``True`` when an active reflection of the member's own scope already
+        summarises it.
+
+    """
+    from engrava.domain.enums import (  # noqa: PLC0415 -- local import keeps the top-of-file import surface stable
+        EdgeType,
+        LifecycleStatus,
+        ThoughtType,
+    )
+
+    member_scope = (member.metadata or {}).get("scope")
+    for edge in await store.get_edges(member.thought_id, direction="IN"):
+        if edge.edge_type != EdgeType.CONSOLIDATED_FROM:
+            continue
+        reflection_id = edge.from_thought_id
+        if reflection_id not in reflections:
+            reflections[reflection_id] = await store.get_thought(reflection_id)
+        reflection = reflections[reflection_id]
+        if (
+            reflection is not None
+            and reflection.thought_type == ThoughtType.REFLECTION
+            and reflection.lifecycle_status == LifecycleStatus.ACTIVE
+            and (reflection.metadata or {}).get("scope") == member_scope
+        ):
+            return True
+    return False
+
+
+async def _delete_incomplete_reflection(
+    store: DreamingStoreProtocol,
+    reflection_id: str,
+    failed_step: str,
+) -> None:
+    """Delete a reflection whose creation failed part-way, so nothing durable is left.
+
+    The consolidation pass runs inside the store's ``suspend_auto_commit()``
+    window, so the thought row inserted before the failed step would otherwise
+    become durable when that window commits. Deleting that one thought leaves
+    the window, earlier clusters and the caller's own writes untouched. A
+    delete that itself fails is logged at ``WARNING`` and not raised: the
+    reflection may then be left incomplete.
+
+    Args:
+        store: The store the reflection was created in.
+        reflection_id: The reflection thought to delete.
+        failed_step: Name of the step that failed, for the warning.
+
+    """
+    try:
+        await store.delete_thought(reflection_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "Could not roll back partially created reflection %s after a failed %s; "
+            "it may be left incomplete",
+            reflection_id,
+            failed_step,
+        )
 
 
 #: Ordinal ranking of the confidence levels recognised on

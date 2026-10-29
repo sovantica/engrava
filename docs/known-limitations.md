@@ -234,6 +234,12 @@ dimensions (e.g., 384 and 768) is not supported. What happens:
 - Writing a vector whose length differs from the dimension the store declares
   (the vector backend's, otherwise the provider's `dimension`) raises
   `VectorDimensionMismatchError` before anything is written, on either backend.
+- On a store that declares no dimension (no vector backend, and no provider that
+  knows its dimension), a dreaming centroid is held to the width the store
+  already holds: the stored identity's `embedding_dimension`, else the width of
+  one stored embedding row of any kind. A different width raises
+  `VectorDimensionMismatchError`; with neither, the centroid takes any width.
+  An ordinary embedding on such a store is checked by the stored identity.
 - With the NumPy backend, once a store holds vectors of two lengths (written by
   an older build, say), a search raises: `VectorDimensionMismatchError` for a
   query whose length differs from the first stored vector's, and a `ValueError`

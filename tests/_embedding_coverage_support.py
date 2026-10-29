@@ -277,8 +277,9 @@ class Population:
             (created with auto-embed off) and ``caller-reflection`` (a
             REFLECTION a caller made).
         excluded: Thoughts that are not eligible: two dreaming reflections made
-            by ``_create_reflections`` (``reflection-a`` with its centroid
-            write forced to fail, ``reflection-b`` with its centroid stored),
+            by ``_create_reflections`` (``reflection-a`` with its centroid row
+            deleted afterwards, as a build before 0.8.0 left it, and
+            ``reflection-b`` with its centroid stored),
             ``orphan-dream`` (source type ``DREAMING``, no lineage edge) and
             ``lineage-reflection`` (a REFLECTION of another source type with a
             ``CONSOLIDATED_FROM`` edge).
@@ -297,7 +298,25 @@ class Population:
 
 
 async def _dream(quiet: SqliteEngravaCore, members: list[str], *, centroid_fails: bool) -> str:
-    """Make a reflection of *members* through dreaming's own ``_create_reflections``."""
+    """Make a reflection of *members* through dreaming's own ``_create_reflections``.
+
+    With ``centroid_fails`` the reflection ends up without a vector. Dreaming no
+    longer leaves one behind when its centroid write fails: it deletes the
+    reflection and tries the cluster again on the next pass. So a dreaming
+    reflection with no vector can only come from a database written before 0.8.0,
+    whose build kept the reflection when the centroid write failed, or from a
+    centroid row lost later. The fixture builds that state the way such a file
+    holds it: the reflection is created normally, then its centroid row is
+    deleted with plain SQL (and from the vector index, if the store has one).
+
+    Args:
+        quiet: The store the reflection is created in.
+        members: The thought ids to consolidate.
+        centroid_fails: Whether to leave the reflection without its centroid.
+
+    Returns:
+        The new reflection's id.
+    """
     gates = DreamingGates(
         min_confirmations=0,
         min_age_cycles=0,
@@ -314,27 +333,26 @@ async def _dream(quiet: SqliteEngravaCore, members: list[str], *, centroid_fails
         "SELECT thought_id FROM thought WHERE thought_type = 'REFLECTION'"
     )
     before = {row[0] for row in await cursor.fetchall()}
-    real_store_embedding = quiet.store_embedding
-
-    async def failing_centroid(*args: object, **kwargs: object) -> object:
-        if kwargs.get("model_name") == CENTROID_MODEL_NAME:
-            msg = "centroid write failed"
-            raise RuntimeError(msg)
-        return await real_store_embedding(*args, **kwargs)  # type: ignore[arg-type]  # forwarded
-
-    if centroid_fails:
-        quiet.store_embedding = failing_centroid  # type: ignore[method-assign]  # the forced failure
-    try:
-        created = await extension._create_reflections(quiet, [frozenset(members)], current_cycle=10)
-    finally:
-        if centroid_fails:
-            del quiet.store_embedding
+    created = await extension._create_reflections(quiet, [frozenset(members)], current_cycle=10)
     assert created == 1
     cursor = await quiet._db.execute(
         "SELECT thought_id FROM thought WHERE thought_type = 'REFLECTION'"
     )
     after = {row[0] for row in await cursor.fetchall()}
     (new_id,) = after - before
+    if centroid_fails:
+        cursor = await quiet._db.execute(
+            "SELECT rowid FROM embedding WHERE owner_id = ? AND model_name = ?",
+            (new_id, CENTROID_MODEL_NAME),
+        )
+        for row in await cursor.fetchall():
+            if quiet._vector_backend is not None:
+                await quiet._vector_backend.delete_embedding(quiet._db, rowid=int(row[0]))
+        await quiet._db.execute(
+            "DELETE FROM embedding WHERE owner_id = ? AND model_name = ?",
+            (new_id, CENTROID_MODEL_NAME),
+        )
+        await quiet._db.commit()
     return str(new_id)
 
 

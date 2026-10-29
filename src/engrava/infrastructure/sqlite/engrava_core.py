@@ -6781,8 +6781,15 @@ class SqliteEngravaCore:
         guard as the on-store path, so a producer's own nested public write
         (including a nested ``derive_existing``) never re-dispatches — depth stays
         at most one — and a ``derive_existing`` invoked from within a derivation is
-        a no-op. A source that is itself a derived record (it carries an outgoing
-        ``DERIVED_FROM`` edge) is never re-derived.
+        a no-op. A source that is itself a derived record is never re-derived: it
+        carries an outgoing ``DERIVED_FROM`` edge, or (a child persisted without
+        that edge, ``DerivedRecord.attach_provenance_edge=False``) its id equals
+        the content address of its own content. The content-address check costs
+        no query and holds for a child as the seam wrote it: once the child's
+        content is edited its id no longer matches, and a backfill treats it as
+        a source again, which is right for new content. A thought an application
+        gave its content address on purpose is skipped by a backfill the same way;
+        the automatic on-store trigger consults no such marker.
 
         Unlike :meth:`_dispatch_derivation` it does **not** early-return inside a
         caller-held ``suspend_auto_commit`` window (or a caller-held raw
@@ -6847,8 +6854,12 @@ class SqliteEngravaCore:
         if not isinstance(self._hooks, DerivedRecordProducerProtocol):
             return DeriveResult(thought_id=thought_id)
         producer: DerivedRecordProducerProtocol = self._hooks
-        # A source that is itself a derived record is never re-derived: an outgoing
-        # DERIVED_FROM edge is the structural marker of a derived child.
+        # A source that is itself a derived record is never re-derived. A derived
+        # child's id is the content address of its content, which marks one stored
+        # without its provenance edge and costs no query; an outgoing DERIVED_FROM
+        # edge is the structural marker for the rest.
+        if thought_id == _derived_thought_id(row["content"]):
+            return DeriveResult(thought_id=thought_id)
         if await self._has_outgoing_derived_edge(thought_id):
             return DeriveResult(thought_id=thought_id)
         # Derive from the raw stored row (never on_retrieve-transformed), so the
@@ -10360,7 +10371,11 @@ class SqliteEngravaCore:
                 identity is stored. A store that declares no dimension (no
                 vector backend, and a provider that is absent, exposes no
                 public ``dimension`` or does not know it yet) skips this check
-                and leaves the width to the identity lock.
+                for an ordinary embedding and leaves the width to the identity
+                lock. A dreaming centroid is exempt from that lock, so on such a
+                store it is compared with the width the store already holds
+                (see :meth:`_stored_embedding_width`) and refused when it
+                differs; with no stored width yet, it is accepted at any width.
             EmbeddingProviderContractError: Unchanged, when the provider's own
                 ``dimension`` property raises it.
             EmbeddingModelMismatchError: When model_name, its dimension, or
@@ -10375,6 +10390,10 @@ class SqliteEngravaCore:
         """
         async with self._write_lock:
             declared_dimension = self._declared_dimension_for_write()
+            if declared_dimension is None and model_name == CENTROID_MODEL_NAME:
+                # The centroid tag skips the identity lock, so with no declared
+                # dimension nothing else would hold its width to the corpus's.
+                declared_dimension = await self._stored_embedding_width()
             if declared_dimension is not None and len(vector) != declared_dimension:
                 raise VectorDimensionMismatchError(
                     expected=declared_dimension,
@@ -11009,6 +11028,38 @@ class SqliteEngravaCore:
         if self._vector_backend is None and self._embedding_provider is not None:
             return _provider_dimension_if_declared(self._embedding_provider)
         return self._declared_embedding_dimension()
+
+    async def _stored_embedding_width(self) -> int | None:
+        """Return the vector width the store's own data already fixes, if any.
+
+        The width reference ``restore`` uses for a store with a complete
+        identity lock: first the ``embedding_dimension`` lock in ``_metadata``
+        (one keyed read), else the width of one stored ``embedding`` row of any
+        kind, a dreaming centroid included (one row read; on a store whose rows
+        already disagree the first row decides, and ``restore`` refuses that
+        store anyway). A lock value that is not a positive integer is corrupt
+        metadata, outside this rule, and is skipped. Used for a write the
+        identity lock does not cover, when the store declares no dimension of
+        its own.
+
+        Returns:
+            The width, or ``None`` when there is no lock and no embedding row.
+
+        """
+        cursor = await self._db.execute(
+            "SELECT value FROM _metadata WHERE key = 'embedding_dimension'"
+        )
+        lock_row = await cursor.fetchone()
+        if lock_row is not None:
+            try:
+                locked = int(lock_row["value"])
+            except ValueError:
+                locked = 0
+            if locked > 0:
+                return locked
+        cursor = await self._db.execute("SELECT dimension FROM embedding LIMIT 1")
+        stored_row = await cursor.fetchone()
+        return int(stored_row["dimension"]) if stored_row is not None else None
 
     async def search_similar(
         self,

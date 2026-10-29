@@ -3,9 +3,10 @@
 A reference consumer of the derived-records extension seam
 (:class:`~engrava.domain.protocols.derived_records.DerivedRecordProducerProtocol`)
 that runs purely on the stored text — no model, no network, no external service:
-it splits a stored thought's ``content`` into structural segments and derives one
-child thought per segment, each linked back to the source with a
-``DERIVED_FROM`` edge.
+it splits a stored thought's ``content`` into structural segments and returns one
+record per segment, each asking for a child thought linked back to the source with
+a ``DERIVED_FROM`` edge. Children are content-addressed, so the children stored are
+one per *distinct* segment content (see :class:`StructuralSplitProducer`).
 
 Two zero-dependency split modes ship (:class:`SplitMode`):
 
@@ -121,13 +122,23 @@ def _own_bounded_int(value: int, minimum: int, message: str) -> int:
 
 
 class StructuralSplitProducer(DefaultEngravaHooks):
-    """Derive one child thought per structural segment of the source content.
+    """Derive one record per structural segment of the source content.
 
     Deterministic and dependency-free. The source content is split according to
     :attr:`split_mode` and each segment becomes a :class:`DerivedRecord` whose
     ``metadata`` records the mode and the segment's source span. Splitting runs
     only when the content yields at least two segments, so a single-segment
     thought derives nothing (there is nothing structural to extract).
+
+    **Records returned versus children stored.** :meth:`derive_records` returns
+    one record per segment, byte-identical segments included (fixed-window
+    splitting with a stride that repeats produces some). A derived child is
+    content-addressed, so core stores one child per *distinct* segment content:
+    an identical segment shares the child stored first, whose ``segment_index``,
+    ``char_start`` and ``char_end`` describe that first occurrence, which may
+    come from another source because identity is global. ``segment_index`` on
+    stored children therefore may not be dense, and the first backfill of a
+    source can report ``reused`` children.
 
     Args:
         thought_type: Classification assigned to every derived child. Defaults
@@ -229,16 +240,17 @@ class StructuralSplitProducer(DefaultEngravaHooks):
         thought: ThoughtRecord,
         ctx: DeriveContext,  # noqa: ARG002 -- seam contract; this producer needs no context
     ) -> Sequence[DerivedRecord]:
-        """Split the source content into segments and derive one child each.
+        """Split the source content into segments and return one record each.
 
         Args:
             thought: The committed source thought.
             ctx: Stable derivation context (unused by this producer).
 
         Returns:
-            One :class:`DerivedRecord` per structural segment, in document order,
-            or an empty sequence when the content is shorter than ``min_chars``
-            or yields fewer than two segments.
+            One :class:`DerivedRecord` per structural segment, in document order
+            (identical segments each get a record; core stores one child per
+            distinct content), or an empty sequence when the content is shorter
+            than ``min_chars`` or yields fewer than two segments.
 
         """
         content = thought.content

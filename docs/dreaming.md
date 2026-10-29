@@ -609,6 +609,27 @@ yield a new REFLECTION.
 Re-running `run_consolidation()` on unchanged data creates zero
 duplicate REFLECTIONs.
 
+### Members of an active reflection
+
+A thought that already has an inbound `CONSOLIDATED_FROM` edge from an
+`ACTIVE` REFLECTION of its own scope (the REFLECTION's `metadata.scope` equals
+the thought's, a missing `scope` key meaning the default scope) is not an
+eligible member of a later cluster. It is dropped with the other ineligible
+members, before the size check and the hash, and the rest of the cluster still
+consolidates. A REFLECTION summarises its members as they were, so a thought
+that joins a growing cluster later is consolidated among its new neighbours
+and does not mint a second REFLECTION over largely the same members: when A, B
+and C are consolidated and D, E and F are then added near them, the next pass
+creates one REFLECTION over D, E and F. A REFLECTION created by dreaming
+carries no `scope` key, so it counts for members in the default scope.
+
+When the REFLECTION is retired (every source left `ACTIVE`, or it is archived),
+the exclusion ends, but the idempotence hash above still finds the retired
+REFLECTION: an unchanged member set is not consolidated again, and a changed
+one is. The rule holds whatever `cluster_allowed_types` is, and it never
+changes a member's lifecycle status. It costs one edge read per eligible cluster
+member and one thought read per distinct REFLECTION, per pass.
+
 ### Recovery from a failed embedding
 
 REFLECTION creation embeds the synthesis text itself (when the store has
@@ -624,6 +645,15 @@ pass skips the cluster instead of retrying it. When the deletion succeeds,
 no thought carrying the cluster's hash remains, so the next pass processes
 the cluster as new; with journaling enabled, the journal still holds both
 the insert and the deletion.
+
+A failed write of the centroid vector is handled the same way. A REFLECTION
+without the centroid its ranking and staleness checks expect is not kept: the
+extension deletes the reflection thought (it never rolls back the enclosing
+transaction, which would also undo earlier clusters and the caller's own
+writes), creates no `CONSOLIDATED_FROM` edges, does not count the cluster in
+`reflections_created`, and moves on to the next cluster, so the next pass tries
+the cluster again. If that deletion fails, a warning says the reflection may be
+left incomplete.
 
 ### Orphan sweep
 
@@ -695,7 +725,8 @@ the first failed content-quality check:
 - duplicate member content;
 - persona-only share at or above `cluster_quality_persona_threshold` (`0.75`);
 - contradictions flagged by the lightweight English token-pair heuristic;
-- mean pairwise cosine below `cluster_quality_cohesion_threshold` (`0.40`);
+- mean pairwise cosine below `cluster_quality_cohesion_threshold` (`0.40`), or
+  a cluster whose embeddings cannot be measured (see below);
 - external-source fraction below
   `cluster_quality_external_homogeneity_threshold` (`0.95`);
 - named-entity overlap below `cluster_quality_ne_consistency_threshold`
@@ -703,8 +734,22 @@ the first failed content-quality check:
 - no meaningful post-boilerplate keyphrase when
   `cluster_quality_require_meaningful_keyphrases` is true.
 
+The cohesion gate divides each member vector by its largest absolute component
+before it computes the cosine, so finite vectors of any magnitude (`1e200` or
+`1e-200`) give their true cosine. A cluster is rejected as unmeasurable, and
+counted with the cohesion rejections, when any member embedding has a
+non-finite component (`nan` or `inf`), is a zero vector, or when the members
+have more than one width. This holds for a lone available embedding too, and a
+`DEBUG` record names the reason. `cluster_cohesion_score()` returns `nan` for
+such a cluster, and `is_low_cohesion()` reports it as loose whatever the
+threshold.
+
 Disabling the master switch bypasses these content-quality checks, but not
-cluster size, metadata eligibility, embedding availability, or idempotence.
+cluster size, metadata eligibility, embedding availability, or idempotence. It
+does not bypass the check that the embeddings can be measured either: a cluster
+with a non-finite component, a zero vector or two widths is skipped before its
+centroid is built (a `DEBUG` record names the reason), because a centroid of
+such vectors would raise or be silently truncated.
 The cross-cluster boilerplate filter is controlled separately by
 `boilerplate_threshold`, `boilerplate_min_corpus_size`, and
 `boilerplate_min_keyphrases_per_refl`.
@@ -716,7 +761,7 @@ The cross-cluster boilerplate filter is controlled separately by
 | `candidates_evaluated` | Number of ACTIVE candidates in the bounded promotion pool |
 | `promoted_count` / `promoted_ids` | Promotions written and their thought IDs |
 | `skipped_gate_count` | Candidates rejected by age/confirmation gates |
-| `scores` | Computed score for each candidate the loop scores. Every candidate is scored before its gate, metadata and threshold checks run, so scoring continues past the `max_promoted_per_run` cap; once the cap is reached, the loop stops at the next candidate that passes the gates, the metadata filter and the threshold, after scoring it, and candidates after that one are absent from the map |
+| `scores` | Computed score for every candidate in the pool, so `len(scores) == candidates_evaluated`. Every candidate is scored before its gate, metadata and threshold checks run, and scoring continues past the `max_promoted_per_run` cap: once the cap is reached the loop stops promoting, not scoring |
 | `edges_created` | New dream-created ASSOCIATED edges |
 | `reflections_created` | New REFLECTION thoughts |
 | `promotion_capped` | Whether the corpus-wide P1 fraction prevented a promotion |

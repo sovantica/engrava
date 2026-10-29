@@ -211,6 +211,14 @@ single segment is not a structural split. `min_chars` is checked before
 segmentation, while `attach_edges=False` changes provenance attachment only and
 does not change child content or identity.
 
+**Records returned versus children stored.** `derive_records` returns one record per segment, byte-identical
+segments included (a fixed-window stride that repeats produces some). Children are content-addressed, so the store
+keeps one child per *distinct* segment content: an identical segment shares the child stored first, whose
+`segment_index`, `char_start` and `char_end` describe that first occurrence, and that occurrence may come from
+another source, because a child's identity is global. So `segment_index` on stored children may not be dense, and
+the first backfill of a source can report `reused` children (`DeriveResult.reused` counts every record whose child
+already existed, one stored earlier in the same run included).
+
 ```python
 from engrava import SplitMode, StructuralSplitProducer
 
@@ -259,8 +267,13 @@ print(result.thought_id, result.created, result.reused, result.skipped)
   ineligible, already-derived source). Raises `DerivedRecordError` if the
   producer's return violates the seam's deterministic contract (over cap, or an
   identity collision) under `on_error="raise"`.
-- A source that is itself a derived record (it carries an outgoing `DERIVED_FROM`
-  edge) is never re-derived.
+- A source that is itself a derived record is never re-derived. A backfill recognises one by an outgoing
+  `DERIVED_FROM` edge, or, for a child stored without its edge (`attach_provenance_edge=False`, which is
+  `attach_edges=False` on the shipped producer), because its id is the content address of its own content. The
+  second test holds for a child as the seam wrote it: once the child's content is edited its id no longer matches,
+  and a backfill treats it as a source again, which is right for new content. A thought you gave its content
+  address on purpose is skipped by a backfill in the same way; the automatic on-store trigger consults no such
+  marker.
 - Unlike the automatic on-store trigger, `derive_existing` does not defer inside
   a caller-held `suspend_auto_commit()` window (or a raw `BEGIN`): the source is
   already durable, so the children simply join that transaction. A failed child

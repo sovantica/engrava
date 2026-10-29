@@ -242,15 +242,15 @@ class DreamingGates:
             below this value; defaults to ``0.40`` (calibrated on
             sentence-transformer embeddings whose member cosines
             cluster around 0.3-0.7). The cosine is computed as
-            ``dot / (||a|| * ||b||)``, which removes that formula's old
-            magnitude sensitivity in the common case but is not an exact
-            transform in floating-point arithmetic, and changes which
-            side of this threshold several non-finite and overflowing
-            input shapes land on (in both directions) relative to the
-            pre-0.7 raw dot product — see ``cluster_cohesion_score`` in
-            ``engrava.extensions.dreaming_cluster_quality`` for the
-            executed cases and the 0.6 -> 0.7 upgrade note for what to
-            check if this threshold was tuned before that change.
+            ``dot / (||a|| * ||b||)`` on vectors scaled by their largest
+            absolute component, so finite input of any magnitude gives
+            its true cosine. A cluster whose embeddings have a
+            non-finite component, a zero vector or more than one width
+            cannot be measured and is flagged whatever this value is;
+            see ``cluster_cohesion_score`` in
+            ``engrava.extensions.dreaming_cluster_quality``. The 0.6 -> 0.7
+            upgrade note says what to check if this threshold was tuned
+            before the cosine replaced the raw dot product.
         cluster_quality_external_homogeneity_threshold: External-source
             homogeneity threshold passed to
             ``is_external_source_homogeneous``.  A cluster is flagged
