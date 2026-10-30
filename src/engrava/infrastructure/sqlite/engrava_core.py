@@ -112,6 +112,7 @@ from engrava.domain.protocols.dreaming import DreamingConsolidatorProtocol
 from engrava.domain.protocols.embedding_provider import RoleAwareEmbeddingProvider
 from engrava.domain.protocols.hooks import DefaultEngravaHooks, EngravaHooksProtocol
 from engrava.domain.scope import (
+    DEFAULT_SCOPE_KEY,
     MALFORMED_SCOPE_KEY,
     SCOPE_KEY,
     ScopeKey,
@@ -286,6 +287,13 @@ from engrava.infrastructure.sqlite.hygiene import (
 )
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
 from engrava.infrastructure.sqlite.json_depth import sqlite_json_max_depth
+from engrava.infrastructure.sqlite.scope_partitions import (
+    DEFAULT_ROW,
+    NAME_ROW,
+    metadata_transport,
+    partition_order,
+    scope_partition_query,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -9341,6 +9349,58 @@ class SqliteEngravaCore:
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
 
+    async def scope_partitions(self, *, lifecycle_status: str = "ACTIVE") -> list[ScopeKey]:
+        """Return the distinct scope partition keys of the thoughts in a lifecycle status.
+
+        One key per scope, from one query: the default scope (the absent key and a
+        JSON ``null``), each scope name, each legacy value outside the scope
+        grammar (a number, a boolean, an object, an array, an off-grammar
+        string, kept apart by the key's JSON type), and one malformed key for
+        every thought whose ``metadata_json`` is not valid JSON. The default and
+        the valid keys carry the filter that selects their thoughts
+        (:meth:`~engrava.domain.scope.ScopeKey.selector`); the others carry none,
+        so a caller that reads a partition skips them, and discovery itself never
+        fails on them.
+
+        SQL decides a thought's key only for the default scope and for a name inside
+        the scope grammar, read with the exact reader the scope filter uses. Every other
+        thought's whole document is decoded in Python by the same decoder the stored
+        record is read with, so a number keeps its identity (``1.0000000000000002``
+        stays apart from ``1.0``, ``-0.0`` from ``0.0``) and a document Python cannot
+        read is the malformed key.
+
+        A document stored as text that SQLite reads but Python cannot decode (text
+        after a NUL character, an integer past Python's digit limit, bytes that are not
+        valid text) is a damaged record. When its ``scope`` member is absent, ``null`` or a
+        name inside the grammar, it is reported under the partition its filter reader
+        names, which is the partition a read meets it in. A document stored as a BLOB is
+        always decoded in Python, so one it cannot decode is the malformed key.
+
+        Expired thoughts are included: the answer depends on the lifecycle status alone.
+
+        Args:
+            lifecycle_status: The lifecycle status whose thoughts are grouped.
+                Defaults to ``"ACTIVE"``.
+
+        Returns:
+            The distinct keys: the default key first, then the valid names in
+            name order, then the off-grammar keys by JSON type and text, then the
+            malformed key. Empty when no thought has the status.
+
+        """
+        codec = await self._database_codec()
+        sql, params = scope_partition_query(utf8=codec == _PAYLOAD_CODECS["UTF-8"])
+        cursor = await self._db.execute(sql, (*params, lifecycle_status))
+        keys: set[ScopeKey] = set()
+        for kind, name, document in await cursor.fetchall():
+            if kind == DEFAULT_ROW:
+                keys.add(DEFAULT_SCOPE_KEY)
+            elif kind == NAME_ROW:
+                keys.add(scope_key_of_value(_stored_text(name, codec=codec)))
+            else:
+                keys.add(_scope_key_of_stored(document, codec=codec))
+        return sorted(keys, key=partition_order)
+
     async def delete_thought(
         self, thought_id: str, *, expected_revision: RevisionToken | None = None
     ) -> bool:
@@ -10594,6 +10654,7 @@ class SqliteEngravaCore:
         *,
         source: str,
         thought_type_value: str,
+        filters: MetadataFilter | None = None,
     ) -> bool:
         """Check whether any thought with an exact source and thought_type exists.
 
@@ -10608,6 +10669,14 @@ class SqliteEngravaCore:
             source: Exact ``source`` field value to match.
             thought_type_value: ``thought_type`` enum string (e.g.
                 ``"REFLECTION"``).
+            filters: Optional
+                :class:`~engrava.domain.models.filters.MetadataFilter` over the
+                thought's own ``metadata`` (the same predicate
+                ``list_thoughts(filters=...)`` takes). Only a thought that passes
+                it counts, so a thought in another scope does not stand in for
+                this one. ``None`` (or an empty filter) leaves the check
+                unchanged. A row whose ``metadata_json`` is malformed JSON never
+                matches a non-empty filter.
 
         Returns:
             ``True`` if at least one matching thought exists.
@@ -10619,9 +10688,16 @@ class SqliteEngravaCore:
             ... )  # doctest: +SKIP
 
         """
+        clauses = ["thought_type = ?", "source = ?"]
+        params: list[object] = [thought_type_value, source]
+        metadata_clause = compile_effective_predicate(filters, None, column="metadata_json")
+        if metadata_clause is not None:
+            fragment, metadata_params = metadata_clause
+            clauses.append(fragment)
+            params.extend(metadata_params)
         cursor = await self._db.execute(
-            "SELECT thought_id FROM thought WHERE thought_type = ? AND source = ? LIMIT 1",
-            (thought_type_value, source),
+            f"SELECT thought_id FROM thought WHERE {' AND '.join(clauses)} LIMIT 1",  # noqa: S608
+            params,
         )
         return await cursor.fetchone() is not None
 
@@ -10699,6 +10775,65 @@ class SqliteEngravaCore:
         )
         rows = await cursor.fetchall()
         return [str(row["to_thought_id"]) for row in rows]
+
+    async def _consolidated_member_scope_states(
+        self, reflection_id: str
+    ) -> list[tuple[str, str, ScopeKey]]:
+        """Return each source thought of a REFLECTION with its lifecycle status and scope key.
+
+        The scope-aware counterpart of :meth:`consolidated_source_statuses` and
+        :meth:`consolidated_member_ids`, in one indexed join: a REFLECTION lives in
+        one scope, and a source counts toward it only while it sits there.
+
+        Args:
+            reflection_id: UUID of the REFLECTION.
+
+        Returns:
+            ``(thought_id, lifecycle_status, scope_key)`` for each ``CONSOLIDATED_FROM``
+            edge leaving ``reflection_id`` whose target row exists; empty when there
+            is none. The scope key is the one the decoded ``metadata_json`` of the source
+            has (the same decoder as :meth:`scope_partitions` uses), never a value SQLite
+            extracted.
+
+        """
+        codec = await self._database_codec()
+        document = metadata_transport("t.metadata_json", utf8=codec == _PAYLOAD_CODECS["UTF-8"])
+        cursor = await self._db.execute(
+            "SELECT t.thought_id AS thought_id, t.lifecycle_status AS lifecycle_status, "  # noqa: S608
+            f"{document} AS metadata_json "
+            "FROM edge e JOIN thought t ON e.to_thought_id = t.thought_id "
+            "WHERE e.from_thought_id = ? AND e.edge_type = 'CONSOLIDATED_FROM'",
+            (reflection_id,),
+        )
+        return [
+            (
+                str(row["thought_id"]),
+                str(row["lifecycle_status"]),
+                _scope_key_of_stored(row["metadata_json"], codec=codec),
+            )
+            for row in await cursor.fetchall()
+        ]
+
+    async def _scope_key_of_thought_id(self, thought_id: str) -> ScopeKey | None:
+        """Return the scope partition key of one thought's current ``metadata_json``.
+
+        Args:
+            thought_id: UUID of the thought.
+
+        Returns:
+            The key the decoded ``metadata_json`` has (see
+            :meth:`_consolidated_member_scope_states`), or ``None`` when no such
+            thought exists.
+
+        """
+        codec = await self._database_codec()
+        document = metadata_transport("metadata_json", utf8=codec == _PAYLOAD_CODECS["UTF-8"])
+        cursor = await self._db.execute(
+            f"SELECT {document} AS metadata_json FROM thought WHERE thought_id = ?",  # noqa: S608
+            (thought_id,),
+        )
+        row = await cursor.fetchone()
+        return None if row is None else _scope_key_of_stored(row["metadata_json"], codec=codec)
 
     # ------------------------------------------------------------------
     # Auto-embed helper
@@ -10921,6 +11056,13 @@ class SqliteEngravaCore:
         :meth:`update_thought`, so metadata/priority churn leaves dependent
         REFLECTION centroids untouched.
 
+        **Only members in the REFLECTION's scope count.** A REFLECTION lives in
+        one scope (``metadata["scope"]``; absent is the default scope), and a
+        member that has since moved to another scope no longer feeds its
+        centroid, whatever vector it now holds. When no member is left in scope
+        the centroid stays as it is, and the orphan sweep retires the REFLECTION
+        at its next run.
+
         **Same asynchronous-completion shape as the auto-embed above, closed
         differently.** Like :meth:`_auto_embed_thought`, this runs outside
         :attr:`_write_lock` (:meth:`update_thought` releases it before
@@ -10952,9 +11094,14 @@ class SqliteEngravaCore:
         rebound = 0
         for reflection_id in reflection_ids:
             async with self._write_lock:
-                member_ids = await self.consolidated_member_ids(reflection_id)
+                reflection_scope = await self._scope_key_of_thought_id(reflection_id)
+                if reflection_scope is None:
+                    continue
+                members = await self._consolidated_member_scope_states(reflection_id)
                 member_vectors: list[list[float]] = []
-                for member_id in member_ids:
+                for member_id, _status, member_scope in members:
+                    if member_scope != reflection_scope:
+                        continue
                     embedding = await self.get_embedding(member_id)
                     if embedding is None:
                         continue
@@ -11706,6 +11853,7 @@ class SqliteEngravaCore:
         threshold: float = 0.0,
         *,
         include_archived: bool = False,
+        filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[tuple[str, float]]:
         """Cosine similarity search — delegates to sqlite-vec if available.
@@ -11746,6 +11894,15 @@ class SqliteEngravaCore:
                 eligibility class as expired rows. When ``True`` archived rows
                 are re-admitted for this call (the "search my archive" escape
                 hatch), without restoring them.
+            filters: Optional
+                :class:`~engrava.domain.models.filters.MetadataFilter` over the
+                thought's own ``metadata`` (the predicate ``search_hybrid``'s
+                ``filters`` takes). It is applied in the ``WHERE`` before cosine
+                and ``top_k``, so a thought it excludes is never returned and never
+                takes a slot: a neighbour that passes it is found however many
+                closer ones do not. A filter takes the exhaustive numpy path, as
+                ``_filter_clause`` does. ``None`` (or an empty filter) leaves the
+                search unchanged.
             _filter_clause: Internal. A compiled
                 ``(sql_fragment, params)`` metadata predicate (referencing
                 ``t.metadata_json``). When supplied the exhaustive numpy path
@@ -11785,6 +11942,7 @@ class SqliteEngravaCore:
             top_k=top_k,
             threshold=threshold,
             include_archived=include_archived,
+            filters=filters,
             _filter_clause=_filter_clause,
         )
 
@@ -12565,9 +12723,10 @@ class SqliteEngravaCore:
         A REFLECTION is a derived synthesis of a live cluster. Once **every**
         thought it was consolidated from is no longer ``ACTIVE`` (all
         ``ARCHIVED`` / ``DONE`` — i.e. the synthesis now summarises nothing
-        live), or every ``CONSOLIDATED_FROM`` edge it had is gone because its
-        sources were hard-deleted (see the dreaming-sourced case below), the
-        REFLECTION is retired ``ACTIVE -> ARCHIVED``. This is the shared
+        live), or has left the REFLECTION's scope, or every ``CONSOLIDATED_FROM``
+        edge it had is gone because its sources were hard-deleted (see the
+        dreaming-sourced case below), the REFLECTION is retired
+        ``ACTIVE -> ARCHIVED``. This is the shared
         store-owned implementation used both by dreaming consolidation and by
         the Memory Hygiene GC stage (run there **before** any delete so no
         REFLECTION is left summarising a cluster the delete would empty).
@@ -12616,8 +12775,13 @@ class SqliteEngravaCore:
 
         Guards:
 
-        * **100% threshold** — a REFLECTION with at least one still-ACTIVE source
-          is kept; the synthesis still summarises live members.
+        * **100% threshold**: a REFLECTION with at least one live source is
+          kept; the synthesis still summarises live members. A source is live
+          when it is ``ACTIVE`` **and** in the REFLECTION's own scope
+          (``metadata["scope"]``; absent is the default scope), so a REFLECTION
+          whose members all moved to another scope is retired, and so is a legacy
+          default-scope REFLECTION whose members all sit in other scopes. A mixed
+          legacy REFLECTION that still has one live default-scope member stays.
         * **Deleted-sources retirement** — a REFLECTION has no remaining
           ``CONSOLIDATED_FROM`` edges either because it never had any
           (defensive: malformed / legacy), or because every source it was

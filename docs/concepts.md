@@ -390,6 +390,14 @@ index and no migration.
   so identical content in two scopes is two thoughts, and `upsert_by_hash()` never re-tags another scope's row.
   A thought that a derived-records producer derives takes its source's scope (see
   [the derived-records seam](extension-hooks.md#1a-derived-records-extension-seam)).
+- **Search and dreaming.** A search that passes a filter on `$.scope` counts only included rows in every
+  bound it applies: an edge to a thought in another scope takes no neighbour slot, and a REFLECTION source in
+  another scope does not count toward the expansion ceiling (see
+  [Scoped retrieval](search.md#scoped-retrieval)). The keyword arm's BM25 statistics stay store-wide, so another
+  scope's text can still reorder an in-scope keyword result. Dreaming consolidates, links, clusters and reflects
+  one scope at a time: each scope has its own candidate window and promotion budgets, its dream edges and
+  clusters stay inside it, each REFLECTION carries its scope, and the orphan sweep counts a REFLECTION's
+  members only in that scope (see [One scope at a time](dreaming.md#one-scope-at-a-time)).
 - **Reading a scope.** Pass a `MetadataFilter` on `$.scope` (see [Scoped retrieval](search.md#scoped-retrieval)):
   `FieldPredicate("$.scope", FieldOp.EQ, "team-a")` for one scope, or
   `FieldPredicate("$.scope", FieldOp.IN, ("team-a", None))` for a scope plus the default one.

@@ -85,6 +85,7 @@ _DREAMING_STORE_CAPABILITIES = {
     "list_edges",
     "list_thoughts",
     "retire_orphan_reflections",
+    "scope_partitions",
     "search_similar",
     "store_embedding",
     "suspend_auto_commit",

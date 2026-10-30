@@ -27,7 +27,8 @@ commands: a non-empty ``extensions`` map is arbitrary caller code the view canno
 vouch for, so it is refused) and the reads a read-only consumer needs that the protocol does not
 declare: :meth:`count_thoughts`, :meth:`search_reflections_only`,
 :meth:`consolidated_member_ids`, :meth:`consolidated_source_statuses`,
-:meth:`reflections_consolidated_from` and :meth:`thought_exists_by_source`, plus
+:meth:`reflections_consolidated_from`, :meth:`thought_exists_by_source` and
+:meth:`scope_partitions`, plus
 the two counters :attr:`fts_match_failure_count` and
 :attr:`vector_arm_degradation_count`.  Every forwarded read accepts exactly the
 keywords of the store method it forwards.  The sets of names beyond the
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
     from engrava.domain.models.versioned import RevisionToken, Versioned
     from engrava.domain.protocols.hooks import MindQLExtension
+    from engrava.domain.scope import ScopeKey
     from engrava.mindql.executor import MindQLResult
     from engrava.mindql.parser import MindQLQuery
 
@@ -117,6 +119,7 @@ _READS_BEYOND_THE_READ_PROTOCOL: frozenset[str] = frozenset(
         "consolidated_source_statuses",
         "reflections_consolidated_from",
         "thought_exists_by_source",
+        "scope_partitions",
     }
 )
 
@@ -264,8 +267,18 @@ class _StoreReadsBeyondTheProtocol(Protocol):
         """Return REFLECTION ids that were consolidated from a source thought."""
         ...
 
-    async def thought_exists_by_source(self, *, source: str, thought_type_value: str) -> bool:
+    async def thought_exists_by_source(
+        self,
+        *,
+        source: str,
+        thought_type_value: str,
+        filters: MetadataFilter | None = None,
+    ) -> bool:
         """Check whether any thought with an exact source and thought_type exists."""
+        ...
+
+    async def scope_partitions(self, *, lifecycle_status: str = "ACTIVE") -> list[ScopeKey]:
+        """Return the distinct scope partition keys of the thoughts in a lifecycle status."""
         ...
 
 
@@ -315,7 +328,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     The reads a read-only consumer needs beyond the read protocol
     (``count_thoughts``, ``search_reflections_only``, ``consolidated_member_ids``,
     ``consolidated_source_statuses``, ``reflections_consolidated_from``,
-    ``thought_exists_by_source`` and the two health counters) are forwarded the
+    ``thought_exists_by_source``, ``scope_partitions`` and the two health counters)
+    are forwarded the
     same way, and every forwarded read accepts the store method's full keyword set.
 
     Args:
@@ -553,6 +567,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         threshold: float = 0.0,
         *,
         include_archived: bool = False,
+        filters: MetadataFilter | None = None,
     ) -> list[tuple[str, float]]:
         """Search for thoughts similar to the query vector.
 
@@ -568,6 +583,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             include_archived: When ``False`` (default) archived thoughts are
                 excluded; when ``True`` they are re-admitted for this call.
                 Forwarded verbatim to the wrapped store.
+            filters: Optional metadata filter over the thought's own
+                ``metadata``, applied before ``top_k``. Forwarded verbatim to
+                the wrapped store.
 
         Returns:
             List of (thought_id, similarity_score) tuples, sorted descending.
@@ -579,6 +597,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 top_k=top_k,
                 threshold=threshold,
                 include_archived=include_archived,
+                filters=filters,
             )
 
     async def search_fts(
@@ -955,12 +974,20 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         async with self._reading():
             return await store.reflections_consolidated_from(source_id)
 
-    async def thought_exists_by_source(self, *, source: str, thought_type_value: str) -> bool:
+    async def thought_exists_by_source(
+        self,
+        *,
+        source: str,
+        thought_type_value: str,
+        filters: MetadataFilter | None = None,
+    ) -> bool:
         """Check whether any thought with an exact source and thought_type exists (delegated read).
 
         Args:
             source: Exact ``source`` field value to match.
             thought_type_value: ``thought_type`` enum string (e.g. ``"REFLECTION"``).
+            filters: Optional metadata filter over the thought's own ``metadata``;
+                only a thought that passes it counts. Forwarded verbatim.
 
         Returns:
             ``True`` if at least one matching thought exists.
@@ -969,8 +996,22 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         store = cast("_StoreReadsBeyondTheProtocol", self._inner)
         async with self._reading():
             return await store.thought_exists_by_source(
-                source=source, thought_type_value=thought_type_value
+                source=source, thought_type_value=thought_type_value, filters=filters
             )
+
+    async def scope_partitions(self, *, lifecycle_status: str = "ACTIVE") -> list[ScopeKey]:
+        """Return the distinct scope partition keys of a lifecycle status (delegated read).
+
+        Args:
+            lifecycle_status: The lifecycle status whose thoughts are grouped.
+
+        Returns:
+            The distinct partition keys, in the wrapped store's order.
+
+        """
+        store = cast("_StoreReadsBeyondTheProtocol", self._inner)
+        async with self._reading():
+            return await store.scope_partitions(lifecycle_status=lifecycle_status)
 
     async def execute_mindql(
         self,

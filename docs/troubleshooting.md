@@ -196,6 +196,9 @@ the count at zero. Check them in this order:
    `max_p1_fraction` of the store (default `0.05`), rounded down but never below
    one thought, minus the thoughts that are already P1, so a small store has
    only a few slots and none once its P1 count has reached that number.
+   With more than one scope both caps apply per scope partition: `max_promoted_per_run`
+   to each partition's promotions, and `max_p1_fraction` of the partition's size against
+   its own P1 count (see [Dreaming: One scope at a time](dreaming.md#one-scope-at-a-time)).
 
 **Fix.**
 

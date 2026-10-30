@@ -82,8 +82,51 @@ class DreamingSignalProtocol(Protocol):
 
 
 @dataclass(frozen=True)
+class PartitionOutcome:
+    """What one scope partition contributed to a dreaming consolidation run.
+
+    A run works one scope partition at a time, so the values that depend on
+    the candidate pool (the redistributed signal weights, the P1 budget) differ
+    from one partition to the next. ``ConsolidationResult.partitions`` holds one
+    outcome per partition that ran.
+
+    Attributes:
+        scope: The partition's scope name, or ``None`` for the default scope.
+        candidates_evaluated: Number of thoughts assessed in this partition.
+        promoted_ids: Thought IDs promoted in this partition.
+        promotion_capped: Whether promotion in this partition stopped at the
+            P1 fraction cap.
+        p1_fraction_after: Fraction of this partition's thoughts at P1 after
+            the run.
+        active_signal_weights: Effective per-signal weights over this
+            partition's candidates, after inactive signal redistribution.
+        flat_signals: Sorted names of configured signals that were inactive
+            in this partition.
+
+    Examples:
+        >>> PartitionOutcome(scope="team", candidates_evaluated=3).scope
+        'team'
+
+    """
+
+    scope: str | None
+    candidates_evaluated: int
+    promoted_ids: list[str] = field(default_factory=list)
+    promotion_capped: bool = False
+    p1_fraction_after: float = 0.0
+    active_signal_weights: dict[str, float] = field(default_factory=dict)
+    flat_signals: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class ConsolidationResult:
     """Result of a dreaming consolidation run.
+
+    A run works one scope partition at a time (see ``partitions``). The counts
+    are sums over the partitions that ran, ``promoted_ids`` concatenates their
+    promotions in partition order (the default scope first, then the others by
+    name), and ``scores`` is the union of their scores. A store that uses only
+    the default scope is one partition, and its result is the partition's.
 
     Attributes:
         candidates_evaluated: Total number of thoughts assessed.
@@ -94,12 +137,19 @@ class ConsolidationResult:
         edges_created: Number of edges created during this run.
         reflections_created: Number of reflection thoughts created from
             clusters during this run.
-        promotion_capped: Whether promotion stopped at the P1 fraction cap.
-        p1_fraction_after: Fraction of the corpus at P1 after this run.
+        promotion_capped: Whether promotion stopped at the P1 fraction cap in
+            any partition.
+        p1_fraction_after: Fraction of the whole store at P1 after this run.
         orphans_retired: Number of orphaned reflections retired this run.
         active_signal_weights: Effective per-signal weights after inactive
-            signal redistribution.
+            signal redistribution. The partition's own when exactly one
+            partition ran; empty when several ran, because each partition has
+            its own (see ``partitions``).
         flat_signals: Sorted names of configured signals that were inactive.
+            The partition's own when exactly one partition ran; empty when
+            several ran.
+        partitions: One outcome per scope partition that ran, in the order the
+            run took them. Empty for a run that found no candidate.
 
     Examples:
         >>> result = ConsolidationResult(
@@ -124,6 +174,7 @@ class ConsolidationResult:
     orphans_retired: int = 0
     active_signal_weights: dict[str, float] = field(default_factory=dict)
     flat_signals: list[str] = field(default_factory=list)
+    partitions: list[PartitionOutcome] = field(default_factory=list)
 
 
 #: Model identifier under which a reflection centroid embedding is stored.

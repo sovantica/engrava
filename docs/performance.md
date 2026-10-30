@@ -243,6 +243,9 @@ clustering algorithm:
   agglomerative-clustering candidate query: keep it bounded on large stores.
   It is not a global cap on every thought a pass examines, and it does not
   bound the LPA path, which reads the existing dream-edge graph in full.
+  The bound applies to each scope partition's query, so on a store that uses
+  scopes a pass's work grows with the number of scopes (see
+  [Dreaming: One scope at a time](dreaming.md#one-scope-at-a-time)).
 - Clustering has two backends via `extensions.dreaming.clustering_backend`
   (`"numpy"` default, or `"python"`); `numpy` is faster for the similarity math
   on larger candidate sets.

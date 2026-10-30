@@ -81,6 +81,68 @@ Walking the journey:
 
 The rest of this page is the knob-by-knob reference for each phase.
 
+## One scope at a time
+
+A consolidation run works one **scope partition** at a time (see
+[Memory scopes](concepts.md#memory-scopes)). A thought's scope is the string at
+`metadata["scope"]`; the default scope (no `scope` key, or `null`) is one partition and
+every scope name is another. The run takes the default scope first, then the scope
+names in name order. A store that uses only the default scope is one partition and
+consolidates as it always did. Its neighbour search for dream edges keeps the path it
+always used, a `vec0` index included; once a second scope exists, every partition's
+search carries the scope filter, which scans every vector exactly.
+
+Every stage reads only its partition's thoughts, so a thought of one scope takes no
+slot in, and adds no statistic to, another scope's pass:
+
+| Stage | What belongs to the partition |
+|---|---|
+| Candidates | Up to `candidates_limit` ACTIVE thoughts of the partition: a large scope cannot push another scope's candidates out of the window |
+| Promotion | The redistributed signal weights (a signal that is flat in one scope can be active in another), `DreamingContext.total_thoughts`, the `max_p1_fraction` budget (the partition's own size and its own P1 count) and the `max_promoted_per_run` cap |
+| Dream edges | The neighbour search is restricted to the promoted thought's scope before `top_k`, so the only similar thought of a scope is found behind any number of closer thoughts of another |
+| Clusters | The agglomerative and cold-start paths cluster the partition's candidates; the LPA path reads only the edges whose two endpoints are both in the partition, before its edge limit, so an edge across scopes bridges nothing |
+| Reflections | The TF-IDF corpus and the cross-cluster phrase counts come from the partition only; each REFLECTION carries the partition's scope (see [Reflections](#reflections-meta-consolidation)) |
+| Early-stop guard | The count `clustering_min_new_candidates` compares is remembered per partition, so one scope's growth neither triggers nor suppresses another's clustering |
+
+The [orphan sweep](#orphan-sweep) runs once per consolidation call for the whole
+store, and reads each REFLECTION's own scope.
+
+**Budgets and windows are per scope, and so is the work.** A run lists the candidates
+of each partition, counts each partition's P1 thoughts and clusters each partition, and
+each partition spends its own promotion budgets. A run's total work, and the total
+number of promotions it can make, therefore grow with the number of scopes in use:
+with `max_promoted_per_run: 20` and three scopes, a run can promote up to 60 thoughts.
+A partition with no ACTIVE candidate does nothing.
+
+**Scopes outside the grammar are skipped.** A stored `scope` that is not within the
+grammar (a number, a boolean, an object, a list, an off-grammar string; only hand-written
+SQL can leave one) and a thought whose `metadata` is not valid JSON each form a partition
+that has no valid scope for a REFLECTION to carry. A run does not promote, link or cluster
+those thoughts; it logs one `INFO` line per run naming how many such partitions it skipped.
+Consolidation resumes once their scope is valid (see
+[Upgrading](upgrade.md#version-notes) for how to list them). A document that SQLite
+reads but Python cannot decode (text after a NUL character, an integer past Python's digit
+limit, bytes that are not valid text) is a damaged record, see
+[Error handling](error-handling.md). When it is stored as text and its `scope` is absent,
+`null` or a name inside the grammar, it is listed under the partition that scope names, which
+is where a read meets it. A document stored as a BLOB is always decoded in Python, so one
+Python cannot decode is listed with the malformed documents.
+
+**The result.** `ConsolidationResult.partitions` holds one `PartitionOutcome` per
+partition that ran (the type is in `engrava.domain.dreaming`), with the partition's
+`scope` (`None` for the default scope), `candidates_evaluated`, `promoted_ids`,
+`promotion_capped`, its own `p1_fraction_after`, `active_signal_weights` and
+`flat_signals`. The result's own fields are summed or merged from them, as the
+[table below](#consolidationresult-fields) says. The summary log keeps its one line with
+the run totals and, only when more than one partition ran, adds one line per partition.
+
+**Custom stores.** The partitioned run reads the store only through
+`DreamingStoreProtocol`: `scope_partitions()` lists the partitions, the metadata
+`filters` of `list_thoughts()` and `count_thoughts()`, the `endpoint_filters` of
+`list_edges()`, `search_similar(filters=)` and `thought_exists_by_source(filters=)`
+carry each partition's filter. A store that implements the protocol without SQL runs
+the same way.
+
 ## Quick start
 
 ```python
@@ -188,7 +250,7 @@ a promotion.
 |------|-------|---------|-------------|
 | Minimum age | `min_age_cycles` | `1` | `current_cycle - created_cycle` must be >= this value.  Prevents promoting thoughts that were just created in the same cycle. |
 | Confirmation count | `min_confirmations` | `2` | `confirmation_count` must be >= this value.  **Bypassed** when `allow_zero_confirmation` is `True` (the default). |
-| Max promoted | `max_promoted_per_run` | `20` | Cap on the number of promotions per consolidation run. |
+| Max promoted | `max_promoted_per_run` | `20` | Cap on the number of promotions per consolidation run, in each [scope partition](#one-scope-at-a-time). |
 
 ### `allow_zero_confirmation`
 
@@ -226,9 +288,12 @@ metadata-driven filter, including the confidence threshold.
 The remaining caps operate at different stages:
 
 - `candidates_limit` (default `200`) bounds the ACTIVE promotion query and each
-  type query used by agglomerative clustering;
-- `max_promoted_per_run` (default `20`) limits writes in one promotion phase;
-- `max_p1_fraction` (default `0.05`) limits the corpus-wide P1 population;
+  type query used by agglomerative clustering, in each
+  [scope partition](#one-scope-at-a-time);
+- `max_promoted_per_run` (default `20`) limits writes in one promotion phase, in
+  each scope partition;
+- `max_p1_fraction` (default `0.05`) limits the P1 population of each scope
+  partition (the whole corpus when only the default scope is used);
 - `min_cluster_size` / `max_cluster_size` (defaults `3` / `200`) reject clusters
   that are too small or too broad, but not symmetrically: `max_cluster_size`
   is applied once, to the **raw** cluster, before eligibility filtering; only
@@ -236,8 +301,8 @@ The remaining caps operate at different stages:
   count. A raw cluster over `max_cluster_size` is rejected even if filtering
   would have brought it back under the cap;
 - `clustering_min_new_candidates` (default `50`) skips repeat clustering when
-  the eligible ACTIVE population has not grown enough. It does not skip signal
-  scoring, promotion, or edge creation.
+  the eligible ACTIVE population of a scope partition has not grown enough. It
+  does not skip signal scoring, promotion, or edge creation.
 
 ## Signals
 
@@ -363,6 +428,9 @@ neighbours by embedding similarity.  This persists the dream's
 structural knowledge in the graph so it survives application restarts.
 
 Edges are created with `source=KnowledgeSource.DREAMING` for attribution.
+The neighbours of a promoted thought are the nearest thoughts **of its own scope**:
+the search carries the scope filter before `top_k`, so a dream edge never joins two
+scopes (see [One scope at a time](#one-scope-at-a-time)).
 
 ### Configuration
 
@@ -423,7 +491,9 @@ final_score[C] += graph_weight * boost[C]
 ```
 
 A neighbour outside the fusion pool contributes `0`, not its own fts/vector
-score: only pool members' base scores propagate.
+score: only pool members' base scores propagate. In a search with a metadata
+`filters=`, a neighbour the filter excludes takes no neighbour slot either (see
+[Scoped retrieval](search.md#scoped-retrieval)).
 
 ### Configuration
 
@@ -549,6 +619,7 @@ higher-order abstraction over a cluster of related thoughts:
 | `priority` | `reflection_default_priority` (`P2` by default) |
 | `source` | `"dreaming:<cluster_hash>"` (hex-16) |
 | `source_type` | `KnowledgeSource.DREAMING` |
+| `metadata` | `{"scope": "<name>"}` for a reflection over a named scope; empty for the default scope |
 | Edges | `CONSOLIDATED_FROM` -> every cluster member |
 
 The v2 content payload preserves the legacy `member_ids`, `keywords`, and
@@ -580,10 +651,15 @@ summaries belong in downstream extensions, not in the core graph layer.
 
 ### How clustering works
 
-Two algorithms are available via `DreamingGates.cluster_algorithm`:
+Clustering runs inside one [scope partition](#one-scope-at-a-time) at a time: a thought
+of another scope cannot join two otherwise separate components of this one (three
+vectors at 0, 40 and 80 degrees would chain into one cluster through the middle one if
+it could). Two algorithms are available via `DreamingGates.cluster_algorithm`:
 
 **`"lpa"` (default): Label Propagation Algorithm**
-- Operates over the ASSOCIATED dream-edge graph built in phase 2.
+- Operates over the ASSOCIATED dream-edge graph built in phase 2: the edges whose two
+  endpoints are in the partition, read before the 5,000-edge limit of that read, so
+  another scope's edges cannot crowd the partition's out of it.
 - Deterministic via seeded PRNG (`seed=42` by default).
 - O(E * iterations), no external dependencies.
 - Works when the graph is dense enough to form communities.
@@ -628,9 +704,9 @@ clusters (and REFLECTIONs) before any dream edges exist.
 Before creating a REFLECTION, the extension derives a 16-hex content-hash
 from the sorted, **eligibility-filtered** member IDs, the same subset the
 metadata-aware eligibility filter above narrows the raw cluster down to, not
-the raw cluster itself, and checks whether any REFLECTION with
+the raw cluster itself, and checks whether any REFLECTION of the same scope with
 `source = "dreaming:<hash>"` already exists via
-`SELECT ... WHERE thought_type = ? AND source = ? LIMIT 1`. **This is not an
+`SELECT ... WHERE thought_type = ? AND source = ? AND <scope filter> LIMIT 1`. **This is not an
 O(1) index lookup**: the schema indexes `thought(thought_type)` but not
 `thought(source)`, so `EXPLAIN QUERY PLAN` shows the query using
 `idx_thought_type` and then scanning every matching row for the `source`
@@ -642,6 +718,14 @@ yield a new REFLECTION.
 
 Re-running `run_consolidation()` on unchanged data creates zero
 duplicate REFLECTIONs.
+
+**Scope.** In the default scope the hash covers the member IDs alone, as it
+always did, so no existing REFLECTION is created again. In any other scope the
+hash covers the scope name too, and the lookup tests only REFLECTIONs of that
+scope. So a REFLECTION in another scope with the same source (one a caller moved
+there, or a legacy default-scope REFLECTION over the same members) no longer
+stands in for this scope's own. An archived REFLECTION of the same scope still
+does.
 
 ### Members of an active reflection
 
@@ -669,8 +753,10 @@ exclusion leaves decides what happens:
 - **None left.** Every eligible member is already in an active REFLECTION, so
   there is nothing new to summarise and the cluster is skipped.
 
-A REFLECTION created by dreaming carries no `scope` key, so it counts for
-members in the default scope.
+A REFLECTION created by dreaming carries its partition's scope (no `scope` key for
+the default scope), so it counts for members of that scope. A REFLECTION that a
+release before this rule created over members of a named scope carries no `scope`
+key, and counts for members of the default scope only.
 
 When the REFLECTION is retired (every source left `ACTIVE`, or it is archived),
 the exclusion ends, but the idempotence hash above still finds the retired
@@ -711,9 +797,14 @@ left the active set, so a stale synthesis can't keep resurfacing in search.
 Two cases retire a REFLECTION, both checked against the same protection rule
 first:
 
-- **All sources left ACTIVE.** Every thought the REFLECTION was consolidated
-  from is now `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`): the synthesis
-  now summarises nothing live.
+- **No source is live.** A source is live only while it is `ACTIVE` **and** in
+  the REFLECTION's own scope. A REFLECTION is retired when every thought it was
+  consolidated from is now `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`), or
+  has moved to another scope: the synthesis now summarises nothing that is
+  still in its scope. This also retires a legacy REFLECTION of the default
+  scope whose members all sit in other scopes. A mixed legacy REFLECTION that
+  still has one live default-scope member stays. Retirement archives, and
+  `restore_thought()` reverses it.
 - **Every source was hard-deleted.** Deleting a thought cascades its
   `CONSOLIDATED_FROM` edge away with it, so a REFLECTION whose sources were all
   hard-deleted (rather than archived) is left with zero resolvable edges. This
@@ -722,6 +813,11 @@ first:
   no edges that was not created by dreaming (for example built directly
   through the API) is left alone, the same defensive guard that has always
   kept a malformed or legacy zero-edge REFLECTION from being wrongly swept.
+
+A REFLECTION's centroid follows the same rule. When a member is re-embedded, the
+centroid is recomputed from the members that are in the REFLECTION's scope; a member
+that has moved to another scope no longer moves it, and when no member is left in
+scope the centroid stays as it was (the sweep retires the REFLECTION at its next run).
 
 **Protection applies here too.** A pinned REFLECTION, or one at a priority in
 `protected_priorities` (default `P1`), is never retired by this sweep: see
@@ -805,19 +901,23 @@ The cross-cluster boilerplate filter is controlled separately by
 
 ### `ConsolidationResult` fields
 
+The counts are sums over the [scope partitions](#one-scope-at-a-time) that ran; a
+store that uses only the default scope is one partition and the result is its own.
+
 | Field | Meaning |
 |---|---|
-| `candidates_evaluated` | Number of ACTIVE candidates in the bounded promotion pool |
-| `promoted_count` / `promoted_ids` | Promotions written and their thought IDs |
+| `candidates_evaluated` | Number of ACTIVE candidates in the bounded promotion pools, summed over the partitions |
+| `promoted_count` / `promoted_ids` | Promotions written and their thought IDs; the IDs run in partition order (the default scope first, then the scope names in name order) |
 | `skipped_gate_count` | Candidates rejected by age/confirmation gates |
 | `scores` | Computed score for every candidate in the pool, so `len(scores) == candidates_evaluated`. Every candidate is scored before its gate, metadata and threshold checks run, and scoring continues past the `max_promoted_per_run` cap: once the cap is reached the loop stops promoting, not scoring |
 | `edges_created` | New dream-created ASSOCIATED edges |
 | `reflections_created` | New REFLECTION thoughts |
-| `promotion_capped` | Whether the corpus-wide P1 fraction prevented a promotion |
-| `p1_fraction_after` | P1 share after the run |
-| `orphans_retired` | ACTIVE REFLECTIONs archived by the [orphan sweep](#orphan-sweep) (all sources left the active set, or all were hard-deleted), excluding protected ones |
-| `active_signal_weights` | Effective weights after flat-signal redistribution |
-| `flat_signals` | Configured signals dropped as inactive for this run (see [Signals](#signals)) |
+| `promotion_capped` | Whether the P1 fraction of any partition prevented a promotion |
+| `p1_fraction_after` | P1 share of the whole store after the run |
+| `orphans_retired` | ACTIVE REFLECTIONs archived by the [orphan sweep](#orphan-sweep) (no live source in their scope, or all sources were hard-deleted), excluding protected ones |
+| `active_signal_weights` | Effective weights after flat-signal redistribution: the partition's own when exactly one partition ran, empty when several ran (each outcome in `partitions` has its own) |
+| `flat_signals` | Configured signals dropped as inactive for this run (see [Signals](#signals)): the partition's own when exactly one partition ran, empty when several ran |
+| `partitions` | One `PartitionOutcome` per partition that ran, in run order: `scope` (`None` for the default scope), `candidates_evaluated`, `promoted_ids`, `promotion_capped`, its own `p1_fraction_after` (the share of the partition's thoughts at P1), `active_signal_weights` and `flat_signals`. Empty for a run that found no candidate |
 
 ### Querying reflections
 

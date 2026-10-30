@@ -425,12 +425,12 @@ operations.
 | `schedule_every_n_cycles` | `int` | `100` | Positive cadence consumed by `DreamingExtension.is_due()` / `run_if_due()`; Engrava does not start a background scheduler. |
 | `promote_threshold` | `float` | `0.7` | Promotion requires a redistributed weighted score strictly greater than this value. |
 | `signals` | `map[str, float]` | see below | Relative promotion-signal weights. A partial YAML map merges onto the defaults. Which signals are active in a run, and how their weights are combined, is described in [Signals](dreaming.md#signals). |
-| `candidates_limit` | `int` | `200` | Limit for the ACTIVE promotion pool and each agglomerative type query. The LPA path reads the existing dream-edge graph rather than applying this as a graph-edge cap. |
+| `candidates_limit` | `int` | `200` | Limit for the ACTIVE promotion pool and each agglomerative type query. The LPA path reads the existing dream-edge graph rather than applying this as a graph-edge cap. Applies to each scope partition's own query. |
 | `clustering_backend` | `"numpy" \| "python"` | `"numpy"` | Similarity backend for agglomerative clustering. `numpy` uses vectorised/chunked float32 matrix operations; `python` is the much slower O(n^2) debugging fallback. |
 | `top_keyphrases_count` | `int` | `3` | Number of TF-IDF keyphrases written to each v2 REFLECTION payload. |
 | `top_member_excerpts_count` | `int` | `5` | Number of priority/recency-ordered member excerpts written to a REFLECTION. |
 | `member_excerpt_max_chars` | `int` | `150` | Per-excerpt character cap, including a truncation suffix. |
-| `max_p1_fraction` | `float` | `0.05` | Population cap for P1 thoughts after promotion. `1.0` disables the cap; at least one P1 slot is retained for a non-empty corpus. |
+| `max_p1_fraction` | `float` | `0.05` | Population cap for P1 thoughts after promotion. `1.0` disables the cap; at least one P1 slot is retained for a non-empty corpus. Applied per scope partition, to its size against its own P1 count. |
 | `promote_targets` | `"OBS_ONLY" \| "REFL_ONLY" \| "ALL"` | `"OBS_ONLY"` | Thought types eligible for P1 promotion. It does not control the clustering pool. |
 | `reflection_default_priority` | `"P1" \| "P2" \| "P3"` | `"P2"` | Priority assigned to newly created REFLECTION thoughts. |
 | `eligible_perspectives` | `list[str] \| null` | `null` | Optional allow-list over `metadata.perspective`: `percept`, `utterance`, and/or `thought`. Missing annotations remain eligible. |
@@ -461,7 +461,7 @@ Promotion, clustering, and cluster-quality gates.
 |-----|------|---------|-------------|
 | `min_confirmations` | `int` | `2` | Minimum confirmation count when the confirmation gate is active. |
 | `min_age_cycles` | `int` | `1` | Minimum `current_cycle - created_cycle`; always enforced for promotion. |
-| `max_promoted_per_run` | `int` | `20` | Cap on promotions per consolidation run |
+| `max_promoted_per_run` | `int` | `20` | Cap on promotions per consolidation run, in each scope partition |
 | `allow_zero_confirmation` | `bool` | `true` | Bypass the confirmation gate for single-write batches. Set to `false` only when your application explicitly tracks confirmations. |
 | `min_cluster_size` | `int` | `3` | Minimum eligible members required to materialise a REFLECTION. Applied after metadata filtering too. |
 | `cluster_similarity_threshold` | `float` | `0.7` | Cosine link threshold for agglomerative clustering. Not used by LPA. |
@@ -469,7 +469,7 @@ Promotion, clustering, and cluster-quality gates.
 | `enable_reflections` | `bool` | `true` | Enable clustering and REFLECTION creation. Promotion and dream-edge creation still run when false. |
 | `cold_start_clustering` | `bool` | `false` | With `lpa`, fall back to agglomerative clustering only when the dream-edge graph is empty. |
 | `cluster_allowed_types` | `list[str]` | `["OBSERVATION"]` | Thought types admitted to the agglomerative candidate pool and counted by the clustering early-stop guard. The default prevents meta-reflection cascades. |
-| `clustering_min_new_candidates` | `int` | `50` | Skip clustering after the first run when the eligible ACTIVE count increased by fewer than this many records. `0` disables the guard. |
+| `clustering_min_new_candidates` | `int` | `50` | Skip clustering after the first run when the eligible ACTIVE count increased by fewer than this many records. `0` disables the guard. The count is remembered per scope partition. |
 | `max_cluster_size` | `int \| null` | `200` | Reject larger clusters instead of creating overly broad REFLECTIONs. `null` disables this guard. |
 | `cluster_quality_gating_enabled` | `bool` | `true` | Master switch for the content-quality checks below. Size and metadata eligibility gates remain active. |
 | `cluster_quality_persona_threshold` | `float` | `0.75` | Reject a cluster when the detected persona-member fraction reaches this value. |

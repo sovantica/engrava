@@ -311,6 +311,13 @@ Key properties:
   does not add thoughts to the result set.
 - **Deterministic**: neighbours are sorted by `edge.weight DESC`
   before the `max_neighbors` cap is applied.
+- **A filter applies to the neighbour before the cap**: in a search with
+  `filters=` (or `visibility=`, `thought_type=`, `lifecycle_status=`,
+  `priority=`), a neighbour the filter excludes is left out of the neighbour
+  fetch itself, before the `max_neighbors` cap, so it cannot take a slot from a
+  neighbour that passes. Without it, an edge to a thought in another scope could
+  push an in-scope neighbour out of a candidate's list and change an in-scope
+  result (see [Scoped retrieval](#scoped-retrieval)).
 - **Only live links between two thoughts count**: a self-edge (a thought linked
   to itself) and an edge whose `valid_until` is at or before now give no boost.
   Both are left out before the `max_neighbors` cap, so an excluded edge never
@@ -403,7 +410,9 @@ search:
 
 The per-reflection source cap keeps traversal bounded. A reflection with more
 than `graph_expansion_reflection_source_ceiling` lineage sources is skipped
-entirely, preventing a very large cluster from flooding the candidate pool.
+entirely, preventing a very large cluster from flooding the candidate pool. In a
+filtered search only the sources that pass the filter count toward that ceiling,
+so a source in another scope cannot make an in-scope reflection ineligible.
 These settings belong to `SearchConfig`; `search_hybrid()` has no per-query
 expansion override. When expansion adds or improves at least one candidate,
 `"graph_expansion"` appears in `HybridSearchResult.backends_used`.
@@ -515,6 +524,21 @@ silently returning nothing.
 > tenant isolation give each tenant its own store via `EngravaManager`
 > (see [migrating-from-other-memory.md](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy)).
 
+**An excluded row shapes nothing.** A row a filter excludes is never selected or
+returned, does not displace a result, takes no slot in any bounded window and adds no
+score term through its own membership (a neighbour edge, a member count). That holds at
+every site that is bounded or counts members: each search arm and the query-less
+window apply the filter before their limit; the graph signal's neighbour fetch applies
+it before the `max_neighbors` cap; and the reflection-source expansion applies it
+before the per-reflection source cap and counts only the sources that pass it toward
+`graph_expansion_reflection_source_ceiling`.
+
+**`search_similar(filters=)`.** The vector search takes the same `MetadataFilter` as a
+keyword-only `filters` argument (also on `ReadOnlyEngrava` and `EngravaReadProtocol`).
+It is applied before cosine and `top_k`, so the nearest rows that pass it are found
+however many closer rows do not. A filter takes the exhaustive scan, as a filtered
+`search_hybrid()` does, even on a store with a `vec0` backend.
+
 **Determinism.** Results are ordered by combined score descending, with ties
 broken by canonical `thought_id` ascending: a stable total order independent of
 the underlying scan order. (This tie-break is always applied, with or without a
@@ -525,6 +549,15 @@ filter.)
 > recompute term frequencies over the filtered subset; relative scores are
 > still computed against the whole corpus. This is the intended behaviour for a
 > query refinement within one memory.
+>
+> **The limit of "an excluded row shapes nothing".** Because the statistics are
+> store-wide, a document the filter excludes can still change an included
+> document's BM25 score, and through that score which included documents make the
+> keyword arm's window and the returned page, and in what order. It cannot appear
+> in the result or occupy a slot itself. Adding only out-of-scope documents can
+> therefore reorder an in-scope result; a per-scope index would be needed to remove
+> that, and the store does not keep one. For results that must not depend on another
+> scope's text, give that scope its own store file.
 
 ### De-fragmentation / collapse
 

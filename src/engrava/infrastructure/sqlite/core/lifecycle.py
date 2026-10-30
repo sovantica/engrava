@@ -1290,7 +1290,7 @@ class LifecycleService:
 
         Split out of :meth:`retire_orphan_reflections` to keep that method's
         own branch count within the linter's complexity budget while
-        preserving every check it documents: the 100%-non-ACTIVE rule, the
+        preserving every check it documents: the 100%-no-live-source rule, the
         dreaming-sourced deleted-edges rule, and the protection check -- see
         that method's docstring for the full rationale of each.
 
@@ -1302,13 +1302,22 @@ class LifecycleService:
             ``True`` if this candidate should be retired now.
 
         """
-        source_statuses = await self._core.consolidated_source_statuses(reflection_id)
+        sources = await self._core._consolidated_member_scope_states(reflection_id)
 
-        if source_statuses:
-            # Require 100% of the resolvable sources to be non-ACTIVE. The
-            # common case (still has an ACTIVE source) exits here on a single
-            # read, with no extra row fetch.
-            if any(status == LifecycleStatus.ACTIVE.value for status in source_statuses):
+        if sources:
+            # Require 100% of the resolvable sources to be dead. A source is live
+            # only while it is ACTIVE *and* in the REFLECTION's own scope: one that
+            # moved to another scope no longer sits in the synthesis it feeds. The
+            # common case (a live source) exits here on one read of the sources
+            # and one of the REFLECTION's scope, with no extra row fetch.
+            reflection_scope = await self._core._scope_key_of_thought_id(reflection_id)
+            if reflection_scope is None:
+                # Deleted by a concurrent task since Phase 1.
+                return False
+            if any(
+                status == LifecycleStatus.ACTIVE.value and scope == reflection_scope
+                for _member_id, status, scope in sources
+            ):
                 return False
             row = await self._core._get_thought_row(reflection_id)
             if row is None:

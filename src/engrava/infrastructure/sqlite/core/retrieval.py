@@ -361,10 +361,24 @@ class RetrievalEngine:
         threshold: float = 0.0,
         *,
         include_archived: bool = False,
+        filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_similar`; see its docstring."""
         require_non_negative_bound("top_k", top_k)
+        # The public ``filters`` is compiled against the arm's ``t`` alias and
+        # joins any internal clause, so either one (or both) forces the exact
+        # path and is applied before cosine and ``top_k``.
+        public_clause = compile_effective_predicate(filters, None, column="t.metadata_json")
+        if public_clause is not None:
+            _filter_clause = (
+                public_clause
+                if _filter_clause is None
+                else (
+                    f"({_filter_clause[0]}) AND ({public_clause[0]})",
+                    [*_filter_clause[1], *public_clause[1]],
+                )
+            )
 
         import time as _time  # noqa: PLC0415
 
@@ -1040,6 +1054,7 @@ class RetrievalEngine:
         all_ids: list[str],
         *,
         max_neighbors: int,
+        _filter_clause: tuple[str, list[object]] | None = None,
     ) -> dict[str, list[tuple[str, float]]]:
         """Fetch each candidate's top-``max_neighbors`` 1-hop neighbours, bounded in SQL.
 
@@ -1064,6 +1079,11 @@ class RetrievalEngine:
            ``sorted(...)[:max_neighbors]`` slice applied after everything
            was already fetched.
 
+        With a metadata predicate (``_filter_clause``) the neighbour must also
+        satisfy it, inside both arms and before the ranking: a neighbour the
+        filter excludes never takes one of the ``max_neighbors`` slots, so it
+        cannot push an included neighbour out of a candidate's list.
+
         Chunking also fixes cross-chunk double-counting as a structural
         property rather than a post-hoc deduplication step: a candidate ID
         belongs to exactly one chunk (the chunks are a strict partition of
@@ -1076,6 +1096,11 @@ class RetrievalEngine:
             all_ids: Candidate thought IDs to fetch adjacent edges for.
             max_neighbors: Maximum neighbours kept per candidate, combined
                 across both edge directions.
+            _filter_clause: Internal. A compiled ``(sql_fragment, params)``
+                metadata predicate (referencing the bare ``metadata_json``
+                column of ``thought``). A neighbour that fails it is left out
+                before the per-candidate rank cutoff. ``None`` keeps the query
+                as it is without a filter.
 
         Returns:
             Mapping of candidate thought_id to its bounded, weight-ordered
@@ -1086,6 +1111,23 @@ class RetrievalEngine:
         adjacency: dict[str, list[tuple[str, float]]] = {}
         # One instant for the whole call, so every chunk judges validity alike.
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        # The metadata predicate tests the neighbour end of each arm: the
+        # ``to`` end of the first arm, the ``from`` end of the second. A
+        # correlated ``EXISTS`` probes the neighbour by its primary key, only
+        # for the edges the arm already matched.
+        filter_params: list[object] = []
+        outgoing_filter_sql = ""
+        incoming_filter_sql = ""
+        if _filter_clause is not None:
+            filter_fragment, filter_params = _filter_clause
+            outgoing_filter_sql = (
+                "  AND EXISTS (SELECT 1 FROM thought "  # noqa: S608
+                f"WHERE thought_id = edge.to_thought_id AND {filter_fragment}) "
+            )
+            incoming_filter_sql = (
+                "  AND EXISTS (SELECT 1 FROM thought "  # noqa: S608
+                f"WHERE thought_id = edge.from_thought_id AND {filter_fragment}) "
+            )
         for i in range(0, len(all_ids), chunk_size):
             chunk = all_ids[i : i + chunk_size]
             placeholders = ", ".join("?" for _ in chunk)
@@ -1096,7 +1138,8 @@ class RetrievalEngine:
             # (``valid_until`` at or before now) is no longer true, and a
             # ``SUPERSEDES`` edge records a replacement, not an association: a
             # boost across it would lift the replaced thought whenever its
-            # successor matches.
+            # successor matches. So does a neighbour the metadata predicate
+            # excludes: a foreign row must not take a slot from an included one.
             sql = (
                 "WITH matched AS ("  # noqa: S608
                 "  SELECT from_thought_id AS candidate_id, to_thought_id AS neighbour_id, "
@@ -1105,6 +1148,7 @@ class RetrievalEngine:
                 "  AND from_thought_id != to_thought_id "
                 "  AND (valid_until IS NULL OR valid_until > ?) "
                 "  AND edge_type != ? "
+                f"{outgoing_filter_sql}"
                 "  UNION ALL "
                 "  SELECT to_thought_id AS candidate_id, from_thought_id AS neighbour_id, "
                 "         weight, edge_id "
@@ -1112,6 +1156,7 @@ class RetrievalEngine:
                 "  AND from_thought_id != to_thought_id "
                 "  AND (valid_until IS NULL OR valid_until > ?) "
                 "  AND edge_type != ? "
+                f"{incoming_filter_sql}"
                 ") "
                 "SELECT candidate_id, neighbour_id, weight FROM ("
                 "  SELECT candidate_id, neighbour_id, weight, "
@@ -1127,9 +1172,11 @@ class RetrievalEngine:
                 *chunk,
                 now_iso,
                 lineage,
+                *filter_params,
                 *chunk,
                 now_iso,
                 lineage,
+                *filter_params,
                 max_neighbors,
             ]
             cursor = await self._core._db.execute(sql, params)
@@ -1147,6 +1194,7 @@ class RetrievalEngine:
         candidate_scores: dict[str, float],
         graph_edge_decay: float,
         max_neighbors: int,
+        _filter_clause: tuple[str, list[object]] | None = None,
     ) -> dict[str, float]:
         """Compute 1-hop-weighted graph boost for candidate thoughts.
 
@@ -1164,6 +1212,10 @@ class RetrievalEngine:
                 (``max(fts, vector)`` per thought) for each candidate.
             graph_edge_decay: Decay factor applied to neighbour boost.
             max_neighbors: Maximum neighbours to consider per candidate.
+            _filter_clause: Internal. A compiled ``(sql_fragment, params)``
+                metadata predicate, forwarded to
+                :meth:`_fetch_candidate_adjacency` so a neighbour the filter
+                excludes never takes a neighbour slot.
 
         Returns:
             Mapping of thought_id to graph boost value.
@@ -1173,7 +1225,9 @@ class RetrievalEngine:
             return {}
 
         all_ids = list(candidate_scores.keys())
-        adjacency = await self._fetch_candidate_adjacency(all_ids, max_neighbors=max_neighbors)
+        adjacency = await self._fetch_candidate_adjacency(
+            all_ids, max_neighbors=max_neighbors, _filter_clause=_filter_clause
+        )
 
         # Compute boost per candidate — the adjacency fetched above is
         # already bounded to `max_neighbors` per candidate and ordered by
@@ -1195,6 +1249,7 @@ class RetrievalEngine:
         combined: dict[str, float],
         expansion_top_n: int,
         reflection_source_ceiling: int,
+        _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[str]:
         """Return top-ranked REFLECTION IDs from ``combined`` that pass the ceiling guard.
 
@@ -1202,13 +1257,18 @@ class RetrievalEngine:
         row order, so the result is re-ranked against the original scores).
         REFLECTIONs with more ``CONSOLIDATED_FROM`` sources than
         ``reflection_source_ceiling`` are excluded to guard against giant-cluster
-        pathology.
+        pathology. With a metadata predicate, only the sources that pass it count
+        toward the ceiling: a source the filter excludes cannot make a
+        REFLECTION ineligible.
 
         Args:
             combined: Current score mapping (thought_id → score).
             expansion_top_n: Maximum number of healthy REFLECTION seeds to return.
             reflection_source_ceiling: Skip REFLECTIONs with strictly more
                 ``CONSOLIDATED_FROM`` sources than this threshold.
+            _filter_clause: Internal. A compiled ``(sql_fragment, params)``
+                metadata predicate (referencing the bare ``metadata_json``
+                column of ``thought``); only sources that pass it are counted.
 
         Returns:
             Ordered list of healthy REFLECTION IDs (best-scored first),
@@ -1235,12 +1295,21 @@ class RetrievalEngine:
             return []
 
         rc_placeholders = ", ".join("?" for _ in reflection_candidates)
+        member_filter_sql = ""
+        member_filter_params: list[object] = []
+        if _filter_clause is not None:
+            member_fragment, member_filter_params = _filter_clause
+            member_filter_sql = (
+                " AND EXISTS (SELECT 1 FROM thought"  # noqa: S608
+                f" WHERE thought_id = edge.to_thought_id AND {member_fragment})"
+            )
         cursor = await self._core._db.execute(
             f"SELECT from_thought_id, COUNT(*) AS n FROM edge"  # noqa: S608
             f" WHERE edge_type = 'CONSOLIDATED_FROM'"
             f" AND from_thought_id IN ({rc_placeholders})"
+            f"{member_filter_sql}"
             f" GROUP BY from_thought_id",
-            reflection_candidates,
+            [*reflection_candidates, *member_filter_params],
         )
         count_rows = await cursor.fetchall()
         source_counts: dict[str, int] = {str(r["from_thought_id"]): int(r["n"]) for r in count_rows}
@@ -1324,6 +1393,7 @@ class RetrievalEngine:
             combined=combined,
             expansion_top_n=expansion_top_n,
             reflection_source_ceiling=reflection_source_ceiling,
+            _filter_clause=_filter_clause,
         )
         if not healthy:
             return 0
@@ -2281,6 +2351,7 @@ class RetrievalEngine:
                 candidate_scores=semantic_base,
                 graph_edge_decay=resolved_graph_edge_decay,
                 max_neighbors=resolved_max_neighbors,
+                _filter_clause=filter_clause_plain,
             )
             if graph_boosts:
                 backends_used.add("graph")

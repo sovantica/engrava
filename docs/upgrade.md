@@ -964,6 +964,93 @@ read as it always was.
 
 **What you see.** Such a row is selected by a filter on the key it really has, and no longer by the shorter key.
 
+**Behaviour change: a filtered search no longer lets a row the filter excludes shape the result.**
+
+**Who is affected.** Callers of `search_hybrid()` or `recall()` that pass `filters=` (a `$.scope` filter,
+say) on a store whose graph has edges between included and excluded rows, or whose REFLECTIONs have members
+the filter excludes. A search without a filter, and a store with no such edge or member, is not affected.
+
+**What changed.** Two bounded counts ran before the filter. The graph signal kept each candidate's best
+`max_neighbors` edges and dropped the excluded neighbours afterwards, so an edge to a row in another scope could
+take a slot from an included neighbour. The reflection-source expansion counted every `CONSOLIDATED_FROM` source
+of a REFLECTION against `graph_expansion_reflection_source_ceiling`, so one source in another scope could make an
+in-scope REFLECTION ineligible. The filter now applies to the neighbour inside the fetch, before the cap, and
+only sources that pass it count toward the ceiling.
+
+**What you see.** A filtered result can differ from before: an in-scope row can gain a graph boost it lost to a
+foreign edge, and an in-scope REFLECTION can seed the expansion again. BM25's corpus statistics stay store-wide, so
+documents of another scope can still reorder an in-scope keyword result; see
+[Scoped retrieval](search.md#scoped-retrieval).
+
+**Behaviour change: dreaming consolidates one scope at a time.**
+
+**Who is affected.** Stores that hold more than one scope: thoughts whose `metadata["scope"]` differ, a REFLECTION
+in a scope, or a legacy `scope` value outside the grammar. A store whose ACTIVE, CREATED and DONE thoughts all sit
+in the default scope consolidates as before: the same promotions, edges, clusters and reflections, and the same
+neighbour search for dream edges (a configured `vec0` index still serves it). It reports the same result plus the
+new `partitions` field. The one difference is the P1 budget, which is now the default scope's own size, so
+ARCHIVED thoughts of a named scope no longer count toward it.
+
+**What changed.** A run used to treat every ACTIVE thought as one pool. It now takes one scope partition at a
+time, the default scope first and then each scope name in name order, and every stage reads only that partition:
+
+- the candidate window (`candidates_limit`), the redistributed signal weights and `DreamingContext.total_thoughts`;
+- the promotion budgets: `max_p1_fraction` applies to each partition's own size and P1 count, and
+  `max_promoted_per_run` to each partition;
+- the neighbours of a dream edge (the search carries the scope filter before `top_k`), the clusters (the LPA path
+  reads only edges whose two endpoints are in the partition, before the edge read's 5,000-edge limit), and the
+  reflection content statistics;
+- the early-stop guard, which remembers one count per partition.
+
+Each REFLECTION now carries its partition's scope in `metadata["scope"]` (none for the default scope), its
+idempotence hash covers the scope for a named scope (a default-scope hash is unchanged, so no existing reflection
+is created again), and the idempotence lookup sees only REFLECTIONs of the same scope. A partition whose scope is
+outside the grammar, and the thoughts whose metadata is not valid JSON, are skipped, with one `INFO` line per run
+that names how many; consolidation resumes once their scope is valid (the query under the write-time check
+above lists the thoughts whose scope is outside the grammar).
+
+**What you see.** With several scopes, a scope's promotions, edges, clusters and reflection text no longer depend
+on the others. Work and promotions grow with the number of scopes in use, because every partition spends its own
+budgets: `max_promoted_per_run: 20` and three scopes can promote up to 60 thoughts in one run. A run's
+`ConsolidationResult` sums the counts over the partitions, keeps `p1_fraction_after` as the whole store's fraction,
+and fills `active_signal_weights` and `flat_signals` only when exactly one partition ran (each
+`PartitionOutcome` in the new `partitions` list has its own); the summary log adds one line per partition when
+more than one ran. A legacy default-scope REFLECTION over members of a named scope no longer suppresses that
+scope's own REFLECTION. See [One scope at a time](dreaming.md#one-scope-at-a-time).
+
+**Behaviour change: the orphan sweep and the centroid rebinding count only members in the REFLECTION's scope.**
+
+**Who is affected.** Stores with REFLECTIONs and more than one scope: a thought moved to another scope after a
+REFLECTION was built over it, or a REFLECTION that an earlier release built, with no `scope`, over members of a
+named scope.
+
+**What changed.** The sweep (`retire_orphan_reflections()`, run by every consolidation and by Memory Hygiene's GC
+stage) kept a REFLECTION while one source was `ACTIVE`, whatever its scope. A source is now live only while it is
+`ACTIVE` and in the REFLECTION's scope, and the sweep archives a REFLECTION with no live source. When a source is
+re-embedded, the REFLECTION's centroid is now averaged from the sources in its scope only, and left as it is when
+none is left.
+
+**What you see.** The next sweep archives a REFLECTION whose members all moved to another scope, and a legacy
+default-scope REFLECTION whose members all sit in named scopes. A mixed legacy REFLECTION that still has one live
+default-scope member stays, and so does a pinned one or one at a protected priority. Retirement archives, and
+`restore_thought()` reverses it.
+
+**Custom stores: `DreamingStoreProtocol` gained members and keywords.**
+
+**Who is affected.** Code that implements `DreamingStoreProtocol` itself (a store other than `SqliteEngravaCore`,
+or a wrapper that forwards to one) and runs the dreaming extension on it.
+
+**What changed.** The protocol gains `scope_partitions(*, lifecycle_status="ACTIVE")`, which returns the
+distinct `ScopeKey`s (from `engrava.domain.scope`) of the thoughts in a status, and these keywords:
+`filters` on `list_thoughts()` and `count_thoughts()`, `endpoint_filters` on `list_edges()`, `filters` on
+`search_similar()`, and `filters` on `thought_exists_by_source()`. Each filter is a `MetadataFilter`; a store
+that ignores one would let a scope's reads see other scopes' thoughts. `SqliteEngravaCore` already took the
+first three; `search_similar(filters=)`, `thought_exists_by_source(filters=)` and `scope_partitions()` are new
+on it, and `ReadOnlyEngrava` and `EngravaReadProtocol` (for `search_similar`) carry them too.
+
+**What you see.** A store without these members fails when the extension calls them. See
+[One scope at a time](dreaming.md#one-scope-at-a-time).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

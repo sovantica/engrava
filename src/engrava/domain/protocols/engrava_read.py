@@ -229,6 +229,7 @@ class EngravaReadProtocol(Protocol):
         threshold: float = 0.0,
         *,
         include_archived: bool = False,
+        filters: MetadataFilter | None = None,
     ) -> list[tuple[str, float]]:
         """Search for thoughts similar to the query vector.
 
@@ -244,6 +245,11 @@ class EngravaReadProtocol(Protocol):
             include_archived: When ``False`` (default) archived thoughts
                 (``lifecycle_status = 'ARCHIVED'``) are excluded; when ``True``
                 they are re-admitted for this call without restoring them.
+            filters: Optional typed ``AND`` filter over the thought's own
+                ``metadata`` column (the one ``search_hybrid``'s ``filters``
+                takes). Applied before cosine and ``top_k``, so a thought it
+                excludes is never returned and never takes a slot. ``None`` (or
+                an empty filter) leaves the search unchanged.
 
         Returns:
             List of (thought_id, similarity_score) tuples, sorted descending.

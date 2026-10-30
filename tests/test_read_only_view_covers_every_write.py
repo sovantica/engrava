@@ -86,6 +86,7 @@ _ADDED_READS = (
     "consolidated_source_statuses",
     "reflections_consolidated_from",
     "thought_exists_by_source",
+    "scope_partitions",
 )
 
 _FUTURE = "2031-01-01T00:00:00+00:00"

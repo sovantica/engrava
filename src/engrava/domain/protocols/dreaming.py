@@ -11,13 +11,15 @@ if TYPE_CHECKING:
     from engrava.domain.enums import EdgeType, KnowledgeSource
     from engrava.domain.models.edge import EdgeRecord
     from engrava.domain.models.embedding import EmbeddingRecord
+    from engrava.domain.models.filters import MetadataFilter
     from engrava.domain.models.thought import ThoughtRecord
     from engrava.domain.models.versioned import RevisionToken
+    from engrava.domain.scope import ScopeKey
 
 
 @runtime_checkable
 class DreamingStoreProtocol(Protocol):
-    """The fifteen persistence capabilities required by Dreaming.
+    """The sixteen persistence capabilities required by Dreaming.
 
     The protocol deliberately models only operations used by consolidation.
     It lets Dreaming run against compatible stores without depending on a
@@ -30,8 +32,13 @@ class DreamingStoreProtocol(Protocol):
         lifecycle_status: str | None = None,
         thought_type: str | None = None,
         priority: str | None = None,
+        filters: MetadataFilter | None = None,
     ) -> int:
-        """Count thoughts matching Dreaming's candidate filters."""
+        """Count thoughts matching Dreaming's candidate filters.
+
+        ``filters`` is a metadata predicate over the thought's own metadata:
+        Dreaming passes the filter that selects one scope partition.
+        """
         ...
 
     async def create_edge(self, edge: EdgeRecord) -> EdgeRecord:
@@ -68,9 +75,15 @@ class DreamingStoreProtocol(Protocol):
         *,
         edge_type: EdgeType | None = None,
         source: KnowledgeSource | None = None,
+        endpoint_filters: MetadataFilter | None = None,
         limit: int = 5000,
     ) -> list[EdgeRecord]:
-        """List edges used to build the consolidation graph."""
+        """List edges used to build the consolidation graph.
+
+        ``endpoint_filters`` keeps an edge only when both endpoints match the
+        metadata predicate, applied before ``limit``: Dreaming passes the filter
+        that selects one scope partition.
+        """
         ...
 
     async def list_thoughts(
@@ -78,13 +91,34 @@ class DreamingStoreProtocol(Protocol):
         *,
         lifecycle_status: str | None = None,
         thought_type: str | None = None,
+        filters: MetadataFilter | None = None,
         limit: int = 50,
     ) -> list[ThoughtRecord]:
-        """List bounded candidate thoughts for consolidation."""
+        """List bounded candidate thoughts for consolidation.
+
+        ``filters`` is a metadata predicate over the thought's own metadata,
+        applied before ``limit``: Dreaming passes the filter that selects one
+        scope partition.
+        """
         ...
 
     async def retire_orphan_reflections(self) -> int:
         """Retire reflections whose source set is no longer active."""
+        ...
+
+    async def scope_partitions(
+        self,
+        *,
+        lifecycle_status: str = "ACTIVE",
+    ) -> list[ScopeKey]:
+        """Return the distinct scope partition keys of the thoughts in a lifecycle status.
+
+        One key per scope: the default scope (the absent key and a JSON
+        ``null``), each scope name, each off-grammar legacy value, and one key
+        for every thought whose metadata is not valid JSON. Dreaming
+        consolidates the default key and the keys within the scope grammar, one
+        partition at a time, and skips the others.
+        """
         ...
 
     async def search_similar(
@@ -92,8 +126,14 @@ class DreamingStoreProtocol(Protocol):
         query_vector: list[float],
         top_k: int = 10,
         threshold: float = 0.0,
+        *,
+        filters: MetadataFilter | None = None,
     ) -> list[tuple[str, float]]:
-        """Find live thoughts similar to an embedding vector."""
+        """Find live thoughts similar to an embedding vector.
+
+        ``filters`` is a metadata predicate applied before ``top_k``: a thought
+        it excludes is never a neighbour and never takes a slot.
+        """
         ...
 
     async def store_embedding(
@@ -115,8 +155,14 @@ class DreamingStoreProtocol(Protocol):
         *,
         source: str,
         thought_type_value: str,
+        filters: MetadataFilter | None = None,
     ) -> bool:
-        """Check reflection idempotence by deterministic source value."""
+        """Check reflection idempotence by deterministic source value.
+
+        ``filters`` is a metadata predicate over the thought's own metadata: only
+        a thought that passes it counts, so a reflection in another scope does
+        not stand in for this scope's.
+        """
         ...
 
     async def update_thought(

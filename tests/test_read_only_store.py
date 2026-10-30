@@ -405,6 +405,7 @@ _READ_INVOKERS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaita
     "thought_exists_by_source": lambda store: store.thought_exists_by_source(
         source="test", thought_type_value="TASK"
     ),
+    "scope_partitions": lambda store: store.scope_partitions(),
     "recall": lambda store: store.recall("Test", top_k=5),
     "search_fts": lambda store: store.search_fts("Test", 5),
     "search_hybrid": lambda store: store.search_hybrid(

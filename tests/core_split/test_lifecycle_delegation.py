@@ -15,12 +15,14 @@ fourth runs one stub to see a forwarded parameter arrive:
    ``return await self._lifecycle.<name>(p1=p1, ..., pn=pn)``, every
    parameter forwarded by keyword, in signature order, with no stray
    ``*args``/``**kwargs`` and no parameter silently dropped.
-3. **Override reachability (A3).** The moved bodies call five public facade
+3. **Override reachability (A3).** The moved bodies call these facade
    methods: ``update_thought``, ``update_edge``, ``list_thoughts``,
-   ``consolidated_source_statuses`` and ``retire_orphan_reflections``. Each
+   ``retire_orphan_reflections`` and, for the orphan sweep's scope-aware liveness
+   check, the two reads ``_consolidated_member_scope_states`` and
+   ``_scope_key_of_thought_id``. Each
    call must go through the facade (``self._core.<name>(...)``), never to a
    sibling on the service, so a downstream subclass that overrides one of
-   them still sees it. One case per call edge, seven in all. Each case
+   them still sees it. One case per call edge, eight in all. Each case
    asserts that the override ran. Where the calling code consumes the
    override's result, the case also asserts that it used that result (the real
    store would give another answer); the retirement path discards the record
@@ -54,6 +56,7 @@ from engrava import (
     ThoughtType,
 )
 from engrava.config import HygienePolicyConfig
+from engrava.domain.scope import DEFAULT_SCOPE_KEY, ScopeKey, scope_key_of_value
 from engrava.infrastructure.sqlite.core.lifecycle import LifecycleService
 
 if TYPE_CHECKING:
@@ -438,31 +441,75 @@ async def test_retire_orphan_reflections_listing_reaches_a_list_thoughts_overrid
     assert await _raw_lifecycle(db, "r1") == "ACTIVE"
 
 
-async def test_the_orphan_check_reaches_a_consolidated_source_statuses_override(
+async def test_the_orphan_check_reaches_a_consolidated_member_scope_states_override(
     db: aiosqlite.Connection,
 ) -> None:
-    """``_is_retirable_orphan`` reads source statuses through the facade.
+    """``_is_retirable_orphan`` reads the sources' states through the facade.
 
     It runs inside ``retire_orphan_reflections``. The control read shows the
     real store has no source edge for the reflection (so it would retire it);
-    the override reports a live source, so nothing is retired.
+    the override reports a live source in the reflection's scope, so nothing
+    is retired.
     """
     calls: list[_Call] = []
 
     class _Store(SqliteEngravaCore):
-        async def consolidated_source_statuses(self, *args: object, **kwargs: object) -> list[str]:
+        async def _consolidated_member_scope_states(
+            self, *args: object, **kwargs: object
+        ) -> list[tuple[str, str, ScopeKey]]:
             calls.append((args, kwargs))
-            return [LifecycleStatus.ACTIVE.value]
+            return [("m1", LifecycleStatus.ACTIVE.value, DEFAULT_SCOPE_KEY)]
 
     store = await _open(_Store, db)
     await store.create_thought(_orphan_reflection("r1"))
-    assert await SqliteEngravaCore.consolidated_source_statuses(store, "r1") == []
+    assert await SqliteEngravaCore._consolidated_member_scope_states(store, "r1") == []
 
     retired = await store.retire_orphan_reflections()
 
     assert calls == [(("r1",), {})]
     assert retired == 0
     assert await _raw_lifecycle(db, "r1") == "ACTIVE"
+
+
+async def test_the_orphan_check_reaches_a_scope_key_of_thought_id_override(
+    db: aiosqlite.Connection,
+) -> None:
+    """``_is_retirable_orphan`` reads the reflection's own scope through the facade.
+
+    The source is live and in the real reflection's (default) scope, so the real
+    store keeps the reflection. The override reports another scope for the
+    reflection, which leaves the source out of it, and the reflection is retired.
+    """
+    calls: list[_Call] = []
+
+    class _Store(SqliteEngravaCore):
+        async def _scope_key_of_thought_id(
+            self, *args: object, **kwargs: object
+        ) -> ScopeKey | None:
+            calls.append((args, kwargs))
+            return scope_key_of_value("elsewhere")
+
+    store = await _open(_Store, db)
+    await store.create_thought(_orphan_reflection("r1"))
+    await store.create_thought(_observation("m1"))
+    await store.create_edge(
+        EdgeRecord(
+            edge_id="e1",
+            from_thought_id="r1",
+            to_thought_id="m1",
+            edge_type=EdgeType.CONSOLIDATED_FROM,
+            weight=1.0,
+            created_cycle=1,
+            source=KnowledgeSource.DREAMING,
+        )
+    )
+    assert await SqliteEngravaCore._scope_key_of_thought_id(store, "r1") == DEFAULT_SCOPE_KEY
+
+    retired = await store.retire_orphan_reflections()
+
+    assert calls == [(("r1",), {})]
+    assert retired == 1
+    assert await _raw_lifecycle(db, "r1") == "ARCHIVED"
 
 
 async def test_the_gc_stage_reaches_a_retire_orphan_reflections_override(

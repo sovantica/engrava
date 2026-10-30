@@ -192,6 +192,10 @@
       "kind": "coroutine function",
       "signature": "(self, *, current_cycle: 'int | None' = None, now: 'datetime.datetime | None' = None) -> 'HygieneResult'"
     },
+    "scope_partitions": {
+      "kind": "coroutine function",
+      "signature": "(self, *, lifecycle_status: 'str' = 'ACTIVE') -> 'list[ScopeKey]'"
+    },
     "search_fts": {
       "kind": "coroutine function",
       "signature": "(self, query: 'str', top_k: 'int' = 10, *, include_archived: 'bool' = False, _filter_clause: 'tuple[str, list[object]] | None' = None) -> 'list[tuple[str, float]]'"
@@ -206,7 +210,7 @@
     },
     "search_similar": {
       "kind": "coroutine function",
-      "signature": "(self, query_vector: 'list[float]', top_k: 'int' = 10, threshold: 'float' = 0.0, *, include_archived: 'bool' = False, _filter_clause: 'tuple[str, list[object]] | None' = None) -> 'list[tuple[str, float]]'"
+      "signature": "(self, query_vector: 'list[float]', top_k: 'int' = 10, threshold: 'float' = 0.0, *, include_archived: 'bool' = False, filters: 'MetadataFilter | None' = None, _filter_clause: 'tuple[str, list[object]] | None' = None) -> 'list[tuple[str, float]]'"
     },
     "store_embedding": {
       "kind": "coroutine function",
@@ -226,7 +230,7 @@
     },
     "thought_exists_by_source": {
       "kind": "coroutine function",
-      "signature": "(self, *, source: 'str', thought_type_value: 'str') -> 'bool'"
+      "signature": "(self, *, source: 'str', thought_type_value: 'str', filters: 'MetadataFilter | None' = None) -> 'bool'"
     },
     "update_action": {
       "kind": "coroutine function",

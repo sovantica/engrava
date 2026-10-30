@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from engrava.config import DreamingConfig
@@ -27,11 +28,13 @@ from engrava.domain.dreaming import (
     ConsolidationResult,
     DreamingContext,
     DreamingSignalProtocol,
+    PartitionOutcome,
     compute_centroid,
     default_signal_active,
 )
 from engrava.domain.exceptions import DuplicateEdgeError
 from engrava.domain.protocols.dreaming import DreamingStoreProtocol
+from engrava.domain.scope import DEFAULT_SCOPE_KEY, ScopeKey
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -48,6 +51,72 @@ logger = logging.getLogger(__name__)
 # constant so tests can monkey-patch it to exercise the chunked path on
 # small synthetic inputs.
 _VECTORIZED_CLUSTERING_CHUNK_SIZE = 10_000
+
+
+@dataclass
+class _PartitionRun:
+    """What one scope partition's pass produced, before the runs are summed.
+
+    Attributes:
+        key: The partition's scope key.
+        candidates_evaluated: Number of candidates assessed in the partition.
+        promoted_ids: Thought ids promoted in the partition.
+        scores: Promotion score of every candidate.
+        skipped_gate_count: Candidates that failed a gate.
+        promotion_capped: Whether promotion stopped at the P1 fraction cap.
+        p1_fraction_after: The partition's P1 fraction after the pass.
+        active_signal_weights: Redistributed signal weights over the partition.
+        flat_signals: Configured signals found inactive in the partition.
+        edges_created: Dream edges created for the partition's promotions.
+        reflections_created: Reflections created over the partition's clusters.
+
+    """
+
+    key: ScopeKey
+    candidates_evaluated: int
+    promoted_ids: list[str]
+    scores: dict[str, float]
+    skipped_gate_count: int
+    promotion_capped: bool
+    p1_fraction_after: float
+    active_signal_weights: dict[str, float]
+    flat_signals: list[str]
+    edges_created: int = 0
+    reflections_created: int = 0
+
+
+def _scope_label(key: ScopeKey) -> str:
+    """Name a partition for a log line.
+
+    Args:
+        key: A valid partition key.
+
+    Returns:
+        ``"the default scope"`` or ``"scope 'name'"``.
+
+    """
+    return "the default scope" if key.is_default else f"scope {key.name!r}"
+
+
+def _outcome_of(run: _PartitionRun) -> PartitionOutcome:
+    """Report one partition's pass as the outcome ``ConsolidationResult`` carries.
+
+    Args:
+        run: The partition's pass.
+
+    Returns:
+        The frozen outcome, with the scope name (``None`` for the default scope).
+
+    """
+    return PartitionOutcome(
+        scope=run.key.name,
+        candidates_evaluated=run.candidates_evaluated,
+        promoted_ids=list(run.promoted_ids),
+        promotion_capped=run.promotion_capped,
+        p1_fraction_after=run.p1_fraction_after,
+        active_signal_weights=dict(run.active_signal_weights),
+        flat_signals=list(run.flat_signals),
+    )
 
 
 # ------------------------------------------------------------------
@@ -93,11 +162,12 @@ class DreamingExtension:
         # all of it, whatever the object reported while it was validated.
         self._config = require_exact_type(config, DreamingConfig, "DreamingExtension.config")
         self._signals = self._build_signal_map(custom_signals or {})
-        # Tracks the ACTIVE OBSERVATION candidate count from the last
-        # consolidation run that executed clustering.  Used by the
-        # early-stop guard to skip clustering when too few
-        # new candidates have appeared since the previous run.
-        self._last_clustering_candidate_count: int | None = None
+        # Tracks, per scope partition, the ACTIVE candidate count from the last
+        # consolidation run that executed clustering in that partition.  Used by
+        # the early-stop guard to skip a partition's clustering when too few
+        # new candidates have appeared in it since then, so one scope's growth
+        # neither triggers nor suppresses another scope's clustering.
+        self._last_clustering_candidate_counts: dict[ScopeKey, int] = {}
 
     @property
     def config(self) -> DreamingConfig:
@@ -209,18 +279,29 @@ class DreamingExtension:
     ) -> ConsolidationResult:
         """Execute one consolidation pass over candidate thoughts.
 
-        Fetches ``ACTIVE`` thoughts, scores each via configured signals,
-        applies gate thresholds, and promotes qualifying thoughts by
+        The pass works one scope partition at a time (``metadata["scope"]``: the
+        default scope, then each scope name in name order), so a thought of one
+        scope never shapes another scope's candidates, scores or budgets. A store
+        that uses only the default scope is one partition and behaves as it
+        always has. A partition whose scope is outside the scope grammar, or whose
+        metadata is not valid JSON, is skipped with one log line naming the count.
+
+        For each partition it fetches the ``ACTIVE`` thoughts (up to
+        ``config.candidates_limit`` of that partition), scores each via configured
+        signals, applies gate thresholds, and promotes qualifying thoughts by
         setting their priority to ``P1``.  Two additional constraints
-        the configured promotion gates are enforced:
+        the configured promotion gates are enforced, each per partition:
 
         * **P1 fraction cap** — at most ``config.max_p1_fraction`` of
-          the total corpus may be ``P1`` after this run.  Once the
+          the partition's corpus may be ``P1`` after this run.  Once the
           cap is reached, promotion stops regardless of how many
           candidates still qualify by score.
         * **Promote-targets filter** — only thought types listed in
           ``config.promote_targets`` are eligible for promotion.
           Default is ``"OBS_ONLY"`` (OBSERVATION thoughts only).
+
+        ``config.gates.max_promoted_per_run`` caps the promotions of each
+        partition, not of the whole run.
 
         Beyond promotion, this call also: creates dream edges from each
         promoted thought to its most-similar prior candidates, when
@@ -237,20 +318,196 @@ class DreamingExtension:
             current_cycle: Current cognitive cycle number.
 
         Returns:
-            ``ConsolidationResult`` with diagnostic counts and promoted IDs.
+            ``ConsolidationResult`` with diagnostic counts and promoted IDs,
+            summed over the partitions, and one ``PartitionOutcome`` per partition
+            that ran in ``partitions``.
 
         """
-        candidates = await store.list_thoughts(
-            lifecycle_status="ACTIVE",
-            limit=self._config.candidates_limit,
+        partitions, skipped_partitions, default_only = await self._discover_partitions(store)
+        if skipped_partitions:
+            logger.info(
+                "Dreaming: %d scope partition(s) skipped, their scope is outside the scope "
+                "grammar or their metadata is not valid JSON; consolidation resumes once "
+                "their scope is valid",
+                skipped_partitions,
+            )
+
+        # The store-wide P1 population, read once before any promotion: the
+        # result reports the store's fraction, as it always has, while each
+        # partition spends its own budget (see ``_consolidate_partition``).
+        store_total = await store.count_thoughts()
+        store_p1_count = await store.count_thoughts(priority="P1")
+
+        runs: list[_PartitionRun] = []
+        for key in partitions:
+            candidates = await store.list_thoughts(
+                lifecycle_status="ACTIVE",
+                filters=key.selector(),
+                limit=self._config.candidates_limit,
+            )
+            if candidates:
+                runs.append(
+                    await self._consolidate_partition(
+                        store, key, candidates, current_cycle, default_only=default_only
+                    )
+                )
+        outcomes = [_outcome_of(run) for run in runs]
+        if not runs:
+            # No partition has a candidate: report the empty pool of the default
+            # scope, which is the answer a store with no candidates always gave.
+            runs.append(
+                await self._consolidate_partition(
+                    store, DEFAULT_SCOPE_KEY, [], current_cycle, default_only=default_only
+                )
+            )
+
+        # --- Orphan REFLECTION sweep ---
+        # Retire any pre-existing ACTIVE REFLECTION whose entire source
+        # cluster has left the active set. REFLECTIONs created above keep
+        # live sources, so they are naturally safe from the sweep. The sweep
+        # reads each reflection's own scope, so it runs once for the store.
+        orphans_retired = await self._sweep_orphan_reflections(store)
+
+        promoted = [thought_id for run in runs for thought_id in run.promoted_ids]
+        scores = {thought_id: score for run in runs for thought_id, score in run.scores.items()}
+        candidates_evaluated = sum(run.candidates_evaluated for run in runs)
+        skipped_gate = sum(run.skipped_gate_count for run in runs)
+        edges_created = sum(run.edges_created for run in runs)
+        reflections_created = sum(run.reflections_created for run in runs)
+        promotion_capped = any(run.promotion_capped for run in runs)
+        p1_fraction_after = (
+            (store_p1_count + len(promoted)) / store_total if store_total > 0 else 0.0
         )
+        # One partition's weights describe the run; several partitions' do not, and
+        # each outcome in ``partitions`` carries its own.
+        sole = runs[0] if len(runs) == 1 else None
+
+        logger.info(
+            "Dreaming consolidation: %d candidates, %d promoted "
+            "(capped=%s, p1_fraction=%.1f%%), "
+            "%d skipped gates, %d edges created, %d reflections created, "
+            "%d orphan reflections retired",
+            candidates_evaluated,
+            len(promoted),
+            promotion_capped,
+            p1_fraction_after * 100.0,
+            skipped_gate,
+            edges_created,
+            reflections_created,
+            orphans_retired,
+        )
+        if len(runs) > 1:
+            for run in runs:
+                logger.info(
+                    "Dreaming partition %s: %d candidates, %d promoted "
+                    "(capped=%s, p1_fraction=%.1f%%), "
+                    "%d skipped gates, %d edges created, %d reflections created",
+                    _scope_label(run.key),
+                    run.candidates_evaluated,
+                    len(run.promoted_ids),
+                    run.promotion_capped,
+                    run.p1_fraction_after * 100.0,
+                    run.skipped_gate_count,
+                    run.edges_created,
+                    run.reflections_created,
+                )
+
+        return ConsolidationResult(
+            candidates_evaluated=candidates_evaluated,
+            promoted_count=len(promoted),
+            promoted_ids=promoted,
+            skipped_gate_count=skipped_gate,
+            scores=scores,
+            edges_created=edges_created,
+            reflections_created=reflections_created,
+            promotion_capped=promotion_capped,
+            p1_fraction_after=p1_fraction_after,
+            orphans_retired=orphans_retired,
+            active_signal_weights=sole.active_signal_weights if sole is not None else {},
+            flat_signals=sole.flat_signals if sole is not None else [],
+            partitions=outcomes,
+        )
+
+    async def _discover_partitions(
+        self, store: DreamingStoreProtocol
+    ) -> tuple[list[ScopeKey], int, bool]:
+        """List the scope partitions a run consolidates, and count the ones it skips.
+
+        The store names the partition of every ACTIVE thought. The default scope
+        comes first, then the scope names in name order. A key outside the scope
+        grammar, and the key of a thought whose metadata is not valid JSON, have
+        no filter that selects their thoughts and no valid scope for a
+        reflection to carry, so they are skipped.
+
+        A neighbour search also reaches thoughts that are not ACTIVE, so the store
+        counts as holding only the default scope when no ACTIVE, CREATED or DONE
+        thought (the statuses a search does not leave out) has another key. An
+        ARCHIVED thought is never a neighbour.
+
+        Args:
+            store: The store to ask.
+
+        Returns:
+            The partitions to consolidate, in order, the number skipped, and
+            whether the store holds only the default scope.
+
+        """
+        keys = list(dict.fromkeys(await store.scope_partitions(lifecycle_status="ACTIVE")))
+        valid = sorted(
+            (key for key in keys if key.is_valid),
+            key=lambda key: (0, "") if key.is_default else (1, key.name or ""),
+        )
+        default_only = all(key.is_default for key in keys)
+        if default_only:
+            # Local import keeps the top-of-file import surface stable.
+            from engrava.domain.enums import LifecycleStatus  # noqa: PLC0415
+
+            for status in (LifecycleStatus.CREATED, LifecycleStatus.DONE):
+                others = await store.scope_partitions(lifecycle_status=status.value)
+                if not all(key.is_default for key in others):
+                    default_only = False
+                    break
+        return valid, len(keys) - len(valid), default_only
+
+    async def _consolidate_partition(
+        self,
+        store: DreamingStoreProtocol,
+        key: ScopeKey,
+        candidates: list[ThoughtRecord],
+        current_cycle: int,
+        *,
+        default_only: bool,
+    ) -> _PartitionRun:
+        """Consolidate one scope partition: promote, link, cluster and reflect.
+
+        Every read of the partition carries the filter that selects its scope, so
+        the candidate window, the redistributed signal weights, the P1 budget and
+        the promotion cap are the partition's own, and another scope's thoughts
+        take no slot in any of them. The neighbour search for dream edges is the
+        one read that does not carry it when the store holds only the default
+        scope: there is no other scope to exclude, and the search keeps the path
+        (and, on a ``vec0`` store, the nearest-neighbour index) it always had.
+
+        Args:
+            store: The store to consolidate.
+            key: The partition, a valid scope key.
+            candidates: The partition's ACTIVE candidates, newest update first.
+            current_cycle: Current cognitive cycle number.
+            default_only: Whether the store holds only the default scope.
+
+        Returns:
+            What the partition produced.
+
+        """
+        selector = key.selector()
         ctx = DreamingContext(
             current_cycle=current_cycle,
             total_thoughts=len(candidates),
         )
+        where = "" if key.is_default else f" in {_scope_label(key)}"
 
         # --- Reachable scoring: active-signal weight redistribution ---
-        # Computed ONCE over the candidate pool (pool-relative, not
+        # Computed ONCE over the partition's candidate pool (pool-relative, not
         # per-thought). Flat signals (no data source this run) contribute 0
         # and their weight redistributes onto the active signals, mirroring
         # the hybrid-search precedent ``_redistribute_hybrid_weights``.
@@ -260,26 +517,29 @@ class DreamingExtension:
         )
         if flat_signals:
             logger.info(
-                "Dreaming scoring: %d signal(s) structurally flat this run (no data "
+                "Dreaming scoring: %d signal(s) structurally flat this run%s (no data "
                 "source) — weight redistributed onto active signals: %s",
                 len(flat_signals),
+                where,
                 flat_signals,
             )
 
         # --- compute available P1 slots under fraction cap ---
-        # Population-level cap: ``current_p1_count`` is the existing P1
-        # population in the store, so ``available_slots`` already accounts for
-        # every P1 promoted by prior runs — repeated cycles cannot push the P1
-        # population past ``max_p1_fraction`` of the total.
-        total_thoughts = await store.count_thoughts()
-        current_p1_count = await store.count_thoughts(priority="P1")
+        # Population-level cap, per partition: ``current_p1_count`` is the
+        # partition's existing P1 population, so ``available_slots`` already
+        # accounts for every P1 promoted by prior runs - repeated cycles cannot
+        # push a scope's P1 population past ``max_p1_fraction`` of its size, and
+        # one scope's P1s never use another scope's budget.
+        total_thoughts = await store.count_thoughts(filters=selector)
+        current_p1_count = await store.count_thoughts(priority="P1", filters=selector)
         max_p1_count = max(1, int(total_thoughts * self._config.max_p1_fraction))
         available_slots = max(0, max_p1_count - current_p1_count)
 
         if available_slots == 0:
             logger.info(
-                "dreaming.promote: P1 fraction cap reached (%d/%d = %.1f%%), "
+                "dreaming.promote: P1 fraction cap reached%s (%d/%d = %.1f%%), "
                 "no promotion slots available",
+                where,
                 current_p1_count,
                 total_thoughts,
                 current_p1_count * 100.0 / total_thoughts if total_thoughts else 0.0,
@@ -306,54 +566,35 @@ class DreamingExtension:
                 store=store,
                 promoted_ids=promoted,
                 current_cycle=current_cycle,
+                partition=key,
+                filter_neighbours=not default_only,
             )
 
         # --- Clustering + REFLECTION creation ---
         reflections_created = 0
         if self._config.gates.enable_reflections:
-            clusters = await self._run_clustering_if_needed(store, current_cycle)
+            clusters = await self._run_clustering_if_needed(store, current_cycle, partition=key)
             if clusters:
                 reflections_created = await self._create_reflections(
                     store=store,
                     clusters=clusters,
                     current_cycle=current_cycle,
                     candidate_corpus=[t.content for t in candidates],
+                    partition=key,
                 )
 
-        # --- Orphan REFLECTION sweep ---
-        # Retire any pre-existing ACTIVE REFLECTION whose entire source
-        # cluster has left the active set. REFLECTIONs created above keep
-        # live sources, so they are naturally safe from the sweep.
-        orphans_retired = await self._sweep_orphan_reflections(store)
-
-        logger.info(
-            "Dreaming consolidation: %d candidates, %d promoted "
-            "(capped=%s, p1_fraction=%.1f%%), "
-            "%d skipped gates, %d edges created, %d reflections created, "
-            "%d orphan reflections retired",
-            len(candidates),
-            len(promoted),
-            promotion_capped,
-            p1_fraction_after * 100.0,
-            skipped_gate,
-            edges_created,
-            reflections_created,
-            orphans_retired,
-        )
-
-        return ConsolidationResult(
+        return _PartitionRun(
+            key=key,
             candidates_evaluated=len(candidates),
-            promoted_count=len(promoted),
             promoted_ids=promoted,
-            skipped_gate_count=skipped_gate,
             scores=scores,
-            edges_created=edges_created,
-            reflections_created=reflections_created,
+            skipped_gate_count=skipped_gate,
             promotion_capped=promotion_capped,
             p1_fraction_after=p1_fraction_after,
-            orphans_retired=orphans_retired,
             active_signal_weights=active_weights,
             flat_signals=flat_signals,
+            edges_created=edges_created,
+            reflections_created=reflections_created,
         )
 
     async def _sweep_orphan_reflections(self, store: DreamingStoreProtocol) -> int:
@@ -624,12 +865,21 @@ class DreamingExtension:
         store: DreamingStoreProtocol,
         promoted_ids: list[str],
         current_cycle: int,
+        partition: ScopeKey = DEFAULT_SCOPE_KEY,
+        *,
+        filter_neighbours: bool = True,
     ) -> int:
         """Create ``ASSOCIATED`` edges from promoted thoughts to neighbours.
 
         For each promoted thought that has a stored embedding, find the
-        ``top_k`` most similar thoughts (above ``min_similarity``) and
-        create an ``ASSOCIATED`` edge with ``source=DREAMING``.
+        ``top_k`` most similar thoughts of the same scope (above
+        ``min_similarity``) and create an ``ASSOCIATED`` edge with
+        ``source=DREAMING``. The neighbour search carries the partition's scope
+        filter, applied before ``top_k``, so a closer thought of another scope
+        neither becomes a neighbour nor takes a slot from one of this scope. A
+        filter makes the store scan every vector exactly, so a run over a store
+        that holds only the default scope passes ``filter_neighbours=False`` and
+        keeps the search it always used.
 
         Idempotent: skips edges that already exist (``UNIQUE``
         constraint on ``(from_thought_id, to_thought_id, edge_type)``).
@@ -640,6 +890,9 @@ class DreamingExtension:
             store: The store instance to create edges in.
             promoted_ids: IDs of thoughts just promoted.
             current_cycle: Current cognitive cycle.
+            partition: The scope partition the promoted thoughts belong to.
+            filter_neighbours: Whether the neighbour search carries the
+                partition's scope filter.
 
         Returns:
             Number of edges successfully created.
@@ -671,6 +924,7 @@ class DreamingExtension:
                     vector,
                     top_k=edge_cfg.top_k + 1,
                     threshold=edge_cfg.min_similarity,
+                    filters=partition.selector() if filter_neighbours else None,
                 )
 
                 existing_edges = await store.get_edges(thought_id, direction="BOTH")
@@ -719,22 +973,27 @@ class DreamingExtension:
         self,
         store: DreamingStoreProtocol,
         current_cycle: int,
+        partition: ScopeKey = DEFAULT_SCOPE_KEY,
     ) -> list[frozenset[str]]:
         """Apply the early-stop guard before delegating to ``_build_clusters``.
 
         Counts the current number of eligible (ACTIVE, OBSERVATION)
-        candidates and compares with the count from the previous run.
+        candidates of the partition and compares with the count remembered for
+        that partition from the previous run that clustered it.
         When the delta is below ``DreamingGates.clustering_min_new_candidates``
-        the clustering phase is skipped entirely and an empty list is
-        returned — signals, promotion, and edge creation are unaffected.
+        the partition's clustering phase is skipped entirely and an empty list
+        is returned; signals, promotion, and edge creation are unaffected.
+        Each partition has its own remembered count, so another scope's growth
+        neither triggers nor suppresses this one's clustering.
 
-        The guard is bypassed on the very first run (no previous count
-        is stored yet) and when ``clustering_min_new_candidates`` is
-        ``0`` (opt-out).
+        The guard is bypassed on a partition's very first run (no previous
+        count is stored for it yet) and when ``clustering_min_new_candidates``
+        is ``0`` (opt-out).
 
         Args:
             store: The store instance to read candidate counts from.
             current_cycle: Current cognitive cycle.
+            partition: The scope partition to cluster.
 
         Returns:
             Clusters from ``_build_clusters``, or an empty list if the
@@ -745,15 +1004,18 @@ class DreamingExtension:
 
         # Count eligible candidates using the same type filter as _build_clusters.
         allowed_types = self._config.gates.cluster_allowed_types
+        selector = partition.selector()
         current_count = 0
         for ttype in allowed_types:
             current_count += await store.count_thoughts(
                 lifecycle_status="ACTIVE",
                 thought_type=ttype,
+                filters=selector,
             )
 
-        if min_new > 0 and self._last_clustering_candidate_count is not None:
-            new_count = current_count - self._last_clustering_candidate_count
+        last_count = self._last_clustering_candidate_counts.get(partition)
+        if min_new > 0 and last_count is not None:
+            new_count = current_count - last_count
             if new_count < min_new:
                 logger.info(
                     "Skipping clustering in cycle %d: only %d new candidates "
@@ -764,15 +1026,16 @@ class DreamingExtension:
                 )
                 return []
 
-        self._last_clustering_candidate_count = current_count
-        return await self._build_clusters(store, current_cycle)
+        self._last_clustering_candidate_counts[partition] = current_count
+        return await self._build_clusters(store, current_cycle, partition=partition)
 
     async def _build_clusters(
         self,
         store: DreamingStoreProtocol,
         current_cycle: int,
+        partition: ScopeKey = DEFAULT_SCOPE_KEY,
     ) -> list[frozenset[str]]:
-        """Build thought clusters using ASSOCIATED edges in the graph.
+        """Build thought clusters of one scope partition using ASSOCIATED edges.
 
         Runs Label Propagation (LPA) over the ASSOCIATED edge graph.
         Falls back to cosine-similarity agglomerative clustering when
@@ -781,10 +1044,18 @@ class DreamingExtension:
         empty, the same agglomerative path runs within this cycle so
         clustering still succeeds on a fresh or sparse graph.
 
+        Only the partition's own thoughts take part: the agglomerative and
+        cold-start paths cluster the partition's candidates, and the LPA path
+        reads only the edges whose two endpoints are in the partition (the
+        endpoint filter is applied before the edge read's limit), so a legacy
+        edge across scopes bridges nothing and a thought of another scope cannot
+        join two components of this one.
+
         Args:
             store: The store instance to read edges and embeddings from.
             current_cycle: Current cognitive cycle (reserved for
                 future cycle-scoped clustering; unused at present).
+            partition: The scope partition to cluster.
 
         Returns:
             List of disjoint clusters, each a frozen set of thought IDs.
@@ -803,12 +1074,13 @@ class DreamingExtension:
             # Graph-independent path: cluster ACTIVE candidates of the
             # allowed types (default: OBSERVATION only). See
             # ``_cold_start_agglomerative_clusters`` for the pool build.
-            clusters = await self._cold_start_agglomerative_clusters(store)
+            clusters = await self._cold_start_agglomerative_clusters(store, partition)
         else:
             # LPA path: operates over the dream-created ASSOCIATED edge graph.
             all_edges = await store.list_edges(
                 edge_type=EdgeType.ASSOCIATED,
                 source=KnowledgeSource.DREAMING,
+                endpoint_filters=partition.selector(),
             )
 
             adjacency: dict[str, set[str]] = {}
@@ -824,7 +1096,7 @@ class DreamingExtension:
                         "falling back to cold-start agglomerative clustering.",
                         current_cycle,
                     )
-                    clusters = await self._cold_start_agglomerative_clusters(store)
+                    clusters = await self._cold_start_agglomerative_clusters(store, partition)
                 else:
                     return []
             else:
@@ -851,12 +1123,13 @@ class DreamingExtension:
     async def _cold_start_agglomerative_clusters(
         self,
         store: DreamingStoreProtocol,
+        partition: ScopeKey = DEFAULT_SCOPE_KEY,
     ) -> list[frozenset[str]]:
-        """Cluster the eligible candidate pool with agglomerative clustering.
+        """Cluster the eligible candidate pool of a partition with agglomerative clustering.
 
-        Builds the candidate pool from ``ACTIVE`` thoughts of the configured
-        ``cluster_allowed_types`` (default: ``OBSERVATION`` only) and runs the
-        cosine-similarity agglomerative backend over it. This path is
+        Builds the candidate pool from ``ACTIVE`` thoughts of the partition's scope
+        and of the configured ``cluster_allowed_types`` (default: ``OBSERVATION``
+        only) and runs the cosine-similarity agglomerative backend over it. This path is
         graph-independent, so it produces clusters even when no dream
         ``ASSOCIATED`` edges exist yet — the shared mechanism behind both the
         explicit ``cluster_algorithm="agglomerative"`` mode and the opt-in
@@ -867,10 +1140,12 @@ class DreamingExtension:
         re-clustered into even more abstract meta-REFLECTIONs in cycle N+1.
 
         The candidate query is bounded by ``candidates_limit`` so a large
-        active set cannot make the O(n²) similarity matrix unbounded.
+        active set cannot make the O(n^2) similarity matrix unbounded. The bound
+        applies to the partition's own candidates.
 
         Args:
             store: The store instance to read candidates and embeddings from.
+            partition: The scope partition whose candidates are clustered.
 
         Returns:
             List of disjoint clusters, each a frozen set of thought IDs. An
@@ -879,10 +1154,12 @@ class DreamingExtension:
         """
         gates = self._config.gates
         allowed_types = gates.cluster_allowed_types
+        selector = partition.selector()
         if len(allowed_types) == 1:
             candidates = await store.list_thoughts(
                 lifecycle_status="ACTIVE",
                 thought_type=allowed_types[0],
+                filters=selector,
                 limit=self._config.candidates_limit,
             )
         else:
@@ -894,6 +1171,7 @@ class DreamingExtension:
                     await store.list_thoughts(
                         lifecycle_status="ACTIVE",
                         thought_type=ttype,
+                        filters=selector,
                         limit=self._config.candidates_limit,
                     )
                 )
@@ -1111,8 +1389,15 @@ class DreamingExtension:
         *,
         override_valid_from: str | None = None,
         override_valid_until: str | None = None,
+        partition: ScopeKey = DEFAULT_SCOPE_KEY,
     ) -> int:
-        """Create REFLECTION thoughts from clustered thought sets.
+        """Create REFLECTION thoughts from clustered thought sets of one scope partition.
+
+        Every reflection belongs to the partition: it carries the partition's scope
+        in ``metadata["scope"]`` (absent for the default scope), and the idempotence
+        lookup sees only reflections of that scope. The clusters are the partition's
+        own (see ``_build_clusters``), so this method does not check the members'
+        scope again.
 
         A member that already has an inbound ``CONSOLIDATED_FROM`` edge from an
         ``ACTIVE`` REFLECTION of its own scope is left out of the cluster before
@@ -1128,8 +1413,10 @@ class DreamingExtension:
         2. Build structured content (top-N keywords + member IDs).
         3. Derive an idempotence hash from the sorted, eligibility-filtered
            member IDs (a cluster member the metadata filter rejects does not
-           feed the hash).
-        4. Skip if a REFLECTION with the same hash already exists.
+           feed the hash). Outside the default scope the hash covers the scope
+           too; a default-scope hash is the hash of the member IDs alone.
+        4. Skip if a REFLECTION of the same scope with the same hash already
+           exists (in any lifecycle status).
         5. Derive the REFLECTION's valid-time extent from its members
            (see ``derive_reflection_extent``), unless the caller pins an
            explicit override.
@@ -1160,6 +1447,9 @@ class DreamingExtension:
                 instead of the derived value.  ``None`` (the default)
                 means "derive from members", mirroring
                 ``override_valid_from``.
+            partition: The scope partition the clusters belong to. Its filter
+                scopes the idempotence lookup; its name is the reflections'
+                scope.
 
         Returns:
             Number of new REFLECTION thoughts persisted.
@@ -1460,13 +1750,22 @@ class DreamingExtension:
                 # eligibility configuration legitimately yields a new
                 # REFLECTION, matching the C2a contract that filtered
                 # members alone form the synthesis.
+                # The default scope hashes the member ids alone, so no existing
+                # reflection is created again; any other scope hashes the scope
+                # with them, in a shape no list of ids can take.
+                hashed: object = (
+                    member_ids
+                    if partition.is_default
+                    else {"scope": partition.name, "members": member_ids}
+                )
                 cluster_hash = hashlib.sha256(
-                    json.dumps(member_ids).encode(),
+                    json.dumps(hashed).encode(),
                 ).hexdigest()[:16]
 
                 if await store.thought_exists_by_source(
                     source=f"dreaming:{cluster_hash}",
                     thought_type_value="REFLECTION",
+                    filters=partition.selector(),
                 ):
                     logger.debug(
                         "Skipping reflection for cluster %s (already exists)",
@@ -1561,6 +1860,7 @@ class DreamingExtension:
                     source_type=KnowledgeSource.DREAMING,
                     valid_from=reflection_valid_from,
                     valid_until=reflection_valid_until,
+                    metadata={} if partition.is_default else {"scope": partition.name},
                 )
                 try:
                     await store.create_thought(reflection)
