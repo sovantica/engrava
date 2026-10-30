@@ -29,6 +29,7 @@ from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
 from engrava.config_validation import ConfigError
+from engrava.domain.exceptions import CorruptRecordError
 
 if TYPE_CHECKING:
     from engrava.domain.manifest import ExtensionManifest
@@ -87,6 +88,10 @@ def discover_manifests(
                 result.append(obj)
                 continue
             yielded = type(obj).__name__
+        except CorruptRecordError:
+            # Loading and calling an entry point runs extension code. A damaged stored
+            # record it meets is not a failure to load, strictly or leniently.
+            raise
         except Exception as exc:
             if strict:
                 msg = f"Failed to load extension manifest {ep.name!r} from group {group!r}: {exc}"

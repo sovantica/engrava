@@ -1005,9 +1005,10 @@ time, the default scope first and then each scope name in name order, and every 
 Each REFLECTION now carries its partition's scope in `metadata["scope"]` (none for the default scope), its
 idempotence hash covers the scope for a named scope (a default-scope hash is unchanged, so no existing reflection
 is created again), and the idempotence lookup sees only REFLECTIONs of the same scope. A partition whose scope is
-outside the grammar, and the thoughts whose metadata is not valid JSON, are skipped, with one `INFO` line per run
-that names how many; consolidation resumes once their scope is valid (the query under the write-time check
-above lists the thoughts whose scope is outside the grammar).
+outside the grammar is skipped, with one `INFO` line per run that names how many; consolidation resumes once
+their scope is valid (the query under the write-time check above lists the thoughts whose scope is outside the
+grammar). A thought whose `metadata` cannot be decoded is not a scope: the run raises `CorruptRecordError` naming
+it (see [A damaged stored record](error-handling.md#a-damaged-stored-record)).
 
 **What you see.** With several scopes, a scope's promotions, edges, clusters and reflection text no longer depend
 on the others. Work and promotions grow with the number of scopes in use, because every partition spends its own
@@ -1050,6 +1051,33 @@ on it, and `ReadOnlyEngrava` and `EngravaReadProtocol` (for `search_similar`) ca
 
 **What you see.** A store without these members fails when the extension calls them. See
 [One scope at a time](dreaming.md#one-scope-at-a-time).
+
+**Behaviour change: a stored record whose payload cannot be decoded is named by a typed error, and `snapshot` and `export` refuse it.**
+
+**Who is affected.** Only a database holding a thought or edge whose `metadata_json` or `provenance` SQLite accepts but
+Engrava cannot turn into its record (invalid UTF-8, JSON that is not an object, a nested array, an integer past Python's
+digit limit, a provenance that is not a provenance object). Engrava never writes such a row; it comes from a hand-edited
+or damaged file. Nobody else sees a difference.
+
+**What changed.** Every read that hydrates such a row used to fail with a bare decoding or validation error that named
+no row and could quote the stored text, and a write could change it. It now raises `CorruptRecordError`, naming the kind,
+id, columns and cause types and never the stored text, and every write that would change the row other than a repair
+raises it too, before it writes anything. `update_thought()` and `update_edge()` with a replacement for every damaged
+column, `delete_thought()` and `delete_edge()` stay usable as the repair. The by-hash duplicate scan skips a damaged
+candidate and logs one WARNING per row and call. MindQL and a search with a `collapse_key` raise it for a value the driver cannot
+decode. `engrava snapshot` and `engrava export` raise it at the first damaged record and leave no output file, where
+they used to fail with a driver error that quoted the value or, for a payload stored as a BLOB, write it as base64 (a
+snapshot taken before 0.8.0 that holds such a payload restores it as base64 text, which reads then name as damaged).
+The CLI reports it as the error kind `corrupt_record` (exit `1`). `engrava gc` refuses before it deletes anything.
+A dreaming run no longer skips a thought whose `metadata` cannot be decoded: it raises, naming the thought, at
+discovery or when the thought's scope partition is read. The orphan sweep raises for a damaged REFLECTION or member
+too, before it writes anything (for damage present when it starts). The centroid rebind that follows an `update_thought()` of a member's content makes the
+same check, but it rides on a write that has already succeeded: like the cadence auto-cleanup, it writes no centroid
+and logs one WARNING naming the record, and `update_thought()` returns its record.
+
+**What you see.** A healthy store behaves as before. For a damaged one, run the check in
+[A damaged stored record](error-handling.md#a-damaged-stored-record) to list the records, then repair or delete each, or
+`restore` a snapshot taken before the damage.
 
 ### 0.7.1 -> 0.7.2
 

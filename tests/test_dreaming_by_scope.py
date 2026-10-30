@@ -181,14 +181,19 @@ class TestScopePartitions:
     async def test_legacy_shapes_are_keys_without_a_selector_and_never_an_error(
         self, store: SqliteEngravaCore
     ) -> None:
-        """An object, an array, ``true``, ``1`` and an off-grammar string stay apart."""
+        """An object, ``true``, numbers and an off-grammar string stay apart.
+
+        An empty document hydrates as empty metadata and has no scope SQLite reads, so it keeps
+        the malformed key. A document that cannot become metadata raises instead (see
+        ``test_corrupt_record_scope_partitions.py``).
+        """
         legacy = {
             "obj": '{"scope": {"x": 1}}',
-            "arr": '{"scope": [1, 2]}',
             "yes": '{"scope": true}',
             "one": '{"scope": 1}',
+            "float": '{"scope": 2.5}',
             "bad": '{"scope": "Not A Scope"}',
-            "broken": "{not json",
+            "empty": "",
         }
         for thought_id, document in legacy.items():
             await store.create_thought(_observation(thought_id))
@@ -202,25 +207,16 @@ class TestScopePartitions:
             DEFAULT_SCOPE_KEY,
             scope_key_of_value("a"),
             scope_key_of_value({"x": 1}),
-            scope_key_of_value([1, 2]),
             scope_key_of_value(True),
             scope_key_of_value(1),
+            scope_key_of_value(2.5),
             scope_key_of_value("Not A Scope"),
             MALFORMED_SCOPE_KEY,
         }
         by_type = {key.json_type for key in keys}
         assert ScopeJsonType.BOOLEAN in by_type
         assert ScopeJsonType.INTEGER in by_type
-        assert [key.selector() is not None for key in keys] == [
-            True,
-            True,
-            False,
-            False,
-            False,
-            False,
-            False,
-            False,
-        ]
+        assert [key.selector() is not None for key in keys] == [True, True] + [False] * 6
         assert keys[0] == DEFAULT_SCOPE_KEY
         assert keys[-1] == MALFORMED_SCOPE_KEY
 
@@ -251,8 +247,7 @@ class TestScopePartitions:
             '{"scope": "a"}',
             '{"scope": "a", "scope": "b"}',
             '{"scope\\u0000x": "a"}',
-            '{"scope": {"x": [1, {"y": null}]}}',
-            '{"scope": [1, 2]}',
+            '{"scope": {"x": 1, "y": null}}',
             '{"scope": true}',
             '{"scope": false}',
             '{"scope": 1}',
@@ -263,7 +258,7 @@ class TestScopePartitions:
             "[1, 2]",
             "7",
             '"text"',
-            "{not json",
+            "",
         ]
         for index, document in enumerate(documents):
             await store.create_thought(_observation(f"t-{index}"))
@@ -292,7 +287,7 @@ class TestScopePartitions:
             "one": '{"scope": 1}',
             "yes": '{"scope": true}',
             "bad": '{"scope": "Not A Scope"}',
-            "broken": "{not json",
+            "empty": "",
         }
         for thought_id, document in documents.items():
             await store.create_thought(_observation(thought_id))
@@ -324,14 +319,14 @@ class TestScopePartitions:
             await wide.create_thought(_observation("odd"))
             await _raw_metadata(wide, "odd", '{"scope": "caf\\u00e9"}')
             await wide.create_thought(_observation("obj"))
-            await _raw_metadata(wide, "obj", '{"scope": {"caf\\u00e9": [1, 2]}}')
+            await _raw_metadata(wide, "obj", '{"scope": {"caf\\u00e9": 1}}')
 
             keys = await wide.scope_partitions()
 
             assert set(keys) == {
                 scope_key_of_value("team"),
                 scope_key_of_value("caf\u00e9"),
-                scope_key_of_value({"caf\u00e9": [1, 2]}),
+                scope_key_of_value({"caf\u00e9": 1}),
             }
         finally:
             await conn.close()
@@ -676,11 +671,11 @@ class TestOffGrammarPartitionsAreSkipped:
     async def _legacy_store(self, store: SqliteEngravaCore) -> None:
         legacy = {
             "obj": '{"scope": {"x": 1}}',
-            "arr": '{"scope": [1, 2]}',
+            "float": '{"scope": 2.5}',
             "yes": '{"scope": true}',
             "one": '{"scope": 1}',
             "bad": '{"scope": "Not A Scope"}',
-            "broken": "{not json",
+            "empty": "",
         }
         for thought_id, document in legacy.items():
             await store.create_thought(_observation(thought_id))
@@ -729,7 +724,7 @@ class TestOffGrammarPartitionsAreSkipped:
 
         result = await _promoting().run_consolidation(store, current_cycle=10)
 
-        legacy_ids = {"obj", "arr", "yes", "one", "bad", "broken"}
+        legacy_ids = {"obj", "float", "yes", "one", "bad", "empty"}
         assert legacy_ids.isdisjoint(result.promoted_ids)
         assert legacy_ids.isdisjoint(result.scores)
         for thought_id in legacy_ids:

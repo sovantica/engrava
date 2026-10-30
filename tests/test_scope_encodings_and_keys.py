@@ -22,6 +22,7 @@ import pytest
 
 from engrava import (
     CoreThoughtRecord,
+    CorruptRecordError,
     FieldOp,
     FieldPredicate,
     KnowledgeSource,
@@ -760,7 +761,7 @@ class TestABlobPayloadInTheDatabaseEncoding:
 
         assert valid == 0
         assert (created, record.thought_id) == (True, "new")
-        with pytest.raises(ValueError):
+        with pytest.raises(CorruptRecordError):
             await utf16_db.get_thought("old")
 
     @pytest.mark.parametrize(

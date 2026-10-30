@@ -37,6 +37,7 @@ from __future__ import annotations
 import traceback
 
 from engrava.config_validation import own_str
+from engrava.domain.exceptions import CorruptRecordError
 
 
 def _describe_exception(exc: BaseException) -> str:
@@ -157,11 +158,17 @@ def _describe_exception(exc: BaseException) -> str:
             one instead of returning normally.
         SystemExit: If obtaining or normalizing either half raises one
             instead of returning normally.
+        CorruptRecordError: If obtaining or normalizing either half raises
+            one: an exception whose ``__str__`` reads a damaged stored record
+            is that record's failure, not an unprintable exception. The
+            boundary reports it under its own kind.
 
     """
     try:
         type_name = own_str(type(exc).__name__)
     except (KeyboardInterrupt, SystemExit):
+        raise
+    except CorruptRecordError:
         raise
     except BaseException:  # noqa: BLE001 -- deliberate; converts everything else; see above
         type_name = "<type name unavailable>"
@@ -169,9 +176,33 @@ def _describe_exception(exc: BaseException) -> str:
         text = own_str(str(exc))
     except (KeyboardInterrupt, SystemExit):
         raise
+    except CorruptRecordError:
+        raise
     except BaseException:  # noqa: BLE001 -- deliberate; converts everything else; see above
         text = "<str() raised>"
     return f"{type_name}: {text}"
+
+
+def _describe_for_log(exc: BaseException) -> str:
+    """Describe ``exc`` for a log line that must never raise a stored-record error.
+
+    The cleanup warnings describe the exception of a failed close while another
+    exception is already propagating. A ``CorruptRecordError`` that the close
+    exception's own ``__str__`` raises must not replace it: the line carries that
+    error's fixed text under the ``corrupt_record`` kind instead.
+
+    Args:
+        exc: The exception to describe.
+
+    Returns:
+        The description :func:`_describe_exception` builds, or the corrupt-record
+        kind and fixed text when describing ``exc`` met a damaged record.
+
+    """
+    try:
+        return _describe_exception(exc)
+    except CorruptRecordError as corrupt:
+        return f"corrupt_record: {corrupt}"
 
 
 def _frame_only_stack(exc: BaseException) -> str:

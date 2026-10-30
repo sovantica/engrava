@@ -549,11 +549,14 @@ async def _plan_of_the_statement_run_by(
     its bound parameters are the ones the store really executed, not a copy
     kept in the test. Exactly one statement must have run.
 
-    The store reads ``PRAGMA encoding`` once, before it hydrates its first row.
-    That read is warmed here, before the capture, so the one statement left to
-    capture is the listing's own.
+    The store reads ``PRAGMA encoding`` once, before it hydrates its first row,
+    and builds the select lists of ``thought`` and ``edge`` once, from
+    ``PRAGMA table_info``. Those reads are warmed here, before the capture, so
+    the one statement left to capture is the listing's own.
     """
     await store._database_codec()
+    await store._candidate_select_list()
+    await store._edge_select_list()
     db = store._db
     executed: list[tuple[str, tuple[object, ...]]] = []
     real_execute = db.execute

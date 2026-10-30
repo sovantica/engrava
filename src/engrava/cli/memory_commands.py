@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, NoReturn
 import click
 
 from engrava import (
+    CorruptRecordError,
     EdgeRecord,
     EdgeType,
     FieldOp,
@@ -53,7 +54,11 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
-from engrava.cli.exception_reporting import _describe_exception, _frame_only_stack
+from engrava.cli.exception_reporting import (
+    _describe_exception,
+    _describe_for_log,
+    _frame_only_stack,
+)
 from engrava.cli.main import (
     _apply_destructive_schema_gate_for_version,
     _apply_read_schema_gate_for_version,
@@ -93,6 +98,9 @@ _ERROR_SCHEMA = "engrava.cli.error.v1"
 # exit codes (2/3/4).
 _UNEXPECTED_ERROR_KIND = "unexpected_error"
 _UNEXPECTED_ERROR_EXIT_CODE = 1
+
+# The kind of a failure to read a stored record whose payload cannot be decoded.
+_CORRUPT_RECORD_KIND = "corrupt_record"
 
 # Shared, single-source fallback text for the two known-error adapters below
 # (an exact `ConfigError` / `ReferentialIntegrityError` whose fields fail
@@ -313,6 +321,35 @@ class _ResolvedDatabasePath:
         self.path: Path | None = None
 
 
+def _exit_on_corrupt_record(
+    exc: CorruptRecordError, *, command: str, database: _ResolvedDatabasePath, as_json: bool
+) -> NoReturn:
+    """Report a stored record a command could not read under its own error kind, and exit.
+
+    The message is the error's fixed text (kind, id, columns): never a description
+    built from the exception, never the stored text.
+
+    Args:
+        exc: The error.
+        command: The command's name.
+        database: The box that holds the database path once the command resolved it.
+        as_json: Whether the command was asked for a JSON error envelope.
+
+    """
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
+    _emit_and_exit(
+        as_json=as_json,
+        kind=_CORRUPT_RECORD_KIND,
+        message=(
+            f"{command}: {database.path}: {exc}"
+            if database.path is not None
+            else f"{command}: {exc}"
+        ),
+        code=_UNEXPECTED_ERROR_EXIT_CODE,
+    )
+
+
 @contextmanager
 def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabasePath]:
     """Guard a memory-verb body -- the one seam it passes through on the way out.
@@ -480,6 +517,8 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
         yield database
     except _CliError as exc:
         _emit_and_exit(as_json=exc.as_json, kind=exc.kind, message=exc.message, code=exc.code)
+    except CorruptRecordError as exc:
+        _exit_on_corrupt_record(exc, command=command, database=database, as_json=as_json)
     except Exception as exc:  # noqa: BLE001 -- deliberate: the CLI's one catch-all boundary
         # A plain `type(exc).__name__` argument here (as opposed to `exc`
         # itself, passed positionally so its formatting is deferred to
@@ -491,7 +530,11 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
         # keeps that read behind the same guard the message below uses,
         # rather than reading `exc` a second time, unprotected, through the
         # logging arguments themselves.
-        description = _describe_exception(exc)
+        try:
+            description = _describe_exception(exc)
+        except CorruptRecordError as corrupt:
+            # The exception's own text read a damaged record: that record is what failed.
+            _exit_on_corrupt_record(corrupt, command=command, database=database, as_json=as_json)
         if logger.isEnabledFor(logging.DEBUG):
             # Deliberately not `logger.debug(..., exc_info=True)`: that makes
             # Python's own traceback formatter render `exc` a second time to
@@ -753,7 +796,7 @@ async def _opened_full_store(
                 logger.warning(
                     "Error closing store during cleanup: %s; stack (file:line "
                     "in function, not a full exception-chain rendering):\n%s",
-                    _describe_exception(close_exc),
+                    _describe_for_log(close_exc),
                     _frame_only_stack(close_exc),
                 )
                 # A real OS SIGINT delivered here -- after the warning above

@@ -71,6 +71,7 @@ from engrava.config_validation import (
 from engrava.config_validation import (
     require_unit_float as _require_unit_float,
 )
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.derived_records import DeriveGates
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
 
@@ -3417,6 +3418,10 @@ def resolve_hooks(hooks_class: str | None) -> EngravaHooksProtocol:
 
     try:
         return cls()  # type: ignore[no-any-return]  # a dynamically imported class is untyped by construction
+    except CorruptRecordError:
+        # The class is user code and may read the store: a damaged record it meets is a
+        # store-integrity error, not a configuration error.
+        raise
     except Exception as exc:
         msg = f"Cannot instantiate hooks class {path!r}: {exc}"
         raise ConfigError(msg) from exc
@@ -3528,6 +3533,31 @@ def _validate_manifest_paths(raw_paths: Sequence[object]) -> list[str]:
     return result
 
 
+def _call_manifest_factory(factory: object, path: str) -> object:
+    """Call a manifest factory named by a configured path.
+
+    Args:
+        factory: The callable the path resolved to.
+        path: The configured ``"module.path:ATTRIBUTE"`` string, for the error text.
+
+    Returns:
+        What the factory returned.
+
+    Raises:
+        CorruptRecordError: When the factory reads a damaged stored record. It is a
+            store-integrity error, not a configuration error.
+        ConfigError: When the factory fails for any other reason.
+
+    """
+    try:
+        return factory()  # type: ignore[operator]  # a dynamically imported callable is untyped by construction
+    except CorruptRecordError:
+        raise
+    except Exception as exc:
+        msg = f"Cannot call manifest factory {path!r}: {exc}"
+        raise ConfigError(msg) from exc
+
+
 def resolve_manifests(
     manifest_paths: list[str],
     *,
@@ -3598,11 +3628,7 @@ def resolve_manifests(
             raise ConfigError(msg)
 
         if callable(obj) and not isinstance(obj, ExtensionManifest):
-            try:
-                obj = obj()
-            except Exception as exc:
-                msg = f"Cannot call manifest factory {path!r}: {exc}"
-                raise ConfigError(msg) from exc
+            obj = _call_manifest_factory(obj, path)
 
         if not isinstance(obj, ExtensionManifest):
             msg = f"Manifest {path!r} is {type(obj).__name__!r}, expected ExtensionManifest"

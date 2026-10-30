@@ -235,6 +235,8 @@ class TestOneSnapshot:
     ) -> None:
         await seed_graph(store)
         await set_epoch(db, "3")
+        # The one-time PRAGMA that builds an edge read's select list is not part of the read.
+        await store._edge_select_list()
         statements: list[str] = []
         original = db.execute
 

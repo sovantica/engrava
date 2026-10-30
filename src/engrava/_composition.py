@@ -6,6 +6,7 @@ import importlib
 
 from engrava.config import DreamingConfig
 from engrava.config_validation import ConfigError
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.dreaming import DreamingConsolidatorProtocol
 
 
@@ -42,6 +43,10 @@ def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidato
 
     try:
         module = importlib.import_module(module_path)
+    except CorruptRecordError:
+        # Importing runs extension code; a damaged stored record it meets is a
+        # store-integrity error, not a configuration error.
+        raise
     except Exception as exc:
         msg = f"Cannot import dreaming implementation {path!r}: {exc}"
         raise ConfigError(msg) from exc
@@ -51,12 +56,17 @@ def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidato
     except AttributeError as exc:
         msg = f"Dreaming implementation {path!r} not found: {module_path!r} has no {attribute!r}"
         raise ConfigError(msg) from exc
+    except CorruptRecordError:
+        # A lazy module attribute runs extension code too.
+        raise
     except Exception as exc:
         msg = f"Cannot read dreaming implementation {path!r}: {exc}"
         raise ConfigError(msg) from exc
 
     try:
         consolidator = factory(config)
+    except CorruptRecordError:
+        raise
     except Exception as exc:
         msg = f"Cannot build dreaming implementation {path!r}: {exc}"
         raise ConfigError(msg) from exc

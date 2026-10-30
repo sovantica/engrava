@@ -14,8 +14,10 @@ hands every other row's whole document back for the domain decoder:
 
 Every other row (a document SQLite calls invalid, a number, a boolean, an object, an
 array, a string outside the grammar, and any document stored as a BLOB or NULL rather
-than as text) comes back with its document, and the caller builds
-its key with :func:`~engrava.domain.scope.scope_key_of_json`. The member is read with
+than as text) comes back with its document and the id of one thought that holds it, and
+the caller builds its key with :func:`~engrava.domain.scope.scope_key_of_json`, after
+checking that the document can become metadata at all (a document that cannot is a
+damaged record, and the id names it). The member is read with
 :func:`~engrava.domain.models.filters.compile_path_read`, the reader the scope filter
 uses, so a name found here is the name the filter selects. The functions are pure: they
 read no database.
@@ -63,11 +65,13 @@ def metadata_transport(column: str, *, utf8: bool) -> str:
 def scope_partition_query(*, utf8: bool) -> tuple[str, list[object]]:
     """Return the query that groups the thoughts of one lifecycle status by scope.
 
-    One row per distinct group, with three columns: the row kind (:data:`DEFAULT_ROW`,
+    One row per distinct group, with four columns: the row kind (:data:`DEFAULT_ROW`,
     :data:`NAME_ROW` or :data:`DOCUMENT_ROW`), the scope name as bytes in the database
-    encoding (``NAME_ROW`` only) and the whole ``metadata_json`` as transported by
-    :func:`metadata_transport` (``DOCUMENT_ROW`` only). The caller binds the lifecycle
-    status as the last positional parameter, after the ones returned here.
+    encoding (``NAME_ROW`` only), the whole ``metadata_json`` as transported by
+    :func:`metadata_transport` (``DOCUMENT_ROW`` only) and the smallest ``thought_id`` among
+    the thoughts that hold that document (``DOCUMENT_ROW`` only), so a document that
+    turns out to be damaged names a row. The caller binds the lifecycle status as the last
+    positional parameter, after the ones returned here.
 
     Args:
         utf8: Whether the database encoding is UTF-8.
@@ -82,23 +86,24 @@ def scope_partition_query(*, utf8: bool) -> tuple[str, list[object]]:
     # outer ones, which would copy the scope reader into every place that names ``v`` (19
     # reads per row); the clause works on every SQLite, where a MATERIALIZED CTE needs 3.35.
     sql = (
-        "SELECT DISTINCT kind, "  # noqa: S608
+        "SELECT kind, "  # noqa: S608
         "CASE WHEN kind = 1 THEN CAST(v AS BLOB) END AS scope_name, "
-        f"CASE WHEN kind = 2 THEN {document} END AS scope_document "
+        f"CASE WHEN kind = 2 THEN {document} END AS scope_document, "
+        "MIN(CASE WHEN kind = 2 THEN thought_id END) AS document_thought_id "
         "FROM ("
-        "SELECT m, v, CASE "
+        "SELECT thought_id, m, v, CASE "
         "WHEN ok IS NOT 1 THEN 2 "
         "WHEN v IS NULL THEN 0 "
         f"WHEN {_GRAMMAR_SQL} THEN 1 "
         "ELSE 2 END AS kind "
         "FROM ("
-        f"SELECT m, ok, CASE WHEN ok = 1 THEN {read_sql} END AS v "
+        f"SELECT thought_id, m, ok, CASE WHEN ok = 1 THEN {read_sql} END AS v "
         "FROM ("
-        "SELECT metadata_json AS m, "
+        "SELECT thought_id, metadata_json AS m, "
         "CASE WHEN typeof(metadata_json) = 'text' THEN json_valid(metadata_json) END AS ok "
         "FROM thought WHERE lifecycle_status = ?"
         ") LIMIT -1 OFFSET 0"
-        "))"
+        ")) GROUP BY kind, scope_name, scope_document"
     )
     return sql, read_params
 

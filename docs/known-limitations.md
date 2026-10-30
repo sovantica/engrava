@@ -381,6 +381,27 @@ schema: refusing an ordinary read because a
 migration is pending would trade this defect for a worse one, but it warns
 on stderr that the schema is behind rather than staying silent about it.
 
+## A damaged stored record stops what reads or writes it
+
+A thought or edge whose `metadata_json` or `provenance` SQLite accepts but Engrava cannot turn into its record (invalid
+UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) comes only from a
+hand-edited or damaged file. Until it is repaired, it stops every read that hydrates it (`get_thought()`, a
+`list_thoughts()` page that holds it, `get_edges()`, `list_edges()`, the commands built on them) and every write that
+would change it other than a repair, each with a `CorruptRecordError` naming the record. That includes expiry cleanup,
+hygiene, `confirm_thought()`, `supersede_thought()` and `engrava gc`, which refuse the whole batch they would have
+written the record in. `count_thoughts()`, `engrava info` and search scoring do not hydrate and keep working.
+
+- **Find and repair.** The reads name the record; the snippet in
+  [A damaged stored record](error-handling.md#a-damaged-stored-record) lists every damaged thought and edge, and
+  `update_thought()`, `update_edge()`, `delete_thought()` and `delete_edge()` repair or remove one. Engrava does not
+  rewrite a row on its own.
+- **A provenance SQLite cannot parse** blocks the repairs that would fail inside SQLite (an update that sets
+  `provenance`, a delete, a restore that replaces the row) with `repair_blocked`; the same page gives the recovery.
+- **Your own SQL.** SQL an extension runs on the connection it holds is its own: it meets the driver's error for
+  invalid UTF-8 text, which can quote the value.
+- **Snapshots from before 0.8.0.** A payload stored as a BLOB was written to a snapshot as base64 and restores as text,
+  which reads then name as damaged. Repair those rows after the restore.
+
 ## Maximum Database Size
 
 SQLite supports databases up to 281 TB (theoretical). In practice, engrava

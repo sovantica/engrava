@@ -19,6 +19,8 @@ import dataclasses
 import math
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
+from engrava.domain.exceptions import CorruptRecordError
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -485,6 +487,10 @@ def own_config_fields(instance: DataclassInstance) -> None:
     """
     try:
         _own_config_fields_unguarded(instance)
+    except CorruptRecordError:
+        # Decoding a field can run caller code; a damaged stored record it meets is not a
+        # hostile config.
+        raise
     except BaseException as exc:
         # A module-owned literal: naming the value or its type here would be
         # one more read of exactly the thing that has just proved hostile.

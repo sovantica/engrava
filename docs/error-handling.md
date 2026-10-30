@@ -15,6 +15,7 @@ Engrava does not make every write idempotent.
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` those calls used to raise still catches it | Refresh the edge id (list the thought's edges again) | No |
+| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that would change the row other than a repair, before that call writes anything. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
@@ -198,6 +199,132 @@ below it. A raw `sqlite3.OperationalError` is not an `EngravaError` either.
 The complete exception surface is listed in the
 [API Reference](api-reference.md#exceptions).
 
+## A damaged stored record
+
+Engrava never writes a thought or edge it cannot read back, so a row whose `metadata_json` or `provenance` cannot become
+its record comes from a hand-edited or damaged database file. SQLite accepts such a row; Engrava does not. A payload is
+**damaged** when it is not valid text in the database encoding, is not a JSON object (an array, a number, `null`), holds
+a value a record cannot (a nested array, an integer past Python's digit limit, nesting past the recursion limit, an
+embedded NUL), or, for `provenance`, is not a provenance object. Any other failure on a row (an unknown enum value, a bad
+cycle) is not this error.
+
+`CorruptRecordError` (a plain `EngravaError`, not a `ValueError`) carries `record_kind` (`"thought"` or `"edge"`),
+`record_id`, `columns` (the damaged payload columns) and `cause_types` (the type names of the decoding failures, for
+example `"UnicodeDecodeError"` or `"ValidationError"`). Its message is a fixed template of those fields. **The stored text
+never enters the error, a log record or a journal entry**, and the original exception is attached neither as `__cause__`
+nor as `__context__`, because a decoder's message can quote the value.
+
+**Calls that refuse a damaged record**, before they write anything:
+
+- every read that hydrates the row: `get_thought()`, `get_thought_versioned()`, `list_thoughts()` (any page that holds
+  it), `get_edges()`, `list_edges()`, `get_edge_versioned()`, and the calls built on them. `get_thought()` and
+  `get_thought_versioned()` stage no access for a record they refuse;
+- every write that would change the row, other than a repair, with journaling on or off: `update_thought()` and
+  `update_edge()` that do not replace every damaged column, `confirm_thought()`, `invalidate_thought()`,
+  `restore_thought()`, `supersede_thought()` (on the predecessor), `cleanup_expired()` (both strategies),
+  `run_hygiene()`, `retire_orphan_reflections()`, `derive_existing()`, and `create_action()` or `update_action()` whose
+  terminal status would recompute a damaged source's outcome (the action is not written either);
+- `search_hybrid()` and `recall()` with a `collapse_key` that read a metadata value the driver cannot decode, MindQL
+  when the driver cannot decode a value it returns, `engrava snapshot` and `engrava export` (see below);
+- `scope_partitions()` and so a dreaming run, for a `metadata` document it must decode to learn a scope (text SQLite
+  calls invalid, a scope outside the grammar, a BLOB) that cannot become metadata; a document stored as text that
+  SQLite reads with a scope that is absent, `null` or a name is met when its partition is read. A decodable scope
+  outside the grammar is not damage: its partition is skipped.
+
+**The repairs stay usable** and write what you give them: `update_thought(id, metadata=...)`,
+`update_thought(id, provenance=...)`, both together, `update_edge(id, metadata=...)`, `delete_thought()` and
+`delete_edge()`. Every damaged column you supply is written, never compared with the stored value, so
+`metadata={}` and `provenance=None` land. A repair that leaves another column damaged raises before it writes: replace
+both columns, or delete the row. Where a repair journals a before-image, each damaged column is empty (`{}` for
+`metadata`, `None` for `provenance`; `"{}"` for the `metadata_json` of a deleted edge's raw image) and the delta lists
+the columns under `damaged_columns`. `engrava restore` replaces a damaged row with the snapshot's, and
+`engrava restore --clear` removes it, under the restore's usual journal gate and its `--orphan-journal-entries`
+override.
+
+**Units inside one call.** A call that refuses writes nothing: it checks before its first write.
+
+- A single call is one unit.
+- `run_hygiene()` after it flushes the access buffer is one unit (the archive and GC stages share one check). The flush
+  persists accesses recorded by earlier reads and may run before the refusal; that is bookkeeping, not a record write.
+- `create_thought()` and `update_thought()` commit their write first. The cadence auto-cleanup that follows is a unit of
+  its own: when it meets a damaged expired record it writes nothing and logs one WARNING naming the record, and the call
+  returns its record, because it has already succeeded. An explicit `cleanup_expired()` raises. When the update changed
+  a member's essence or content, the centroid rebind of the REFLECTIONs that summarise it is a unit of the same kind: it
+  checks every such REFLECTION and each of their members before it replaces a centroid, and when it meets damage
+  present at that point it writes no centroid and logs one WARNING naming the record (kind, id, columns, cause types),
+  and `update_thought()` returns its record. Damage that appears after that check leaves the centroids already
+  replaced in place, each a complete effect. The derivation run after
+  a `create_thought()` is a unit too: it checks every existing row a derived child would reuse before it writes the
+  first child, and a damaged one raises whatever `on_error` says (it is never counted as a skip or a failure in
+  `DeriveResult`), as does a producer that reads a damaged record; the committed source stands.
+- `consolidate()` works one scope partition at a time, and runs promotion, dream edges and reflections of a partition,
+  then the orphan sweep and the optional hygiene pass, as separate units. Each reads what it will decode before its
+  first write (promotion: the partition's candidate read; the sweep: every REFLECTION and member), so the unit that
+  meets damage present at that point writes nothing, and the units that completed keep their effects, each matching
+  its journal entries, as on any other error that escapes mid-call. Damage that appears after that read is still
+  raised, naming the record; the dream-edge and reflection stages roll back in their window, while promotions and
+  sweep retirements already made stay, each a complete effect with its journal entry.
+- `engrava gc` refuses before it deletes anything, so the rows it removes and the journal entries it writes stay
+  aligned.
+
+The one place that **skips** a damaged record is the by-hash duplicate scan (`create_thought(deduplicate=True)`,
+`get_or_create()`, `upsert_by_hash()`, `bulk_store(deduplicate=True)`): a damaged candidate cannot be the match, so it
+is passed over with one WARNING per row and call (kind, id, columns, cause types), however many times the call looks, and a
+usable row behind it still matches.
+
+**Raw readers.** MindQL returns what SQLite holds. When the driver cannot decode a value (invalid UTF-8 text),
+`execute_mindql()` and `engrava query` raise `CorruptRecordError` with `record_id=None` and
+`cause_types=("UnicodeDecodeError",)`. A `FIND` or `COUNT` over one table whose failing column is that table's own
+payload column sets `record_kind` and `columns`; any other query (a passthrough `SELECT`, an alias, a join, a union, an
+expression) leaves the source unknown (`record_kind=None`, `columns=()`). SQL your own extension runs on the connection
+it holds is its own, and meets the driver's error. `engrava snapshot` and `engrava export` check each payload as
+above and raise on the first damaged record, leaving no output file; repair first, or copy the database file.
+
+**Finding damaged records.** SQL alone cannot test whether text is valid UTF-8, so list them with the reads
+themselves, which apply exactly the definition above:
+
+```python
+from engrava import CorruptRecordError, parse
+
+
+async def damaged_records(store):
+    """List (kind, id, columns) of every stored thought and edge that cannot be read."""
+    found = []
+    async with store.suppress_access_tracking():
+        for kind, sql, read in (
+            ("thought", "SELECT thought_id AS id FROM thought", store.get_thought),
+            ("edge", "SELECT edge_id AS id FROM edge", store.get_edge_versioned),
+        ):
+            for row in (await store.execute_mindql(parse(sql))).rows:
+                try:
+                    await read(row["id"])
+                except CorruptRecordError as error:
+                    found.append((kind, error.record_id, error.columns))
+    return found
+```
+
+**A provenance SQLite itself cannot parse.** Two expression indexes evaluate `json_extract(provenance, ...)`. SQLite
+evaluates them on a row's old value when an update sets `provenance`, or when the row is deleted or replaced, so a
+`provenance` its JSON functions cannot parse makes those statements fail inside SQLite. Only damage to the file can
+leave one. Each such call checks first and raises `CorruptRecordError` with `repair_blocked=True`, naming the row and
+`provenance`, and writes nothing. The test is the indexes' own: the indexed expressions are evaluated on the stored
+value, so JSON5 text and a JSONB blob, which SQLite 3.45 and later evaluates, are ordinary damaged payloads that a
+repair replaces, while an older SQLite that cannot evaluate them blocks them. To recover, either `restore` the latest
+snapshot into a new database file, or run this in one transaction against the file (with no Engrava process using it).
+It drops the two provenance indexes, clears every provenance SQLite cannot read as strict JSON (use a `DELETE FROM
+thought WHERE ...` with the same condition to remove the rows instead), and recreates the indexes with their schema
+definition:
+
+```sql
+BEGIN IMMEDIATE;
+DROP INDEX idx_thought_prov_session;
+DROP INDEX idx_thought_prov_actor;
+UPDATE thought SET provenance = NULL WHERE json_valid(provenance) = 0;
+CREATE INDEX idx_thought_prov_session ON thought(json_extract(provenance, '$.session_id'));
+CREATE INDEX idx_thought_prov_actor ON thought(json_extract(provenance, '$.actor_id'));
+COMMIT;
+```
+
 ## Remote embedding failures
 
 Provider behavior is deliberately provider-specific:
@@ -215,7 +342,9 @@ Provider behavior is deliberately provider-specific:
 Once provider attempts are exhausted, auto-embedding on the thought a caller
 explicitly created or updated never swallows the error. With
 `require_embedding=true`, Engrava wraps it in `EmbeddingGenerationError`;
-otherwise the provider's original exception is re-raised. Strict mode changes
+otherwise the provider's original exception is re-raised. A `CorruptRecordError`
+that a provider (or a `store_embedding` override) raises by reading a damaged stored
+record is neither wrapped nor counted as a failure: it propagates. Strict mode changes
 the exception type, **not** the single-item commit boundary. A derived
 child's own embedding failure is a separate path: under the default
 `on_error="log"` derivation gate, it is logged and derivation continues, so

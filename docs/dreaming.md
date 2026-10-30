@@ -115,18 +115,32 @@ with `max_promoted_per_run: 20` and three scopes, a run can promote up to 60 tho
 A partition with no ACTIVE candidate does nothing.
 
 **Scopes outside the grammar are skipped.** A stored `scope` that is not within the
-grammar (a number, a boolean, an object, a list, an off-grammar string; only hand-written
-SQL can leave one) and a thought whose `metadata` is not valid JSON each form a partition
-that has no valid scope for a REFLECTION to carry. A run does not promote, link or cluster
-those thoughts; it logs one `INFO` line per run naming how many such partitions it skipped.
-Consolidation resumes once their scope is valid (see
-[Upgrading](upgrade.md#version-notes) for how to list them). A document that SQLite
-reads but Python cannot decode (text after a NUL character, an integer past Python's digit
-limit, bytes that are not valid text) is a damaged record, see
-[Error handling](error-handling.md). When it is stored as text and its `scope` is absent,
-`null` or a name inside the grammar, it is listed under the partition that scope names, which
-is where a read meets it. A document stored as a BLOB is always decoded in Python, so one
-Python cannot decode is listed with the malformed documents.
+grammar (a number, a boolean, an object, an off-grammar string; only hand-written SQL can
+leave one) forms a partition that has no valid scope for a REFLECTION to carry, and so does
+an empty `metadata` document, which reads as empty metadata but has no scope. A run does not
+promote, link or cluster those thoughts; it logs one `INFO` line per run naming how many such
+partitions it skipped. Consolidation resumes once their scope is valid (see
+[Upgrading](upgrade.md#version-notes) for how to list them).
+
+**A damaged document is not a scope: it stops the run.** A `metadata` document that cannot
+become metadata (text that is not JSON, JSON that is not an object, a list as a value, text
+after a NUL character, an integer past Python's digit limit, bytes that are not valid text) is
+a damaged record, see [Error handling](error-handling.md#a-damaged-stored-record). A run raises
+`CorruptRecordError` naming the thought (never the stored text); repair or delete it first.
+The run meets it in one of two places. Discovery decodes in Python every document SQL does not
+certify (text SQLite calls invalid, a `scope` outside the grammar, any document stored as a
+BLOB) and raises there, before any partition is read. A document stored as text that SQLite
+reads, whose `scope` is absent, `null` or a name inside the grammar, is certified by SQL and
+listed under the partition that scope names, which is where a read meets it: the read of that
+partition's candidates raises. A partition that ran before the one that meets the record keeps
+its effects. The orphan sweep decodes the scope of each REFLECTION and of each member the same
+way, and raises for a damaged one before it writes anything. The centroid rebind that follows
+an `update_thought()` of a member's content makes the same check, but it rides on a write that
+has already succeeded, so it writes no centroid and logs one `WARNING` naming the record instead
+of raising. These guarantees cover damage present when the unit's first read runs. Damage that
+appears afterwards is still raised, naming the record; the dream-edge and reflection stages roll
+back in their window, while promotions and sweep retirements already made stay, each a complete
+effect with its journal entry. Centroid writes already made stay too; a centroid is not journaled.
 
 **The result.** `ConsolidationResult.partitions` holds one `PartitionOutcome` per
 partition that ran (the type is in `engrava.domain.dreaming`), with the partition's

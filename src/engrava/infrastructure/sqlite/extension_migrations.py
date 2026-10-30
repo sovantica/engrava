@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from engrava.domain.manifest import ExtensionManifest
 
-from engrava.domain.exceptions import ExtensionMigrationError
+from engrava.domain.exceptions import CorruptRecordError, ExtensionMigrationError
 
 _CHECKSUM_ALGORITHM = "sha256"
 
@@ -385,6 +385,9 @@ def _read_migration_sql(manifest: ExtensionManifest, path: Path) -> str:
     try:
         traversable = importlib.resources.files(top_level).joinpath(str(path))
         return traversable.read_text(encoding="utf-8-sig")
+    except CorruptRecordError:
+        # Locating a package imports it, which runs extension code.
+        raise
     except Exception as exc:
         msg = f"Cannot read migration file {str(path)!r} from package {top_level!r}: {exc}"
         raise ExtensionMigrationError(manifest.name, msg, migration_file=path.name) from exc

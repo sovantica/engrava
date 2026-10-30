@@ -317,6 +317,9 @@ class LifecycleService:
             # `opened_transaction` sample sees one already open and never ends
             # it on the veto path itself.
             async with self._core._write_readback_savepoint("cleanup_expired", begin="IMMEDIATE"):
+                # The unit refuses a damaged record before its first write: with
+                # either strategy, and whether or not journaling hydrates it.
+                await self._core._refuse_damaged_thoughts(expired_ids)
                 for tid in expired_ids:
                     if strategy is CleanupStrategy.ARCHIVE:
                         before_row = (
@@ -646,6 +649,15 @@ class LifecycleService:
             async with self._core._write_readback_savepoint("run_hygiene", begin="IMMEDIATE"):
                 suppress_token = _SUPPRESS_NESTED_AUTO_COMMIT.set(True)
                 try:
+                    if policy.auto_gc_enabled:
+                        # The GC stage hydrates its eligible set; reading it
+                        # here, before the archive stage's first write, makes a
+                        # damaged record refuse the whole unit. A row the archive
+                        # stage archives is one it has just hydrated, so this
+                        # read covers every record the GC stage can meet.
+                        await self._hygiene_gc_eligible(
+                            policy=policy, current_cycle=current_cycle, now=now
+                        )
                     archived_count = await self._hygiene_archive(
                         would_evict, policy=policy, current_cycle=current_cycle, now=now
                     )
@@ -1215,9 +1227,9 @@ class LifecycleService:
             priority_clause = f"  AND priority NOT IN ({placeholders}) "
             params.extend(policy.protected_priorities)
         params.append(policy.max_evictions_per_run)
-        await self._core._database_codec()
+        columns = await self._core._candidate_select_list()
         cursor = await self._core._db.execute(
-            "SELECT * FROM thought "  # noqa: S608 - interpolation is only ``?`` placeholders
+            f"SELECT {columns} FROM thought "  # noqa: S608 - columns come from the schema; the rest is ``?`` placeholders
             "WHERE lifecycle_status = ? "
             "  AND archived_at_cycle IS NOT NULL "
             "  AND archived_at_cycle <= ? "
@@ -1271,6 +1283,15 @@ class LifecycleService:
                 # Short (or empty) page -> the full set has been read.
                 break
             offset += _ORPHAN_SWEEP_PAGE_SIZE
+
+        # Phase 1b: read what Phase 2 will read, before its first write. Phase 1
+        # hydrated every candidate REFLECTION (a damaged one raised there); this reads
+        # each one's scope and the scope of every source it was consolidated from, which
+        # Phase 2 decodes again, so a damaged source refuses the sweep before it has
+        # archived anything. Phase 2 reads them again because an earlier archive in the
+        # same sweep can change a later REFLECTION's sources (a REFLECTION may
+        # summarise another), so its decision must see the current state.
+        await self._core._refuse_damaged_scope_documents(candidate_ids)
 
         # Phase 2 — retire orphans. Safe to mutate now that the full candidate
         # set is materialised.

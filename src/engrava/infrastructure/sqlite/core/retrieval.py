@@ -28,6 +28,7 @@ import numpy.typing as npt
 from engrava.domain._page_bounds import require_non_negative_bound
 from engrava.domain.enums import EdgeType, LifecycleStatus, Priority, ThoughtType
 from engrava.domain.exceptions import (
+    CorruptRecordError,
     InvalidRecencyArgumentError,
     RecencyModeConflictError,
     VectorDimensionMismatchError,
@@ -1711,6 +1712,12 @@ class RetrievalEngine:
             key-less / partial-key / malformed-metadata row. Ids absent from
             the table are simply omitted (callers treat missing as ``None``).
 
+        Raises:
+            CorruptRecordError: If a candidate's unit key is a string the
+                database encoding cannot decode (valid JSON holding a byte
+                that is not valid UTF-8). It names the thought and
+                ``metadata_json``, never the value.
+
         """
         if not thought_ids:
             return {}
@@ -1723,24 +1730,56 @@ class RetrievalEngine:
         # fixed literal.
         reads = [compile_path_read("metadata_json", path) for path in paths]
         projections = ", ".join(
-            f"CASE WHEN json_valid(metadata_json) THEN {read_sql} ELSE NULL END"
-            for read_sql, _ in reads
+            f"CASE WHEN json_valid(metadata_json) THEN {read_sql} ELSE NULL END AS k{i}"
+            for i, (read_sql, _) in enumerate(reads)
         )
         params: list[object] = [*(param for _, read_params in reads for param in read_params)]
         params.extend(thought_ids)
+        # In a UTF-8 database the driver fails a fetch of a TEXT value that is
+        # not valid UTF-8, with an error that quotes it. A text component is
+        # therefore fetched as bytes and decoded here, where the failure can be
+        # named; other types keep their SQL type, as the unit key compares them.
+        # A UTF-16 database converts text for the driver and cannot fail.
+        as_bytes = await self._core._database_codec() == "utf-8"
+        outer = ", ".join(
+            f"CASE WHEN typeof(k{i}) = 'text' THEN CAST(k{i} AS BLOB) ELSE k{i} END"
+            if as_bytes
+            else f"k{i}"
+            for i in range(len(paths))
+        )
         cursor = await self._core._db.execute(
-            f"SELECT thought_id, {projections} FROM thought"  # noqa: S608
-            f" WHERE thought_id IN ({placeholders})",
+            f"SELECT thought_id, {outer} FROM "  # noqa: S608
+            f"(SELECT thought_id, {projections} FROM thought"
+            f" WHERE thought_id IN ({placeholders}))",
             params,
         )
         rows = await cursor.fetchall()
         unit_keys: dict[str, tuple[object, ...] | None] = {}
+        undecodable: set[str] = set()
         n = len(paths)
         for row in rows:
             thought_id = str(row[0])
-            components = tuple(row[i + 1] for i in range(n))
+            raw_components = [row[i + 1] for i in range(n)]
+            try:
+                components = tuple(
+                    c.decode("utf-8") if isinstance(c, bytes) else c for c in raw_components
+                )
+            except UnicodeDecodeError:
+                undecodable.add(thought_id)
+                continue
             # Any NULL component ⇒ key-less (own unit, never collapsed).
             unit_keys[thought_id] = None if any(c is None for c in components) else components
+        # Raised outside the handler above, naming the first such candidate in
+        # the caller's order, so neither the value nor the original error is
+        # attached.
+        for thought_id in thought_ids:
+            if thought_id in undecodable:
+                raise CorruptRecordError(
+                    record_kind="thought",
+                    record_id=thought_id,
+                    columns=("metadata_json",),
+                    cause_types=("UnicodeDecodeError",),
+                )
         return unit_keys
 
     async def _apply_reflection_filter_boost(

@@ -1571,6 +1571,16 @@ class TestQuery:
 # left on disk.
 
 
+def _is_edge_scan(sql: str) -> bool:
+    """Report whether ``sql`` is the export's scan of the ``edge`` table.
+
+    The scan names its columns (the payload one is read as bytes, so that a value the
+    driver cannot decode is named instead of failing the fetch), so it is recognised by
+    the table it ends on, not by a literal ``SELECT *``.
+    """
+    return sql.startswith("SELECT ") and sql.endswith(" FROM edge")
+
+
 def _atomic_temp_debris_in(directory: Path) -> list[Path]:
     """List any leftover atomic-write temporary file in *directory*.
 
@@ -1878,7 +1888,7 @@ async def _concurrent_writer_commit_after(
 async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, out: Path) -> None:
     """Run ``_export_db_to_jsonl`` while a concurrent writer commits mid-scan.
 
-    Pauses the export connection right before its ``SELECT * FROM edge`` --
+    Pauses the export connection right before its scan of the ``edge`` table --
     after the thought-table scan, before the edge-table one -- starts the
     concurrent writer (:func:`_concurrent_writer_commit_after`), and resumes
     once it has committed. Uses the same technique
@@ -1910,7 +1920,7 @@ async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, o
 
     async def _tracking_execute(sql: str, *args: object, **kwargs: object) -> object:
         nonlocal edge_scan_seen
-        if sql == "SELECT * FROM edge" and not edge_scan_seen:
+        if _is_edge_scan(sql) and not edge_scan_seen:
             edge_scan_seen = True
             paused.set()
             await resume.wait()
@@ -4836,7 +4846,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Call ``_read_thoughts_and_edges_in_one_transaction`` while a writer commits mid-scan.
 
-    Pauses the reading connection right before its ``SELECT * FROM edge`` --
+    Pauses the reading connection right before its scan of the ``edge`` table --
     after the thought-table scan, before the edge-table one -- starts the
     concurrent writer (:func:`_insert_t3_and_delete_e0_after`), and resumes
     once it has committed. Same technique as
@@ -4872,7 +4882,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
 
     async def _tracking_execute(sql: str, *args: object, **kwargs: object) -> object:
         nonlocal edge_scan_seen
-        if sql == "SELECT * FROM edge" and not edge_scan_seen:
+        if _is_edge_scan(sql) and not edge_scan_seen:
             edge_scan_seen = True
             paused.set()
             await resume.wait()
@@ -5043,7 +5053,7 @@ class TestExportCLIObservesOneConsistentState:
             self: aiosqlite.Connection, sql: str, *args: object, **kwargs: object
         ) -> object:
             nonlocal edge_scan_seen
-            if sql == "SELECT * FROM edge" and not edge_scan_seen:
+            if _is_edge_scan(sql) and not edge_scan_seen:
                 edge_scan_seen = True
                 _sync_writer_insert_t3_and_delete_e0(str(two_thought_one_edge_db))
             return await real_execute(self, sql, *args, **kwargs)

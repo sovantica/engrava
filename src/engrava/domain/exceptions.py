@@ -1371,3 +1371,99 @@ class DedupLockReentryError(EngravaError):
             "while a dedup hit's update is still under _write_lock and "
             "_dedup_lock; see docs/extension-hooks.md §1B.3."
         )
+
+
+class CorruptRecordError(EngravaError):
+    """Raised when a stored thought or edge cannot be turned into its record.
+
+    A stored ``metadata_json`` or ``provenance`` that SQLite accepts but engrava
+    cannot decode (invalid UTF-8, JSON that is not an object, a nested array, an
+    integer past Python's digit limit, nesting past the recursion limit, a
+    provenance that is not a provenance object) never comes from engrava itself;
+    it comes from a hand-edited or damaged database file. Every read that
+    hydrates such a row raises this error, naming the row, and so does every
+    write that would change it other than a repair (``update_thought`` or
+    ``update_edge`` that replaces every damaged column, ``delete_thought``,
+    ``delete_edge``), before the call writes anything.
+
+    **The message is safe by construction.** It is a fixed template of the fields
+    below; the stored text, a driver label and the original exception never enter
+    it, and the original exception is attached neither as ``__cause__`` nor as
+    ``__context__``.
+
+    Args:
+        record_kind: ``"thought"`` or ``"edge"``, or ``None`` when a raw reader
+            (MindQL) cannot tell which table the undecodable value came from.
+        record_id: The id of the stored row, or ``None`` when it is not known.
+        columns: The damaged payload columns (``"metadata_json"``,
+            ``"provenance"``), or an empty tuple when they are not known. For a
+            row the store read, ``cause_types[i]`` is the failure of
+            ``columns[i]``.
+        cause_types: The type names of the decoding failures (for example
+            ``"UnicodeDecodeError"`` or ``"ValidationError"``). Names only,
+            never a message.
+        repair_blocked: ``True`` only when the row's ``provenance`` is a value
+            SQLite itself cannot parse, so the expression indexes over it make
+            every ``UPDATE`` that sets it, ``DELETE`` and ``INSERT OR REPLACE`` of
+            the row fail inside SQLite. The call that raised it wrote nothing; the
+            recovery is in the error-handling guide.
+
+    Examples:
+        >>> raise CorruptRecordError("thought", "t-1", ("metadata_json",), ("ValidationError",))
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.CorruptRecordError: stored thought 't-1' cannot be read: \
+column metadata_json holds a payload that cannot be decoded (ValidationError)
+
+    """
+
+    def __init__(
+        self,
+        record_kind: Literal["thought", "edge"] | None,
+        record_id: str | None,
+        columns: tuple[str, ...] = (),
+        cause_types: tuple[str, ...] = (),
+        repair_blocked: bool = False,  # noqa: FBT001, FBT002 -- positional so a pickled copy rebuilds
+    ) -> None:
+        self.record_kind: Literal["thought", "edge"] | None = record_kind
+        self.record_id = record_id
+        self.columns = tuple(columns)
+        self.cause_types = tuple(cause_types)
+        self.repair_blocked = repair_blocked
+        subject = "a stored value" if record_kind is None else f"stored {record_kind}"
+        if record_id is not None:
+            subject = f"{subject} {record_id!r}"
+        where = ""
+        if self.columns:
+            noun = "column" if len(self.columns) == 1 else "columns"
+            verb = "holds" if len(self.columns) == 1 else "hold"
+            where = f": {noun} {', '.join(self.columns)} {verb} a payload that cannot be decoded"
+        causes = f" ({', '.join(self.cause_types)})" if self.cause_types else ""
+        if repair_blocked:
+            message = (
+                f"{subject} cannot be updated, replaced or deleted: its provenance is a value "
+                "the database itself cannot parse, so the write is refused before it starts"
+            )
+        elif where:
+            message = f"{subject} cannot be read{where}{causes}"
+        else:
+            message = f"{subject} cannot be decoded{causes}"
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[type[CorruptRecordError], tuple[object, ...]]:
+        """Rebuild from the constructor arguments, so a pickled copy keeps every field.
+
+        Returns:
+            The class and the constructor arguments that recreate this error.
+
+        """
+        return (
+            type(self),
+            (
+                self.record_kind,
+                self.record_id,
+                self.columns,
+                self.cause_types,
+                self.repair_blocked,
+            ),
+        )

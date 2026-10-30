@@ -417,6 +417,10 @@ class TestOffOnPair:
 # core exports, the two openers that open a store from a database path in one
 # ``async with`` (read-write and read-only) and the error the read-only opener
 # raises for a missing file or an unwritable WAL directory. Not benchmark code.
+#
+# Extended with CorruptRecordError: a deliberate core export, the typed error that
+# names a stored thought or edge whose payload cannot be decoded, where the reads
+# used to fail with a bare decoding error. Not benchmark code.
 _ALL_BASELINE = frozenset(
     {
         "ActionNotFoundError",
@@ -435,6 +439,7 @@ _ALL_BASELINE = frozenset(
         "ConsolidationResult",
         "CoreMigrationError",
         "CoreThoughtRecord",
+        "CorruptRecordError",
         "CycleProvider",
         "CycleProviderError",
         "DedupLockReentryError",

@@ -111,6 +111,8 @@ import aiosqlite
 import pytest
 
 from engrava import (
+    EdgeRecord,
+    EdgeType,
     LifecycleStatus,
     Priority,
     SqliteEngravaCore,
@@ -681,6 +683,54 @@ async def _invoke_recall_with_degradation_flags(
     await fn(store, "what does the user prefer?")
 
 
+async def _invoke_damaged_records(ns: dict[str, object], store: SqliteEngravaCore) -> None:
+    """docs/error-handling.md: damage records by hand, list them with the helper, repair them."""
+    fn = cast(
+        "Callable[[SqliteEngravaCore], Awaitable[list[tuple[str, str, tuple[str, ...]]]]]",
+        ns["damaged_records"],
+    )
+    for thought_id in ("healthy", "broken", "unreadable"):
+        await store.create_thought(
+            ThoughtRecord(
+                thought_id=thought_id,
+                thought_type=ThoughtType.OBSERVATION,
+                essence=f"A note called {thought_id}.",
+                content=f"A note called {thought_id}.",
+                priority=Priority.P2,
+                lifecycle_status=LifecycleStatus.ACTIVE,
+                source="docs",
+            )
+        )
+    await store.create_edge(
+        EdgeRecord(
+            edge_id="e-broken",
+            from_thought_id="healthy",
+            to_thought_id="broken",
+            edge_type=EdgeType.ASSOCIATED,
+            weight=0.5,
+            created_cycle=0,
+        )
+    )
+    assert await fn(store) == []
+    await store._db.execute("UPDATE thought SET metadata_json = '[]' WHERE thought_id = 'broken'")
+    # Valid JSON holding a byte that is not valid UTF-8, which the provenance indexes accept.
+    await store._db.execute(
+        "UPDATE thought SET provenance = CAST(X'7b226163746f725f6964223a22ff227d' AS TEXT) "
+        "WHERE thought_id = 'unreadable'"
+    )
+    await store._db.execute("UPDATE edge SET metadata_json = '[1]' WHERE edge_id = 'e-broken'")
+    await store._db.commit()
+    assert sorted(await fn(store)) == [
+        ("edge", "e-broken", ("metadata_json",)),
+        ("thought", "broken", ("metadata_json",)),
+        ("thought", "unreadable", ("provenance",)),
+    ]
+    await store.update_thought("broken", metadata={})
+    await store.update_thought("unreadable", provenance=None)
+    await store.update_edge("e-broken", metadata={})
+    assert await fn(store) == []
+
+
 async def _invoke_journal_ok(ns: dict[str, object], store: SqliteEngravaCore) -> None:
     """docs/observability.md — call with only the store."""
     fn = cast("Callable[[SqliteEngravaCore], Awaitable[object]]", ns["journal_ok"])
@@ -805,6 +855,11 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
         "docs/error-handling.md",
         "async def recall_with_degradation_flags",
         _invoke_recall_with_degradation_flags,
+    ),
+    (
+        "docs/error-handling.md",
+        "async def damaged_records",
+        _invoke_damaged_records,
     ),
     ("docs/cli.md", "print(result.valid)", None),
     ("docs/concepts.md", "cycle_provider=StaticCycleProvider(0)", None),

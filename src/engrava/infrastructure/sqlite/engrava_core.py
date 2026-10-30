@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import contextvars
 import datetime
+import functools
 import hashlib
 import inspect
 import json
@@ -26,7 +27,18 @@ import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Self, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    ParamSpec,
+    Self,
+    TypeVar,
+    cast,
+)
 
 import aiosqlite
 import numpy as np
@@ -62,6 +74,7 @@ from engrava.domain.enums import (
 from engrava.domain.exceptions import (
     ActionNotFoundError,
     ConnectionQuarantinedError,
+    CorruptRecordError,
     CycleProviderError,
     DedupLockReentryError,
     DerivedRecordError,
@@ -218,6 +231,7 @@ from engrava.infrastructure.sqlite.core.metrics import (
     _LatencyRingBuffer as _LatencyRingBuffer,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
+from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
 from engrava.infrastructure.sqlite.core.restore_epoch import (
     RESTORE_EPOCH_FINGERPRINT_SQL,
     RESTORE_EPOCH_METADATA_KEY,
@@ -300,7 +314,15 @@ from engrava.infrastructure.sqlite.scope_partitions import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Coroutine,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
     from pathlib import Path
 
     from engrava.config import (
@@ -335,6 +357,43 @@ _IN_DERIVATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "engrava_in_derivation",
     default=False,
 )
+
+#: The thought ids a running deduplicating write has already named in a by-hash
+#: WARNING (see :func:`_warn_once_per_candidate`); ``None`` outside such a write.
+#: A ``ContextVar`` so the set is task-local and a nested write has its own.
+_WARNED_CANDIDATES: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+    "engrava_warned_candidates",
+    default=None,
+)
+
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def _warn_once_per_candidate(
+    method: Callable[_Params, Coroutine[Any, Any, _Result]],
+) -> Callable[_Params, Coroutine[Any, Any, _Result]]:
+    """Give each call of a by-hash writer its own record of the candidates it has named.
+
+    The by-hash lookup skips a damaged candidate with one WARNING. A write that
+    looks twice (``get_or_create`` and ``upsert_by_hash`` probe before and after
+    the pre-insert seam; ``bulk_store`` looks once per item) would name the same
+    damaged row on every look, so the call remembers the ids it has named and
+    :meth:`SqliteEngravaCore._warn_candidate_skipped` logs each once per call.
+    A call nested in another (a hook that writes) starts its own record and the
+    outer one comes back when it ends.
+    """
+
+    @functools.wraps(method)
+    async def run(*args: _Params.args, **kwargs: _Params.kwargs) -> _Result:
+        token = _WARNED_CANDIDATES.set(set())
+        try:
+            return await method(*args, **kwargs)
+        finally:
+            _WARNED_CANDIDATES.reset(token)
+
+    return run
+
 
 #: Informational label naming the write operation that triggered derivation.
 #: Purely descriptive (surfaced on ``DeriveContext.origin``); never consulted
@@ -1628,6 +1687,10 @@ class _DedupLock:
 #: one lookup is always one statement.
 _RESIDUE_LOOKUP_CHUNK: Final = 500
 
+#: REFLECTION ids per query of :meth:`SqliteEngravaCore._refuse_damaged_scope_documents`: each
+#: id is bound twice, and SQLite before 3.32 allows 999 bound values.
+_SCOPE_CHECK_CHUNK: Final = 400
+
 
 class SqliteEngravaCore:
     """Core SQLite persistence backend for thought-graph CRUD.
@@ -1838,6 +1901,8 @@ class SqliteEngravaCore:
         # built from the table's own columns on first use and dropped when the
         # schema is (re)ensured.
         self._candidate_columns_sql: str | None = None
+        # The same for the ``edge`` table (see ``_edge_select_list``).
+        self._edge_columns_sql: str | None = None
         # The codec that reads the bytes of a stored payload, read from the
         # database encoding once (see ``_database_codec``), before the first row
         # is fetched for hydration, and dropped with the select list above.
@@ -2814,6 +2879,9 @@ class SqliteEngravaCore:
                 cancellation of this call does. The store is unusable from
                 this point on regardless of whether the worker eventually
                 does answer.
+            CorruptRecordError: When the access-buffer flush (an overridable
+                method) read a damaged stored record. The close itself still
+                ran; a cancellation, if one was pending, outranks it.
 
         """
         # A cancellation during the flush must not skip the close below --
@@ -2825,6 +2893,9 @@ class SqliteEngravaCore:
         # :meth:`EngravaManager.close_all`: every required cleanup step
         # still runs, and the cancellation is deferred, never discarded.
         pending_cancellation: asyncio.CancelledError | None = None
+        # The flush is an overridable method, so it can read a damaged record. That is
+        # a store-integrity error: the close below still runs, then it is raised.
+        pending_corrupt_record: CorruptRecordError | None = None
         if self._access_tracking_enabled:
             try:
                 # Bounded on the same budget as the physical close below --
@@ -2844,6 +2915,8 @@ class SqliteEngravaCore:
                 )
             except asyncio.CancelledError as exc:
                 pending_cancellation = exc
+            except CorruptRecordError as error:
+                pending_corrupt_record = error
             except Exception:  # noqa: BLE001
                 logger.debug("access-buffer flush on close failed; counts are best-effort")
         if self._owns_connection:
@@ -2859,6 +2932,8 @@ class SqliteEngravaCore:
             )
         if pending_cancellation is not None:
             raise pending_cancellation
+        if pending_corrupt_record is not None:
+            raise pending_corrupt_record
 
     def _resolve_close_task(self) -> tuple[asyncio.Task[None], bool]:
         """Return the physical-close task for this call to drain.
@@ -3017,7 +3092,9 @@ class SqliteEngravaCore:
         distinct signal, not a mere close failure, and is never swallowed.
         On a clean exit (no exception from the body), a close failure is
         not secondary to anything -- it is the only error there is, so it
-        propagates normally.
+        propagates normally. A damaged stored record met by the close
+        (``close()`` is overridable) is logged by its fixed text alone while the
+        body's exception is propagating, and propagates on a clean exit.
 
         Args:
             *exc: Exception info (type, value, traceback).
@@ -3030,6 +3107,14 @@ class SqliteEngravaCore:
             await self.close()
         except asyncio.CancelledError:
             raise
+        except CorruptRecordError as error:
+            # The body's exception still wins. A damaged record the close met is
+            # reported by its fixed text alone: no ``exc_info``, no stored text.
+            logger.warning(
+                "Error closing connection in __aexit__ while the context "
+                "body's exception was propagating: %s",
+                str(error),
+            )
         except Exception:
             logger.warning(
                 "Error closing connection in __aexit__ while the context "
@@ -3217,6 +3302,7 @@ class SqliteEngravaCore:
         """
         await self._migrator.ensure_core()
         self._candidate_columns_sql = None
+        self._edge_columns_sql = None
         self._payload_codec = None
 
         # Ensure referential integrity is enforced for the lifetime of this
@@ -4532,9 +4618,11 @@ class SqliteEngravaCore:
         valid_from_raw = row["valid_from"] if "valid_from" in keys else None
         valid_until_raw = row["valid_until"] if "valid_until" in keys else None
         metadata_json_raw = row["metadata_json"] if "metadata_json" in keys else "{}"
-        codec = self._payload_codec
-        metadata_decoded = _decode_stored_metadata(metadata_json_raw, codec=codec)
         provenance_raw = row["provenance"] if "provenance" in keys else None
+        payloads = _read_stored_payloads(
+            metadata_json_raw, provenance_raw, codec=self._payload_codec
+        )
+        _refuse_if_damaged("thought", row["thought_id"], payloads)
         pinned_raw = row["pinned"] if "pinned" in keys else 0
         archived_at_cycle_raw = row["archived_at_cycle"] if "archived_at_cycle" in keys else None
         archived_at_raw = row["archived_at"] if "archived_at" in keys else None
@@ -4568,8 +4656,8 @@ class SqliteEngravaCore:
             expires_at=expires_at_raw,
             valid_from=valid_from_raw,
             valid_until=valid_until_raw,
-            metadata=metadata_decoded,
-            provenance=_decode_provenance(provenance_raw, codec=codec),
+            metadata=payloads.metadata,
+            provenance=payloads.provenance,
             pinned=bool(pinned_raw),
             archived_at_cycle=(
                 int(archived_at_cycle_raw) if archived_at_cycle_raw is not None else None
@@ -4587,8 +4675,11 @@ class SqliteEngravaCore:
             Raw SQLite row, or ``None`` if not found.
 
         """
-        await self._database_codec()
-        cursor = await self._db.execute("SELECT * FROM thought WHERE thought_id = ?", (thought_id,))
+        columns = await self._candidate_select_list()
+        cursor = await self._db.execute(
+            f"SELECT {columns} FROM thought WHERE thought_id = ?",  # noqa: S608 -- columns come from the schema
+            (thought_id,),
+        )
         return await cursor.fetchone()
 
     async def _fetch_thought_rows(
@@ -4635,9 +4726,9 @@ class SqliteEngravaCore:
                 is not a non-negative integer.
 
         """
-        await self._database_codec()
+        columns = await self._candidate_select_list()
         cursor = await self._db.execute(
-            "SELECT thought.*, "  # noqa: S608 -- the interpolated SQL is a module constant; every value is bound
+            f"SELECT {columns}, "  # noqa: S608 -- the interpolated SQL is a module constant; every value is bound
             "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
             "(SELECT value FROM _metadata WHERE key = ?) AS _epoch_raw, "
             f"{RESTORE_EPOCH_FINGERPRINT_SQL} AS _epoch_fingerprint "
@@ -4813,7 +4904,11 @@ class SqliteEngravaCore:
             Raw SQLite row, or ``None`` if not found.
 
         """
-        cursor = await self._db.execute("SELECT * FROM edge WHERE edge_id = ?", (edge_id,))
+        columns = await self._edge_select_list()
+        cursor = await self._db.execute(
+            f"SELECT {columns} FROM edge WHERE edge_id = ?",  # noqa: S608 -- columns come from the schema
+            (edge_id,),
+        )
         return await cursor.fetchone()
 
     async def _get_row_versioned(
@@ -4840,8 +4935,9 @@ class SqliteEngravaCore:
                 is not a non-negative integer.
 
         """
+        columns = await self._edge_select_list() if table == "edge" else f"{table}.*"
         cursor = await self._db.execute(
-            f"SELECT {table}.*, "  # noqa: S608 -- table is one of two literals; every value is bound
+            f"SELECT {columns}, "  # noqa: S608 -- table is one of two literals; every value is bound
             "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
             "(SELECT value FROM _metadata WHERE key = ?) AS _epoch_raw, "
             f"{RESTORE_EPOCH_FINGERPRINT_SQL} AS _epoch_fingerprint "
@@ -5113,9 +5209,39 @@ class SqliteEngravaCore:
             while (row := await cursor.fetchone()) is not None:
                 if self._candidate_decodes(row):
                     return self._row_to_thought(row)
+                self._warn_candidate_skipped(row)
         finally:
             await cursor.close()
         return None
+
+    def _warn_candidate_skipped(self, row: aiosqlite.Row) -> None:
+        """Log one WARNING naming a by-hash candidate the lookup skipped as undecodable.
+
+        The lookup is the one read that skips a damaged record instead of
+        refusing it (a read whose skip is safe: the candidate is only a possible
+        match). The record is named so the damage does not stay silent. The text
+        is :class:`~engrava.domain.exceptions.CorruptRecordError`'s fixed message
+        (kind, id, columns, cause types): no stored text, and no ``exc_info``.
+        A row is named once per write call, however many times the call looks
+        (see :func:`_warn_once_per_candidate`); a lookup outside a write names it
+        on every look.
+
+        Args:
+            row: The skipped candidate row, with its id and both payloads.
+
+        """
+        warned = _WARNED_CANDIDATES.get()
+        if warned is not None:
+            if row["thought_id"] in warned:
+                return
+            warned.add(row["thought_id"])
+        found = _read_stored_payloads(
+            row["metadata_json"], row["provenance"], codec=self._payload_codec
+        )
+        logger.warning(
+            "by-hash lookup skipped a candidate: %s",
+            str(CorruptRecordError("thought", row["thought_id"], found.columns, found.cause_types)),
+        )
 
     async def _candidate_select_list(self) -> str:
         """Return the by-hash lookup's select list: every column, the payloads safe to read.
@@ -5140,17 +5266,39 @@ class SqliteEngravaCore:
             A comma-separated select list for the ``thought`` table.
 
         """
+        await self._database_codec()
         if self._candidate_columns_sql is None:
-            is_utf8 = await self._database_codec() == _PAYLOAD_CODECS["UTF-8"]
-            cursor = await self._db.execute("PRAGMA table_info(thought)")
-            names = [str(row[1]) for row in await cursor.fetchall()]
-            self._candidate_columns_sql = ", ".join(
-                f'CAST("{name}" AS BLOB) AS "{name}"'
-                if is_utf8 and name in _STORED_PAYLOAD_COLUMNS
-                else f'"{name}"'
-                for name in names
-            )
+            self._candidate_columns_sql = await self._payload_safe_select_list("thought")
         return self._candidate_columns_sql
+
+    async def _edge_select_list(self) -> str:
+        """Return the select list of a read that hydrates ``edge`` rows.
+
+        The edge counterpart of :meth:`_candidate_select_list`: every column of
+        ``edge``, with ``metadata_json`` read as bytes in a UTF-8 database, so an
+        invalid UTF-8 payload reaches the payload check and is named instead of
+        failing inside the driver with an error that quotes the stored text.
+
+        Returns:
+            A comma-separated select list for the ``edge`` table.
+
+        """
+        await self._database_codec()
+        if self._edge_columns_sql is None:
+            self._edge_columns_sql = await self._payload_safe_select_list("edge")
+        return self._edge_columns_sql
+
+    async def _payload_safe_select_list(self, table: Literal["thought", "edge"]) -> str:
+        """Build the select list of ``table`` with its payload columns read safely.
+
+        Args:
+            table: ``"thought"`` or ``"edge"``.
+
+        Returns:
+            A comma-separated select list in the table's own column order.
+
+        """
+        return await _payload_safe_columns(self._db, table, await self._database_codec())
 
     async def _database_codec(self) -> str:
         """Return the codec that reads this database's stored payload bytes.
@@ -5169,11 +5317,7 @@ class SqliteEngravaCore:
 
         """
         if self._payload_codec is None:
-            cursor = await self._db.execute("PRAGMA encoding")
-            encoding_row = await cursor.fetchone()
-            # ``PRAGMA encoding`` always answers with one row.
-            name = str(encoding_row[0]) if encoding_row is not None else "UTF-8"
-            self._payload_codec = _PAYLOAD_CODECS[name.upper()]
+            self._payload_codec = await _read_payload_codec(self._db)
         return self._payload_codec
 
     def _candidate_decodes(self, row: aiosqlite.Row) -> bool:
@@ -5202,9 +5346,86 @@ class SqliteEngravaCore:
             _validate_stored_payloads(
                 row["metadata_json"], row["provenance"], codec=self._payload_codec
             )
-        except (UnicodeDecodeError, ValueError, ValidationError, RecursionError):
+        except _PAYLOAD_ERRORS:
             return False
         return True
+
+    def _row_payloads(self, row: aiosqlite.Row | Mapping[str, object]) -> _StoredPayloads:
+        """Read the two stored payloads of a fetched ``thought`` row and report the damage.
+
+        The row must come from a read that fetched the payloads safely (see
+        :meth:`_candidate_select_list`) after the database encoding was read.
+
+        Args:
+            row: A ``thought`` row with its ``metadata_json`` and ``provenance``.
+
+        Returns:
+            What :func:`_read_stored_payloads` found.
+
+        """
+        names = row.keys()
+        return _read_stored_payloads(
+            cast("str | bytes | None", row["metadata_json"] if "metadata_json" in names else "{}"),
+            cast("str | bytes | None", row["provenance"] if "provenance" in names else None),
+            codec=self._payload_codec,
+        )
+
+    def _repair_view(
+        self, row: aiosqlite.Row, payloads: _StoredPayloads
+    ) -> tuple[aiosqlite.Row, tuple[str, ...]]:
+        """Return the row a repair builds on, and the payload columns that were damaged.
+
+        A row with no damaged column is returned as it is. Otherwise each damaged
+        column reads as empty, so the record can be hydrated for the repair's
+        write and journal before-image without any text the store could not read.
+
+        Args:
+            row: The stored row, from a read that fetched the payloads safely.
+            payloads: What :func:`_read_stored_payloads` found in it.
+
+        Returns:
+            The row to hydrate, and the damaged columns (empty when none).
+
+        """
+        if not payloads.columns:
+            return row, ()
+        return cast("aiosqlite.Row", _SanitizedRow(row, payloads.columns)), payloads.columns
+
+    async def _refuse_unparseable_provenance(self, thought_id: str) -> None:
+        """Raise :class:`CorruptRecordError` if SQLite itself cannot parse a thought's provenance.
+
+        The error has ``repair_blocked=True``. Run inside the repair's transaction,
+        before its write: an ``UPDATE`` that sets ``provenance``, a ``DELETE`` or an
+        ``INSERT OR REPLACE`` of a row whose stored ``provenance`` the expression
+        indexes cannot evaluate fails inside SQLite (see
+        :mod:`~engrava.infrastructure.sqlite.core.payload_indexes`). The check
+        evaluates those expressions and returns no content.
+
+        Args:
+            thought_id: The thought the repair would change or delete.
+
+        Raises:
+            CorruptRecordError: With ``repair_blocked=True``, naming the thought and
+                ``provenance``.
+
+        """
+        await refuse_unparseable_provenance(self._db, [thought_id])
+
+    async def _refuse_damaged_thoughts(self, thought_ids: Sequence[str]) -> None:
+        """Raise :class:`CorruptRecordError` if any of these stored thoughts is damaged.
+
+        The check a unit makes before its first write, for the records it would
+        write (see :func:`_refuse_damaged_stored_thoughts`).
+
+        Args:
+            thought_ids: The ids of the thoughts the unit would write, in the
+                order it would meet them.
+
+        Raises:
+            CorruptRecordError: Naming the first damaged thought.
+
+        """
+        await _refuse_damaged_stored_thoughts(self._db, thought_ids)
 
     async def _increment_confirmation(
         self,
@@ -5801,6 +6022,7 @@ class SqliteEngravaCore:
             )
         return await self._finish_create_thought(persisted)
 
+    @_warn_once_per_candidate
     async def create_thought(
         self,
         thought: ThoughtRecord,
@@ -6259,6 +6481,7 @@ class SqliteEngravaCore:
         await self._dispatch_derivation(thought)
         return enriched
 
+    @_warn_once_per_candidate
     async def get_or_create(
         self,
         thought: ThoughtRecord,
@@ -6441,6 +6664,7 @@ class SqliteEngravaCore:
         "metadata",
     )
 
+    @_warn_once_per_candidate
     async def upsert_by_hash(
         self,
         thought: ThoughtRecord,
@@ -6792,6 +7016,7 @@ class SqliteEngravaCore:
             existing.thought_id, expected_revision=expected_revision, **changes
         )
 
+    @_warn_once_per_candidate
     async def bulk_store(
         self,
         thoughts: list[ThoughtRecord],
@@ -7122,7 +7347,8 @@ class SqliteEngravaCore:
         ``max_derived_per_source`` — but **not** ``DeriveGates.enabled``, which
         governs only the automatic on-store trigger. So an existing base can be
         backfilled once without committing to automatic derivation on every future
-        write. With no producer capability registered it is a clean no-op.
+        write. With no producer capability registered it is a clean no-op for a readable
+        source; a damaged source raises either way.
 
         Recursion guard: it consults and sets the same :data:`_IN_DERIVATION`
         guard as the on-store path, so a producer's own nested public write
@@ -7176,7 +7402,7 @@ class SqliteEngravaCore:
         Returns:
             A :class:`~engrava.domain.protocols.derived_records.DeriveResult`
             tallying children created / reused / skipped for this run (all zero
-            for a clean skip or no-op).
+            for a clean skip or no-op of a readable source).
 
         Raises:
             SourceThoughtNotFoundError: If ``thought_id`` does not exist.
@@ -7186,6 +7412,10 @@ class SqliteEngravaCore:
                 scope outside the scope grammar) and
                 ``DeriveGates.on_error="raise"``.
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: If the source, or a stored row a derived child would reuse, is
+                damaged; raised before the producer runs or before any child is written, whatever
+                ``on_error`` says, and also when no producer is registered or the call is nested
+                in a derivation (a no-op never hides a damaged source).
 
         """
         self._ensure_connection_usable()
@@ -7194,6 +7424,10 @@ class SqliteEngravaCore:
             # A missing source is a precondition failure (an error), distinct from
             # the clean empty result returned for an ineligible source below.
             raise SourceThoughtNotFoundError(thought_id)
+        # A damaged source is refused before every no-op below (a nested call, no
+        # producer registered, a source that is itself a derived record), so none of
+        # them reports a clean result for a record that cannot be read.
+        _refuse_if_damaged("thought", thought_id, self._row_payloads(row))
         # Nested no-op: a derive_existing issued from within an active derivation
         # (e.g. by a contract-violating producer) must not re-dispatch (depth ≤ 1).
         if _IN_DERIVATION.get():
@@ -7394,13 +7628,20 @@ class SqliteEngravaCore:
         records = await self._collect_derived(producer, source, ctx, on_error)
         if records is None:
             return _DerivationOutcome()
+        # The run is one unit: every existing row a child would reuse is checked
+        # before the first child is written. A damaged one is a store-integrity
+        # error, not a producer error, so it is raised whatever ``on_error`` says
+        # and is never counted as a skipped child.
+        await self._refuse_damaged_thoughts(self._reused_child_ids(source, records))
         created = 0
         reused = 0
         skipped = 0
         for record in records:
             try:
                 inserted = await self._persist_derived_child(source, record, ctx)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, CorruptRecordError):
+                # A damaged stored record is a store-integrity error, not a
+                # failure of this child: it is never skipped or logged away.
                 raise
             except Exception:
                 if self._connection_quarantined:
@@ -7432,6 +7673,29 @@ class SqliteEngravaCore:
                 else:
                     reused += 1
         return _DerivationOutcome(created=created, reused=reused, skipped=skipped)
+
+    @staticmethod
+    def _reused_child_ids(source: ThoughtRecord, records: Sequence[DerivedRecord]) -> list[str]:
+        """Return the content-addressed ids the derived records would be stored under.
+
+        A record whose scope the seam rejects has no id here; its own persistence
+        step reports that, per ``on_error``, as it always did.
+
+        Args:
+            source: The committed source thought.
+            records: The producer's bounded result.
+
+        Returns:
+            The child ids, in the producer's order.
+
+        """
+        ids: list[str] = []
+        for record in records:
+            try:
+                ids.append(_derived_child_id(_derived_scope(source, record), record.content))
+            except DerivedRecordError:
+                continue
+        return ids
 
     async def _collect_derived(
         self,
@@ -7472,7 +7736,10 @@ class SqliteEngravaCore:
         try:
             raw = await producer.derive_records(source, ctx)
             collected = list(islice(raw, cap + 1))
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, CorruptRecordError):
+            # A producer that reads a damaged stored record fails the run whatever
+            # ``on_error`` says (nothing has been written yet): it is a store-integrity
+            # error, not a producer failure.
             raise
         except Exception:
             if on_error == "raise":
@@ -7915,6 +8182,10 @@ class SqliteEngravaCore:
         texts = [_build_embed_input(t.essence, t.content) for t in inserted]
         try:
             vectors = await _embed_documents_batch(provider, texts)
+        except CorruptRecordError:
+            # The provider is user code and may read the store: a damaged record it meets
+            # is a store-integrity error, never a provider failure.
+            raise
         except Exception as exc:  # noqa: BLE001 -- provider may raise any type; re-raised in handler
             # Attribute the whole-batch failure to the first inserted id — a
             # representative, valid lookup key, not a promise that the row
@@ -8013,6 +8284,8 @@ class SqliteEngravaCore:
                 ``_metadata`` is not the provider's; raised before the first
                 provider call.
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: When a provider, or a ``store_embedding`` override, reads a
+                damaged stored record. It propagates; it is never counted in ``failed``.
 
         Examples:
             >>> result = await store.backfill_embeddings(limit=500)  # doctest: +SKIP
@@ -8101,6 +8374,10 @@ class SqliteEngravaCore:
         texts = [_build_embed_input(c.essence, c.content) for c in page]
         try:
             vectors = await _embed_documents_batch(provider, texts)
+        except CorruptRecordError:
+            # The provider is user code and may read the store: a damaged record it meets
+            # is a store-integrity error, not a failure to count against these thoughts.
+            raise
         except Exception as exc:  # noqa: BLE001 -- provider may raise any type; recorded per thought
             error_type = type(exc).__name__
             logger.warning(
@@ -8123,7 +8400,9 @@ class SqliteEngravaCore:
                     continue
                 try:
                     await self.store_embedding(candidate.thought_id, vector, model_name=model_name)
-                except ConnectionQuarantinedError:
+                except (ConnectionQuarantinedError, CorruptRecordError):
+                    # A damaged record is not a refusal of this vector (a subclass of the
+                    # store may read the store in its own ``store_embedding``).
                     raise
                 except Exception as exc:  # noqa: BLE001 -- the store may refuse in several ways; recorded per thought
                     error_type = type(exc).__name__
@@ -8409,6 +8688,9 @@ class SqliteEngravaCore:
             ValueError: If ``now`` is not a valid ISO-8601 timestamp, or has no
                 UTC form within the supported ``datetime`` range. Nothing is
                 read or written in that case.
+            CorruptRecordError: If an expired thought it would archive or delete is damaged. The
+                whole batch is refused before the first write (the cadence auto-cleanup that rides
+                on ``create_thought()`` or ``update_thought()`` logs a WARNING instead).
 
         """
         return await self._lifecycle.cleanup_expired(
@@ -8430,7 +8712,14 @@ class SqliteEngravaCore:
         self._operation_count += 1
         if self._operation_count >= self._ttl_check_every_n:
             self._operation_count = 0
-            await self.cleanup_expired(exclude_id=exclude_id)
+            try:
+                await self.cleanup_expired(exclude_id=exclude_id)
+            except CorruptRecordError as error:
+                # The call this rides on has already succeeded, so the cleanup
+                # unit that met a damaged record (it wrote nothing) is reported
+                # instead of raised. The message is the error's fixed text; no
+                # ``exc_info``, so no traceback carries the original failure.
+                logger.warning("auto-cleanup of expired thoughts skipped: %s", str(error))
 
     async def get_thought(self, thought_id: str) -> ThoughtRecord | None:
         """Retrieve a thought by its ID, or None if not found.
@@ -8443,14 +8732,19 @@ class SqliteEngravaCore:
 
         Raises:
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: If the stored ``metadata_json`` or ``provenance`` cannot become the
+                record (a damaged file). The error names the thought and the column, never the
+                stored text; no access is staged for it.
 
         """
         self._ensure_connection_usable()
         row = await self._get_thought_row(thought_id)
         if row is None:
             return None
+        # Hydrate first: a record that cannot be read stages no access.
+        thought = self._row_to_thought(row)
         self._buffer_accesses([thought_id])
-        return await self._hooks.on_retrieve(self._row_to_thought(row))
+        return await self._hooks.on_retrieve(thought)
 
     async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
         """Retrieve a thought together with a token for the version read.
@@ -8479,14 +8773,17 @@ class SqliteEngravaCore:
             MalformedRestoreEpochError: If the thought exists and the stored
                 restore epoch is not a non-negative integer.
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: As :meth:`get_thought`.
 
         """
         self._ensure_connection_usable()
         read = await self._get_thought_row_versioned(thought_id)
         if read is None:
             return None
+        # Hydrate first: a record that cannot be read stages no access.
+        thought = self._row_to_thought(read.row)
         self._buffer_accesses([thought_id])
-        record = await self._hooks.on_retrieve(self._row_to_thought(read.row))
+        record = await self._hooks.on_retrieve(thought)
         token = encode_revision_token(
             epoch=read.epoch,
             entity="thought",
@@ -8630,6 +8927,11 @@ class SqliteEngravaCore:
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: If the stored thought is damaged (its ``metadata_json`` or
+                ``provenance`` cannot be decoded) and ``changes`` does not replace every damaged
+                column (``metadata=`` and/or ``provenance=``). Replacing them is the repair: each
+                damaged column supplied is written whatever its value. Raised before anything is
+                written.
 
         """
         _refuse_engine_owned_fields("ThoughtRecord", changes)
@@ -8640,7 +8942,14 @@ class SqliteEngravaCore:
                 thought_id, expectation
             )
 
-            current = self._row_to_thought(current_row)
+            # A damaged record is changed only by a repair: this call must replace
+            # every damaged column (``metadata=`` and/or ``provenance=``), and then
+            # builds on the record with those columns empty.
+            payloads = self._row_payloads(current_row)
+            if payloads.columns and not _replaces_every_damaged_column(payloads, changes):
+                _refuse_if_damaged("thought", thought_id, payloads)
+            view_row, damaged = self._repair_view(current_row, payloads)
+            current = self._row_to_thought(view_row)
 
             guarded_revision = int(current_row["revision"])
             updated = current.evolve(**changes)
@@ -8654,10 +8963,17 @@ class SqliteEngravaCore:
             _validate_provenance(updated.provenance)
 
             columns = self._thought_update_columns(current, updated)
+            if damaged:
+                # Every damaged column the caller supplied is written, never compared:
+                # ``metadata={}`` and ``provenance=None`` equal the emptied old value.
+                replacement = self._thought_to_core_columns(updated)
+                columns.update({name: replacement[name] for name in damaged})
             guard, guard_params = self._thought_write_guard(
                 thought_id, guarded_revision, epoch_fingerprint
             )
             async with self._write_readback_savepoint("update_thought_readback", begin="DEFERRED"):
+                if "provenance" in damaged:
+                    await self._refuse_unparseable_provenance(thought_id)
                 cursor = await self._execute_revision_guarded_write(
                     _build_update_sql("thought", columns, guard, bump_column="revision"),
                     (*columns.values(), *guard_params),
@@ -8673,13 +8989,16 @@ class SqliteEngravaCore:
                 persisted = await self._read_back_thought(thought_id)
 
                 if self._journal is not None:
+                    delta: dict[str, object] = {
+                        "before": current.model_dump(mode="json"),
+                        "after": persisted.model_dump(mode="json"),
+                    }
+                    if damaged:
+                        delta["damaged_columns"] = list(damaged)
                     await self._journal.append(
                         mutation_type="UPDATE_THOUGHT",
                         target_id=thought_id,
-                        delta={
-                            "before": current.model_dump(mode="json"),
-                            "after": persisted.model_dump(mode="json"),
-                        },
+                        delta=delta,
                     )
 
             await self._maybe_commit()
@@ -8700,7 +9019,7 @@ class SqliteEngravaCore:
             # must re-bind to the current cluster instead of scoring on a
             # frozen centroid. Strictly on the essence/content path — a
             # metadata-only edit never reaches here, so it cannot re-bind.
-            await self._rebind_consolidated_reflections(thought_id)
+            await self._rebind_after_write(thought_id)
 
         await self._maybe_auto_cleanup(exclude_id=thought_id)
         return persisted
@@ -9204,6 +9523,8 @@ class SqliteEngravaCore:
             ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
                 (SQLite's largest integer), or ``order_by`` is not one of the
                 three values above. Nothing is read first.
+            CorruptRecordError: If a thought on the page cannot be decoded (a damaged file). The
+                error names it; nothing is skipped.
 
         """
         require_non_negative_bound("limit", limit)
@@ -9277,8 +9598,9 @@ class SqliteEngravaCore:
             raise ValueError(msg)
 
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        columns = await self._candidate_select_list()
         sql = (
-            f"SELECT * FROM thought{where} "  # noqa: S608
+            f"SELECT {columns} FROM thought{where} "  # noqa: S608
             f"ORDER BY {order_column} DESC, thought_id DESC LIMIT ? OFFSET ?"
         )
         params.extend([limit, offset])
@@ -9375,12 +9697,16 @@ class SqliteEngravaCore:
         stays apart from ``1.0``, ``-0.0`` from ``0.0``) and a document Python cannot
         read is the malformed key.
 
-        A document stored as text that SQLite reads but Python cannot decode (text
-        after a NUL character, an integer past Python's digit limit, bytes that are not
-        valid text) is a damaged record. When its ``scope`` member is absent, ``null`` or a
-        name inside the grammar, it is reported under the partition its filter reader
-        names, which is the partition a read meets it in. A document stored as a BLOB is
-        always decoded in Python, so one it cannot decode is the malformed key.
+        A document that cannot become metadata (not JSON, JSON that is not an object,
+        text after a NUL character, an integer past Python's digit limit, bytes that are
+        not valid text) is a damaged record. When SQLite still reads it as text and its
+        ``scope`` member is absent, ``null`` or a name inside the grammar, it is reported
+        under the partition its filter reader names, which is the partition a read meets it
+        in, and that read raises. Every other damaged document is decoded here, and
+        raises :class:`~engrava.domain.exceptions.CorruptRecordError` naming a thought
+        that holds it. A document that decodes but whose ``scope`` lies outside the
+        grammar (a number, an object, a string outside the grammar) is not damaged: it
+        keeps its own partition, which a run skips.
 
         Expired thoughts are included: the answer depends on the lifecycle status alone.
 
@@ -9391,20 +9717,27 @@ class SqliteEngravaCore:
         Returns:
             The distinct keys: the default key first, then the valid names in
             name order, then the off-grammar keys by JSON type and text, then the
-            malformed key. Empty when no thought has the status.
+            malformed key (an empty document, or one holding a ``NaN`` or infinity
+            constant: SQLite does not read either as JSON, and metadata accepts both).
+            Empty when no thought has the status.
+
+        Raises:
+            CorruptRecordError: If a document discovery decodes in Python cannot
+                become metadata. It names a thought that holds the document, and never
+                the stored text.
 
         """
         codec = await self._database_codec()
         sql, params = scope_partition_query(utf8=codec == _PAYLOAD_CODECS["UTF-8"])
         cursor = await self._db.execute(sql, (*params, lifecycle_status))
         keys: set[ScopeKey] = set()
-        for kind, name, document in await cursor.fetchall():
+        for kind, name, document, thought_id in await cursor.fetchall():
             if kind == DEFAULT_ROW:
                 keys.add(DEFAULT_SCOPE_KEY)
             elif kind == NAME_ROW:
                 keys.add(scope_key_of_value(_stored_text(name, codec=codec)))
             else:
-                keys.add(_scope_key_of_stored(document, codec=codec))
+                keys.add(_checked_scope_key(str(thought_id), document, codec=codec))
         return sorted(keys, key=partition_order)
 
     async def delete_thought(
@@ -9481,6 +9814,9 @@ class SqliteEngravaCore:
                 thought exists and the stored restore epoch is not a
                 non-negative integer at the initial read.
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: With ``repair_blocked`` set, if the stored ``provenance`` is a value
+                SQLite itself cannot parse, so the delete would fail inside SQLite; nothing is
+                deleted. A damaged thought is otherwise deleted like any other.
 
         """
         expectation = self._decode_thought_token(expected_revision, thought_id=thought_id)
@@ -9559,6 +9895,10 @@ class SqliteEngravaCore:
                 # sees one already open (`opened_transaction` is `False`
                 # there) and correctly leaves that to this `except`.
                 async with self._write_readback_savepoint("delete_thought", begin="IMMEDIATE"):
+                    # A row whose stored provenance SQLite cannot parse cannot be
+                    # deleted while the provenance indexes exist: the check names it
+                    # before the write instead of failing inside SQLite.
+                    await self._refuse_unparseable_provenance(thought_id)
                     result = await self._delete_thought_atomic(
                         thought_id, expectation=delete_expectation
                     )
@@ -9568,13 +9908,21 @@ class SqliteEngravaCore:
                         await self._purge_orphan_vector(vec_rowid)
 
                     if deleted and self._journal is not None and before_row is not None:
+                        # A damaged record is a repair target: its before-image has the
+                        # damaged columns empty, named under ``damaged_columns``.
+                        view_row, damaged = self._repair_view(
+                            before_row, self._row_payloads(before_row)
+                        )
+                        delta: dict[str, object] = {
+                            "before": self._row_to_thought(view_row).model_dump(mode="json"),
+                            "after": None,
+                        }
+                        if damaged:
+                            delta["damaged_columns"] = list(damaged)
                         await self._journal.append(
                             mutation_type="DELETE_THOUGHT",
                             target_id=thought_id,
-                            delta={
-                                "before": self._row_to_thought(before_row).model_dump(mode="json"),
-                                "after": None,
-                            },
+                            delta=delta,
                         )
             except BaseException as exc:
                 await self._rollback_self_opened_transaction(
@@ -9822,6 +10170,9 @@ class SqliteEngravaCore:
                 stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
+            CorruptRecordError: If the stored edge's ``metadata_json`` cannot be decoded and
+                ``changes`` does not replace ``metadata``. Replacing it is the repair; raised before
+                anything is written.
 
         """
         _refuse_engine_owned_fields("EdgeRecord", changes)
@@ -9835,7 +10186,19 @@ class SqliteEngravaCore:
                 edge_id, expectation
             )
 
-            current = _row_to_edge(current_row)
+            # As update_thought: a damaged edge is changed only by a call that
+            # replaces its ``metadata``, and builds on the edge with it empty.
+            payloads = _read_stored_payloads(
+                current_row["metadata_json"],
+                None,
+                codec=self._payload_codec,
+                adapter=_EDGE_METADATA_ADAPTER,
+                has_provenance=False,
+            )
+            if payloads.columns and "metadata" not in changes:
+                _refuse_if_damaged("edge", edge_id, payloads)
+            view_row, damaged = self._repair_view(current_row, payloads)
+            current = _row_to_edge(view_row, codec=self._payload_codec)
             guarded_revision = int(current_row["revision"])
             updated = type(current).model_validate({**current.model_dump(mode="json"), **changes})
             _validate_metadata(updated.metadata)
@@ -9850,11 +10213,9 @@ class SqliteEngravaCore:
                 _refuse_self_edge(updated.from_thought_id, updated.to_thought_id)
 
             before = _edge_to_core_columns(current)
-            columns = {
-                name: value
-                for name, value in _edge_to_core_columns(updated).items()
-                if before[name] != value
-            }
+            after = _edge_to_core_columns(updated)
+            columns = {name: value for name, value in after.items() if before[name] != value}
+            columns.update({name: after[name] for name in damaged})
             guard, guard_params = self._revision_write_guard(
                 "edge_id", edge_id, guarded_revision, epoch_fingerprint
             )
@@ -9886,13 +10247,16 @@ class SqliteEngravaCore:
                 persisted = await self._read_back_edge(edge_id)
 
                 if self._journal is not None:
+                    delta: dict[str, object] = {
+                        "before": current.model_dump(mode="json"),
+                        "after": persisted.model_dump(mode="json"),
+                    }
+                    if damaged:
+                        delta["damaged_columns"] = list(damaged)
                     await self._journal.append(
                         mutation_type="UPDATE_EDGE",
                         target_id=edge_id,
-                        delta={
-                            "before": current.model_dump(mode="json"),
-                            "after": persisted.model_dump(mode="json"),
-                        },
+                        delta=delta,
                     )
             # An edit that changes nothing (``columns`` empty) writes no
             # column of its own *unless* journaling is enabled: the journal
@@ -9940,7 +10304,7 @@ class SqliteEngravaCore:
         row = await self._get_edge_row(edge_id)
         if row is None:
             raise EdgeNotFoundError(edge_id)
-        return _row_to_edge(row)
+        return _row_to_edge(row, codec=self._payload_codec)
 
     @staticmethod
     def _decode_entity_token(
@@ -10183,6 +10547,7 @@ class SqliteEngravaCore:
         Raises:
             MalformedRestoreEpochError: If the edge exists and the stored
                 restore epoch is not a non-negative integer.
+            CorruptRecordError: If the edge's stored ``metadata_json`` cannot be decoded.
 
         """
         read = await self._get_row_versioned("edge", edge_id)
@@ -10194,7 +10559,7 @@ class SqliteEngravaCore:
             entity_id=read.row["edge_id"],
             revision=int(read.row["revision"]),
         )
-        return Versioned(record=_row_to_edge(read.row), token=token)
+        return Versioned(record=_row_to_edge(read.row, codec=self._payload_codec), token=token)
 
     async def get_edges(
         self,
@@ -10234,19 +10599,21 @@ class SqliteEngravaCore:
                 checker would miss.
             ValueError: If ``limit`` is negative or above 9223372036854775807
                 (SQLite's largest integer).
+            CorruptRecordError: If an edge's stored ``metadata_json`` cannot become its metadata.
 
         """
         if limit is not None:
             require_non_negative_bound("limit", limit)
 
+        columns = await self._edge_select_list()
         if direction == "OUT":
-            sql = "SELECT * FROM edge WHERE from_thought_id = ?"
+            sql = f"SELECT {columns} FROM edge WHERE from_thought_id = ?"  # noqa: S608 -- columns come from the schema
             params: list[object] = [thought_id]
         elif direction == "IN":
-            sql = "SELECT * FROM edge WHERE to_thought_id = ?"
+            sql = f"SELECT {columns} FROM edge WHERE to_thought_id = ?"  # noqa: S608 -- columns come from the schema
             params = [thought_id]
         else:
-            sql = "SELECT * FROM edge WHERE from_thought_id = ? OR to_thought_id = ?"
+            sql = f"SELECT {columns} FROM edge WHERE from_thought_id = ? OR to_thought_id = ?"  # noqa: S608 -- columns come from the schema
             params = [thought_id, thought_id]
 
         if limit is not None:
@@ -10255,7 +10622,7 @@ class SqliteEngravaCore:
 
         cursor = await self._db.execute(sql, params)
         rows = await cursor.fetchall()
-        return [_row_to_edge(r) for r in rows]
+        return [_row_to_edge(r, codec=self._payload_codec) for r in rows]
 
     async def _read_edge_row_for_delete(
         self, edge_id: str, expectation: DecodedRevisionToken
@@ -10297,6 +10664,42 @@ class SqliteEngravaCore:
         row = read.row
         before = {name: row[name] for name in row.keys() if not name.startswith("_epoch_")}  # noqa: SIM118 -- a sqlite3.Row, not a dict
         return before, read.fingerprint
+
+    def _edge_before_image(
+        self, row: aiosqlite.Row | Mapping[str, object]
+    ) -> tuple[dict[str, object], tuple[str, ...]]:
+        """Build the journal's raw before-image of an edge row, free of stored payload text.
+
+        The image is the row as stored (every column, the epoch columns a
+        conditional read adds left out), with ``metadata_json`` as text. A
+        ``metadata_json`` that is damaged (see :func:`_read_stored_payloads`) is
+        journaled as ``"{}"`` and named in the second part of the result, so the
+        journal never keeps text engrava could not read, nor an invalid UTF-8
+        byte the journal could not store.
+
+        Args:
+            row: The edge row, as ``_get_edge_row`` or ``_read_edge_row_for_delete``
+                returned it.
+
+        Returns:
+            The image, and the damaged columns (empty or ``("metadata_json",)``).
+
+        """
+        names = [name for name in row.keys() if not name.startswith("_epoch_")]  # noqa: SIM118 -- a sqlite3.Row iterates values, not keys
+        image = {name: row[name] for name in names}
+        raw = cast("str | bytes | None", image.get("metadata_json"))
+        found = _read_stored_payloads(
+            raw,
+            None,
+            codec=self._payload_codec,
+            adapter=_EDGE_METADATA_ADAPTER,
+            has_provenance=False,
+        )
+        if found.columns:
+            image["metadata_json"] = "{}"
+        elif isinstance(raw, bytes):
+            image["metadata_json"] = _stored_text(raw, codec=self._payload_codec)
+        return image, found.columns
 
     def _edge_delete_guard(
         self, edge_id: str, expectation: _DeleteExpectation | None
@@ -10516,13 +10919,14 @@ class SqliteEngravaCore:
                         await self._db.execute("ROLLBACK TO delete_edge")
 
                     if deleted and self._journal is not None and before_row is not None:
+                        image, damaged = self._edge_before_image(before_row)
+                        delta: dict[str, object] = {"before": image, "after": None}
+                        if damaged:
+                            delta["damaged_columns"] = list(damaged)
                         await self._journal.append(
                             mutation_type="DELETE_EDGE",
                             target_id=edge_id,
-                            delta={
-                                "before": dict(before_row),
-                                "after": None,
-                            },
+                            delta=delta,
                         )
             except BaseException as exc:
                 await self._rollback_self_opened_transaction(
@@ -10595,6 +10999,7 @@ class SqliteEngravaCore:
                 ``int``.
             ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
                 (SQLite's largest integer).
+            CorruptRecordError: If an edge on the page cannot be decoded, as :meth:`get_edges`.
 
         """
         require_non_negative_bound("limit", limit)
@@ -10646,14 +11051,15 @@ class SqliteEngravaCore:
             params.extend(to_params)
 
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        columns = await self._edge_select_list()
         sql = (
-            f"SELECT * FROM edge{where} "  # noqa: S608
+            f"SELECT {columns} FROM edge{where} "  # noqa: S608
             "ORDER BY created_cycle DESC, edge_id DESC LIMIT ? OFFSET ?"
         )
         params.extend([limit, offset])
         cursor = await self._db.execute(sql, params)
         rows = await cursor.fetchall()
-        return [_row_to_edge(r) for r in rows]
+        return [_row_to_edge(r, codec=self._payload_codec) for r in rows]
 
     async def thought_exists_by_source(
         self,
@@ -10801,6 +11207,10 @@ class SqliteEngravaCore:
             has (the same decoder as :meth:`scope_partitions` uses), never a value SQLite
             extracted.
 
+        Raises:
+            CorruptRecordError: If a source's ``metadata_json`` cannot become metadata;
+                it names that source.
+
         """
         codec = await self._database_codec()
         document = metadata_transport("t.metadata_json", utf8=codec == _PAYLOAD_CODECS["UTF-8"])
@@ -10815,10 +11225,53 @@ class SqliteEngravaCore:
             (
                 str(row["thought_id"]),
                 str(row["lifecycle_status"]),
-                _scope_key_of_stored(row["metadata_json"], codec=codec),
+                _checked_scope_key(str(row["thought_id"]), row["metadata_json"], codec=codec),
             )
             for row in await cursor.fetchall()
         ]
+
+    async def _refuse_damaged_scope_documents(self, reflection_ids: Sequence[str]) -> None:
+        """Raise for a REFLECTION, or a source of one, whose ``metadata_json`` cannot be read.
+
+        The orphan sweep and the centroid rebind decode the scope of each REFLECTION and
+        of each of its sources (:meth:`_scope_key_of_thought_id`,
+        :meth:`_consolidated_member_scope_states`), and both write between those reads.
+        Each calls this first, over every REFLECTION it will visit, so a damaged document
+        refuses the whole unit before its first write. A source shared by several
+        REFLECTIONs is checked once.
+
+        Args:
+            reflection_ids: The REFLECTIONs the caller is about to visit.
+
+        Raises:
+            CorruptRecordError: If a document cannot become metadata; it names a thought
+                that holds one and never the stored text.
+
+        """
+        codec = await self._database_codec()
+        document = metadata_transport("t.metadata_json", utf8=codec == _PAYLOAD_CODECS["UTF-8"])
+        ids = list(dict.fromkeys(reflection_ids))
+        checked: set[str] = set()
+        for start in range(0, len(ids), _SCOPE_CHECK_CHUNK):
+            chunk = ids[start : start + _SCOPE_CHECK_CHUNK]
+            marks = ", ".join("?" for _ in chunk)
+            cursor = await self._db.execute(
+                f"SELECT t.thought_id AS thought_id, {document} AS metadata_json "  # noqa: S608
+                f"FROM thought t WHERE t.thought_id IN ({marks}) "
+                f"UNION SELECT t.thought_id, {document} "
+                "FROM edge e JOIN thought t ON e.to_thought_id = t.thought_id "
+                f"WHERE e.edge_type = 'CONSOLIDATED_FROM' AND e.from_thought_id IN ({marks}) "
+                "ORDER BY thought_id",
+                [*chunk, *chunk],
+            )
+            for row in await cursor.fetchall():
+                thought_id = str(row["thought_id"])
+                if thought_id not in checked:
+                    checked.add(thought_id)
+                    found = _read_stored_payloads(
+                        row["metadata_json"], None, codec=codec, has_provenance=False
+                    )
+                    _refuse_if_damaged("thought", thought_id, found)
 
     async def _scope_key_of_thought_id(self, thought_id: str) -> ScopeKey | None:
         """Return the scope partition key of one thought's current ``metadata_json``.
@@ -10831,6 +11284,9 @@ class SqliteEngravaCore:
             :meth:`_consolidated_member_scope_states`), or ``None`` when no such
             thought exists.
 
+        Raises:
+            CorruptRecordError: If the thought's ``metadata_json`` cannot become metadata.
+
         """
         codec = await self._database_codec()
         document = metadata_transport("metadata_json", utf8=codec == _PAYLOAD_CODECS["UTF-8"])
@@ -10839,7 +11295,11 @@ class SqliteEngravaCore:
             (thought_id,),
         )
         row = await cursor.fetchone()
-        return None if row is None else _scope_key_of_stored(row["metadata_json"], codec=codec)
+        return (
+            None
+            if row is None
+            else _checked_scope_key(thought_id, row["metadata_json"], codec=codec)
+        )
 
     # ------------------------------------------------------------------
     # Auto-embed helper
@@ -11019,6 +11479,10 @@ class SqliteEngravaCore:
 
         try:
             vector = await _embed_document(provider, text)
+        except CorruptRecordError:
+            # The provider is user code and may read the store: a damaged record it meets
+            # is a store-integrity error, never a provider failure.
+            raise
         except Exception as exc:  # noqa: BLE001 -- provider may raise any type; re-raised in handler
             self._on_auto_embed_failure(thought.thought_id, exc)
 
@@ -11044,6 +11508,25 @@ class SqliteEngravaCore:
                 )
             except VectorDimensionMismatchError as exc:
                 self._on_auto_embed_failure(thought.thought_id, exc)
+
+    async def _rebind_after_write(self, source_id: str) -> None:
+        """Rebind the centroids that depend on a member whose write has already succeeded.
+
+        The follow-up of :meth:`update_thought`, like the cadence auto-cleanup: the call it
+        rides on has stored its write, so a rebind that meets a damaged REFLECTION or member
+        (it wrote no centroid) is reported as one WARNING naming the record, instead of
+        raised. The text is the error's fixed message (kind, id, columns, cause types), with
+        no stored text and no ``exc_info``. :meth:`_rebind_consolidated_reflections`, called
+        as a unit of its own, raises.
+
+        Args:
+            source_id: UUID of the member that was just re-embedded.
+
+        """
+        try:
+            await self._rebind_consolidated_reflections(source_id)
+        except CorruptRecordError as error:
+            logger.warning("centroid rebind of consolidated reflections skipped: %s", str(error))
 
     async def _rebind_consolidated_reflections(self, source_id: str) -> int:
         """Recompute the centroids of REFLECTIONs that summarize a source.
@@ -11092,10 +11575,23 @@ class SqliteEngravaCore:
         Returns:
             Number of REFLECTION centroids recomputed.
 
+        Raises:
+            CorruptRecordError: If a REFLECTION, or a member of one, has a
+                ``metadata_json`` that cannot become metadata. It is raised before
+                any centroid is replaced. :meth:`update_thought`, which runs this
+                after its own write, reports it as a WARNING instead (see
+                :meth:`_rebind_after_write`).
+
         """
         reflection_ids = await self.reflections_consolidated_from(source_id)
         if not reflection_ids:
             return 0
+
+        # Read what the loop below reads, before its first write: each REFLECTION's
+        # scope and the scope of each of its members, so a damaged one refuses the
+        # whole rebind before any centroid is replaced. The loop reads them again, under
+        # the lock, because the span must see the members as they stand when it runs.
+        await self._refuse_damaged_scope_documents(reflection_ids)
 
         rebound = 0
         for reflection_id in reflection_ids:
@@ -12053,6 +12549,11 @@ class SqliteEngravaCore:
                 column, sort direction or ``LIMIT``/``OFFSET`` outside what
                 the executor will interpolate). A directly constructed
                 ``MindQLQuery`` is validated here just as a parsed one is.
+            CorruptRecordError: If a TEXT value the query returns is not valid
+                UTF-8, so the driver cannot decode it. The error names the table
+                and column only for a ``FIND`` or ``COUNT`` whose failing column
+                is that table's own payload column; for any other query the
+                source is unknown. It never carries the stored text.
 
         """
         from engrava.mindql.executor import MindQLExecutor  # noqa: PLC0415
@@ -12479,6 +12980,7 @@ class SqliteEngravaCore:
                 not be acquired after retrying (see
                 :meth:`_begin_dedup_write_lock`).
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: If the stored thought is damaged; nothing is written.
 
         """
         self._ensure_connection_usable()
@@ -12716,6 +13218,8 @@ class SqliteEngravaCore:
             ConnectionQuarantinedError: When the connection has been
                 quarantined (already, or by this call's own failed-unwind
                 recovery inside its archive+GC unit).
+            CorruptRecordError: If a thought the pass reads or would archive or collect is damaged;
+                raised before the archive stage writes.
 
         """
         return await self._lifecycle.run_hygiene(
@@ -12966,9 +13470,17 @@ class SqliteEngravaCore:
         Returns:
             The persisted action record.
 
+        Raises:
+            CorruptRecordError: If the action's status is terminal and its source thought is
+                damaged; the action is not written.
+
         """
         async with self._write_lock:
             async with self._write_readback_savepoint("create_action", begin="IMMEDIATE"):
+                if action.status in _TERMINAL_ACTION_STATUSES:
+                    # The recompute below rewrites the source thought, so a
+                    # damaged source refuses the call before the action is written.
+                    await self._refuse_damaged_thoughts([action.source_thought_id])
                 await self._db.execute(
                     "INSERT INTO action "
                     "(action_id, source_thought_id, action_type, intent, "
@@ -13111,6 +13623,8 @@ class SqliteEngravaCore:
                 stored restore epoch is not a non-negative integer.
             WriteContentionError: The guarded write could not proceed because
                 the connection reported lock contention.
+            CorruptRecordError: As :meth:`create_action`, for a change that recomputes the source's
+                outcome.
 
         """
         expectation = self._decode_entity_token(
@@ -13155,6 +13669,14 @@ class SqliteEngravaCore:
             guard, guard_params = self._revision_write_guard(
                 "action_id", action_id, guarded_revision, epoch_fingerprint
             )
+            if updated.status in _TERMINAL_ACTION_STATUSES:
+                # An outcome-affecting change recomputes the source thought's score
+                # below; a damaged source refuses it before the action is written.
+                # Read before the unit opens: its transaction is deferred, and a
+                # read inside it would pin a snapshot a competing writer can outdate
+                # before this call's guarded write, which then fails busy instead of
+                # being refused as stale.
+                await self._refuse_damaged_thoughts([current.source_thought_id])
             async with self._write_readback_savepoint("update_action_readback", begin="DEFERRED"):
                 cursor = await self._execute_revision_guarded_write(
                     _build_update_sql("action", columns, guard, bump_column="revision"),
@@ -13414,14 +13936,24 @@ class SqliteEngravaCore:
 # ------------------------------------------------------------------
 
 
-def _row_to_edge(row: aiosqlite.Row) -> EdgeRecord:
+def _row_to_edge(row: aiosqlite.Row, *, codec: str | None) -> EdgeRecord:
     """Map a SQLite row to an EdgeRecord domain model.
+
+    The metadata is decoded and validated as a thought's is (see
+    :func:`_read_stored_payloads`), so an edge whose ``metadata_json`` cannot
+    become its record is named, not reported as a bare decoding error.
 
     Args:
         row: A row from the edge table.
+        codec: The Python codec of the database encoding, for a payload fetched as
+            bytes; ``None`` when the store has not read it.
 
     Returns:
         An EdgeRecord domain model.
+
+    Raises:
+        CorruptRecordError: If the stored ``metadata_json`` cannot become the
+            edge's metadata.
 
     """
     keys = row.keys()
@@ -13434,12 +13966,12 @@ def _row_to_edge(row: aiosqlite.Row) -> EdgeRecord:
     # ``metadata={}`` for ``current``, so ``update_edge``'s merge would silently
     # wipe stored edge metadata on every partial update.
     metadata_json_raw = row["metadata_json"] if "metadata_json" in keys else "{}"
-    # First repeat wins, as in SQLite's ``json_extract`` (see ``_row_to_thought``).
-    metadata_decoded: dict[str, MetadataValue] = (
-        json.loads(metadata_json_raw, object_pairs_hook=first_pair_wins)
-        if metadata_json_raw
-        else {}
+    # First repeat wins, as in SQLite's ``json_extract`` (see ``_row_to_thought``);
+    # the decoding and the check are the thought's (see ``_read_stored_payloads``).
+    payloads = _read_stored_payloads(
+        metadata_json_raw, None, codec=codec, adapter=_EDGE_METADATA_ADAPTER, has_provenance=False
     )
+    _refuse_if_damaged("edge", row["edge_id"], payloads)
     return EdgeRecord(
         edge_id=row["edge_id"],
         from_thought_id=row["from_thought_id"],
@@ -13455,7 +13987,7 @@ def _row_to_edge(row: aiosqlite.Row) -> EdgeRecord:
         decay_multiplier=float(decay_raw) if decay_raw is not None else 1.0,
         valid_from=valid_from_raw,
         valid_until=valid_until_raw,
-        metadata=metadata_decoded,
+        metadata=payloads.metadata,
     )
 
 
@@ -13624,6 +14156,106 @@ _THOUGHT_METADATA_ADAPTER: Final[TypeAdapter[Any]] = TypeAdapter(
 _PAYLOAD_CODECS: Final = {"UTF-8": "utf-8", "UTF-16LE": "utf-16-le", "UTF-16BE": "utf-16-be"}
 
 
+async def _read_payload_codec(db: aiosqlite.Connection) -> str:
+    """Return the Python codec of the database's text encoding (``PRAGMA encoding``).
+
+    Args:
+        db: An open connection.
+
+    Returns:
+        ``utf-8``, ``utf-16-le`` or ``utf-16-be``.
+
+    """
+    cursor = await db.execute("PRAGMA encoding")
+    encoding_row = await cursor.fetchone()
+    # ``PRAGMA encoding`` always answers with one row.
+    name = str(encoding_row[0]) if encoding_row is not None else "UTF-8"
+    return _PAYLOAD_CODECS[name.upper()]
+
+
+async def _payload_safe_columns(
+    db: aiosqlite.Connection, table: Literal["thought", "edge"], codec: str
+) -> str:
+    """Build a select list of every column of ``table``, its payload columns read safely.
+
+    In a UTF-8 database ``metadata_json`` and ``provenance`` are selected as
+    ``CAST(... AS BLOB)`` under their own names, so the driver never converts their
+    text: bytes that are not valid UTF-8 would otherwise fail the fetch of the row
+    with an error that quotes them. A UTF-16 database converts text for the driver
+    and repairs malformed UTF-16 while doing it, so its columns are selected as
+    they are. Either way a payload arrives as text or as bytes the caller reads
+    with :func:`_stored_text`.
+
+    Args:
+        db: An open connection.
+        table: ``"thought"`` or ``"edge"``.
+        codec: The database's codec, from :func:`_read_payload_codec`.
+
+    Returns:
+        A comma-separated select list in the table's own column order.
+
+    """
+    is_utf8 = codec == _PAYLOAD_CODECS["UTF-8"]
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    names = [str(row[1]) for row in await cursor.fetchall()]
+    return ", ".join(
+        f'CAST("{name}" AS BLOB) AS "{name}"'
+        if is_utf8 and name in _STORED_PAYLOAD_COLUMNS
+        else f'"{name}"'
+        for name in names
+    )
+
+
+async def _refuse_damaged_stored_thoughts(
+    db: aiosqlite.Connection, thought_ids: Sequence[str]
+) -> None:
+    """Raise :class:`CorruptRecordError` if any of these stored thoughts is damaged.
+
+    Reads only the two payloads of each row, in chunks, and judges them as hydration
+    does. The first damaged record in ``thought_ids`` order is named. An id that
+    names no row is not an error here (the write that follows reports it as it
+    always did). Nothing is written, and the error is raised outside every
+    handler, so it carries no cause and no context.
+
+    Args:
+        db: An open connection.
+        thought_ids: The ids of the thoughts a unit would write, in the order it
+            would meet them.
+
+    Raises:
+        CorruptRecordError: Naming the first damaged thought.
+
+    """
+    if not thought_ids:
+        return
+    codec = await _read_payload_codec(db)
+    is_utf8 = codec == _PAYLOAD_CODECS["UTF-8"]
+    # A column the table lacks (a schema older than the one that added it) holds no
+    # payload; naming it would read as a string literal, so it is selected as NULL.
+    cursor = await db.execute("PRAGMA table_info(thought)")
+    present = {str(row[1]) for row in await cursor.fetchall()}
+    columns = ", ".join(
+        (f'CAST("{name}" AS BLOB) AS "{name}"' if is_utf8 else f'"{name}"')
+        if name in present
+        else f'NULL AS "{name}"'
+        for name in ("metadata_json", "provenance")
+    )
+    found: dict[str, _StoredPayloads] = {}
+    for start in range(0, len(thought_ids), _SQLITE_MAX_VARS):
+        chunk = list(thought_ids[start : start + _SQLITE_MAX_VARS])
+        placeholders = ", ".join("?" for _ in chunk)
+        cursor = await db.execute(
+            f"SELECT thought_id, {columns} FROM thought WHERE thought_id IN ({placeholders})",  # noqa: S608 -- columns are module constants; the ids are bound
+            chunk,
+        )
+        for row in await cursor.fetchall():
+            found[str(row[0])] = _read_stored_payloads(row[1], row[2], codec=codec)
+    for thought_id in thought_ids:
+        payloads = found.get(thought_id)
+        if payloads is not None:
+            _refuse_if_damaged("thought", thought_id, payloads)
+
+
 def _stored_text(raw: str | bytes, *, codec: str | None) -> str:
     """Return a stored payload as text; bytes are decoded strictly in ``codec``.
 
@@ -13681,6 +14313,33 @@ def _scope_key_of_stored(raw: str | bytes | None, *, codec: str | None) -> Scope
     except UnicodeDecodeError:
         return MALFORMED_SCOPE_KEY
     return scope_key_of_json(text, max_depth=sqlite_json_max_depth())
+
+
+def _checked_scope_key(thought_id: str, raw: str | bytes | None, *, codec: str | None) -> ScopeKey:
+    """Return the partition key of a thought's stored ``metadata_json``, refusing a damaged one.
+
+    A document that cannot become metadata (the check every read of the row makes) is
+    a damaged record, not a scope: the key it would get from :func:`_scope_key_of_stored`
+    is the malformed one, which a dreaming run used to skip without a word. It raises
+    instead, naming the thought and never the stored text. A document that decodes keeps
+    the key the decoder gives it, including one outside the scope grammar, and an empty
+    document (which hydrates as empty metadata) keeps the malformed key.
+
+    Args:
+        thought_id: The id of the thought the document belongs to.
+        raw: The ``metadata_json`` column, as text or bytes.
+        codec: The Python codec of the database encoding.
+
+    Returns:
+        The partition key.
+
+    Raises:
+        CorruptRecordError: If the document cannot become metadata.
+
+    """
+    found = _read_stored_payloads(raw, None, codec=codec, has_provenance=False)
+    _refuse_if_damaged("thought", thought_id, found)
+    return _scope_key_of_stored(raw, codec=codec)
 
 
 def _decode_stored_metadata(
@@ -13766,8 +14425,181 @@ def _validate_stored_payloads(
         RecursionError: If the nesting is too deep to decode or validate.
 
     """
-    _THOUGHT_METADATA_ADAPTER.validate_python(_decode_stored_metadata(metadata_raw, codec=codec))
+    _validate_stored_metadata(metadata_raw, codec=codec, adapter=_THOUGHT_METADATA_ADAPTER)
     _decode_provenance(provenance_raw, codec=codec)
+
+
+#: The failures that make a stored payload undecodable: the one definition of a
+#: damaged payload. A subclass such as ``ValidationError`` is a ``ValueError``
+#: already; it is named for the reader. ``RuntimeError`` (bytes with no codec) is
+#: a bug of the caller, not damage, and is not here.
+_PAYLOAD_ERRORS: Final = (UnicodeDecodeError, ValueError, ValidationError, RecursionError)
+
+#: As :data:`_THOUGHT_METADATA_ADAPTER`, for an edge's ``metadata_json``.
+_EDGE_METADATA_ADAPTER: Final[TypeAdapter[Any]] = TypeAdapter(
+    cast("Any", EdgeRecord.model_fields["metadata"].annotation)
+)
+
+
+def _validate_stored_metadata(
+    raw: str | bytes | None, *, codec: str | None, adapter: TypeAdapter[Any]
+) -> dict[str, MetadataValue]:
+    """Decode a stored ``metadata_json`` and validate it against its record's field type.
+
+    Args:
+        raw: The ``metadata_json`` column, as text or bytes.
+        codec: The Python codec of the database encoding, for bytes.
+        adapter: The ``TypeAdapter`` of the owning record's ``metadata`` field.
+
+    Returns:
+        The decoded metadata, as hydration builds the record from it.
+
+    Raises:
+        UnicodeDecodeError: If bytes are not valid in ``codec``.
+        ValueError: If the text is not JSON or does not validate.
+        RecursionError: If the nesting is too deep to decode or validate.
+
+    """
+    decoded = _decode_stored_metadata(raw, codec=codec)
+    adapter.validate_python(decoded)
+    return decoded
+
+
+class _StoredPayloads(NamedTuple):
+    """What reading a row's stored payloads found: the decoded values, or the damage.
+
+    ``columns`` and ``cause_types`` are parallel and empty when nothing is
+    damaged. ``metadata`` and ``provenance`` hold the decoded value of a column
+    that is not damaged (empty metadata and no provenance otherwise).
+    """
+
+    metadata: dict[str, MetadataValue]
+    provenance: ProvenanceContext | None
+    columns: tuple[str, ...]
+    cause_types: tuple[str, ...]
+
+
+def _read_stored_payloads(
+    metadata_raw: str | bytes | None,
+    provenance_raw: str | bytes | None,
+    *,
+    codec: str | None,
+    adapter: TypeAdapter[Any] = _THOUGHT_METADATA_ADAPTER,
+    has_provenance: bool = True,
+) -> _StoredPayloads:
+    """Decode a row's stored payloads once and report which of them are damaged.
+
+    Each payload is judged on its own, by the check :func:`_validate_stored_payloads`
+    makes (see :data:`_PAYLOAD_ERRORS`), so a row with both columns damaged names
+    both. Nothing is raised for damage; an error that is not a payload's own (the
+    codec was not read) propagates. The failure itself is not kept: only its type
+    name, so the stored text it may quote cannot travel further.
+
+    Args:
+        metadata_raw: The ``metadata_json`` column, as text or bytes.
+        provenance_raw: The ``provenance`` column, as text or bytes, or ``None``.
+        codec: The Python codec of the database encoding, for bytes.
+        adapter: The ``TypeAdapter`` of the owning record's ``metadata`` field.
+        has_provenance: ``False`` for an edge, which has no such column.
+
+    Returns:
+        The decoded values and the damage found.
+
+    """
+    columns: list[str] = []
+    causes: list[str] = []
+    metadata: dict[str, MetadataValue] = {}
+    provenance: ProvenanceContext | None = None
+    try:
+        metadata = _validate_stored_metadata(metadata_raw, codec=codec, adapter=adapter)
+    except _PAYLOAD_ERRORS as exc:
+        columns.append("metadata_json")
+        causes.append(type(exc).__name__)
+    if has_provenance:
+        try:
+            provenance = _decode_provenance(provenance_raw, codec=codec)
+        except _PAYLOAD_ERRORS as exc:
+            columns.append("provenance")
+            causes.append(type(exc).__name__)
+    return _StoredPayloads(metadata, provenance, tuple(columns), tuple(causes))
+
+
+def _refuse_if_damaged(
+    record_kind: Literal["thought", "edge"], record_id: str, payloads: _StoredPayloads
+) -> None:
+    """Raise :class:`CorruptRecordError` for a row whose payloads are damaged.
+
+    Called outside every ``except`` block, so the error carries neither the
+    original failure as ``__cause__`` nor as ``__context__``.
+
+    Args:
+        record_kind: ``"thought"`` or ``"edge"``.
+        record_id: The row's id.
+        payloads: What :func:`_read_stored_payloads` found.
+
+    Raises:
+        CorruptRecordError: If any column is damaged.
+
+    """
+    if payloads.columns:
+        raise CorruptRecordError(record_kind, record_id, payloads.columns, payloads.cause_types)
+
+
+def _replaces_every_damaged_column(
+    payloads: _StoredPayloads, changes: Mapping[str, object]
+) -> bool:
+    """Return whether an update's ``changes`` replace every damaged payload column.
+
+    A repair of a damaged record supplies ``metadata`` for a damaged
+    ``metadata_json`` and ``provenance`` for a damaged ``provenance``; a column
+    left damaged would stay unreadable, so the update is refused instead.
+
+    Args:
+        payloads: What :func:`_read_stored_payloads` found in the stored row.
+        changes: The update's keyword changes.
+
+    Returns:
+        ``True`` when each damaged column has its replacement in ``changes``.
+
+    """
+    supplied = {"metadata_json": "metadata", "provenance": "provenance"}
+    return all(supplied[column] in changes for column in payloads.columns)
+
+
+class _SanitizedRow:
+    """A fetched row whose damaged payload columns read as empty, for a repair.
+
+    A repair (``update_thought`` or ``update_edge`` that replaces every damaged
+    column, ``delete_thought``, ``delete_edge``) still needs the rest of the record
+    to build its journal before-image and its write. This is the row with each
+    damaged column replaced by an empty payload (``{}`` for ``metadata_json``,
+    ``NULL`` for ``provenance``), so the mapper can hydrate it and nothing the
+    store could not read is carried along. It answers what the mappers ask of a
+    ``sqlite3.Row``: ``keys()``, access by name or position, and iteration over
+    the values.
+    """
+
+    __slots__ = ("_names", "_values")
+
+    def __init__(self, row: aiosqlite.Row, damaged: tuple[str, ...]) -> None:
+        self._names = list(row.keys())
+        empty: dict[str, object] = {"metadata_json": "{}", "provenance": None}
+        self._values = [empty[n] if n in damaged else row[n] for n in self._names]
+
+    def keys(self) -> list[str]:
+        """Return the column names, as ``sqlite3.Row.keys`` does."""
+        return list(self._names)
+
+    def __getitem__(self, key: str | int) -> object:
+        if isinstance(key, int):
+            return self._values[key]
+        return self._values[self._names.index(key)]
+
+    def __iter__(self) -> Iterator[object]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
 
 
 def _compute_content_hash(content: str) -> str:
@@ -14047,7 +14879,8 @@ def _describe_ttl_value(value: object) -> str:
     whole body is guarded: if anything in it raises (a container holding a huge
     ``int``, an ``int`` subclass whose ``bit_length`` fails, an object whose class
     breaks introspection), the result is a fixed text that reads nothing from the
-    value or its type.
+    value or its type. A ``CorruptRecordError`` raised by such caller code is the one
+    exception: it propagates.
 
     Args:
         value: The value the caller passed as ``expires_after_seconds``.
@@ -14065,6 +14898,10 @@ def _describe_ttl_value(value: object) -> str:
             sign = "negative" if value < 0 else "positive"
             return f"a {sign} integer of {value.bit_length()} bits"
         return reprlib.repr(value)
+    except CorruptRecordError:
+        # ``bit_length`` and ``repr`` of a caller's value are caller code and may read the
+        # store: a damaged record it meets is not an unprintable value.
+        raise
     except Exception:  # noqa: BLE001 -- formatting a rejected value must not hide the argument's name
         return "an unprintable value"
 

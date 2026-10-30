@@ -32,13 +32,14 @@ from engrava.domain.dreaming import (
     compute_centroid,
     default_signal_active,
 )
-from engrava.domain.exceptions import DuplicateEdgeError
+from engrava.domain.exceptions import CorruptRecordError, DuplicateEdgeError
 from engrava.domain.protocols.dreaming import DreamingStoreProtocol
 from engrava.domain.scope import DEFAULT_SCOPE_KEY, ScopeKey
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from engrava.domain.models.embedding import EmbeddingRecord
     from engrava.domain.models.thought import ThoughtRecord
 
 logger = logging.getLogger(__name__)
@@ -906,9 +907,15 @@ class DreamingExtension:
         edge_cfg = self._config.edges
         created = 0
 
+        # The stage is one unit and writes nothing when it meets a damaged record, so
+        # every promoted thought's edges are read before the first edge is written, and
+        # the loop below reads none again: it keeps this adjacency up to date with the
+        # edges it adds, so a thought sees the edges written for the thoughts before it.
+        embeddings, adjacency = await _read_promoted_links(store, promoted_ids)
+
         async with store.suspend_auto_commit():
             for thought_id in promoted_ids:
-                embedding = await store.get_embedding(thought_id)
+                embedding = embeddings.get(thought_id)
                 if embedding is None:
                     continue
 
@@ -927,11 +934,7 @@ class DreamingExtension:
                     filters=partition.selector() if filter_neighbours else None,
                 )
 
-                existing_edges = await store.get_edges(thought_id, direction="BOTH")
-                connected_ids = {
-                    e.to_thought_id if e.from_thought_id == thought_id else e.from_thought_id
-                    for e in existing_edges
-                }
+                connected_ids = adjacency[thought_id]
 
                 for neighbour_id, similarity in neighbours:
                     if neighbour_id == thought_id:
@@ -953,6 +956,9 @@ class DreamingExtension:
                     try:
                         await store.create_edge(edge)
                         created += 1
+                        connected_ids.add(neighbour_id)
+                        if neighbour_id in adjacency:
+                            adjacency[neighbour_id].add(thought_id)
                     except DuplicateEdgeError:
                         # Only an exact directed-endpoint + type duplicate is a
                         # benign skip. Any other integrity failure (CHECK,
@@ -1534,6 +1540,8 @@ class DreamingExtension:
             for tid in sorted(cluster):
                 try:
                     thought = await store.get_thought(tid)
+                except CorruptRecordError:
+                    raise
                 except Exception:  # noqa: BLE001
                     logger.debug(
                         "pre-pass: could not retrieve thought %s for "
@@ -1565,24 +1573,39 @@ class DreamingExtension:
         # (``None`` for a dangling edge), so each is read once per pass.
         reflection_cache: dict[str, ThoughtRecord | None] = {}
 
+        # The stage is one unit and writes nothing when it meets a damaged record, so
+        # every read of a stored record happens before its first write, and the write
+        # loop below reads none again. The member reads are the pre-pass above (the
+        # loop uses the records it returned); this is the other half: each eligible
+        # member's links (its inbound edges, and the reflection each names) across ALL
+        # clusters. Clusters are disjoint, so a reflection written for one cluster
+        # never links a member of another and the answers cannot change once the
+        # writes begin.
+        linked_to_active_reflection: dict[str, bool] = {}
+        for members in prepass_cluster_thoughts:
+            for member in members:
+                if _is_eligible_for_dreaming(member, self._config):
+                    linked_to_active_reflection[member.thought_id] = await _is_in_active_reflection(
+                        store, member, reflection_cache
+                    )
+
         async with store.suspend_auto_commit():
-            for cluster in clusters:
+            for cluster, prepass_members in zip(clusters, prepass_cluster_thoughts, strict=True):
                 raw_member_ids = sorted(cluster)
 
                 # --- Resolve cluster members (thoughts + embeddings keyed by id) ---
-                resolved_thoughts: dict[str, ThoughtRecord] = {}
+                # The thoughts are the ones the pre-pass read: a member is read from
+                # the store once per pass, never again inside the write loop, so no
+                # damage that appears after that read can be met after the first write.
+                resolved_thoughts: dict[str, ThoughtRecord] = {
+                    member.thought_id: member for member in prepass_members
+                }
                 resolved_vectors: dict[str, list[float]] = {}
                 for tid in raw_member_ids:
                     emb = await store.get_embedding(tid)
                     if emb is not None:
                         vec = list(struct.unpack(f"{emb.dimension}f", emb.vector_blob))
                         resolved_vectors[tid] = vec
-                    try:
-                        thought = await store.get_thought(tid)
-                        if thought is not None:
-                            resolved_thoughts[tid] = thought
-                    except Exception:  # noqa: BLE001
-                        logger.debug("Could not retrieve thought %s for clustering", tid)
 
                 # --- Metadata-aware eligibility filter (Aggressive C2a) ---
                 # Filtered subset feeds the cluster hash, the centroid
@@ -1617,13 +1640,7 @@ class DreamingExtension:
                 # reflection that overlaps the earlier one) instead of being
                 # left out of every reflection for good.
                 unreflected_ids = [
-                    tid
-                    for tid in eligible_member_ids
-                    if not await _is_in_active_reflection(
-                        store,
-                        resolved_thoughts[tid],
-                        reflection_cache,
-                    )
+                    tid for tid in eligible_member_ids if not linked_to_active_reflection[tid]
                 ]
                 if not unreflected_ids:
                     continue
@@ -1864,6 +1881,12 @@ class DreamingExtension:
                 )
                 try:
                     await store.create_thought(reflection)
+                except CorruptRecordError:
+                    # A damaged stored record met by the call (a pre-insert seam that
+                    # reads one, say) is a store-integrity error, not a failure of this
+                    # reflection: it ends the stage, and the stage's window rolls back
+                    # what the earlier clusters wrote.
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     # By the time create_thought can fail here (most often
                     # the provider call behind auto-embed), its row can
@@ -1895,6 +1918,9 @@ class DreamingExtension:
                         centroid,
                         model_name=CENTROID_MODEL_NAME,
                     )
+                except CorruptRecordError:
+                    # As for create_thought above: never recovered from, never logged away.
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     # A reflection without the centroid its ranking and
                     # staleness checks expect must not outlive the failure,
@@ -1962,6 +1988,42 @@ class DreamingExtension:
 # ------------------------------------------------------------------
 
 
+async def _read_promoted_links(
+    store: DreamingStoreProtocol,
+    promoted_ids: list[str],
+) -> tuple[dict[str, EmbeddingRecord], dict[str, set[str]]]:
+    """Read each promoted thought's embedding and, if it has one, the ids its edges reach.
+
+    The dream-edge stage reads everything it will meet here, before its first write,
+    and works from the result: it holds each embedding and keeps the adjacency up to
+    date with the edges it adds, so the write loop reads nothing from the store again.
+
+    Args:
+        store: The store to read from.
+        promoted_ids: IDs of thoughts just promoted.
+
+    Returns:
+        The embedding of each promoted thought that has one, and for the same thoughts
+        the ids at the other end of their edges, in either direction.
+
+    Raises:
+        CorruptRecordError: When one of those edges is damaged.
+
+    """
+    embeddings: dict[str, EmbeddingRecord] = {}
+    adjacency: dict[str, set[str]] = {}
+    for thought_id in promoted_ids:
+        embedding = await store.get_embedding(thought_id)
+        if embedding is None:
+            continue
+        embeddings[thought_id] = embedding
+        adjacency[thought_id] = {
+            e.to_thought_id if e.from_thought_id == thought_id else e.from_thought_id
+            for e in await store.get_edges(thought_id, direction="BOTH")
+        }
+    return embeddings, adjacency
+
+
 async def _is_in_active_reflection(
     store: DreamingStoreProtocol,
     member: ThoughtRecord,
@@ -2025,7 +2087,8 @@ async def _delete_incomplete_reflection(
     become durable when that window commits. Deleting that one thought leaves
     the window, earlier clusters and the caller's own writes untouched. A
     delete that itself fails is logged at ``WARNING`` and not raised: the
-    reflection may then be left incomplete.
+    reflection may then be left incomplete. A damaged stored record met by the
+    delete is raised.
 
     Args:
         store: The store the reflection was created in.
@@ -2035,6 +2098,9 @@ async def _delete_incomplete_reflection(
     """
     try:
         await store.delete_thought(reflection_id)
+    except CorruptRecordError:
+        # A store-integrity error ends the stage (and its window rolls the reflection back).
+        raise
     except Exception:  # noqa: BLE001
         logger.warning(
             "Could not roll back partially created reflection %s after a failed %s; "

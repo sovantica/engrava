@@ -20,7 +20,6 @@ Or as an async context manager::
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from typing import TYPE_CHECKING, Self
 
@@ -34,6 +33,7 @@ from engrava.config import (
     resolve_embedding_provider,
 )
 from engrava.config_validation import ConfigError
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.engrava_core import (
     _CLOSE_TIMEOUT_SECONDS,
@@ -494,8 +494,20 @@ class EngravaManager:
             # ``_CreationAbandonedError`` is such an exception too. The wait
             # is shielded so that cancelling this call never cancels the
             # creation it waits on.
-            with contextlib.suppress(Exception):
+            try:
                 await asyncio.shield(pending)
+            except CorruptRecordError as error:
+                # A damaged record the creation met (its embedding provider
+                # factory read one, say) belongs to the creator, which has it
+                # already: not raised a second time, and logged by its fixed
+                # text alone, never with the error attached to the record.
+                logger.warning(
+                    "Creation of service %r failed on a damaged record while deleting it: %s",
+                    name,
+                    str(error),
+                )
+            except Exception:  # noqa: BLE001, S110 -- the outcome belongs to the creator
+                pass
 
     async def close_all(self) -> None:
         """Close all cached store connections.
@@ -560,28 +572,8 @@ class EngravaManager:
             cancelled_while_waiting = await self._wait_out_creation(creating)
             if cancelled_while_waiting is not None:
                 pending_cancellation = cancelled_while_waiting
-            try:
-                store = creating.result()
-            except (_CreationAbandonedError, asyncio.CancelledError):
-                # The creating call was cancelled before it had a store:
-                # nothing to close. That cancellation is the creating call's
-                # own and is raised to that call's caller, not here.
-                # ``result()`` does not suspend, so a ``CancelledError``
-                # from it is never this call's own either. It could only
-                # mean the creation's future was cancelled, which nothing in
-                # this class does, and it is handled the same way.
-                continue
-            except Exception:  # one failed creation must not abort waiting for the rest
-                # The creation failed and already reported that failure to
-                # its own ``get_store()`` caller -- it never reached the
-                # cache, so there is nothing here to close. Logged here too
-                # (unlike delete_service's wait, which is a plain
-                # synchronization point) because close_all is a shutdown
-                # path where a swallowed failure would otherwise be
-                # invisible.
-                logger.warning(
-                    "Error awaiting in-flight creation of service %r", name, exc_info=True
-                )
+            store = self._finished_creation_store(name, creating)
+            if store is None:
                 continue
             stores_to_close.append((name, store))
 
@@ -980,6 +972,49 @@ class EngravaManager:
         pending.exception()
 
     @staticmethod
+    def _finished_creation_store(
+        name: str, creating: asyncio.Future[SqliteEngravaCore]
+    ) -> SqliteEngravaCore | None:
+        """Return the store a finished creation produced, or ``None`` when it produced none.
+
+        ``result()`` does not suspend. A creation that failed already reported its
+        failure to its own ``get_store()`` caller and never reached the cache, so there
+        is nothing here to close; ``close_all`` is a shutdown path where a swallowed
+        failure would otherwise be invisible, so it is logged. A damaged record the
+        creation met (its embedding provider factory read one, say) belongs to the
+        creator too: it is not raised a second time, and the warning carries the
+        error's fixed text alone, never the error as ``exc_info``.
+
+        Args:
+            name: The service the creation was for.
+            creating: The creation's finished future, from ``_creating``.
+
+        Returns:
+            The created store, or ``None`` when the creation failed or was abandoned.
+
+        """
+        try:
+            return creating.result()
+        except (_CreationAbandonedError, asyncio.CancelledError):
+            # The creating call was cancelled before it had a store: nothing to close.
+            # That cancellation is the creating call's own and is raised to that call's
+            # caller, not here. ``result()`` does not suspend, so a ``CancelledError``
+            # from it is never this call's own either. It could only mean the
+            # creation's future was cancelled, which nothing in this class does, and it
+            # is handled the same way.
+            return None
+        except CorruptRecordError as error:
+            logger.warning(
+                "In-flight creation of service %r failed on a damaged record: %s",
+                name,
+                str(error),
+            )
+            return None
+        except Exception:  # one failed creation must not abort waiting for the rest
+            logger.warning("Error awaiting in-flight creation of service %r", name, exc_info=True)
+            return None
+
+    @staticmethod
     async def _wait_out_creation(
         creating: asyncio.Future[SqliteEngravaCore],
     ) -> asyncio.CancelledError | None:
@@ -1002,8 +1037,13 @@ class EngravaManager:
         cancelled: asyncio.CancelledError | None = None
         while not creating.done():
             try:
-                with contextlib.suppress(Exception):  # the outcome, read by the caller
-                    await asyncio.shield(creating)
+                await asyncio.shield(creating)
+            except CorruptRecordError:
+                # The creation's own failure, read and reported by the caller from the
+                # future (``close_all`` logs it once, by its fixed text).
+                pass
+            except Exception:  # noqa: BLE001, S110 -- the outcome, read by the caller
+                pass
             except asyncio.CancelledError as exc:
                 # Nothing in this class cancels a creation's future, but if
                 # something did, the ``CancelledError`` that ends this wait

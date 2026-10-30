@@ -145,6 +145,19 @@ $ echo $?
 1
 ```
 
+## A damaged stored record
+
+A thought or edge whose stored `metadata_json` or `provenance` cannot be decoded (see
+[A damaged stored record](error-handling.md#a-damaged-stored-record)) stops the commands that read it. `recall`,
+`query` (over an invalid UTF-8 payload), `snapshot`, `export` and `gc` exit `1` with the error kind `corrupt_record`,
+naming the record (its kind, id and columns, never the stored text). `recall` carries the kind in its `--json` error
+object (`"error": "corrupt_record"`); the other commands print
+`<command>: <database>: corrupt_record: <message>` on stderr. `snapshot` and `export` write no output file (an existing
+one stays byte-identical), `gc` deletes nothing and journals nothing, and `info` reads no payload and still succeeds.
+`restore` replaces a damaged row with the snapshot's, and `restore --clear` removes it. A provenance SQLite itself
+cannot parse blocks a restore that would replace or clear that row: it exits `1` with `corrupt_record`, naming the row,
+and writes nothing (the recovery is on the page above).
+
 ## Unreadable or corrupt databases
 
 `info`, `verify`, `query`, `gc`, `migrate`, and `export` open the configured
@@ -567,6 +580,10 @@ A `SUPERSEDES` edge made with `link` is a plain edge, not checked the way `super
 Exports thoughts, edges, embeddings, and actions to a JSONL snapshot (one
 record per line): **not** the audit journal; see below.
 
+A thought or edge whose stored payload cannot be decoded stops the snapshot at the first such record
+(`corrupt_record`, no output file; see [A damaged stored record](#a-damaged-stored-record)): repair it first, or copy
+the database file.
+
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `-o`, `--output` | path | derived (see below) | Output JSONL file path. |
@@ -837,6 +854,9 @@ engrava --db engrava.db migrate
 Exports thoughts to a portable JSON file (with edges and metadata). Unlike
 `snapshot` (JSONL, whole-database, for backup/restore), `export` writes a single
 indented JSON document and can be filtered by lifecycle status.
+
+A thought or edge whose stored payload cannot be decoded stops it the same way (`corrupt_record`, no output file; see
+[A damaged stored record](#a-damaged-stored-record)).
 
 | Option | Type | Default | Description |
 |---|---|---|---|

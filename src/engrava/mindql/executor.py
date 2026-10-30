@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import contextvars
 import datetime
+import re
+import sqlite3
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.mindql.parser import (
     BoolExpr,
     Comparison,
@@ -23,7 +26,6 @@ from engrava.mindql.parser import (
 )
 
 if TYPE_CHECKING:
-    import sqlite3
     from collections.abc import AsyncIterator, Mapping, Sequence
 
     import aiosqlite
@@ -39,6 +41,68 @@ mindql_now: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mindql_now",
     default=None,
 )
+
+
+#: What the sqlite3 driver raises when it cannot decode a TEXT value as UTF-8. The
+#: message quotes the stored text, so it is only ever matched here, never copied.
+_DRIVER_DECODE_FAILURE = re.compile(
+    r"Could not decode to UTF-8 column '(?P<label>.*?)' with text ", re.DOTALL
+)
+
+#: The payload columns of the tables a record is hydrated from, by table.
+_PAYLOAD_COLUMNS: dict[str, tuple[str, ...]] = {
+    "thought": ("metadata_json", "provenance"),
+    "edge": ("metadata_json",),
+}
+
+
+def _driver_decode_label(exc: sqlite3.OperationalError) -> str | None:
+    """Return the result label the driver failed to decode, or ``None`` if it is not that failure.
+
+    Args:
+        exc: An error the driver raised while executing or fetching a query.
+
+    Returns:
+        The column label the driver reported, for the caller to compare and never
+        to copy; ``""`` when the message is the decoding failure but names no
+        label this parser can read; ``None`` for any other error.
+
+    """
+    text = str(exc)
+    if not text.startswith("Could not decode to UTF-8 column "):
+        return None
+    match = _DRIVER_DECODE_FAILURE.match(text)
+    return "" if match is None else match.group("label")
+
+
+def _corrupt_value_error(query: MindQLQuery, label: str) -> CorruptRecordError:
+    """Build the error for a value the driver could not decode, naming the source if certain.
+
+    The source is named only for a ``FIND`` or ``COUNT`` over one table whose
+    failing label is that table's own payload column. A passthrough ``SELECT``
+    (an alias, a join, a union, an expression) and an extension command leave it
+    unknown, because the driver's label is the query's own and says nothing about
+    the table it came from. The label is compared and never copied.
+
+    Args:
+        query: The query that failed.
+        label: The label from :func:`_driver_decode_label`.
+
+    Returns:
+        The error to raise, outside any handler.
+
+    """
+    if query.command in (MindQLCommand.FIND, MindQLCommand.COUNT):
+        # The query ran, so its table passed ``_guard_table``; the default is the same.
+        table = _ALLOWED_TABLES.get(query.table or _DEFAULT_TABLE, "")
+        if label in _PAYLOAD_COLUMNS.get(table, ()):
+            return CorruptRecordError(
+                "thought" if table == "thought" else "edge",
+                None,
+                (label,),
+                ("UnicodeDecodeError",),
+            )
+    return CorruptRecordError(None, None, (), ("UnicodeDecodeError",))
 
 
 def _resolve_now() -> str:
@@ -792,6 +856,36 @@ class MindQLExecutor:
                 ``MindQLQuery`` can be constructed directly, so all of this is
                 validated here and not only by
                 :func:`~engrava.mindql.parser.parse`.
+            CorruptRecordError: If the driver cannot decode a TEXT value the
+                query returns (it is not valid UTF-8). Rows are never returned
+                in part. A ``FIND`` or ``COUNT`` over one table whose failing
+                column is that table's own payload column names the table and
+                the column; any other query leaves the source unknown. The
+                stored text and the driver's label are never in the error.
+
+        """
+        label: str | None
+        try:
+            return await self._dispatch(query)
+        except sqlite3.OperationalError as exc:
+            label = _driver_decode_label(exc)
+            if label is None:
+                raise
+        # Raised here, after the handler, so the driver's error (whose message
+        # quotes the stored text) is attached neither as cause nor as context.
+        raise _corrupt_value_error(query, label)
+
+    async def _dispatch(self, query: MindQLQuery) -> MindQLResult:
+        """Run a parsed query by its command; the body of :meth:`execute`.
+
+        Args:
+            query: A parsed ``MindQLQuery`` plan.
+
+        Returns:
+            A ``MindQLResult`` with columns, rows, and/or count.
+
+        Raises:
+            MindQLParseError: As :meth:`execute`.
 
         """
         if query.explain:

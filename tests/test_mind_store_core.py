@@ -390,6 +390,8 @@ class TestSqliteEngravaCoreEdge:
                     ),
                 )
 
+        # The one-time PRAGMA that builds an edge read's select list is not part of the read.
+        await store._edge_select_list()
         rows_read: list[int] = []
         real_fetchall = aiosqlite.Cursor.fetchall
 

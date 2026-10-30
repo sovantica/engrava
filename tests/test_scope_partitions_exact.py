@@ -3,9 +3,14 @@
 ``scope_partitions`` groups the thoughts of a lifecycle status in one query. SQL decides a
 row's key only for the default scope (a valid document whose ``scope`` is absent or
 ``null``) and for a name inside the scope grammar; every other row comes back with its
-whole document and gets its key from the domain decoder (``scope_key_of_json``). So a key
-is never built from a value SQLite extracted: a number keeps its identity, and a document
-Python cannot read is the malformed key.
+whole document and the id of a thought that holds it, and gets its key from the domain
+decoder (``scope_key_of_json``). So a key is never built from a value SQLite extracted: a
+number keeps its identity. A document that cannot become metadata is a damaged record:
+where discovery decodes it in Python it raises ``CorruptRecordError`` naming the thought,
+and where SQL certified it (a valid document whose scope is absent, ``null`` or a name) it
+is listed under the partition its filter reader names, and the read of that partition
+raises. Only an empty document, which hydrates as empty metadata, and a ``NaN`` scope, which
+the decoder refuses and metadata accepts, keep the malformed key.
 
 The first group compares discovery with the decoder over every shape a document can have,
 in TEXT and BLOB storage and in UTF-8, UTF-16le and UTF-16be databases. The second group is
@@ -23,7 +28,7 @@ from typing import TYPE_CHECKING
 import aiosqlite
 import pytest
 
-from engrava import SqliteEngravaCore
+from engrava import CorruptRecordError, SqliteEngravaCore
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.domain.scope import (
@@ -147,10 +152,65 @@ _DECODABLE: dict[str, str] = {
 }
 
 
-class TestDiscoveryEqualsTheDecoder:
+#: Shapes whose document cannot become metadata: a read of the row raises ``CorruptRecordError``
+#: (a list value, a document that is not an object, text that is not JSON, nesting too deep to
+#: decode). The rest hydrate. ``test_the_readable_shapes_hydrate_and_the_others_do_not`` pins it.
+_UNREADABLE = frozenset(
+    {
+        "name-with-neighbours",
+        "object",
+        "array",
+        "array-document",
+        "scalar-document",
+        "string-document",
+        "not-json",
+        "json5-unquoted-key",
+        "json5-single-quotes",
+        "json5-trailing-comma",
+        "json5-comment",
+        "json5-hex",
+        "bom",
+        "depth-at-the-limit",
+        "depth-past-the-limit",
+    }
+)
+#: Of those, the ones SQLite certifies as TEXT (a valid document whose scope is absent, null or a
+#: grammar name) and the partition the filter reader lists each under.
+_CERTIFIED_UNREADABLE = {
+    "name-with-neighbours": scope_key_of_value("team.ops:1"),
+    "array-document": DEFAULT_SCOPE_KEY,
+    "scalar-document": DEFAULT_SCOPE_KEY,
+    "string-document": DEFAULT_SCOPE_KEY,
+    "depth-at-the-limit": scope_key_of_value("a"),
+}
+_READABLE = {name: document for name, document in _DECODABLE.items() if name not in _UNREADABLE}
+
+
+class TestTheShapesAreSorted:
     @pytest.mark.parametrize("name", list(_DECODABLE))
+    async def test_the_readable_shapes_hydrate_and_the_others_do_not(
+        self, name: str, tmp_path: Path
+    ) -> None:
+        conn, store = await _open(tmp_path / "shape.db", "utf-8")
+        try:
+            await _store_document(store, "t", _DECODABLE[name], as_blob=False, codec="utf-8")
+
+            if name in _UNREADABLE:
+                with pytest.raises(CorruptRecordError):
+                    await store.get_thought("t")
+            else:
+                assert (await store.get_thought("t")) is not None
+        finally:
+            await conn.close()
+
+    def test_a_certified_shape_is_unreadable(self) -> None:
+        assert set(_CERTIFIED_UNREADABLE) <= _UNREADABLE
+
+
+class TestDiscoveryEqualsTheDecoder:
+    @pytest.mark.parametrize("name", list(_READABLE))
     async def test_a_text_document_in_a_utf8_database(self, name: str, tmp_path: Path) -> None:
-        document = _DECODABLE[name]
+        document = _READABLE[name]
         conn, store = await _open(tmp_path / "u8.db", "utf-8")
         try:
             await _store_document(store, "t", document, as_blob=False, codec="utf-8")
@@ -167,11 +227,48 @@ class TestDiscoveryEqualsTheDecoder:
         conn, store = await _open(tmp_path / "enc.db", codec)
         try:
             expected: set[ScopeKey] = set()
-            for index, document in enumerate(_DECODABLE.values()):
+            for index, document in enumerate(_READABLE.values()):
                 await _store_document(store, f"t-{index}", document, as_blob=as_blob, codec=codec)
                 expected.add(scope_key_of_json(document, max_depth=_DEPTH))
 
             assert set(await store.scope_partitions()) == expected
+        finally:
+            await conn.close()
+
+    @pytest.mark.parametrize("codec", list(_ENCODINGS))
+    @pytest.mark.parametrize("name", sorted(_UNREADABLE))
+    async def test_an_unreadable_text_document_is_listed_where_sql_certifies_it_else_it_raises(
+        self, name: str, codec: str, tmp_path: Path
+    ) -> None:
+        conn, store = await _open(tmp_path / "text.db", codec)
+        try:
+            await _store_document(store, "t", _DECODABLE[name], as_blob=False, codec=codec)
+
+            if name in _CERTIFIED_UNREADABLE:
+                assert await store.scope_partitions() == [_CERTIFIED_UNREADABLE[name]]
+            else:
+                with pytest.raises(CorruptRecordError) as caught:
+                    await store.scope_partitions()
+                assert (caught.value.record_kind, caught.value.record_id) == ("thought", "t")
+                assert caught.value.columns == ("metadata_json",)
+        finally:
+            await conn.close()
+
+    @pytest.mark.parametrize("codec", list(_ENCODINGS))
+    @pytest.mark.parametrize("name", sorted(_UNREADABLE))
+    async def test_an_unreadable_blob_document_always_raises(
+        self, name: str, codec: str, tmp_path: Path
+    ) -> None:
+        """A BLOB is never decided in SQL, so even a shape SQL certifies as TEXT is refused."""
+        conn, store = await _open(tmp_path / "blob.db", codec)
+        try:
+            await _store_document(store, "t", _DECODABLE[name], as_blob=True, codec=codec)
+
+            with pytest.raises(CorruptRecordError) as caught:
+                await store.scope_partitions()
+
+            assert (caught.value.record_kind, caught.value.record_id) == ("thought", "t")
+            assert caught.value.columns == ("metadata_json",)
         finally:
             await conn.close()
 
@@ -247,17 +344,14 @@ class TestADamagedRecordIsReportedWhereAReadMeetsIt:
             await _store_document(store, "t", document, as_blob=as_blob, codec=codec)
             reader = await _reader_key(store)
 
-            keys = await store.scope_partitions()
-
-            if as_blob:
-                # A document stored as a BLOB is never decided in SQL: the decoder's answer
-                # (the malformed key for a document it cannot read) stands, even where the
-                # filter reader selects the row.
-                assert keys == [MALFORMED_SCOPE_KEY]
-            elif reader is None:
-                # SQLite does not read the document either: nothing selects it.
-                assert keys == [MALFORMED_SCOPE_KEY]
+            if as_blob or reader is None:
+                # A BLOB is never decided in SQL, and a document SQLite does not read
+                # either has no partition: the decoder refuses it.
+                with pytest.raises(CorruptRecordError) as caught:
+                    await store.scope_partitions()
+                assert (caught.value.record_kind, caught.value.record_id) == ("thought", "t")
             else:
+                keys = await store.scope_partitions()
                 assert keys == [reader]
                 assert reader == (
                     DEFAULT_SCOPE_KEY if reads_as is None else scope_key_of_value(reads_as)
@@ -293,35 +387,46 @@ class TestADamagedRecordIsReportedWhereAReadMeetsIt:
             await store._db.commit()
             reader = await _reader_key(store)
 
-            keys = await store.scope_partitions()
-
-            assert keys == ([MALFORMED_SCOPE_KEY] if reader is None else [reader])
+            if reader is None:
+                with pytest.raises(CorruptRecordError):
+                    await store.scope_partitions()
+            else:
+                assert await store.scope_partitions() == [reader]
         finally:
             await conn.close()
 
     @pytest.mark.parametrize(
         "document", [_DAMAGED_OFF_GRAMMAR, _DAMAGED_NUMBER], ids=["off-grammar", "number"]
     )
-    async def test_a_scope_sql_does_not_certify_is_decided_by_the_decoder(
+    async def test_a_damaged_document_with_a_scope_sql_does_not_certify_raises(
         self, document: str, tmp_path: Path
     ) -> None:
-        """Only a default or a grammar name is decided in SQL; the rest is the decoder's answer."""
+        """Only a default or a grammar name is decided in SQL; the decoder refuses the rest."""
         conn, store = await _open(tmp_path / "other.db", "utf-8")
         try:
             await _store_document(store, "t", document, as_blob=False, codec="utf-8")
 
-            assert await store.scope_partitions() == [MALFORMED_SCOPE_KEY]
+            with pytest.raises(CorruptRecordError) as caught:
+                await store.scope_partitions()
+
+            assert (caught.value.record_kind, caught.value.record_id) == ("thought", "t")
         finally:
             await conn.close()
 
 
-def _grouped(documents: list[object], *, utf8: bool = True) -> list[tuple[int, object, object]]:
-    """Run the discovery query over a bare table, as SQLite itself would."""
+def _grouped(
+    documents: list[object], *, utf8: bool = True
+) -> list[tuple[int, object, object, object]]:
+    """Run the discovery query over a bare table, as SQLite itself would.
+
+    The thoughts are ``t-00000``, ``t-00001`` and so on, in the order of ``documents``.
+    """
     connection = sqlite3.connect(":memory:")
     try:
-        connection.execute("CREATE TABLE thought (metadata_json, lifecycle_status)")
+        connection.execute("CREATE TABLE thought (thought_id, metadata_json, lifecycle_status)")
         connection.executemany(
-            "INSERT INTO thought VALUES (?, 'ACTIVE')", [(document,) for document in documents]
+            "INSERT INTO thought VALUES (?, ?, 'ACTIVE')",
+            [(f"t-{index:05d}", document) for index, document in enumerate(documents)],
         )
         sql, params = scope_partition_query(utf8=utf8)
         return [tuple(row) for row in connection.execute(sql, [*params, "ACTIVE"])]
@@ -330,7 +435,7 @@ def _grouped(documents: list[object], *, utf8: bool = True) -> list[tuple[int, o
 
 
 def _kind_of(document: str) -> int:
-    [(kind, _name, _document)] = _grouped([document])
+    [(kind, _name, _document, _thought_id)] = _grouped([document])
     return int(kind)
 
 
@@ -361,7 +466,7 @@ class TestTheQueryCertifiesExactlyTheGrammar:
             documents.append(json.dumps({"scope": value}))
         names = {
             bytes(name).decode()
-            for kind, name, _document in _grouped(documents)
+            for kind, name, _document, _thought_id in _grouped(documents)
             if kind == NAME_ROW
         }
 
@@ -378,19 +483,27 @@ class TestTheQueryCertifiesExactlyTheGrammar:
     def test_a_default_or_name_row_carries_no_document_and_the_rest_do(self) -> None:
         rows = _grouped(['{"x": 1}', '{"scope": "a"}', '{"scope": 7}'])
 
-        by_kind = {kind: (name, document) for kind, name, document in rows}
-        assert by_kind[DEFAULT_ROW] == (None, None)
-        assert by_kind[NAME_ROW] == (b"a", None)
-        assert by_kind[DOCUMENT_ROW] == (None, b'{"scope": 7}')
+        by_kind = {kind: (name, document, thought) for kind, name, document, thought in rows}
+        assert by_kind[DEFAULT_ROW] == (None, None, None)
+        assert by_kind[NAME_ROW] == (b"a", None, None)
+        assert by_kind[DOCUMENT_ROW] == (None, b'{"scope": 7}', "t-00002")
 
-    def test_equal_documents_are_one_row(self) -> None:
-        assert len(_grouped(['{"scope": 7}'] * 50)) == 1
+    def test_equal_documents_are_one_row_that_names_the_smallest_id(self) -> None:
+        rows = _grouped(['{"scope": 7}'] * 50)
+
+        assert len(rows) == 1
+        assert rows[0][3] == "t-00000"
+
+    def test_a_document_row_names_the_smallest_id_among_the_thoughts_that_hold_it(self) -> None:
+        rows = _grouped(["{not json", '{"scope": 7}', "{not json", '{"scope": 7}'])
+
+        assert sorted(row[3] for row in rows) == ["t-00000", "t-00001"]
 
     def test_a_utf16_database_selects_the_document_as_it_is(self) -> None:
         assert metadata_transport("m", utf8=True) == "CAST(m AS BLOB)"
         assert metadata_transport("m", utf8=False) == "m"
         rows = _grouped(['{"scope": 7}'], utf8=False)
-        assert rows == [(DOCUMENT_ROW, None, '{"scope": 7}')]
+        assert rows == [(DOCUMENT_ROW, None, '{"scope": 7}', "t-00000")]
 
 
 class TestTheQueryRoutesByStorage:
@@ -402,14 +515,14 @@ class TestTheQueryRoutesByStorage:
         ids=["empty", "null", "name", "number", "array", "empty-blob"],
     )
     def test_a_blob_document_always_reaches_the_python_path(self, document: bytes) -> None:
-        [(kind, name, carried)] = _grouped([document])
+        [(kind, name, carried, _thought_id)] = _grouped([document])
 
         assert kind == DOCUMENT_ROW
         assert name is None
         assert carried == document
 
     def test_a_null_document_reaches_the_python_path_with_nothing_to_decode(self) -> None:
-        assert _grouped([None]) == [(DOCUMENT_ROW, None, None)]
+        assert _grouped([None]) == [(DOCUMENT_ROW, None, None, "t-00000")]
 
     def test_the_same_text_stored_as_text_is_decided_in_sql(self) -> None:
         assert _kind_of('{"scope": "a"}') == NAME_ROW
@@ -418,7 +531,7 @@ class TestTheQueryRoutesByStorage:
     def test_a_utf16_database_routes_a_blob_to_the_python_path_too(self) -> None:
         document = '{"scope": "a"}'.encode("utf-16-le")
 
-        assert _grouped([document], utf8=False) == [(DOCUMENT_ROW, None, document)]
+        assert _grouped([document], utf8=False) == [(DOCUMENT_ROW, None, document, "t-00000")]
 
     async def test_a_store_decodes_a_blob_document_with_the_domain_decoder(
         self, tmp_path: Path
@@ -445,7 +558,7 @@ class TestTheScopeIsReadOnceForEachRow:
     def _explain() -> str:
         connection = sqlite3.connect(":memory:")
         try:
-            connection.execute("CREATE TABLE thought (metadata_json, lifecycle_status)")
+            connection.execute("CREATE TABLE thought (thought_id, metadata_json, lifecycle_status)")
             sql, params = scope_partition_query(utf8=True)
             rows = connection.execute("EXPLAIN " + sql, [*params, "ACTIVE"]).fetchall()
         finally:
@@ -467,13 +580,14 @@ class TestTheScopeIsReadOnceForEachRow:
 
         connection = sqlite3.connect(":memory:")
         try:
-            connection.execute("CREATE TABLE thought (metadata_json, lifecycle_status)")
+            connection.execute("CREATE TABLE thought (thought_id, metadata_json, lifecycle_status)")
             connection.create_function("json_extract", 2, counting_extract)
             documents = [json.dumps({"scope": "a", "n": index}) for index in range(40)]
             documents += [json.dumps({"scope": 7, "n": index}) for index in range(40)]
             documents += [json.dumps({"n": index}) for index in range(40)]
             connection.executemany(
-                "INSERT INTO thought VALUES (?, 'ACTIVE')", [(doc,) for doc in documents]
+                "INSERT INTO thought VALUES (?, ?, 'ACTIVE')",
+                [(f"t-{index:05d}", doc) for index, doc in enumerate(documents)],
             )
             sql, params = scope_partition_query(utf8=True)
 

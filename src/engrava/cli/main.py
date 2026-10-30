@@ -29,12 +29,16 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 import click
 
 from engrava.cli.config import EngravaCLIConfig
-from engrava.cli.exception_reporting import _describe_exception, _frame_only_stack
+from engrava.cli.exception_reporting import (
+    _describe_exception,
+    _describe_for_log,
+    _frame_only_stack,
+)
 from engrava.cli.snapshot_records import (
     CoreTable,
     MetadataRecord,
@@ -49,16 +53,26 @@ from engrava.config import (
 )
 from engrava.config_validation import ConfigError
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.hooks import MindQLExtension
+from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
 from engrava.infrastructure.sqlite.core.restore_epoch import (
     RESTORE_EPOCH_METADATA_KEY,
     MalformedRestoreEpochError,
     read_restore_epoch,
 )
 from engrava.infrastructure.sqlite.engrava_core import (
+    _EDGE_METADATA_ADAPTER,
+    _THOUGHT_METADATA_ADAPTER,
     CORE_SCHEMA_HEAD_VERSION,
     SqliteEngravaCore,
+    _payload_safe_columns,
+    _read_payload_codec,
+    _read_stored_payloads,
+    _refuse_damaged_stored_thoughts,
+    _refuse_if_damaged,
     _run_cleanup_step_quietly,
+    _stored_text,
 )
 
 if TYPE_CHECKING:
@@ -209,7 +223,7 @@ async def _close_quietly(conn: Any) -> None:  # noqa: ANN401
             logger.warning(
                 "Error closing connection during cleanup: %s; stack (file:line "
                 "in function, not a full exception-chain rendering):\n%s",
-                _describe_exception(close_exc),
+                _describe_for_log(close_exc),
                 _frame_only_stack(close_exc),
             )
         raise
@@ -217,7 +231,7 @@ async def _close_quietly(conn: Any) -> None:  # noqa: ANN401
         logger.warning(
             "Error closing connection during cleanup: %s; stack (file:line "
             "in function, not a full exception-chain rendering):\n%s",
-            _describe_exception(close_exc),
+            _describe_for_log(close_exc),
             _frame_only_stack(close_exc),
         )
         # A real OS SIGINT delivered here -- after the warning above was
@@ -274,7 +288,7 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
         logger.warning(
             "Error rolling back transaction during cleanup: %s; stack (file:line "
             "in function, not a full exception-chain rendering):\n%s",
-            _describe_exception(rollback_exc),
+            _describe_for_log(rollback_exc),
             _frame_only_stack(rollback_exc),
         )
 
@@ -518,6 +532,31 @@ def _run(coro: Any) -> Any:  # noqa: ANN401
     return asyncio.run(coro)
 
 
+#: The error kind a command reports for a stored record it cannot read (exit ``1``).
+_CORRUPT_RECORD_KIND = "corrupt_record"
+
+
+def _report_corrupt_record(
+    exc: CorruptRecordError, *, command: str, db_path: Path | None
+) -> NoReturn:
+    """Report a stored record a command could not read under its own error kind, and exit.
+
+    The text is the error's fixed message (kind, id, columns), never a description built
+    from the exception.
+
+    Args:
+        exc: The error.
+        command: The command's name.
+        db_path: The database the command acted on, if any.
+
+    """
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
+    prefix = command if db_path is None else f"{command}: {db_path}"
+    click.echo(f"{prefix}: {_CORRUPT_RECORD_KIND}: {exc}", err=True)
+    sys.exit(1)
+
+
 def _run_command(coro: Any, *, command: str, db_path: Path | None) -> Any:  # noqa: ANN401
     """Run one of this module's eight built-in commands, naming its database on failure.
 
@@ -571,8 +610,14 @@ def _run_command(coro: Any, *, command: str, db_path: Path | None) -> Any:  # no
         return asyncio.run(coro)
     except (click.ClickException, click.Abort):
         raise
+    except CorruptRecordError as exc:
+        _report_corrupt_record(exc, command=command, db_path=db_path)
     except Exception as exc:  # noqa: BLE001 -- deliberate: this module's one catch-all boundary
-        description = _describe_exception(exc)
+        try:
+            description = _describe_exception(exc)
+        except CorruptRecordError as corrupt:
+            # The exception's own text read a damaged record: that record is what failed.
+            _report_corrupt_record(corrupt, command=command, db_path=db_path)
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Unexpected %s in %r; caught exception's stack (file:line in "
@@ -660,6 +705,10 @@ def _load_mindql_extensions() -> dict[str, MindQLExtension]:
                 manifest = manifest()
             for ext in getattr(manifest, "mindql_extensions", []):
                 registry[ext.command_name] = ext
+        except CorruptRecordError:
+            # Loading an entry point runs extension code; a damaged stored record it meets
+            # is not a failure to load. The command's own boundary reports it.
+            raise
         except Exception:
             logger.warning("Failed to load extension %s", ep.name, exc_info=True)
 
@@ -690,6 +739,9 @@ def _discover_extension_commands() -> list[click.Command]:
                     commands.extend(item for item in result if isinstance(item, click.Command))
                 elif isinstance(result, click.Command):
                     commands.append(result)
+        except CorruptRecordError:
+            # As for the MindQL extensions above.
+            raise
         except Exception:
             logger.warning("Failed to load CLI extension %s", ep.name, exc_info=True)
 
@@ -732,7 +784,15 @@ class _ExtensionAwareGroup(click.Group):
 
         self._extension_commands_loaded = True
         loaded_names: set[str] = set()
-        for command in _discover_extension_commands():
+        try:
+            discovered = _discover_extension_commands()
+        except CorruptRecordError as exc:
+            # Discovery runs before any command, so no command boundary is there to report
+            # a record an extension's entry point could not read: report it here, under
+            # the same kind and exit code.
+            msg = f"{_CORRUPT_RECORD_KIND}: {exc}"
+            raise click.ClickException(msg) from None
+        for command in discovered:
             command_name = command.name
             if command_name is None:
                 logger.warning("Ignoring unnamed CLI extension command")
@@ -1371,7 +1431,7 @@ async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN40
         drow = await cursor.fetchone()
         if drow:
             dimension = int(drow[0])
-    except Exception:  # noqa: BLE001
+    except (sqlite3.Error, ValueError, TypeError):
         logger.debug("_metadata table not available for snapshot headers")
 
     meta_record: dict[str, Any] = {
@@ -1439,6 +1499,64 @@ _SELECT_ALL_CORE_TABLE_SQL: dict[CoreTable, str] = {
 }
 
 
+async def _checked_payload_rows(
+    conn: Any,  # noqa: ANN401
+    table: CoreTable,
+    *,
+    where: str = "",
+    params: Sequence[object] = (),
+) -> AsyncIterator[dict[str, Any]]:
+    """Scan ``thought`` or ``edge`` and yield each row, refusing the first damaged one.
+
+    The two payload columns (``metadata_json``, and ``provenance`` on a thought) are
+    read as bytes in a UTF-8 database, so a value the sqlite3 driver could not decode
+    reaches the payload check instead of failing the fetch with an error that quotes
+    it. Each row is judged as hydration judges it (see
+    :func:`~engrava.infrastructure.sqlite.engrava_core._read_stored_payloads`); a
+    damaged one raises :class:`~engrava.domain.exceptions.CorruptRecordError` naming
+    it, before any later row is yielded. A decodable payload is yielded as text,
+    whatever its storage class, so a snapshot or export of a store never holds raw
+    bytes for these columns.
+
+    Args:
+        conn: Open aiosqlite connection, inside the caller's read transaction.
+        table: ``CoreTable.THOUGHT`` or ``CoreTable.EDGE``.
+        where: An optional `` WHERE ...`` clause (with its leading space) built only
+            from ``?`` placeholders.
+        params: The values bound to the clause.
+
+    Yields:
+        One column-name-to-value dict per row, in storage order.
+
+    Raises:
+        CorruptRecordError: Naming the first damaged row.
+
+    """
+    kind: Literal["thought", "edge"] = "thought" if table is CoreTable.THOUGHT else "edge"
+    codec = await _read_payload_codec(conn)
+    columns = await _payload_safe_columns(conn, kind, codec)
+    cursor = await conn.execute(
+        f"SELECT {columns} FROM {kind}{where}",  # noqa: S608 -- the table is an enum member; the clause holds only ``?`` placeholders
+        params,
+    )
+    names = [desc[0] for desc in cursor.description] if cursor.description else []
+    async for row in cursor:
+        record = dict(zip(names, row, strict=True))
+        payloads = _read_stored_payloads(
+            record.get("metadata_json"),
+            record.get("provenance"),
+            codec=codec,
+            adapter=_THOUGHT_METADATA_ADAPTER if kind == "thought" else _EDGE_METADATA_ADAPTER,
+            has_provenance=kind == "thought",
+        )
+        _refuse_if_damaged(kind, record[f"{kind}_id"], payloads)
+        for column in ("metadata_json", "provenance"):
+            value = record.get(column)
+            if value is not None:
+                record[column] = _stored_text(value, codec=codec)
+        yield record
+
+
 async def _stream_table_records(conn: Any, f: TextIO, table: CoreTable) -> int:  # noqa: ANN401
     """Scan one core table and append its rows to an open snapshot file.
 
@@ -1456,6 +1574,16 @@ async def _stream_table_records(conn: Any, f: TextIO, table: CoreTable) -> int: 
 
     """
     written = 0
+    if table in (CoreTable.THOUGHT, CoreTable.EDGE):
+        # A damaged payload stops the whole snapshot, naming the record: nothing is
+        # published (the caller discards the temporary file).
+        async for checked in _checked_payload_rows(conn, table):
+            line = json.dumps(
+                {"_type": table.value, "data": checked}, default=str, ensure_ascii=False
+            )
+            f.write(line + "\n")
+            written += 1
+        return written
     cursor = await conn.execute(_SELECT_ALL_CORE_TABLE_SQL[table])
     keys = [desc[0] for desc in cursor.description] if cursor.description else []
     async for row in cursor:
@@ -2968,6 +3096,11 @@ async def _insert_record_above_revision_floor(
         (table.value, key),
     )
     floor_row = await cursor.fetchone()
+    if floor_row is not None and table is CoreTable.THOUGHT and not plain_insert:
+        # The target holds this thought and the insert replaces it; a provenance
+        # SQLite cannot parse would fail that replace inside SQLite, so it is
+        # named before the write.
+        await refuse_unparseable_provenance(conn, [str(key)])
     if floor_row is not None:
         snapshot_revision = record.data.get("revision")
         revision = max(
@@ -3319,6 +3452,10 @@ async def _import_records_to_db(
         # Both read before any write: the epoch the restore will advance, and
         # the revisions it will have to write above.
         target_epoch = await _read_restore_epoch(conn)
+        if clear:
+            # ``--clear`` deletes every thought; a row whose provenance SQLite cannot
+            # parse would fail that delete inside SQLite, so it is named first.
+            await refuse_unparseable_provenance(conn, None)
         await _capture_revision_floor(conn)
         if re_embed:
             await _assert_reembed_target_is_safe(conn, clear=clear)
@@ -3941,6 +4078,31 @@ async def _gc_archived_before_snapshots(
     return before_snapshots
 
 
+async def _gc_refuse_damaged(
+    conn: aiosqlite.Connection, archived_filter: str, protect_params: list[object]
+) -> None:
+    """Raise ``CorruptRecordError`` if a row ``gc`` would delete is damaged.
+
+    Reads only the two payloads of each eligible row (a pure read) and names the first
+    damaged one in id order.
+
+    Args:
+        conn: The CLI's own connection, inside the write transaction ``gc`` holds.
+        archived_filter: The filter built by :func:`_resolve_gc_protection`.
+        protect_params: Its bind values.
+
+    Raises:
+        CorruptRecordError: Naming the first damaged eligible thought.
+
+    """
+    id_cursor = await conn.execute(
+        f"SELECT thought_id FROM thought WHERE {archived_filter} ORDER BY thought_id",  # noqa: S608 - only ``?`` placeholders
+        protect_params,
+    )
+    eligible_ids = [r["thought_id"] for r in await id_cursor.fetchall()]
+    await _refuse_damaged_stored_thoughts(conn, eligible_ids)
+
+
 async def _journal_gc_deletes(
     conn: aiosqlite.Connection, before_snapshots: dict[str, dict[str, object]]
 ) -> None:
@@ -4077,6 +4239,10 @@ async def _gc_archived(
         # ``BEGIN`` that fails outright leaves no transaction, and the
         # rollback is a no-op.
         await conn.execute("BEGIN IMMEDIATE")
+        # A damaged record in the deletion set refuses the whole pass before anything
+        # is deleted, with or without journaling, so the rows removed and the journal
+        # entries written stay aligned.
+        await _gc_refuse_damaged(conn, archived_filter, protect_params)
         purge_vectors = await _prepare_vector_index_purge(conn)
 
         before_snapshots: dict[str, dict[str, object]] = {}
@@ -4271,17 +4437,18 @@ async def _read_thoughts_and_edges_in_one_transaction(
     try:
         await conn.execute("BEGIN")
         if status_filter:
-            cursor = await conn.execute(
-                "SELECT * FROM thought WHERE lifecycle_status = ?", (status_filter,)
-            )
+            thoughts = [
+                record
+                async for record in _checked_payload_rows(
+                    conn,
+                    CoreTable.THOUGHT,
+                    where=" WHERE lifecycle_status = ?",
+                    params=(status_filter,),
+                )
+            ]
         else:
-            cursor = await conn.execute("SELECT * FROM thought")
-        keys = [desc[0] for desc in cursor.description] if cursor.description else []
-        thoughts = [dict(zip(keys, row, strict=True)) for row in await cursor.fetchall()]
-
-        cursor = await conn.execute("SELECT * FROM edge")
-        edge_keys = [desc[0] for desc in cursor.description] if cursor.description else []
-        edges = [dict(zip(edge_keys, row, strict=True)) for row in await cursor.fetchall()]
+            thoughts = [record async for record in _checked_payload_rows(conn, CoreTable.THOUGHT)]
+        edges = [record async for record in _checked_payload_rows(conn, CoreTable.EDGE)]
 
         # Closed here, before the caller writes any output, so the read
         # lock is not held during the file write -- matches

@@ -12,13 +12,14 @@ sits in the reflection's scope:
 
 from __future__ import annotations
 
+import logging
 import struct
 from typing import TYPE_CHECKING
 
 import aiosqlite
 import pytest
 
-from engrava import CallbackProvider, SqliteEngravaCore
+from engrava import CallbackProvider, CorruptRecordError, SqliteEngravaCore
 from engrava.config import DreamingConfig, DreamingGates, EdgeCreationConfig
 from engrava.domain.enums import (
     EdgeType,
@@ -388,14 +389,22 @@ class TestAMembersKeyComesFromItsDecodedDocument:
 
     @pytest.mark.parametrize("document", [_NUL_TAIL, _PAST_THE_DIGIT_LIMIT], ids=["nul", "digits"])
     @pytest.mark.parametrize("as_blob", [False, True], ids=["text", "blob"])
-    async def test_a_member_python_cannot_decode_is_not_in_the_reflections_scope(
+    async def test_a_member_python_cannot_decode_refuses_the_sweep(
         self, store: SqliteEngravaCore, document: str, as_blob: bool
     ) -> None:
-        """SQLite reads scope ``a`` in the TEXT form; the decoder calls the document malformed."""
+        """SQLite reads scope ``a`` in the TEXT form; the document is a damaged record.
+
+        The sweep used to count the member as another scope's and retire the reflection. It
+        raises instead, naming the member, and archives nothing.
+        """
         await _consolidate(store, _reflection("r", "a"), [_member("m", "a")])
         await _set_document(store, "m", document, as_blob=as_blob)
 
-        assert await store.retire_orphan_reflections() == 1
+        with pytest.raises(CorruptRecordError) as caught:
+            await store.retire_orphan_reflections()
+
+        assert (caught.value.record_kind, caught.value.record_id) == ("thought", "m")
+        assert await _status(store, "r") == "ACTIVE"
 
     @pytest.mark.parametrize(("reflection_scope", "member_scope"), _NUMERIC_SCOPES)
     async def test_the_centroid_ignores_a_member_whose_number_differs(
@@ -415,16 +424,26 @@ class TestAMembersKeyComesFromItsDecodedDocument:
         assert await _centroid(store, "r") == pytest.approx([0.0, -1.0])
 
     @pytest.mark.parametrize("document", [_NUL_TAIL, _PAST_THE_DIGIT_LIMIT], ids=["nul", "digits"])
-    async def test_the_centroid_ignores_a_member_python_cannot_decode(
-        self, store: SqliteEngravaCore, document: str
+    async def test_the_rebind_skips_a_member_python_cannot_decode_and_says_so(
+        self,
+        store: SqliteEngravaCore,
+        document: str,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        """The centroid used to leave the member out. The update has succeeded, so the rebind
+        that follows it writes no centroid and logs one WARNING naming the member."""
         await _consolidate(
             store,
             _reflection("r", "a"),
             [_member("m1", "a"), _member("m2", "a", content="two")],
         )
+        before = await _centroid(store, "r")
         await _set_document(store, "m2", document)
 
-        await store.update_thought("m1", essence="one", content="one again")
+        with caplog.at_level(logging.WARNING, logger="engrava.infrastructure.sqlite.engrava_core"):
+            updated = await store.update_thought("m1", essence="one", content="one again")
 
-        assert await _centroid(store, "r") == pytest.approx([1.0, 0.0])
+        assert updated.content == "one again"
+        assert await _centroid(store, "r") == pytest.approx(before)
+        [message] = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert "'m2'" in message
