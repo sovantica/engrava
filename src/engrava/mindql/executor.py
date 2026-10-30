@@ -181,15 +181,21 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
 _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
 
 # Each table's primary-key column. A FIND ends its ORDER BY with this column,
-# descending, so that rows tied on every sort key still come back in a fixed
-# order and consecutive LIMIT/OFFSET pages partition the result. Every value
-# must also be in the table's column allowlist.
+# descending unless _TIEBREAK_FOLLOWS says otherwise, so that rows tied on every
+# sort key still come back in a fixed order and consecutive LIMIT/OFFSET pages
+# partition the result. Every value must also be in the table's column allowlist.
 _ID_COLUMNS: dict[str, str] = {
     "thought": "thought_id",
     "edge": "edge_id",
     "embedding": "embedding_id",
     "action": "action_id",
 }
+
+# Per table, the one sort column whose direction the appended id key follows when it
+# is the query's last sort key (see :meth:`MindQLExecutor._build_order_by`). The
+# ``thought`` table has an index on ``updated_cycle`` and then ``thought_id``, and a
+# backward scan of it serves ``updated_cycle ASC, thought_id ASC`` with no sort.
+_TIEBREAK_FOLLOWS: dict[str, str] = {"thought": "updated_cycle"}
 
 # Target table for a query that names none.
 _DEFAULT_TABLE = "thought"
@@ -1073,10 +1079,15 @@ class MindQLExecutor:
         identifier checked against the table allowlist, and the direction is a
         keyword checked against ``ASC``/``DESC``.
 
-        The table's id column, descending, is appended as the last sort key, so
-        a FIND never leaves the order of tied rows to SQLite. When the query's
-        own ORDER BY already names the id column, nothing is appended and the
-        query's direction stands.
+        The table's id column is appended as the last sort key, so a FIND never
+        leaves the order of tied rows to SQLite. It is descending, except on the
+        ``thought`` table when the query's last sort key is ``updated_cycle``: the
+        id then takes that key's direction, so ``updated_cycle ASC`` ends with
+        ``thought_id ASC``. The index on ``updated_cycle`` and ``thought_id`` holds
+        that order and is read backward for it, with no sort. With no sort key,
+        any other last key, or another table, the id is descending. When the
+        query's own ORDER BY already names the id column, nothing is appended and
+        the query's direction stands.
 
         Args:
             table: Target table name, already validated by :func:`_guard_table`.
@@ -1092,15 +1103,18 @@ class MindQLExecutor:
 
         """
         id_column = _guard_column(table, _ID_COLUMNS[table])
+        follows = _TIEBREAK_FOLLOWS.get(table)
         items: list[str] = []
         names_id = False
+        tie_direction = "DESC"
         for field_name, direction in query.order_by:
             column = _guard_column(table, field_name)
             keyword = _guard_keyword(direction, _SORT_DIRECTIONS, "Sort direction")
             items.append(f"{column} {keyword}")
             names_id = names_id or column == id_column
+            tie_direction = keyword if column == follows else "DESC"
         if not names_id:
-            items.append(f"{id_column} DESC")
+            items.append(f"{id_column} {tie_direction}")
         return f" ORDER BY {', '.join(items)}"
 
     def _build_where(

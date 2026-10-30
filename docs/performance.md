@@ -163,29 +163,93 @@ not configure any of this:
   or power loss. (See [Concurrency](concurrency.md#busy-timeout).)
 - **`busy_timeout=5000`**: a second connection waits up to 5 s for a lock instead
   of failing immediately with `database is locked`.
-- **Four hot-path indexes** back the equality filters and sort column that the
+- **Seven hot-path indexes** back the equality filters and sort columns that the
   common reads hit, turning what were full-table scans into index lookups:
 
   | Index | Column | Speeds up |
   |---|---|---|
   | `idx_edge_to_thought` | `edge(to_thought_id)` | `get_edges` (IN / BOTH) and the reflection-consolidation scan |
   | `idx_embedding_owner` | `embedding(owner_id)` | `get_embedding` lookups by thought |
-  | `idx_thought_updated_cycle` | `thought(updated_cycle)` | `list_thoughts` recency ordering |
-  | `idx_thought_type` | `thought(thought_type)` | `thought_type` equality filters |
+  | `idx_thought_updated_cycle` | `thought(updated_cycle)` | a count over a cycle range, and the next cycle number |
+  | `idx_thought_type` | `thought(thought_type)` | the type metrics, and the scan for a source within a type |
+  | `idx_thought_cycle_id` | `thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)` | an `updated_cycle` order with its `thought_id` tiebreak, with or without a cycle range |
+  | `idx_thought_type_cycle_id` | `thought(thought_type, updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)` | the same, with a `thought_type` equality |
+  | `idx_thought_type_id` | `thought(thought_type, thought_id DESC, lifecycle_status, expires_at)` | an id order with a `thought_type` equality, and a count over a type |
 
   `list_thoughts` ends every order with `thought_id` descending (see
-  [Order and paging](api-reference.md#order-and-paging)), and the index serves
-  the leading key only. With the default `order_by='updated_cycle'` and no other
-  filter, SQLite can read rows through `idx_thought_updated_cycle` and sort each
-  run of rows that share a cycle by `thought_id`; on a store whose rows all carry
-  cycle `0` that is one run, so the sort covers every row the filters keep. A
-  filter (for example `thought_type`, `lifecycle_status` or `priority`) can make
-  SQLite choose another index or a scan instead, and then it sorts all the rows
-  the filters keep. `order_by='updated_at'` and `order_by='created_at'` have no
-  index and sort the rows the filters keep. In every case the sort grows with the
-  number of rows the filters keep.
-  `get_edges(limit=...)` (weight, then `edge_id`) and a MindQL `FIND` (its sort
-  keys, then the id column) end their order with the id in the same way.
+  [Order and paging](api-reference.md#order-and-paging)), and a MindQL `FIND` ends
+  its order with the id column (see [the id tiebreak](mindql.md#order-by)). A page
+  is read in index order with no sort, so it costs the rows on the page whatever
+  share of the thoughts the type is and however many thoughts share a cycle, for
+  these combinations of order and filter and no others:
+
+  - `list_thoughts` in its default `updated_cycle` order, with no filter, a
+    `thought_type` equality, a `min_cycle` / `max_cycle` range, or a type equality
+    and a range;
+  - a MindQL `FIND` on `thought` in its default order or ordered by `thought_id`,
+    ascending or descending, with no filter or a `thought_type = value` condition;
+  - a MindQL `FIND` on `thought` ordered by `updated_cycle`, ascending or
+    descending, with no filter, a type equality, a cycle range
+    (`updated_cycle >= n`), or both. The id after a last `updated_cycle` key takes
+    that key's direction, so the ascending order is a backward scan of the same
+    index;
+  - a MindQL `FIND` on any table in its default order or ordered by its id, with no
+    filter: the primary key serves it.
+
+  Any other combination of order and filter can read more rows and sort them, and
+  the work grows with the rows read. For example: a cycle range in the default id
+  order (`FIND thoughts WHERE updated_cycle >= 5`), `order_by='updated_at'` or
+  `'created_at'`, an order on `priority` or any other column, a `thought_type`
+  `IN` list, or a filter on a column with no index such as `lifecycle_status` or
+  `priority`. That last filter is applied to the rows read in index order, which
+  skips the ones that do not match, so a rare value can mean many rows read before
+  a page is full. The rows an `OFFSET` skips are read too.
+
+  The composite indexes end with `lifecycle_status` and `expires_at`, so the expiry
+  predicate every listing applies and a status filter are tested on the index entry:
+  a row they reject costs no lookup in the table. A filter on a column the indexes
+  do not carry (`visibility`, `priority`, a provenance or metadata JSON filter, any
+  other MindQL column) is not: each row the walk passes is read from the table to
+  test it, in id order. When few rows match, that costs a few times what 0.7.2
+  spent, because 0.7.2 read the narrow type index in row order and sorted the
+  matches. With 100,000 thoughts of which ten have `visibility = 'private'`,
+  `list_thoughts(thought_type='OBSERVATION', visibility='private', limit=20)` took
+  0.05 s in 0.7.2 and 0.22 s now, and the same `FIND` 0.05 s and 0.21 s. A count
+  over a type is read from the composite index alone and takes about a fifth of
+  the time it took in 0.7.2; a count over a cycle range reads the narrow
+  `idx_thought_updated_cycle`.
+
+  These plans do not depend on `ANALYZE`. The engine never runs it, so a store has
+  no statistics unless its owner gathered them, and the plan tests build every store
+  both ways. The lookup of the REFLECTIONs that consolidated a source joins `edge` to
+  `thought` with `CROSS JOIN`, which SQLite keeps in the written order, so it starts
+  at the edge whatever the planner believes about the table.
+
+  With a `thought_type` equality and statistics that say most thoughts have the
+  filtered type, the rows of a sort on an unindexed column come through the type
+  index, and that is slower than the table scan 0.7.2 chose for the same work,
+  because each row is a lookup by row id instead of one step of a scan. Measured
+  after `ANALYZE` with 100,000 thoughts of one type, a `FIND ... WHERE thought_type
+  = 'OBSERVATION' ORDER BY priority LIMIT 20` took about ten times as long with
+  small rows (0.018 to 0.021 s with the scan, 0.20 to 0.21 s now) and about
+  five to six times as long with 500-byte rows (0.045 to 0.047 s with the scan,
+  0.25 to 0.27 s now), where the table is larger than SQLite's page cache. A store
+  that was never analysed, which is the usual one, reads the narrow `idx_thought_type`
+  for that sort, as 0.7.2 did, and takes the same time as before (0.022 to 0.027 s
+  and 0.051 to 0.058 s). A rare type is the reverse: its rows are found through the
+  index in microseconds where the scan read the whole table.
+  `get_edges(limit=...)` (weight, then `edge_id`) is not indexed.
+
+  The indexes cost on writes. With 500-byte rows on a small server, inserting
+  100,000 thoughts in batches of 1,000 took 8.4 to 8.5 s with the two narrow indexes
+  of 0.7.2 and 13.7 to 13.9 s with the five now (about 1.6 times), and the file grew
+  from 84 MB to 116 MB. Changing `updated_cycle` on 10,000 thoughts took 0.45 to
+  0.48 s and now takes 1.4 s (about 3 times), because three of the five indexes
+  hold it. Those are plain SQL statements. Through `create_thought()`,
+  `update_thought()` and a status change (`update_thought(..., lifecycle_status=...)`),
+  whose other work dominates, creating a thought took 4 to 15 percent longer, a
+  status change up to 10 percent longer, and updating one showed no measurable
+  change, with and without a cycle provider that advances the cycle.
 
 The `0.4` schema also adds **valid-time indexes** so the
 [bi-temporal](bitemporal.md) predicates are index-backed: `valid_from`, a
@@ -193,9 +257,13 @@ The `0.4` schema also adds **valid-time indexes** so the
 upper bound is the common case and stays overhead-free), and a composite
 `(valid_from, valid_until)` range index, on both the `thought` and `edge` tables.
 
-The indexes are created idempotently (`CREATE INDEX IF NOT EXISTS`) and an existing
-database gains them automatically through the additive `0.3 -> 0.4` schema migration,
-with zero data loss and no manual step. See the [Upgrade Guide](upgrade.md#03---04).
+Every index is created idempotently (`CREATE INDEX IF NOT EXISTS`) and an existing
+database gains it automatically, with zero data loss and no manual step. The
+valid-time indexes, `idx_edge_to_thought` and `idx_embedding_owner` came with the
+additive `0.3 -> 0.4` schema migration (see the [Upgrade Guide](upgrade.md#03---04)).
+The three composite `thought` indexes came with the `0.7.2 -> 0.8.0` step, which
+builds them next to the two narrow ones and takes time and file size in proportion
+to the number of thoughts (see [the 0.8.0 notes](upgrade.md#072---080)).
 
 ## Write throughput and bulk ingest
 

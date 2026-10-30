@@ -75,6 +75,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -96,6 +102,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -344,6 +362,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -365,6 +389,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -613,6 +649,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -634,6 +676,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -882,6 +936,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -903,6 +963,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -1151,6 +1223,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -1172,6 +1250,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -1420,6 +1510,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -1441,6 +1537,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -1689,6 +1797,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -1710,6 +1824,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -1958,6 +2084,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -1979,6 +2111,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -2227,6 +2371,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -2248,6 +2398,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -2496,6 +2658,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -2517,6 +2685,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -2765,6 +2945,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -2786,6 +2972,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -3034,6 +3232,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -3055,6 +3259,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -3303,6 +3519,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -3324,6 +3546,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -3572,6 +3806,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -3593,6 +3833,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -3841,6 +4093,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -3862,6 +4120,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -4110,6 +4380,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -4131,6 +4407,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -4379,6 +4667,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -4400,6 +4694,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -4648,6 +4954,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -4669,6 +4981,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -4917,6 +5241,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -4938,6 +5268,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -5186,6 +5528,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -5207,6 +5555,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",
@@ -5455,6 +5815,12 @@
       ],
       [
         "index",
+        "idx_thought_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_cycle_id ON thought(updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
         "idx_thought_expires",
         "thought",
         "CREATE INDEX idx_thought_expires ON thought(expires_at)WHERE expires_at IS NOT NULL"
@@ -5476,6 +5842,18 @@
         "idx_thought_type",
         "thought",
         "CREATE INDEX idx_thought_type ON thought(thought_type)"
+      ],
+      [
+        "index",
+        "idx_thought_type_cycle_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_cycle_id ON thought(thought_type,updated_cycle DESC,thought_id DESC,lifecycle_status,expires_at)"
+      ],
+      [
+        "index",
+        "idx_thought_type_id",
+        "thought",
+        "CREATE INDEX idx_thought_type_id ON thought(thought_type,thought_id DESC,lifecycle_status,expires_at)"
       ],
       [
         "index",

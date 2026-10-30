@@ -207,7 +207,7 @@ engrava --db new-old-version.db restore -i backup.snapshot.jsonl
 | 0.6.x | 0.7.0 | Yes | **Schema-changing** minor upgrade (`user_version` 20 -> 21): every `thought` / `edge` / `action` row gains a `revision INTEGER NOT NULL DEFAULT 0` column, and stored timestamps are rewritten into one canonical UTC form with no instant changed; `EngravaMetrics.schema_version` separately moves `1 -> 2`; and `engrava --format json info` loses its `schema_version` key in favor of `metrics_schema_version` + `database_schema_version` (see below). `update_thought`, `restore_thought`, `update_edge` and `update_action` now check and increment `revision` atomically on every guarded write, so a write that lands after another guarded write touched the same row (including from a second connection or process) raises `StaleDataError` instead of silently overwriting; `update_edge` and `update_action` could never raise it before. No public method signature changed. **Behaviour change:** when the resolved recency weight is `0.0` **and** a cognitive-cycle reference (`current_cycle`, explicit or via `cycle_provider`) is present, the query-less fallback path now treats recency as fully off instead of still decaying by cycle, which can change result order for stores with heterogeneous thought priorities. `recency_now` (transaction-time) callers are unaffected; that axis was already correct. Also in this release: three new `EngravaError` subclasses (`WriteContentionError`, `WriteLockTimeoutError`, `DedupLockReentryError`) can now come out of the dedup and guarded-write paths; a new public override seam, `prepare_thought_for_insert()`, restores pre-insert customization that `get_or_create()` / `upsert_by_hash()` had silently stopped routing through an overridden `create_thought()`; `gc --dry-run` now names everything the real run deletes (edges, embeddings, and actions, not only orphaned edges); reconciliation, the vector-index purge and search now resolve a vector through its `thought` row, and `delete_thought` issues its own deletes for a thought's `edge`, `embedding` and `action` rows; a corrupt or truncated database file now makes the CLI exit with an error instead of hanging; and `restore` now refuses an `embedding` row with an empty `owner_type`/`owner_id`, a non-ISO-8601 `created_at`, or a non-positive `dimension`: every such row was already invalid on every prior release, so this only ever rejects a snapshot that already carried a broken record; and a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty now refuses any record that collides with an existing row and rolls the whole restore back instead of replacing it, unless `--orphan-journal-entries` is also given: journaling is opt-in and the CLI never enables it, so this only reaches a target that already has journaling on. Also in this release, the dreaming clustering cohesion gate (`cluster_quality_cohesion_threshold`) now divides by both vectors' norms instead of using a raw dot product, moving the score for most non-unit-vector providers. Review the [0.6 to 0.7 notes](#06---07) |
 | 0.7.0 | 0.7.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged): safe to roll across workers. Every change is a defect fix, and each one changes what some caller sees: a MindQL extension handler receives a `SELECT`-only accessor instead of the live connection; a MindQL `WHERE` with a dangling `AND`, or nested more than 256 levels deep, raises; `engrava gc` keeps pinned and protected-priority rows unless `--include-pinned` is given, and TTL never expires a pinned row; `top_k` above the per-arm pool returns a full page; a directly constructed store, or one `EngravaManager` builds with neither `base_config` nor `default_search`, applies recency weight `0.1` when given a recency reference; and `EngravaManager` gains `base_config` to build fully configured stores. Review the [0.7.0 to 0.7.1 notes](#070---071) |
 | 0.7.1 | 0.7.2 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged), safe to roll across workers. When a `suspend_auto_commit()` block fails and its rollback fails too, the store is now quarantined before its write lock is released, so a waiting or later operation that reaches the database through it raises `ConnectionQuarantinedError`. A derivation that finds its derived thought or provenance edge already stored no longer leaves the store holding the write lock. numpy is no longer capped below 2.3, and Python 3.14 is supported. Review the [0.7.1 to 0.7.2 notes](#071---072) |
-| 0.7.2 | 0.8.0 | Yes | **Schema-changing** minor upgrade (`user_version` 21 -> 22): the version is the whole change (no table, index or row changes), and a 0.7.x build refuses a 22 database with `SchemaVersionError`, so do not run old and new workers side by side. Back up, quiesce writers and migrate once; to go back, restore a snapshot taken before the upgrade. **engrava now requires click 8.2.0 or later** (it declared 8.1.0 before). **Scopes are enforced and stay apart:** a thought write with an off-grammar `metadata["scope"]` raises `ValueError`, and deduplication, derived records, the bounds of a filtered search and dreaming each work inside one scope. **A thought or edge whose stored metadata or provenance cannot be decoded** raises `CorruptRecordError`, and `engrava snapshot` and `engrava export` refuse it. **With `manifests.discover` set, a broken installed extension now fails store creation** with `ConfigError`, where it was skipped with a warning. **A bare keyword query** with a hyphenated or underscored word now also matches the word's parts; quote the word for an exact match. **Rows that tie on a listing's order now come back in a fixed order**, so tied rows can move and the first dreaming run after the upgrade can promote and cluster differently. **Revision tokens** are new and opt-in: a write that passes the token from an earlier read raises `StaleDataError` if the row changed since. **New:** `open_store()` and `open_read_only()` open a store from a path, and `supersede_thought()` replaces a fact in one call and adds the `SUPERSEDES` edge type. Also changed, by name: engine-owned fields and `confirm_thought()`, `remember()` defaults, zero-weight arms, negative paging values, string statuses, the strict vector threshold, wrong-width vectors, self-edges and TTL validation, `ReadOnlyEngrava` errors, metrics schema 3, and two deprecated import paths. Review the [0.7.2 to 0.8.0 notes](#072---080) |
+| 0.7.2 | 0.8.0 | Yes | **Schema-changing** minor upgrade (`user_version` 21 -> 22): no table or row changes, but the migration adds three thought indexes, which takes time and grows the file in proportion to the number of thoughts and adds a little to each write, and a 0.7.x build refuses a 22 database with `SchemaVersionError`, so do not run old and new workers side by side. Back up, quiesce writers and migrate once; to go back, restore a snapshot taken before the upgrade. **engrava now requires click 8.2.0 or later** (it declared 8.1.0 before). **Scopes are enforced and stay apart:** a thought write with an off-grammar `metadata["scope"]` raises `ValueError`, and deduplication, derived records, the bounds of a filtered search and dreaming each work inside one scope. **A thought or edge whose stored metadata or provenance cannot be decoded** raises `CorruptRecordError`, and `engrava snapshot` and `engrava export` refuse it. **With `manifests.discover` set, a broken installed extension now fails store creation** with `ConfigError`, where it was skipped with a warning. **A bare keyword query** with a hyphenated or underscored word now also matches the word's parts; quote the word for an exact match. **Rows that tie on a listing's order now come back in a fixed order**, so tied rows can move and the first dreaming run after the upgrade can promote and cluster differently. **Revision tokens** are new and opt-in: a write that passes the token from an earlier read raises `StaleDataError` if the row changed since. **New:** `open_store()` and `open_read_only()` open a store from a path, and `supersede_thought()` replaces a fact in one call and adds the `SUPERSEDES` edge type. Also changed, by name: engine-owned fields and `confirm_thought()`, `remember()` defaults, zero-weight arms, negative paging values, string statuses, the strict vector threshold, wrong-width vectors, self-edges and TTL validation, `ReadOnlyEngrava` errors, metrics schema 3, and two deprecated import paths. Review the [0.7.2 to 0.8.0 notes](#072---080) |
 
 For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 `0.x.*` line do not change the schema and are low-risk; **minor** upgrades
@@ -303,8 +303,9 @@ relative order used to be unspecified: it followed whichever index or scan SQLit
 
 **What changed.** `list_thoughts` now ends every order with `thought_id` descending, `get_edges` with a limit
 orders by `weight DESC, edge_id DESC`, and every `FIND` ends its order with the table's id column, descending
-(unless your `ORDER BY` already names it, in which case your direction stands). Rows that do not tie keep their
-order.
+(unless your `ORDER BY` already names it, in which case your direction stands; and on `thought`, after a last sort
+key `updated_cycle`, the id takes that key's direction, so `ORDER BY updated_cycle ASC` ends with `thought_id ASC`).
+Rows that do not tie keep their order.
 
 **What you see.** Tied rows can come back in a different relative order than before, and `limit`/`offset`
 pages now partition the result. A `FIND` with no `ORDER BY` returns its first rows by id descending. The
@@ -755,10 +756,10 @@ before you upgrade.
 
 **New, additive: `supersede_thought()` replaces a fact in one call, with a new `SUPERSEDES` edge type. Schema change: `user_version` 21 -> 22.**
 
-**Who is affected.** Nobody who does not call the verb, with three exceptions that apply to every 0.8.0 upgrade: the
-first read-write open (or `engrava migrate`) stamps the database 22, and a 0.7.x build then refuses it; code that
-enumerates `EdgeType` meets a new member; and a snapshot taken once the verb has been used can hold an edge a 0.7.x
-build cannot read.
+**Who is affected.** Nobody who does not call the verb, with four exceptions that apply to every 0.8.0 upgrade: the
+first read-write open (or `engrava migrate`) stamps the database 22 and rebuilds the thought indexes (see the schema
+step), and a 0.7.x build then refuses it; code that enumerates `EdgeType` meets a new member; and a snapshot taken
+once the verb has been used can hold an edge a 0.7.x build cannot read.
 
 **What is new.** `supersede_thought(predecessor_id, successor, *, at=None, expected_revision=None)` closes the
 predecessor's valid time at `at` (now when omitted), stores `successor` valid from `at`, and links the two with a
@@ -768,11 +769,39 @@ refused call raises `SupersessionError` before writing anything. `EngravaCorePro
 `ReadOnlyEngrava` blocks it. A `SUPERSEDES` edge gives no graph boost and a superseded thought stays searchable.
 See [Supersede a fact](bitemporal.md#supersede-a-fact).
 
-**The schema step.** `user_version` 21 -> 22 changes no table, index or row: `edge.edge_type` is free text, so a 21
-database already stores the new type. The version is the whole change, and it is there to keep older builds out: a
-0.7.x build that opens a 22 database raises `SchemaVersionError` (`newer_than_head`) instead of failing on the first
-`SUPERSEDES` edge it reads. The step refuses, and leaves the version at 21, a database whose `edge` table carries a
-`CHECK` constraint on `edge_type`, which no release has shipped.
+**The schema step.** `user_version` 21 -> 22 changes no table or row. `edge.edge_type` is free text, so a 21 database
+already stores the new type, and the version is what keeps older builds out: a 0.7.x build that opens a 22 database
+raises `SchemaVersionError` (`newer_than_head`) instead of failing on the first `SUPERSEDES` edge it reads. The step
+refuses, and leaves the version at 21, a database whose `edge` table carries a `CHECK` constraint on `edge_type`,
+which no release has shipped.
+
+**The thought indexes.** The same step adds `idx_thought_cycle_id` on
+`thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)`, `idx_thought_type_cycle_id` on
+`thought(thought_type, updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)` and `idx_thought_type_id` on
+`thought(thought_type, thought_id DESC, lifecycle_status, expires_at)`, keeps `idx_thought_updated_cycle`, and creates
+`idx_thought_type` again after them (same definition), so SQLite still prefers it for the scan of a source within a
+type. A listing now ends its order with `thought_id`, and the new indexes hold that whole order for some combinations
+of order and filter: those are read in index order with no sort, whatever share of the thoughts the type is. The
+trailing `lifecycle_status` and `expires_at` let SQLite reject an expired row, and a row of the wrong status, on the
+index entry without reading the table, and make a count over a type an index-only read (about five times faster than
+in 0.7.2). The combinations are listed in [Performance](performance.md#sqlite-tuning--hot-path-indexes); every other
+one can still read more rows and sort them. Two classes cost more than in 0.7.2: a sort on a column with no index under
+a `thought_type` equality, on a store that was analysed and where most thoughts have that type, is slower than the
+table scan 0.7.2 used (about ten times with small rows, five to six times with 500-byte rows; a store never analysed,
+which is the usual one, reads the same index as 0.7.2 and costs the same); and a selective filter on a column the indexes do
+not carry (`visibility`, `priority`, a provenance or metadata filter) is applied to every row read in index order, so
+when few rows match it can cost a few times what 0.7.2 spent: with ten of 100,000 thoughts private,
+`list_thoughts(thought_type="OBSERVATION", visibility="private")` took 0.05 s in 0.7.2 and 0.22 s now. The step runs in
+one transaction with the stamp, so a failure leaves version 21 and no new index. A `thought` table that lacks a column an
+index names (a very old or hand-rolled schema) skips the indexes that need it, as the step that added the first two does.
+It reads the whole `thought` table. On
+a store of 100,000 thoughts (a 110 MB file, 36-character ids) it took between 0.55 and 0.65 seconds on SQLite 3.46 and
+3.53 on a small server, and the file grew by 18 MB (17 percent), 0.2 MB of it free pages that later writes reuse;
+`VACUUM` brings the growth to 17 MB. The five indexes also cost on writes: in plain SQL, inserting 100,000 such thoughts
+took about 1.6 times as long as with 0.7.2's two, and changing `updated_cycle` on 10,000 of them about 3 times as long;
+through `create_thought()`, `update_thought()` and a status change, whose other work dominates, creating took 4 to 15
+percent longer, a status change up to 10 percent longer, and updating showed no measurable change. Disk speed, row size
+and cache change those numbers, so run the migration on a copy first.
 
 **Going back to 0.7.x.** Restore, into a 0.7.x database, a snapshot taken **before** the upgrade. A snapshot taken
 after 0.8.0 opened the database records schema 22 and, once `supersede_thought()` has run, can contain a `SUPERSEDES`

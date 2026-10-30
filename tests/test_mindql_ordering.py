@@ -65,11 +65,12 @@ def _thought(
     created_at: str | None = None,
     updated_at: str | None = None,
     metadata: dict[str, MetadataValue] | None = None,
+    thought_type: ThoughtType = ThoughtType.OBSERVATION,
 ) -> ThoughtRecord:
-    """Build a minimal thought; every row ties on priority and type."""
+    """Build a minimal thought; unless told otherwise every row ties on priority and type."""
     return ThoughtRecord(
         thought_id=thought_id,
-        thought_type=ThoughtType.OBSERVATION,
+        thought_type=thought_type,
         essence=f"essence {thought_id}",
         content=f"content {thought_id}",
         priority=Priority.P3,
@@ -222,6 +223,125 @@ class TestFindIdTiebreak:
 
 
 # ---------------------------------------------------------------------------
+# The id tiebreak follows an updated_cycle sort on thought
+# ---------------------------------------------------------------------------
+
+
+class TestCycleTiebreak:
+    """The id after a last ``updated_cycle`` key takes that key's direction, on ``thought`` only."""
+
+    @pytest.mark.parametrize(
+        ("query", "order_by"),
+        [
+            pytest.param(
+                "FIND thoughts ORDER BY updated_cycle ASC",
+                "updated_cycle ASC, thought_id ASC",
+                id="ascending",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY updated_cycle",
+                "updated_cycle ASC, thought_id ASC",
+                id="no-direction-is-ascending",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY updated_cycle DESC",
+                "updated_cycle DESC, thought_id DESC",
+                id="descending",
+            ),
+            pytest.param(
+                "FIND thoughts WHERE thought_type = 'REFLECTION' ORDER BY updated_cycle ASC",
+                "updated_cycle ASC, thought_id ASC",
+                id="type-filtered-ascending",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY priority DESC, updated_cycle ASC",
+                "priority DESC, updated_cycle ASC, thought_id ASC",
+                id="last-of-two-keys",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY updated_cycle ASC, priority ASC",
+                "updated_cycle ASC, priority ASC, thought_id DESC",
+                id="not-the-last-key",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY priority ASC",
+                "priority ASC, thought_id DESC",
+                id="another-column",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY updated_at ASC",
+                "updated_at ASC, thought_id DESC",
+                id="a-wall-time-column",
+            ),
+            pytest.param("FIND thoughts", "thought_id DESC", id="no-sort-key"),
+            pytest.param(
+                "FIND thoughts ORDER BY updated_cycle ASC, thought_id DESC",
+                "updated_cycle ASC, thought_id DESC",
+                id="an-explicit-id-key-stands",
+            ),
+            pytest.param(
+                "FIND thoughts ORDER BY thought_id ASC",
+                "thought_id ASC",
+                id="an-id-key-alone",
+            ),
+            pytest.param(
+                "FIND edges ORDER BY created_cycle ASC",
+                "created_cycle ASC, edge_id DESC",
+                id="another-table",
+            ),
+        ],
+    )
+    async def test_the_appended_id_direction(
+        self, store: SqliteEngravaCore, query: str, order_by: str
+    ) -> None:
+        sql = await _explain_sql(store, query)
+
+        assert f" ORDER BY {order_by} LIMIT 100" in sql
+
+    @pytest.mark.parametrize(
+        ("direction", "expected"),
+        [
+            pytest.param(
+                "ASC",
+                ["t-b", "t-c", "t-e", "t-a", "t-d", "t-f", "t-g"],
+                id="ascending",
+            ),
+            pytest.param(
+                "DESC",
+                ["t-g", "t-f", "t-d", "t-a", "t-e", "t-c", "t-b"],
+                id="descending",
+            ),
+        ],
+    )
+    async def test_tied_cycles_come_back_in_the_direction_of_the_cycle(
+        self, store: SqliteEngravaCore, direction: str, expected: list[str]
+    ) -> None:
+        # Cycle 1 holds b, c, e; cycle 2 holds a, d; cycle 3 holds f, g. Ids are
+        # inserted out of order, so neither insertion order nor rowid order is a
+        # tie order.
+        for thought_id, cycle in (
+            ("t-e", 1),
+            ("t-g", 3),
+            ("t-a", 2),
+            ("t-c", 1),
+            ("t-f", 3),
+            ("t-d", 2),
+            ("t-b", 1),
+        ):
+            await store.create_thought(_thought(thought_id, updated_cycle=cycle))
+        query = f"FIND thoughts ORDER BY updated_cycle {direction}"
+
+        whole = await _find_ids(store, query, "thought_id")
+        pages = [
+            await _find_ids(store, f"{query} LIMIT 3 OFFSET {offset}", "thought_id")
+            for offset in (0, 3, 6)
+        ]
+
+        assert whole == expected
+        assert pages == [expected[0:3], expected[3:6], expected[6:]]
+
+
+# ---------------------------------------------------------------------------
 # updated_at and created_at on thought
 # ---------------------------------------------------------------------------
 
@@ -302,3 +422,134 @@ class TestWallTimeColumns:
         )
 
         assert result.count == 1
+
+
+# ---------------------------------------------------------------------------
+# A type filter changes which rows a FIND returns, never their order
+# ---------------------------------------------------------------------------
+
+# (thought_id, type, updated_cycle, created minute, updated minute), in INSERTION
+# order, which is neither id order nor any time order. Inside each type the cycle,
+# the creation time and the update time each tie across several rows, and the
+# orders differ; a tied run crosses a page of three.
+_TYPED = (
+    ("t-o3", ThoughtType.OBSERVATION, 4, 5, 30),
+    ("t-r4", ThoughtType.REFLECTION, 2, 5, 10),
+    ("t-r1", ThoughtType.REFLECTION, 4, 20, 0),
+    ("t-o7", ThoughtType.OBSERVATION, 9, 20, 10),
+    ("t-r6", ThoughtType.REFLECTION, 9, 40, 20),
+    ("t-o1", ThoughtType.OBSERVATION, 9, 20, 30),
+    ("t-r3", ThoughtType.REFLECTION, 4, 5, 30),
+    ("t-o5", ThoughtType.OBSERVATION, 4, 40, 0),
+    ("t-r2", ThoughtType.REFLECTION, 4, 20, 30),
+    ("t-o2", ThoughtType.OBSERVATION, 5, 40, 0),
+    ("t-r7", ThoughtType.REFLECTION, 2, 20, 30),
+    ("t-o6", ThoughtType.OBSERVATION, 1, 5, 30),
+    ("t-r5", ThoughtType.REFLECTION, 2, 40, 10),
+    ("t-o4", ThoughtType.OBSERVATION, 3, 20, 10),
+)
+
+_REFLECTIONS = "thought_type = 'REFLECTION'"
+_BOTH_TYPES = "thought_type IN ('REFLECTION', 'OBSERVATION')"
+_ONE_TYPE_AND_A_MISSING_ONE = "thought_type IN ('REFLECTION', 'NO_SUCH_TYPE')"
+_REFLECTIONS_BY_CYCLE = ["t-r6", "t-r3", "t-r2", "t-r1", "t-r7", "t-r5", "t-r4"]
+
+# (where, order by or '' for none, the ids that must come back)
+_TYPED_CASES = {
+    "equality-cycle-desc": (_REFLECTIONS, "updated_cycle DESC", _REFLECTIONS_BY_CYCLE),
+    "equality-cycle-asc": (
+        _REFLECTIONS,
+        "updated_cycle ASC",
+        ["t-r4", "t-r5", "t-r7", "t-r1", "t-r2", "t-r3", "t-r6"],
+    ),
+    "equality-created-at": (
+        _REFLECTIONS,
+        "created_at DESC",
+        ["t-r6", "t-r5", "t-r7", "t-r2", "t-r1", "t-r4", "t-r3"],
+    ),
+    "equality-updated-at": (
+        _REFLECTIONS,
+        "updated_at DESC",
+        ["t-r7", "t-r3", "t-r2", "t-r6", "t-r5", "t-r4", "t-r1"],
+    ),
+    "equality-and-range": (
+        f"{_REFLECTIONS} AND updated_cycle >= 3",
+        "updated_cycle DESC",
+        ["t-r6", "t-r3", "t-r2", "t-r1"],
+    ),
+    "in-both-types": (
+        _BOTH_TYPES,
+        "updated_cycle DESC",
+        [
+            *["t-r6", "t-o7", "t-o1", "t-o2", "t-r3", "t-r2", "t-r1"],
+            *["t-o5", "t-o3", "t-o4", "t-r7", "t-r5", "t-r4", "t-o6"],
+        ],
+    ),
+    "in-one-type": (_ONE_TYPE_AND_A_MISSING_ONE, "updated_cycle DESC", _REFLECTIONS_BY_CYCLE),
+    "equality-default-order": (
+        _REFLECTIONS,
+        "",
+        ["t-r7", "t-r6", "t-r5", "t-r4", "t-r3", "t-r2", "t-r1"],
+    ),
+    "equality-id-asc": (
+        _REFLECTIONS,
+        "thought_id ASC",
+        ["t-r1", "t-r2", "t-r3", "t-r4", "t-r5", "t-r6", "t-r7"],
+    ),
+    "equality-cycle-bounded-above": (
+        f"{_REFLECTIONS} AND updated_cycle < 9",
+        "updated_cycle ASC",
+        ["t-r4", "t-r5", "t-r7", "t-r1", "t-r2", "t-r3"],
+    ),
+    "equality-id-bounded-default-order": (
+        f"{_REFLECTIONS} AND thought_id >= 't-r3'",
+        "",
+        ["t-r7", "t-r6", "t-r5", "t-r4", "t-r3"],
+    ),
+    "in-cycle-bounded": (
+        f"{_BOTH_TYPES} AND updated_cycle >= 5",
+        "updated_cycle DESC",
+        ["t-r6", "t-o7", "t-o1", "t-o2"],
+    ),
+    "in-id-desc": (
+        _BOTH_TYPES,
+        "thought_id DESC",
+        [
+            *["t-r7", "t-r6", "t-r5", "t-r4", "t-r3", "t-r2", "t-r1"],
+            *["t-o7", "t-o6", "t-o5", "t-o4", "t-o3", "t-o2", "t-o1"],
+        ],
+    ),
+}
+
+
+class TestFindTypeFilterResults:
+    """A type filter changes which rows a ``FIND`` returns, never their order."""
+
+    async def _seed(self, store: SqliteEngravaCore) -> None:
+        for thought_id, thought_type, cycle, created_minute, updated_minute in _TYPED:
+            await store.create_thought(
+                _thought(
+                    thought_id,
+                    thought_type=thought_type,
+                    updated_cycle=cycle,
+                    created_at=f"2026-05-01T10:{created_minute:02d}:00+00:00",
+                    updated_at=f"2026-05-02T10:{updated_minute:02d}:00+00:00",
+                )
+            )
+
+    @pytest.mark.parametrize("case", sorted(_TYPED_CASES))
+    async def test_the_filtered_set_comes_back_in_order_page_by_page(
+        self, store: SqliteEngravaCore, case: str
+    ) -> None:
+        await self._seed(store)
+        where, order_by, expected = _TYPED_CASES[case]
+        query = f"FIND thoughts WHERE {where}" + (f" ORDER BY {order_by}" if order_by else "")
+
+        whole = await _find_ids(store, f"{query} LIMIT 100", "thought_id")
+        pages = [
+            await _find_ids(store, f"{query} LIMIT 3 OFFSET {offset}", "thought_id")
+            for offset in range(0, len(expected), 3)
+        ]
+
+        assert whole == expected
+        assert pages == [expected[i : i + 3] for i in range(0, len(expected), 3)]

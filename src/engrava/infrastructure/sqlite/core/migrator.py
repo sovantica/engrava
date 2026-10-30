@@ -1596,14 +1596,54 @@ class CoreSchemaMigrator:
         await self._require_timestamps_canonical(21)
 
     async def _migrate_core_v21_to_v22(self) -> None:
-        """Admit the ``SUPERSEDES`` edge type and stamp the schema that holds it (core-22).
+        """Add three thought indexes and admit the ``SUPERSEDES`` edge type (core-22).
 
-        Changes no table, index or row. ``edge.edge_type`` is free text with no
-        list of values in the schema, so a database written at core-21 already
-        stores the new type; the version is the whole change. It exists for the
-        older builds: a 0.7.x build reads an edge's type as one of the seven
-        members it knows and fails on the first edge it reads with another, so
-        stamping 22 makes such a build refuse the database up front
+        **Thought indexes.** ``list_thoughts`` ends every order with
+        ``thought_id`` descending, and a ``FIND`` ends its own with the id column,
+        so the single-column ``idx_thought_updated_cycle`` and
+        ``idx_thought_type`` left that last key to a sort. A store whose thoughts
+        share one cycle, or a type filter on a type that most thoughts have,
+        then read and sorted every matching row before a page was cut. This step
+        adds the indexes that carry the whole order:
+
+        * ``idx_thought_cycle_id`` on
+          ``thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)``;
+        * ``idx_thought_type_cycle_id`` on
+          ``thought(thought_type, updated_cycle DESC, thought_id DESC, lifecycle_status,
+          expires_at)``;
+        * ``idx_thought_type_id`` on
+          ``thought(thought_type, thought_id DESC, lifecycle_status, expires_at)``.
+
+        The keys up to the id are declared descending, so a forward scan yields
+        ids in the direction of the tiebreak and a backward scan serves the
+        ascending orders. ``lifecycle_status`` and ``expires_at`` follow the id:
+        a listing applies the expiry predicate by default and often a status, and
+        SQLite tests both on the index entry, so a row it rejects costs no lookup
+        in the table. The two single-column indexes stay: a count over a
+        cycle range, the type metrics and the scan for a source within a type read
+        them, narrower and in row order, several times faster than they would read
+        the wider composite indexes (a count over a type is covered by a composite
+        index and reads no table row at all). ``idx_thought_type`` is dropped and
+        created again after the composite ones as a safeguard: SQLite takes the
+        index created last when two cost the same, and the scan of a source within
+        a type is several times slower through a composite index. The composite
+        indexes are wider, so the narrow one costs less whatever the order on the
+        builds tested, and the order covers a build whose estimate ties. A migrated
+        database then plans like a fresh one, whose schema creates it last. The
+        statements run in the step's transaction with the version stamp, so a
+        failure leaves version 21 and no new index. Building the four reads the
+        whole table once each, so the step takes time and the file grows with the
+        number of thoughts. Each index is created only when every column it names
+        exists, as step 14 guards its two: a legacy ``thought`` table that lacks
+        one skips the indexes that need it instead of raising ``no such column``,
+        and the postcondition requires exactly the ones that were created.
+
+        **Edge type.** Changes no table or row. ``edge.edge_type`` is free text
+        with no list of values in the schema, so a database written at core-21
+        already stores the new type; the version is what vouches for it. It
+        exists for the older builds: a 0.7.x build reads an edge's type as one of
+        the seven members it knows and fails on the first edge it reads with
+        another, so stamping 22 makes such a build refuse the database up front
         (``SchemaVersionError``, reason ``newer_than_head``) instead.
 
         What the stamp vouches for is that this database can store the new type,
@@ -1616,7 +1656,54 @@ class CoreSchemaMigrator:
         database) is skipped, as every earlier edge step skips it: the base DDL
         is the only thing that creates it from nothing, and that DDL declares
         no constraint on ``edge_type``.
+
+        Raises:
+            CoreMigrationError: If a new index is missing after the statements
+                ran, or if ``edge_type`` carries a ``CHECK`` constraint.
+
         """
+        if await self._table_exists("thought"):
+            # A minimal or hand-rolled legacy ``thought`` table may lack a column
+            # an index carries (step 14 guards its two the same way): create each
+            # index only when every column it names exists, and require exactly
+            # the ones that were created.
+            has = {
+                column: await self._column_exists("thought", column)
+                for column in ("thought_type", "updated_cycle", "lifecycle_status", "expires_at")
+            }
+            has_status_and_expiry = has["lifecycle_status"] and has["expires_at"]
+            can_cycle_id = has["updated_cycle"] and has_status_and_expiry
+            can_type_cycle_id = has["thought_type"] and can_cycle_id
+            can_type_id = has["thought_type"] and has_status_and_expiry
+            if can_cycle_id:
+                await self._core._db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_thought_cycle_id "
+                    "ON thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)"
+                )
+            if can_type_cycle_id:
+                await self._core._db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_thought_type_cycle_id "
+                    "ON thought(thought_type, updated_cycle DESC, thought_id DESC, "
+                    "lifecycle_status, expires_at)"
+                )
+            if can_type_id:
+                await self._core._db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_thought_type_id "
+                    "ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at)"
+                )
+            if has["thought_type"]:
+                await self._core._db.execute("DROP INDEX IF EXISTS idx_thought_type")
+                await self._core._db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_thought_type ON thought(thought_type)"
+                )
+            for created, index_name in (
+                (can_cycle_id, "idx_thought_cycle_id"),
+                (can_type_cycle_id, "idx_thought_type_cycle_id"),
+                (can_type_id, "idx_thought_type_id"),
+                (has["thought_type"], "idx_thought_type"),
+            ):
+                if created:
+                    await self._require_index(22, index_name)
         if not await self._table_exists("edge"):
             return
         await self._require_edge_type_unrestricted(22)

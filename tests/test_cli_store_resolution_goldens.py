@@ -17,9 +17,10 @@ reproduce that file byte-for-byte.
 The two ``info`` entries are the deliberate exception: ``info`` names the
 metrics snapshot's own shape version and the database's schema version apart
 (``metrics_schema_version`` / ``database_schema_version`` in JSON; both
-spelled out in the text line), and both entries capture that. This does not
-loosen the guarantee against an *unintended* change from the store-resolution
-refactor itself.
+spelled out in the text line), and both entries capture that. They also capture the
+storage size, which follows the page count of the schema: a schema change that adds an
+index re-records those two figures, and nothing else. This does not loosen the guarantee
+against an *unintended* change from the store-resolution refactor itself.
 """
 
 from __future__ import annotations

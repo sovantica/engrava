@@ -68,8 +68,14 @@ async def _head_database(path: Path) -> Path:
 
 
 async def _schema_and_rows(db: aiosqlite.Connection) -> tuple[list[tuple[object, ...]], ...]:
-    """Every ``sqlite_master`` entry, and every row of the three core tables."""
-    master = await db.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name")
+    """Every ``sqlite_master`` entry but an index, and every row of the three core tables.
+
+    The 22 step replaces two thought indexes with three; the tests of that change
+    are in ``test_hot_path_index_migration.py``.
+    """
+    master = await db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type != 'index' ORDER BY name"
+    )
     contents = [[tuple(row) for row in await master.fetchall()]]
     for table in ("thought", "edge", "embedding"):
         cursor = await db.execute(f"SELECT * FROM {table} ORDER BY 1")  # noqa: S608 -- fixed names

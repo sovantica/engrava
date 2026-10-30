@@ -856,7 +856,7 @@ async def test_fresh_equals_migrated_from_v2() -> None:
     This walks the entire ladder (v2 rebuilds FTS, v11->v12 recreates the FK
     tables, v18->v19 adds the edge metadata column, v19->v20 adds the
     thought.archived_at column, v20->v21 adds the revision columns, v21->v22
-    only stamps the version) and
+    adds three thought indexes) and
     asserts the end state matches a clean bootstrap column-for-column,
     FK-for-FK, index-for-index, trigger-for-trigger, and on the FTS config.
     """

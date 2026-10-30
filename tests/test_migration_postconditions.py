@@ -20,9 +20,9 @@ this module closes the other half, the step itself:
   ``_EQUIVALENT`` with the reason the statement is redundant, and the list is held
   exact in both directions.
 
-A step whose whole effect is the version stamp (``_STAMP_ONLY``) is held to that
-instead: no fixture may show it changing a table or a row, it has no statement to
-remove, and the check it runs has to refuse a database the stamp would misdescribe.
+The ``v21 -> v22`` step also vouches, by its stamp, that ``edge.edge_type`` can hold a new
+value; the check it runs for that has to refuse a database the stamp would misdescribe,
+and the tests at the end of this module hold it to that.
 
 The databases (``_Fixture``) are chosen so every conditional effect fires: rows in
 every table a step copies, backfills or rebuilds, the partial states a step is
@@ -907,13 +907,19 @@ _REQUIRED_EFFECTS: dict[int, frozenset[Effect]] = {
     ),
     13: frozenset({("data", "thought", "valid_from")}),
     21: frozenset(("data", table, column) for table, column in _REWRITTEN_COLUMNS),
+    22: frozenset(
+        {
+            ("index", "idx_thought_cycle_id"),
+            ("index", "idx_thought_type_cycle_id"),
+            ("index", "idx_thought_type_id"),
+        }
+    ),
 }
 
-#: Steps whose whole effect is the version stamp, with the check each must run on a
-#: database that has an ``edge`` table. They change no table and no row on any fixture,
-#: so there is nothing for an effect check to name and no statement to remove; what
-#: keeps the stamp honest is the check, which the tests at the end of this module run.
-_STAMP_ONLY: dict[int, Effect] = {22: ("unrestricted", "edge", "edge_type")}
+#: The check the ``v21 -> v22`` step runs on a database that has an ``edge`` table. It names
+#: no effect: the step changes no ``edge`` row or column, and the check is what keeps its
+#: stamp honest.
+_EDGE_CHECK: Effect = ("unrestricted", "edge", "edge_type")
 
 _STEP_FIXTURES = [
     pytest.param(step, fixture, id=f"v{step}-{fixture.name}")
@@ -955,9 +961,6 @@ async def test_the_fixtures_between_them_fire_every_effect_the_step_is_written_f
     for fixture in _fixtures_for(step):
         produced |= (await _run(step, fixture)).effects
 
-    if step in _STAMP_ONLY:
-        assert not produced, f"v{step} is listed as stamp-only but makes {sorted(produced)}"
-        return
     assert produced, f"v{step} changes nothing on any fixture"
     missing = _REQUIRED_EFFECTS.get(step, frozenset()) - produced
     assert not missing, f"no fixture makes these effects of v{step}: {sorted(missing)}"
@@ -976,6 +979,15 @@ _TRIGGER_REDUNDANT = (
     "shipped version."
 )
 
+_NARROW_INDEX_REDUNDANT = (
+    "The step drops the narrow type index and creates it again with the same definition, "
+    "so the schema is the same with or without the DROP. What differs is the order the "
+    "indexes were created in, which SQLite uses only to choose between two that cost the "
+    "same. The composite indexes are wider, so the narrow one costs less whatever the order "
+    "on SQLite 3.46 and 3.53, and no plan test can see the DROP; it is kept for a build whose "
+    "estimate ties."
+)
+
 #: Statements whose removal changes nothing on any fixture, with the reason. The list is
 #: held exact: a statement that is not redundant, or a justification for one that is now
 #: noticed, fails the mutation test.
@@ -992,6 +1004,10 @@ _EQUIVALENT: dict[tuple[int, str], str] = {
         3,
         "_rebuild_fts_index: execute: DROP TRIGGER IF EXISTS thought_fts_update",
     ): _TRIGGER_REDUNDANT,
+    (
+        22,
+        "_migrate_core_v21_to_v22: execute: DROP INDEX IF EXISTS idx_thought_type",
+    ): _NARROW_INDEX_REDUNDANT,
     (
         12,
         (
@@ -1077,9 +1093,6 @@ async def test_removing_any_statement_of_a_step_is_noticed_unless_it_is_redundan
 ) -> None:
     """Every removal that changes an end state fails the step; the rest are justified."""
     outcomes = await _outcomes_of_step(step)
-    if step in _STAMP_ONLY:
-        assert not outcomes, f"v{step} is listed as stamp-only but has statements to remove"
-        return
     assert outcomes, f"v{step} has no statement to remove"
 
     broken = [o.mutation.key for o in outcomes if o.verdict == "broken"]
@@ -1272,20 +1285,19 @@ async def test_v21_still_accepts_the_legacy_values_it_cannot_read() -> None:
 
 
 # ---------------------------------------------------------------------------
-# v22 changes no table: the stamp is honest because its check can refuse
+# v22 changes no edge row or column: the stamp is honest because its check can refuse
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("step", sorted(_STAMP_ONLY))
-async def test_a_stamp_only_step_runs_its_check_exactly_where_the_table_exists(step: int) -> None:
+async def test_v22_runs_its_edge_check_exactly_where_the_table_exists() -> None:
     """The check is recorded on every database with an ``edge`` table, and on no other."""
-    for fixture in _fixtures_for(step):
-        run = await _run(step, fixture)
+    for fixture in _fixtures_for(22):
+        run = await _run(22, fixture)
 
-        assert run.error is None, f"v{step} failed on {fixture.name}: {run.error!r}"
-        recorded = _STAMP_ONLY[step] in {check.names for check in run.checks}
+        assert run.error is None, f"v22 failed on {fixture.name}: {run.error!r}"
+        recorded = _EDGE_CHECK in {check.names for check in run.checks}
         assert recorded == ("edge" in run.before.tables), fixture.name
-        assert run.after.user_version == step
+        assert run.after.user_version == 22
 
 
 async def test_v22_refuses_an_edge_table_that_pins_the_old_edge_types() -> None:

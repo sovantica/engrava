@@ -9462,11 +9462,8 @@ class SqliteEngravaCore:
         :class:`~engrava.domain.models.filters.MetadataFilter` machinery as
         metadata filtering, pointed at the ``provenance`` column instead of
         ``metadata_json`` — so provenance is queryable **read-only** with no new
-        verb. A ``session_id`` / ``actor_id`` predicate is served by the
-        provenance identity index; the descriptive provenance paths
-        (``$.retrieval_query`` etc.) are queryable but not indexed. This is a
-        **query capability, not a security boundary** — provenance is an
-        untrusted hint (see
+        verb. This is a **query capability, not a security boundary**:
+        provenance is an untrusted hint (see
         :class:`~engrava.domain.models.provenance.ProvenanceContext`) and is
         consulted for no access decision.
 
@@ -9484,10 +9481,9 @@ class SqliteEngravaCore:
                 ``AND`` of typed field predicates over the ``provenance`` JSON
                 column (e.g. ``FieldPredicate("$.session_id", FieldOp.EQ,
                 "sess-1")``). ``None`` (or an empty filter) leaves the result
-                unchanged; a predicate on ``$.session_id`` / ``$.actor_id`` uses
-                the provenance identity index. Rows whose ``provenance`` is NULL
-                or malformed JSON never match a non-empty filter (the predicate
-                is ``json_valid``-guarded).
+                unchanged. Rows whose ``provenance`` is NULL or malformed JSON
+                never match a non-empty filter (the predicate is
+                ``json_valid``-guarded).
             filters: Optional
                 :class:`~engrava.domain.models.filters.MetadataFilter` — an
                 ``AND`` of typed field predicates over the thought's own
@@ -9505,10 +9501,14 @@ class SqliteEngravaCore:
                 fixed order and consecutive ``limit``/``offset`` pages
                 partition the filtered set with no gap or overlap. A row whose
                 ``updated_at`` or ``created_at`` is ``NULL`` (a legacy row)
-                sorts after every row that has one. With no other filter the
-                default order can be read through the ``updated_cycle`` index;
-                a filter can make SQLite choose another index or a scan and
-                sort the filtered rows, as the wall-time orders always do.
+                sorts after every row that has one. The default
+                ``updated_cycle`` order is read through an index that holds
+                both of its keys, with no sort, when the filter is none, a
+                ``thought_type`` equality, a ``min_cycle`` / ``max_cycle``
+                range, or an equality and a range. A filter on another column
+                is applied to the rows read in order, and the rows ``offset``
+                skips are read too. The wall-time orders are not indexed and
+                sort the filtered rows.
             limit: Maximum number of results to return. An ``int`` that is
                 ``>= 0`` (not a ``bool``); ``0`` returns an empty list.
             offset: Number of results to skip. An ``int`` that is ``>= 0``
@@ -9561,10 +9561,9 @@ class SqliteEngravaCore:
 
         # Provenance filtering reuses the generic json_extract predicate
         # machinery, pointed at the ``provenance`` column. ``None`` / empty
-        # filter contributes nothing, leaving the query path unchanged; a
-        # session_id / actor_id predicate is served by the provenance identity
-        # index. The whole predicate is json_valid-guarded, so a NULL or
-        # malformed provenance row is non-matching for a non-empty filter.
+        # filter contributes nothing, leaving the query path unchanged. The
+        # whole predicate is json_valid-guarded, so a NULL or malformed
+        # provenance row is non-matching for a non-empty filter.
         provenance_clause = compile_effective_predicate(
             provenance_filter, None, column="provenance"
         )
@@ -11158,10 +11157,17 @@ class SqliteEngravaCore:
             member. Empty when the source belongs to no REFLECTION.
 
         """
+        # ``CROSS JOIN`` fixes the order: SQLite never reorders it, so the loop
+        # starts at ``edge`` (``idx_edge_type_to`` seeks the inbound edges of one
+        # source) and probes ``thought`` by primary key once per edge. A plain
+        # ``JOIN`` leaves the order to the planner, and a store never analysed
+        # (this engine runs no ``ANALYZE``) makes it start at the covering
+        # ``(thought_type, thought_id, ...)`` index instead and probe ``edge``
+        # once per REFLECTION, a cost that grows with the number of them.
         cursor = await self._db.execute(
             "SELECT DISTINCT t.thought_id AS thought_id "
             "FROM edge e "
-            "JOIN thought t ON e.from_thought_id = t.thought_id "
+            "CROSS JOIN thought t ON e.from_thought_id = t.thought_id "
             "WHERE e.to_thought_id = ? AND e.edge_type = 'CONSOLIDATED_FROM' "
             "AND t.thought_type = 'REFLECTION'",
             (source_id,),

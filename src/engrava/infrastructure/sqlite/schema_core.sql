@@ -1,5 +1,8 @@
 -- engrava: Core thought-graph schema (free-tier boundary — no internal-cognitive columns).
--- Version: core-21 (thought.revision / edge.revision / action.revision — the
+-- Version: core-22 (idx_thought_cycle_id, idx_thought_type_cycle_id and
+--          idx_thought_type_id added next to idx_thought_updated_cycle and
+--          idx_thought_type, which stay; no table or column changes);
+--          core-21 (thought.revision / edge.revision / action.revision - the
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
 --          incremented atomically by every guarded UPDATE as part of the same
 --          statement that checks it (revision = revision + 1 WHERE id = ? AND
@@ -318,16 +321,51 @@ CREATE INDEX IF NOT EXISTS idx_edge_valid_range ON edge(valid_from, valid_until)
 --   * idx_embedding_owner   — get_embedding looks up an embedding by its
 --     owner thought; without an index this is a full table scan, and it
 --     runs inside three dreaming loops.
---   * idx_thought_updated_cycle — list_thoughts orders by updated_cycle on
---     every call.
---   * idx_thought_type      — thought_type equality is used by the
---     reflection-id scan on every search and by list_thoughts filtering.
+--   * idx_thought_updated_cycle - a count over a cycle range reads this
+--     narrow index, which is smaller than the composite one below and costs
+--     less for it.
+--   * idx_thought_type      - the scan for a source within a type reads this
+--     narrow index in row order; the composite indexes below visit the table
+--     in id order, which is several times slower when most rows have the type.
+--   * idx_thought_cycle_id  - list_thoughts orders by updated_cycle, then
+--     thought_id, both descending, on every call; this index is read in that
+--     order with no sort, and its updated_cycle prefix serves a cycle range.
+--     A backward scan serves the ascending order of a MindQL FIND.
+--   * idx_thought_type_cycle_id - thought_type equality (the reflection-id
+--     scan on every search, list_thoughts filtering) with the same order, so
+--     a type-filtered page is read in order whatever the share of the type,
+--     with or without a min_cycle / max_cycle range.
+--   * idx_thought_type_id   - thought_type equality with thought_id order,
+--     the default order of a MindQL FIND.
+-- Every key after the leading column is declared DESC up to the id, so a forward
+-- scan yields ids descending, the direction of the tiebreak: a sort over another
+-- column (priority, a wall time) then reads ids in the order its tiebreak
+-- wants and displaces almost no row from its top-N. Each composite index ends
+-- with lifecycle_status and expires_at, the filters a listing applies by default
+-- (the expiry predicate) or often (a status): SQLite tests them on the index
+-- entry, so a row it rejects costs no lookup in the table. Without them a
+-- selective status read the table in id order to reject nearly every row.
 -- A fresh-bootstrap database must carry the same indexes as one upgraded
 -- in place, so they are declared here as well as in the migration helper.
+-- The core-14 step created the two narrow indexes and the core-22 step adds
+-- the three composite ones.
 
 CREATE INDEX IF NOT EXISTS idx_edge_to_thought ON edge(to_thought_id);
 CREATE INDEX IF NOT EXISTS idx_embedding_owner ON embedding(owner_id);
 CREATE INDEX IF NOT EXISTS idx_thought_updated_cycle ON thought(updated_cycle);
+CREATE INDEX IF NOT EXISTS idx_thought_cycle_id
+    ON thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_thought_type_cycle_id
+    ON thought(thought_type, updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_thought_type_id
+    ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at);
+-- idx_thought_type is created after the composite ones as a safeguard. When two
+-- indexes cost the same, SQLite takes the one created last, and the scan for a source
+-- within a type reads the table in row order through the narrow index and in id order,
+-- several times slower, through a composite one. The composite indexes are wider, so
+-- SQLite costs the narrow one lower whatever the order on the builds tested; the order
+-- covers a build whose estimate ties. The core-22 step creates it again after the
+-- composite ones for the same reason, so a migrated database plans like a fresh one.
 CREATE INDEX IF NOT EXISTS idx_thought_type ON thought(thought_type);
 
 -- -------------------------------------------------------------------

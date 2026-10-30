@@ -194,10 +194,8 @@ class EngravaReadProtocol(Protocol):
             include_expired: If True, include expired thoughts.
             provenance_filter: Optional typed ``AND`` filter over the
                 ``provenance`` JSON column (read-only; reuses the metadata
-                filter machinery). ``None`` leaves the result unchanged. A
-                ``session_id`` / ``actor_id`` predicate uses the provenance
-                identity index. Provenance is an untrusted hint, not a security
-                boundary.
+                filter machinery). ``None`` leaves the result unchanged.
+                Provenance is an untrusted hint, not a security boundary.
             filters: Optional typed ``AND`` filter over the thought's own
                 ``metadata`` column (the same machinery ``search_hybrid``'s
                 ``filters`` uses). ``None`` (or an empty filter) leaves the

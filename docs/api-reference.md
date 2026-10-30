@@ -264,10 +264,11 @@ fixed order, and consecutive `limit`/`offset` pages partition the filtered set:
 no row is repeated and none is skipped. A row with no `updated_at` or
 `created_at` (a legacy row) sorts after every row that has one. Any other
 `order_by` raises `ValueError` before anything is read. `ReadOnlyEngrava` and
-`EngravaReadProtocol.list_thoughts` take the same keyword. With no other filter
-the default order can be read through the `updated_cycle` index, so only each run
-of rows that share a cycle is sorted by `thought_id`; a filter can make SQLite
-choose another index or a scan and sort the filtered rows instead. The wall-time
+`EngravaReadProtocol.list_thoughts` take the same keyword. The default
+`updated_cycle` order is read through an index that holds both keys, with no sort,
+when the filter is none, a `thought_type` equality, a `min_cycle` / `max_cycle`
+range, or an equality and a range. A filter on another column is applied to the
+rows read in order, and the rows that `offset` skips are read too. The wall-time
 orders are not indexed and sort the filtered rows (see
 [Performance](performance.md)).
 
@@ -286,8 +287,8 @@ from engrava.domain.models.provenance import ProvenanceContext
 record = ThoughtRecord(
     # ... the usual fields ...
     provenance=ProvenanceContext(
-        session_id="sess-42",                              # indexed identity hint
-        actor_id="agent-a",                                # indexed identity hint
+        session_id="sess-42",                              # identity hint
+        actor_id="agent-a",                                # identity hint
         retrieval_query="remote work trade-offs",          # ≤4096 chars
         instruction_context="summarise for a busy exec",   # ≤4096 chars
         retrieval_context_ids=["t-1", "t-2"],              # ≤128 ids, ≤256 chars each
@@ -298,16 +299,15 @@ await store.create_thought(record)
 
 | `ProvenanceContext` field | Type | Notes |
 |---|---|---|
-| `session_id` | `str \| None` | Session handle. **Indexed** for lookup. <=256 chars |
-| `actor_id` | `str \| None` | Actor/agent handle. **Indexed**. <=256 chars |
+| `session_id` | `str \| None` | Session handle. <=256 chars |
+| `actor_id` | `str \| None` | Actor/agent handle. <=256 chars |
 | `retrieval_query` | `str \| None` | Query text that retrieved the feeding context. <=4096 chars |
 | `instruction_context` | `str \| None` | Instruction / system-prompt fragment. <=4096 chars |
 | `retrieval_context_ids` | `list[str] \| None` | Source thought ids. Queryable, not indexed. <=128 x <=256 chars |
 
 **Query by provenance.** `list_thoughts(provenance_filter=...)` takes a
 `MetadataFilter`: an `AND` of `FieldPredicate`s over the `provenance` JSON
-column. Predicates on `$.session_id` / `$.actor_id` use the provenance identity
-index; rows whose `provenance` is `NULL` or malformed JSON never match a
+column. Rows whose `provenance` is `NULL` or malformed JSON never match a
 non-empty filter.
 
 ```python

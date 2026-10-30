@@ -60,11 +60,12 @@ def _thought(
     metadata: dict[str, MetadataValue] | None = None,
     provenance: ProvenanceContext | None = None,
     expires_at: str | None = None,
+    thought_type: ThoughtType = ThoughtType.OBSERVATION,
 ) -> ThoughtRecord:
     """Build a minimal thought with explicit ordering keys."""
     return ThoughtRecord(
         thought_id=thought_id,
-        thought_type=ThoughtType.OBSERVATION,
+        thought_type=thought_type,
         essence=f"essence {thought_id}",
         content=f"content {thought_id}",
         priority=Priority.P3,
@@ -382,6 +383,120 @@ class TestOrderWithFilters:
 
         assert len(live) == len(_LIVE)
         assert len(everything) == _ROW_COUNT
+
+
+# ---------------------------------------------------------------------------
+# A type filter leaves the order and the pages as they are
+# ---------------------------------------------------------------------------
+
+_REFLECTION = ThoughtType.REFLECTION
+_OBSERVATION = ThoughtType.OBSERVATION
+# (thought_id, type, updated_cycle, created minute, updated minute), in
+# INSERTION order, which is neither id order nor any time order. Inside each type
+# the cycle, the creation time and the update time each tie across several rows
+# (at least one tied run crosses a page of three), and the three orders differ.
+_TYPED = (
+    ("t-o3", _OBSERVATION, 4, 5, 30),
+    ("t-r4", _REFLECTION, 2, 5, 10),
+    ("t-r1", _REFLECTION, 4, 20, 0),
+    ("t-o7", _OBSERVATION, 9, 20, 10),
+    ("t-r6", _REFLECTION, 9, 40, 20),
+    ("t-o1", _OBSERVATION, 9, 20, 30),
+    ("t-r3", _REFLECTION, 4, 5, 30),
+    ("t-o5", _OBSERVATION, 4, 40, 0),
+    ("t-r2", _REFLECTION, 4, 20, 30),
+    ("t-o2", _OBSERVATION, 5, 40, 0),
+    ("t-r7", _REFLECTION, 2, 20, 30),
+    ("t-o6", _OBSERVATION, 1, 5, 30),
+    ("t-r5", _REFLECTION, 2, 40, 10),
+    ("t-o4", _OBSERVATION, 3, 20, 10),
+)
+
+_TYPED_EXPECTED: dict[tuple[ThoughtType, OrderBy], list[str]] = {
+    (_REFLECTION, "updated_cycle"): ["t-r6", "t-r3", "t-r2", "t-r1", "t-r7", "t-r5", "t-r4"],
+    (_REFLECTION, "created_at"): ["t-r6", "t-r5", "t-r7", "t-r2", "t-r1", "t-r4", "t-r3"],
+    (_REFLECTION, "updated_at"): ["t-r7", "t-r3", "t-r2", "t-r6", "t-r5", "t-r4", "t-r1"],
+    (_OBSERVATION, "updated_cycle"): ["t-o7", "t-o1", "t-o2", "t-o5", "t-o3", "t-o4", "t-o6"],
+    (_OBSERVATION, "created_at"): ["t-o5", "t-o2", "t-o7", "t-o4", "t-o1", "t-o6", "t-o3"],
+    (_OBSERVATION, "updated_at"): ["t-o6", "t-o3", "t-o1", "t-o7", "t-o4", "t-o5", "t-o2"],
+}
+
+
+async def _seed_typed(store: SqliteEngravaCore) -> None:
+    """Insert the two-type rows of ``_TYPED``."""
+    for thought_id, thought_type, cycle, created_minute, updated_minute in _TYPED:
+        await store.create_thought(
+            _thought(
+                thought_id,
+                thought_type=thought_type,
+                updated_cycle=cycle,
+                created_at=f"2026-05-01T10:{created_minute:02d}:00+00:00",
+                updated_at=f"2026-05-02T10:{updated_minute:02d}:00+00:00",
+            )
+        )
+
+
+class TestOrderWithTypeFilter:
+    """A ``thought_type`` filter changes which rows are listed, never their order."""
+
+    @pytest.mark.parametrize("order_by", ORDER_VALUES)
+    @pytest.mark.parametrize("thought_type", [_REFLECTION, _OBSERVATION])
+    async def test_the_filtered_set_comes_back_in_order_page_by_page(
+        self, store: SqliteEngravaCore, thought_type: ThoughtType, order_by: OrderBy
+    ) -> None:
+        await _seed_typed(store)
+        expected = _TYPED_EXPECTED[(thought_type, order_by)]
+
+        whole = await store.list_thoughts(
+            thought_type=thought_type.value, order_by=order_by, limit=1000
+        )
+        pages = [
+            _ids(
+                await store.list_thoughts(
+                    thought_type=thought_type.value, order_by=order_by, limit=3, offset=offset
+                )
+            )
+            for offset in (0, 3, 6, 9)
+        ]
+
+        assert _ids(whole) == expected
+        assert pages == [expected[0:3], expected[3:6], expected[6:], []]
+
+    async def test_the_default_order_is_the_cycle_order(self, store: SqliteEngravaCore) -> None:
+        await _seed_typed(store)
+
+        listed = await store.list_thoughts(thought_type=_REFLECTION.value)
+
+        assert _ids(listed) == _TYPED_EXPECTED[(_REFLECTION, "updated_cycle")]
+
+    async def test_a_cycle_range_narrows_the_typed_set_in_place(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        await _seed_typed(store)
+
+        listed = await store.list_thoughts(
+            thought_type=_REFLECTION.value, min_cycle=3, max_cycle=4, limit=1000
+        )
+
+        assert _ids(listed) == ["t-r3", "t-r2", "t-r1"]
+
+    @pytest.mark.parametrize(
+        ("bounds", "expected"),
+        [
+            pytest.param({"min_cycle": 3}, ["t-r6", "t-r3", "t-r2", "t-r1"], id="min"),
+            pytest.param(
+                {"max_cycle": 4}, ["t-r3", "t-r2", "t-r1", "t-r7", "t-r5", "t-r4"], id="max"
+            ),
+        ],
+    )
+    async def test_one_cycle_bound_narrows_the_typed_set_in_place(
+        self, store: SqliteEngravaCore, bounds: dict[str, int], expected: list[str]
+    ) -> None:
+        await _seed_typed(store)
+
+        listed = await store.list_thoughts(thought_type=_REFLECTION.value, limit=1000, **bounds)  # type: ignore[arg-type]  # the bounds are the keywords under test
+
+        assert _ids(listed) == expected
 
 
 # ---------------------------------------------------------------------------
