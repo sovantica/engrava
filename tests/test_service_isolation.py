@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 from pathlib import Path
 
@@ -446,6 +447,33 @@ class TestEngravaManager:
         async with EngravaManager(data_dir=data_dir) as mgr:
             with pytest.raises(FileNotFoundError):
                 await mgr.delete_service("ghost")
+
+    async def test_a_file_prefixed_data_dir_is_a_directory_never_a_uri(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bare-path create connects by an absolute name, never by a ``file:`` URI."""
+        monkeypatch.chdir(tmp_path)
+        async with EngravaManager(data_dir=Path("file:services")) as mgr:
+            await mgr.get_store("alpha")
+        assert (tmp_path / "file:services" / "alpha.db").is_file()
+        assert not (tmp_path / "services").exists()
+
+    async def test_peeking_a_file_prefixed_data_dir_reads_that_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The peek connects by an absolute name: a same-named database elsewhere is not read."""
+        monkeypatch.chdir(tmp_path)
+        for directory, version in (("file:services", 5), ("services", 9)):
+            (tmp_path / directory).mkdir()
+            conn = sqlite3.connect(tmp_path / directory / "alpha.db")
+            try:
+                conn.execute(f"PRAGMA user_version = {version}")
+                conn.commit()
+            finally:
+                conn.close()
+
+        async with EngravaManager(data_dir=Path("file:services")) as mgr:
+            assert await mgr.peek_schema_version("alpha") == 5
 
     async def test_close_all(self, tmp_path: Path) -> None:
         data_dir = tmp_path / "services"

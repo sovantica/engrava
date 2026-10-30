@@ -474,6 +474,29 @@ class TestPathHandling:
         assert (tmp_path / "file:literal.db").is_file()
         assert not (tmp_path / "literal.db").exists()
 
+    async def test_the_connection_is_handed_an_absolute_name_never_a_relative_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connect_spy: _ConnectSpy
+    ) -> None:
+        """A name SQLite can never read as a URI, so no SQLite build treats ``file:`` as one."""
+        monkeypatch.chdir(tmp_path)
+        async with open_store("file:literal.db"):
+            pass
+        async with open_store("plain.db"):
+            pass
+
+        assert connect_spy.calls == [
+            (str(tmp_path / "file:literal.db"), {}),
+            (str(tmp_path / "plain.db"), {}),
+        ]
+
+    async def test_the_in_memory_name_is_handed_over_as_it_is(
+        self, connect_spy: _ConnectSpy
+    ) -> None:
+        async with open_store(":memory:"):
+            pass
+
+        assert connect_spy.calls == [(":memory:", {})]
+
     async def test_a_relative_path_resolves_against_the_working_directory_at_open_time(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -766,6 +789,18 @@ class TestReadOnlyPathHandling:
         with pytest.raises(ReadOnlyOpenError):
             async with open_read_only("literal.db"):
                 pytest.fail("the file-prefixed name must not be read as a URI")
+
+    @pytest.mark.parametrize("name", ["file:what?.db", "file:tag#1.db", "file:50%.db"])
+    async def test_a_file_prefixed_name_with_uri_characters_is_read_back_whole(
+        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        async with open_store(name) as store:
+            await store.create_thought(_thought("t-1"))
+        names = await asyncio.to_thread(os.listdir, tmp_path)
+        assert [n for n in names if not n.endswith(("-wal", "-shm"))] == [name]
+        async with open_read_only(name) as view:
+            assert (await view.get_thought("t-1")) is not None
 
     async def test_the_memory_database_is_refused(self) -> None:
         with pytest.raises(ValueError, match=":memory:"):

@@ -13,6 +13,7 @@ import asyncio
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiosqlite
@@ -20,10 +21,9 @@ import aiosqlite.core as aiosqlite_core
 import pytest
 
 from engrava.infrastructure.sqlite import aiosqlite_connect
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from typing import NoReturn
 
 #: How long the worker's stop-item ``get()`` call is delayed. A caller that
@@ -210,3 +210,37 @@ async def test_connect_reraises_the_identical_exception_object(
         await connect("ignored")
 
     assert exc_info.value is sentinel
+
+
+class TestReadWriteTarget:
+    """The name handed to a read-write connect is absolute, so it is never read as a URI."""
+
+    def test_a_relative_name_becomes_absolute_against_the_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert read_write_target("file:data.db") == str(tmp_path / "file:data.db")
+        assert read_write_target(Path("sub") / "data.db") == str(tmp_path / "sub" / "data.db")
+
+    def test_the_working_directory_is_read_at_the_time_of_the_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        monkeypatch.chdir(tmp_path / "a")
+        first = read_write_target("x.db")
+        monkeypatch.chdir(tmp_path / "b")
+
+        assert first == str(tmp_path / "a" / "x.db")
+        assert read_write_target("x.db") == str(tmp_path / "b" / "x.db")
+
+    def test_an_absolute_name_is_returned_unchanged(self, tmp_path: Path) -> None:
+        target = tmp_path / "file:data.db"
+
+        assert read_write_target(target) == str(target)
+        assert read_write_target(str(target)) == str(target)
+
+    @pytest.mark.parametrize("memory", [":memory:", Path(":memory:")])
+    def test_the_in_memory_name_is_returned_as_it_is(self, memory: str | Path) -> None:
+        assert read_write_target(memory) == ":memory:"

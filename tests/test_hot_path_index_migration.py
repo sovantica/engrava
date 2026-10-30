@@ -548,7 +548,12 @@ async def _plan_of_the_statement_run_by(
     The store's connection is wrapped while ``call`` runs, so the statement and
     its bound parameters are the ones the store really executed, not a copy
     kept in the test. Exactly one statement must have run.
+
+    The store reads ``PRAGMA encoding`` once, before it hydrates its first row.
+    That read is warmed here, before the capture, so the one statement left to
+    capture is the listing's own.
     """
+    await store._database_codec()
     db = store._db
     executed: list[tuple[str, tuple[object, ...]]] = []
     real_execute = db.execute

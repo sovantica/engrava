@@ -121,7 +121,11 @@ from engrava.domain.scope import (
     scope_key_of_value,
     scope_of,
 )
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
+from engrava.infrastructure.sqlite.aiosqlite_connect import (
+    connect,
+    read_only_uri,
+    read_write_target,
+)
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
@@ -2303,7 +2307,8 @@ class SqliteEngravaCore:
                 is never read here — *db_path* is the file this call opens,
                 which lets a caller (the manager) target a path of its own
                 choosing while applying the rest of *config* unchanged.
-            db_path: The SQLite database file to open.
+            db_path: The SQLite database file to open. Always a file name,
+                never a URI: a name that starts with ``file:`` opens that file.
             migrate: When ``True`` (the default), calls ``ensure_schema()`` —
                 a fresh database is bootstrapped and an existing behind one is
                 brought to head, and any manifest's extension migrations run
@@ -2371,7 +2376,8 @@ class SqliteEngravaCore:
             # locks, so a writer that appears later is read consistently.
             db = await connect(read_only_uri(db_path), uri=True)
         else:
-            db = await connect(str(db_path))
+            # An absolute name, so no SQLite build reads a ``file:`` prefix as a URI.
+            db = await connect(read_write_target(db_path))
         try:
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the

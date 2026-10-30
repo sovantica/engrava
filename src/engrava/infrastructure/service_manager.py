@@ -34,7 +34,7 @@ from engrava.config import (
     resolve_embedding_provider,
 )
 from engrava.config_validation import ConfigError
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.engrava_core import (
     _CLOSE_TIMEOUT_SECONDS,
     _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
@@ -355,7 +355,7 @@ class EngravaManager:
         db_path = self._service_db_path(name)
         if not db_path.exists():
             return None
-        conn = await connect(str(db_path))
+        conn = await connect(read_write_target(db_path))
         try:
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
@@ -747,7 +747,7 @@ class EngravaManager:
             logger.info("Initialized service %r: %s", service_name, db_path)
             return store
 
-        db = await connect(str(db_path))
+        db = await connect(read_write_target(db_path))
         try:
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the

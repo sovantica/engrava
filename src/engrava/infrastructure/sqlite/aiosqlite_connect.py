@@ -10,20 +10,21 @@ that thread posting to a loop that is no longer there.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
-from typing import TYPE_CHECKING, Any, Final
+from pathlib import Path
+from typing import Any, Final
 from urllib.parse import quote
 
 import aiosqlite
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: Seconds of event-loop time after which :func:`connect` starts no new poll of
 #: aiosqlite's worker thread after a failed connect.
 WORKER_STOP_TIMEOUT_SECONDS: Final = 2.0
 
 _POLL_INTERVAL_SECONDS: Final = 0.05
+
+_IN_MEMORY: Final = ":memory:"
 
 
 async def connect(
@@ -45,6 +46,30 @@ async def connect(
     except BaseException:
         await _wait_for_worker_stop(_stopping_worker_thread(conn))
         raise
+
+
+def read_write_target(path: str | os.PathLike[str]) -> str:
+    """Return the name that opens *path* read-write as a plain file, on every SQLite build.
+
+    A SQLite built with ``SQLITE_USE_URI=1`` reads a file name that starts with
+    ``file:`` as a URI even when ``connect()`` is called without ``uri=True``, so
+    a relative ``file:data.db`` would open ``data.db`` instead. An absolute path
+    starts with ``/`` (or a drive letter), which is never URI syntax, so a
+    relative path is made absolute against the current working directory at the
+    time of the call. ``":memory:"`` is returned as it is: it is SQLite's own
+    name for a private in-memory database, not a file.
+
+    Args:
+        path: The database file, as a ``str`` or ``os.PathLike``. Need not exist.
+
+    Returns:
+        The name to pass to ``connect()``, without ``uri=True``.
+
+    """
+    text = os.fspath(path)
+    if text == _IN_MEMORY:
+        return text
+    return str(Path(text).absolute())
 
 
 def read_only_uri(path: Path) -> str:

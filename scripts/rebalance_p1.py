@@ -31,6 +31,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from engrava.infrastructure.sqlite.aiosqlite_connect import read_write_target
 from engrava.infrastructure.sqlite.engrava_core import _close_quietly
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ async def rebalance(
         msg = f"max_p1_fraction must be in [0.0, 1.0], got {max_p1_fraction}"
         raise ValueError(msg)
 
-    db = await aiosqlite.connect(str(db_path))
+    db = await aiosqlite.connect(read_write_target(db_path))
     try:
         cursor = await db.execute("SELECT COUNT(*) FROM thought")
         row = await cursor.fetchone()

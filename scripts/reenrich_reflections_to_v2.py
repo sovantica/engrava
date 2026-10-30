@@ -47,6 +47,7 @@ from engrava.domain.enums import (
 )
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming_reflection_content import build_reflection_content_v2
+from engrava.infrastructure.sqlite.aiosqlite_connect import read_write_target
 from engrava.infrastructure.sqlite.engrava_core import _close_quietly
 
 _REFLECTION_TYPE = "REFLECTION"
@@ -340,7 +341,7 @@ async def reenrich(
     effective_config = config if config is not None else DreamingConfig()
     now = datetime.datetime.now(datetime.UTC)
 
-    db = await aiosqlite.connect(str(db_path))
+    db = await aiosqlite.connect(read_write_target(db_path))
     try:
         total = await _reenrich_all_batches(
             db,

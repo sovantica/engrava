@@ -10,15 +10,12 @@ the body actually raised.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import aiosqlite
 import pytest
 
 from tests._aiosqlite_worker import stop_worker, worker_is_alive
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 async def _seed_db(db_path: Path, *, null_hash_count: int) -> None:
@@ -186,3 +183,20 @@ class TestBackfillCleanupClose:
         updated = await backfill_module.backfill(db_path, batch_size=2)
         assert updated == 3
         assert close_calls["n"] == 1
+
+
+class TestBackfillDatabaseName:
+    """``backfill`` opens a ``file:``-prefixed path as that file, never as a URI."""
+
+    async def test_a_file_prefixed_path_is_a_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import scripts.backfill_content_hashes as backfill_module
+
+        await _seed_db(tmp_path / "file:backfill.db", null_hash_count=3)
+        monkeypatch.chdir(tmp_path)
+
+        updated = await backfill_module.backfill(Path("file:backfill.db"), batch_size=2)
+
+        assert updated == 3
+        assert not (tmp_path / "backfill.db").exists()

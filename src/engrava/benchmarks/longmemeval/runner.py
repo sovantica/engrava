@@ -67,7 +67,7 @@ from engrava.config import (
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore, _close_quietly
 
 if TYPE_CHECKING:
@@ -438,7 +438,7 @@ def _db_uri_for_question(
     question_id: str,
     db_dir: Path | None,
 ) -> str:
-    """Return a fresh per-question SQLite URI.
+    """Return a fresh per-question database name.
 
     LongMemEval forbids cross-question state. When ``db_dir`` is
     ``None`` every question runs in its own ``:memory:`` database. When
@@ -459,7 +459,7 @@ def _db_uri_for_question(
             deterministic.
 
     Returns:
-        SQLite URI suitable for ``aiosqlite.connect``.
+        The database name: a file path, or ``":memory:"`` without ``db_dir``.
 
     """
     if db_dir is None:
@@ -491,7 +491,7 @@ async def _process_question(
     pass are captured (a before/after diff of the ARCHIVED set) and returned.
     """
     db_uri = _db_uri_for_question(question.question_id, db_dir)
-    db = await connect(db_uri)
+    db = await connect(read_write_target(db_uri))
     try:
         db.row_factory = aiosqlite.Row
         store = SqliteEngravaCore(

@@ -314,9 +314,12 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
     """
     import aiosqlite  # noqa: PLC0415
 
-    from engrava.infrastructure.sqlite.aiosqlite_connect import connect  # noqa: PLC0415
+    from engrava.infrastructure.sqlite.aiosqlite_connect import (  # noqa: PLC0415
+        connect,
+        read_write_target,
+    )
 
-    conn = await connect(str(cfg.db_path))
+    conn = await connect(read_write_target(cfg.db_path))
     try:
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode = WAL")

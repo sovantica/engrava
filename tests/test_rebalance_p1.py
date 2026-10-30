@@ -13,15 +13,12 @@ tests pin all three branches so that regression cannot land unnoticed.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import aiosqlite
 import pytest
 
 from tests._aiosqlite_worker import stop_worker, worker_is_alive
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 async def _seed_db(db_path: Path, *, p1_count: int, p2_count: int = 0) -> None:
@@ -235,3 +232,20 @@ class TestRebalanceCleanupClose:
         result = await rebalance_module.rebalance(write_db, max_p1_fraction=0.05)
         assert result > 0
         assert close_calls["n"] == 1, "write branch leaked the connection"
+
+
+class TestRebalanceDatabaseName:
+    """``rebalance`` opens a ``file:``-prefixed path as that file, never as a URI."""
+
+    async def test_a_file_prefixed_path_is_a_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import scripts.rebalance_p1 as rebalance_module
+
+        await _seed_db(tmp_path / "file:rebalance.db", p1_count=10)
+        monkeypatch.chdir(tmp_path)
+
+        demoted = await rebalance_module.rebalance(Path("file:rebalance.db"))
+
+        assert demoted == 9
+        assert not (tmp_path / "rebalance.db").exists()
