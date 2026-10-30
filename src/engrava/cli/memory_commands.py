@@ -65,7 +65,7 @@ from engrava.cli.main import (
 )
 from engrava.cli.store_resolution import ResolvedStore, resolve_store_target
 from engrava.config_validation import ConfigError
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
 from engrava.infrastructure.sqlite.engrava_core import _validate_metadata, _validate_thought_scope
 
 if TYPE_CHECKING:
@@ -569,11 +569,6 @@ def _parse_kv_pairs(pairs: tuple[str, ...], *, option_name: str, as_json: bool) 
     return result
 
 
-def _read_only_uri(db_path: Path) -> str:
-    """Build the SQLite URI that opens *db_path* read-only, without creating it."""
-    return f"{db_path.absolute().as_uri()}?mode=ro"
-
-
 @asynccontextmanager
 async def _read_only_connection(db_path: Path) -> AsyncIterator[aiosqlite.Connection]:
     """Open *db_path* read-only on its own short-lived connection.
@@ -589,7 +584,7 @@ async def _read_only_connection(db_path: Path) -> AsyncIterator[aiosqlite.Connec
     Closes on every exit. A close failure is only reported when the block
     succeeded; if the block already raised, that error is the one to see.
     """
-    conn = await connect(_read_only_uri(db_path), uri=True)
+    conn = await connect(read_only_uri(db_path), uri=True)
     try:
         yield conn
     except BaseException:
