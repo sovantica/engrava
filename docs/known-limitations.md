@@ -401,6 +401,11 @@ written the record in. `count_thoughts()`, `engrava info` and search scoring do 
   invalid UTF-8 text, which can quote the value.
 - **Snapshots from before 0.8.0.** A payload stored as a BLOB was written to a snapshot as base64 and restores as text,
   which reads then name as damaged. Repair those rows after the restore.
+- **Other columns.** A value in another column that Engrava cannot decode or validate (for example a type outside its
+  set, a timestamp that does not parse, or a `consolidated_from` that is not JSON) is not named: the reads that
+  hydrate that row, and `update_thought()` or `update_edge()` on it, fail with the underlying decoding, validation or
+  driver error, often a `ValueError`, which can quote the value. With journaling on, deleting the row can fail the
+  same way. Repair the cell with SQL.
 
 ## Maximum Database Size
 
