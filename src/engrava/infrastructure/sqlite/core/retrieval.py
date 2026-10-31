@@ -1055,6 +1055,7 @@ class RetrievalEngine:
         all_ids: list[str],
         *,
         max_neighbors: int,
+        now_iso: str | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> dict[str, list[tuple[str, float]]]:
         """Fetch each candidate's top-``max_neighbors`` 1-hop neighbours, bounded in SQL.
@@ -1097,6 +1098,9 @@ class RetrievalEngine:
             all_ids: Candidate thought IDs to fetch adjacent edges for.
             max_neighbors: Maximum neighbours kept per candidate, combined
                 across both edge directions.
+            now_iso: The instant an edge's ``valid_until`` is judged against.
+                ``None`` reads the clock once for this call; a search passes
+                the instant it also gives the reflection-source expansion.
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate (referencing the bare ``metadata_json``
                 column of ``thought``). A neighbour that fails it is left out
@@ -1111,7 +1115,8 @@ class RetrievalEngine:
         chunk_size = 450
         adjacency: dict[str, list[tuple[str, float]]] = {}
         # One instant for the whole call, so every chunk judges validity alike.
-        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        if now_iso is None:
+            now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         # The metadata predicate tests the neighbour end of each arm: the
         # ``to`` end of the first arm, the ``from`` end of the second. A
         # correlated ``EXISTS`` probes the neighbour by its primary key, only
@@ -1195,6 +1200,7 @@ class RetrievalEngine:
         candidate_scores: dict[str, float],
         graph_edge_decay: float,
         max_neighbors: int,
+        now_iso: str | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> dict[str, float]:
         """Compute 1-hop-weighted graph boost for candidate thoughts.
@@ -1213,6 +1219,8 @@ class RetrievalEngine:
                 (``max(fts, vector)`` per thought) for each candidate.
             graph_edge_decay: Decay factor applied to neighbour boost.
             max_neighbors: Maximum neighbours to consider per candidate.
+            now_iso: The instant an edge's ``valid_until`` is judged against,
+                forwarded to :meth:`_fetch_candidate_adjacency`.
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate, forwarded to
                 :meth:`_fetch_candidate_adjacency` so a neighbour the filter
@@ -1227,7 +1235,7 @@ class RetrievalEngine:
 
         all_ids = list(candidate_scores.keys())
         adjacency = await self._fetch_candidate_adjacency(
-            all_ids, max_neighbors=max_neighbors, _filter_clause=_filter_clause
+            all_ids, max_neighbors=max_neighbors, now_iso=now_iso, _filter_clause=_filter_clause
         )
 
         # Compute boost per candidate — the adjacency fetched above is
@@ -1250,6 +1258,7 @@ class RetrievalEngine:
         combined: dict[str, float],
         expansion_top_n: int,
         reflection_source_ceiling: int,
+        now_iso: str | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> list[str]:
         """Return top-ranked REFLECTION IDs from ``combined`` that pass the ceiling guard.
@@ -1260,13 +1269,16 @@ class RetrievalEngine:
         ``reflection_source_ceiling`` are excluded to guard against giant-cluster
         pathology. With a metadata predicate, only the sources that pass it count
         toward the ceiling: a source the filter excludes cannot make a
-        REFLECTION ineligible.
+        REFLECTION ineligible. A source whose lineage edge has ended
+        (``valid_until`` at or before ``now_iso``) does not count either.
 
         Args:
             combined: Current score mapping (thought_id → score).
             expansion_top_n: Maximum number of healthy REFLECTION seeds to return.
             reflection_source_ceiling: Skip REFLECTIONs with strictly more
                 ``CONSOLIDATED_FROM`` sources than this threshold.
+            now_iso: The instant a lineage edge's ``valid_until`` is judged
+                against. ``None`` reads the clock once for this call.
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate (referencing the bare ``metadata_json``
                 column of ``thought``); only sources that pass it are counted.
@@ -1295,6 +1307,8 @@ class RetrievalEngine:
         if not reflection_candidates:
             return []
 
+        if now_iso is None:
+            now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         rc_placeholders = ", ".join("?" for _ in reflection_candidates)
         member_filter_sql = ""
         member_filter_params: list[object] = []
@@ -1308,9 +1322,10 @@ class RetrievalEngine:
             f"SELECT from_thought_id, COUNT(*) AS n FROM edge"  # noqa: S608
             f" WHERE edge_type = 'CONSOLIDATED_FROM'"
             f" AND from_thought_id IN ({rc_placeholders})"
+            f" AND (valid_until IS NULL OR valid_until > ?)"
             f"{member_filter_sql}"
             f" GROUP BY from_thought_id",
-            [*reflection_candidates, *member_filter_params],
+            [*reflection_candidates, now_iso, *member_filter_params],
         )
         count_rows = await cursor.fetchall()
         source_counts: dict[str, int] = {str(r["from_thought_id"]): int(r["n"]) for r in count_rows}
@@ -1340,6 +1355,7 @@ class RetrievalEngine:
         reflection_source_ceiling: int,
         expansion_sources: dict[str, str] | None = None,
         include_archived: bool = False,
+        now_iso: str | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
     ) -> int:
         """Expand candidate pool by pulling source OBSERVATIONs from top REFLECTIONs.
@@ -1357,6 +1373,10 @@ class RetrievalEngine:
         are skipped to guard against single-link chaining pathology
         (giant clusters whose centroid is too generic to be useful as an
         expansion seed).
+        Only lineage edges still valid at ``now_iso`` are followed or counted,
+        as the graph boost reads edges: a source whose edge has ended
+        (``valid_until`` at or before that instant) is neither pulled nor
+        counted toward the ceiling.
 
         Args:
             combined: Current score mapping (thought_id → score). Modified
@@ -1377,6 +1397,9 @@ class RetrievalEngine:
                 leak back into the fused set via graph expansion even though the
                 seed REFLECTION is ACTIVE. When ``True`` archived sources are
                 re-admitted, consistent with the arms' escape hatch.
+            now_iso: The instant a lineage edge's ``valid_until`` is judged
+                against, for the ceiling count and the traversal alike.
+                ``None`` reads the clock once for this call.
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate forwarded to :meth:`_filter_observation_ids`
                 so expansion-pulled OBSERVATIONs that fall outside the active
@@ -1390,10 +1413,13 @@ class RetrievalEngine:
         if not combined:
             return 0
 
+        if now_iso is None:
+            now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         healthy = await self._find_healthy_reflection_seeds(
             combined=combined,
             expansion_top_n=expansion_top_n,
             reflection_source_ceiling=reflection_source_ceiling,
+            now_iso=now_iso,
             _filter_clause=_filter_clause,
         )
         if not healthy:
@@ -1405,8 +1431,9 @@ class RetrievalEngine:
             f"SELECT from_thought_id, to_thought_id, weight FROM edge"  # noqa: S608
             f" WHERE edge_type = 'CONSOLIDATED_FROM'"
             f" AND from_thought_id IN ({h_placeholders})"
+            f" AND (valid_until IS NULL OR valid_until > ?)"
             f" ORDER BY from_thought_id, weight DESC",
-            healthy,
+            [*healthy, now_iso],
         )
         edge_rows = await cursor.fetchall()
 
@@ -2384,12 +2411,18 @@ class RetrievalEngine:
             for thought_id, priority_score in priority_scores.items():
                 combined[thought_id] = combined.get(thought_id, 0.0) + priority_score * eff_pri_w
 
+        # One instant for the graph signal and the expansion below, so an edge
+        # is judged valid or ended the same way by the boost, the ceiling count
+        # and the traversal.
+        edge_validity_now = datetime.datetime.now(datetime.UTC).isoformat()
+
         # --- Graph signal (1-hop-weighted, semantic base only) ---
         if graph_active and combined:
             graph_boosts = await self._load_graph_signal(
                 candidate_scores=semantic_base,
                 graph_edge_decay=resolved_graph_edge_decay,
                 max_neighbors=resolved_max_neighbors,
+                now_iso=edge_validity_now,
                 _filter_clause=filter_clause_plain,
             )
             if graph_boosts:
@@ -2425,6 +2458,7 @@ class RetrievalEngine:
                 ),
                 expansion_sources=None,
                 include_archived=include_archived,
+                now_iso=edge_validity_now,
                 _filter_clause=filter_clause_plain,
             )
             if _added > 0:

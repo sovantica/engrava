@@ -397,6 +397,11 @@ rows). Non-observation targets are ignored. Expansion runs before the final
 reflection filter, so eligible source observations may still be admitted when
 `include_reflections=False`; only the reflection rows are removed.
 
+Expansion follows only lineage edges that still hold, as the graph ranking
+signal does: a `CONSOLIDATED_FROM` edge whose `valid_until` is at or before the
+instant of the search is neither followed nor counted toward the source ceiling
+below.
+
 The store-level controls are:
 
 ```yaml

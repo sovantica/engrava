@@ -533,6 +533,11 @@ future instant, or with no end, boosts as before. Both are left out before the `
 no longer take a neighbour slot from a valid edge. Rankings with `graph_weight` above `0.0` can change where such edges
 exist.
 
+**Behaviour change: the reflection-source expansion no longer follows or counts an ended lineage edge.** A
+`CONSOLIDATED_FROM` edge whose `valid_until` is at or before the time of the search no longer pulls its source into the
+result and no longer counts toward `graph_expansion_reflection_source_ceiling`, so a reflection that only the ended edge
+pushed over the ceiling is now expanded. A search over a store with no ended lineage edge returns what it did before.
+
 **Behaviour change: `expires_after_seconds` is validated.** `create_thought()`, `get_or_create()` and `upsert_by_hash()`
 raise `ValueError` naming the argument, before anything is looked up or written, unless it is a positive `int` (not a
 `bool`) whose expiry fits a `datetime`. `0` and negative values used to store an already-expired thought, `True` was
