@@ -6,7 +6,10 @@ carries structured context for logging and debugging.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 #: Why ``supersede_thought`` refused a call; see :class:`SupersessionError`.
 SupersessionReason = Literal[
@@ -19,9 +22,37 @@ SupersessionReason = Literal[
     "self_supersession",
 ]
 
+_ErrorT = TypeVar("_ErrorT", bound="EngravaError")
+
+
+def _restore(cls: type[_ErrorT], args: tuple[object, ...]) -> _ErrorT:
+    """Rebuild an engrava error for pickle and copy without running its constructor.
+
+    The constructors take structured arguments and format the message from
+    them, so calling one with the formatted ``args`` would fail or format the
+    message twice. This allocates the instance, gives it ``args`` and leaves
+    the attributes to the state that pickle or copy applies afterwards.
+
+    Args:
+        cls: The exact class of the error being rebuilt.
+        args: The ``args`` of the error being rebuilt.
+
+    Returns:
+        An instance of ``cls`` with ``args`` set and no other state yet.
+
+    """
+    instance = cls.__new__(cls)
+    BaseException.__init__(instance, *args)
+    return instance
+
 
 class EngravaError(Exception):
     """Base exception for all engrava domain errors.
+
+    Every subclass survives ``pickle``, ``copy.copy`` and ``copy.deepcopy``
+    with the same type, ``args`` and attributes, so an error raised in a
+    worker process reaches its parent unchanged. The cause, the context and
+    the traceback do not cross, as for any Python exception.
 
     Args:
         message: Human-readable error description.
@@ -31,6 +62,28 @@ class EngravaError(Exception):
     def __init__(self, message: str) -> None:
         self.message = message
         super().__init__(message)
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        Callable[[type[EngravaError], tuple[object, ...]], EngravaError],
+        tuple[type[EngravaError], tuple[object, ...]],
+        dict[str, Any],
+    ]:
+        """Rebuild any subclass from its class, ``args`` and attributes.
+
+        The restore never calls the subclass constructor, so a subclass needs
+        no reduction of its own while its state lives in ``__dict__`` and its
+        instances are allocated by ``cls.__new__(cls)``. A subclass with
+        ``__slots__``, a ``__new__`` that requires arguments, or an
+        ``ExceptionGroup`` base needs its own reduction.
+
+        Returns:
+            The restore function, its arguments, and the attribute dictionary
+            that pickle and copy apply to the restored instance.
+
+        """
+        return (_restore, (type(self), self.args), self.__dict__)
 
 
 class InvalidTransitionError(EngravaError):
@@ -94,15 +147,6 @@ class EdgeNotFoundError(EngravaError, ValueError):
     def __init__(self, edge_id: str) -> None:
         self.edge_id = edge_id
         super().__init__(f"Edge not found: {edge_id}")
-
-    def __reduce__(self) -> tuple[type[EdgeNotFoundError], tuple[str]]:
-        """Rebuild from the edge id, so a pickled copy keeps its message and ``args``.
-
-        Returns:
-            The class and the constructor arguments that recreate this error.
-
-        """
-        return (type(self), (self.edge_id,))
 
 
 class StaleDataError(EngravaError):
@@ -271,18 +315,6 @@ class SupersessionError(EngravaError, ValueError):
         self.predecessor_id = predecessor_id
         self.successor_id = successor_id
         super().__init__(message)
-
-    def __reduce__(self) -> tuple[type[SupersessionError], tuple[str, str, str, str]]:
-        """Rebuild from all four constructor arguments, so a copy or a pickle round-trips.
-
-        Returns:
-            The class and the constructor arguments that recreate this error.
-
-        """
-        return (
-            type(self),
-            (self.reason, self.predecessor_id, self.successor_id, self.message),
-        )
 
 
 class ReadOnlyViolationError(EngravaError):
@@ -903,10 +935,6 @@ class SchemaVersionError(EngravaError):
         self.reason = reason
         super().__init__(message)
 
-    def __reduce__(self) -> tuple[type[SchemaVersionError], tuple[int, str, str]]:
-        """Rebuild from all three constructor arguments, so a copy or a pickle round-trips."""
-        return (type(self), (self.current_version, self.reason, self.message))
-
     @classmethod
     def populated_sub_floor(cls, current_version: int, floor_version: int) -> SchemaVersionError:
         """Build the refusal for a populated database below the bootstrap floor.
@@ -1423,7 +1451,7 @@ column metadata_json holds a payload that cannot be decoded (ValidationError)
         record_id: str | None,
         columns: tuple[str, ...] = (),
         cause_types: tuple[str, ...] = (),
-        repair_blocked: bool = False,  # noqa: FBT001, FBT002 -- positional so a pickled copy rebuilds
+        repair_blocked: bool = False,  # noqa: FBT001, FBT002 -- part of the published positional signature
     ) -> None:
         self.record_kind: Literal["thought", "edge"] | None = record_kind
         self.record_id = record_id
@@ -1449,21 +1477,3 @@ column metadata_json holds a payload that cannot be decoded (ValidationError)
         else:
             message = f"{subject} cannot be decoded{causes}"
         super().__init__(message)
-
-    def __reduce__(self) -> tuple[type[CorruptRecordError], tuple[object, ...]]:
-        """Rebuild from the constructor arguments, so a pickled copy keeps every field.
-
-        Returns:
-            The class and the constructor arguments that recreate this error.
-
-        """
-        return (
-            type(self),
-            (
-                self.record_kind,
-                self.record_id,
-                self.columns,
-                self.cause_types,
-                self.repair_blocked,
-            ),
-        )

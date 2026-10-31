@@ -1109,6 +1109,10 @@ and logs one WARNING naming the record, and `update_thought()` returns its recor
 [A damaged stored record](error-handling.md#a-damaged-stored-record) to list the records, then repair or delete each, or
 `restore` a snapshot taken before the damage.
 
+**Fix: an Engrava exception survives `pickle` and `copy`.** Most of them used to raise `TypeError` or arrive
+with the message formatted twice. They now keep their type, message and attributes, so an error raised in a
+worker process reaches the parent unchanged. See [error handling](error-handling.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

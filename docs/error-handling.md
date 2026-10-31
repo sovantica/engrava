@@ -36,6 +36,13 @@ Engrava does not make every write idempotent.
 | `EngravaError` caught as the base class | Depends on the subclass; the base type says nothing about what committed | Handle the specific subclasses above first and put a base-class handler after them; treat anything that reaches it as unclassified | Not on the base type alone |
 | `ConnectionQuarantinedError` | The store instance is terminally unusable | Close it, create a new store over a fresh connection, then reconcile durable state | Never on the same store |
 
+Engrava's exceptions survive `pickle` and `copy` with their message and attributes, so an error
+raised in a worker process (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`, a task
+queue) reaches the parent with the same type, `args` and attributes, a caller-added attribute and
+an `add_note()` note included. The cause, the context and the traceback do not cross, as for any
+Python exception. Building one error from another's `args` (`type(error)(*error.args)`) is not
+supported, because the constructors take structured arguments; use `pickle` or `copy`.
+
 ## Caller, data, and configuration errors
 
 These failures require a changed request, not backoff:
