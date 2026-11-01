@@ -520,7 +520,9 @@ behind this build raises `SchemaVersionError` with the new reason `"behind_head_
 first), a missing file raises the new `ReadOnlyOpenError`, and so does a WAL database in a directory the process cannot
 write while no writer holds it open. A read-only open uses the NumPy vector backend, or the sqlite-vec index when
 `vector_backend` is `sqlite-vec` and the index can be told current (see the sqlite-vec index note below). Both are async
-context managers only; there is no awaited form. See
+context managers only; there is no awaited form. A configuration passed to either opener, or to `EngravaManager`, needs
+no `database_path`: the field is optional and `None` by default (a configuration loaded from YAML still carries one), so
+a strictly typed caller that reads `config.database_path` must handle `None`. See
 [Open a store from a path](api-reference.md#open-a-store-from-a-path) and
 [Serving a database read-only](deployment.md#serving-a-database-read-only).
 

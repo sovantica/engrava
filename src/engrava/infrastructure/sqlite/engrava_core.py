@@ -2857,9 +2857,15 @@ class SqliteEngravaCore:
         from engrava.config import load_config  # noqa: PLC0415
 
         config = load_config(config_path)
+        # A loaded configuration always names its database, so this only guards
+        # the type: the field is optional for callers that build one by hand.
+        database_path = config.database_path
+        if database_path is None:
+            msg = "'database.path' is required"
+            raise ConfigError(msg)
         return await cls._build_configured_store(
             config,
-            config.database_path,
+            database_path,
             embeddings=config.embeddings,
             embedding_provider=None,
             cycle_provider=cycle_provider,

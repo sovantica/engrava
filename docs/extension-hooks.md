@@ -142,14 +142,9 @@ store instantiates it with its default arguments (to pass a configured instance,
 build the store with the `hooks=` constructor keyword instead):
 
 ```python
-from pathlib import Path
-
 from engrava import DeriveGates, EngravaConfig, open_store
 
-# open_store's first argument names the database, so the configuration's own
-# path is ignored.
 config = EngravaConfig(
-    database_path=Path("engrava.db"),
     hooks_class="engrava.extensions.structural_split.StructuralSplitProducer",
     derive=DeriveGates(enabled=True),
 )

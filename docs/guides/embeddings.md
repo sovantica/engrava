@@ -49,8 +49,6 @@ Pass the provider to `open_store`, and turn auto-embed on in the configuration
 constructor takes the same two settings):
 
 ```python
-from pathlib import Path
-
 from engrava import (
     EmbeddingConfig,
     EngravaConfig,
@@ -59,12 +57,8 @@ from engrava import (
 )
 
 provider = SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")
-# auto_embed lives in the configuration; open_store's first argument names the
-# database, so the configuration's own path is ignored.
-config = EngravaConfig(
-    database_path=Path("engrava.db"),
-    embeddings=EmbeddingConfig(auto_embed=True),
-)
+# auto_embed lives in the configuration.
+config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
 async with open_store("engrava.db", config=config, embedding_provider=provider) as store:
     ...  # thoughts are embedded on write
 ```
@@ -139,13 +133,10 @@ cause under `require_embedding`. A create leaves no embedding; an update keeps t
 thought had, which may now be stale.
 
 ```python
-from pathlib import Path
-
 from engrava import EmbeddingConfig, EmbeddingGenerationError, EngravaConfig, open_store
 
 async def strict_ingest(provider: object, text: str) -> None:
     config = EngravaConfig(
-        database_path=Path("engrava.db"),
         embeddings=EmbeddingConfig(
             auto_embed=True,
             require_embedding=True,  # embed failure -> EmbeddingGenerationError
@@ -221,8 +212,6 @@ deduplication: see [the write-API guide](agent-memory.md) and the
 [API reference](../api-reference.md).
 
 ```python
-from pathlib import Path
-
 from engrava import (
     EmbeddingConfig,
     EngravaConfig,
@@ -234,10 +223,7 @@ from engrava import (
 )
 
 async def batch_ingest(provider: object, texts: list[str]) -> None:
-    config = EngravaConfig(
-        database_path=Path("engrava.db"),
-        embeddings=EmbeddingConfig(auto_embed=True),
-    )
+    config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
     async with open_store(
         "engrava.db",
         config=config,

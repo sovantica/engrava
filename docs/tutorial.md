@@ -26,7 +26,6 @@ the note above:
 import asyncio
 import hashlib
 import uuid
-from pathlib import Path
 
 from engrava import (
     CallbackProvider,
@@ -123,12 +122,8 @@ Wire the pieces into a `main()` and run it:
 ```python
 async def main():
     provider = CallbackProvider(callback=embed, dimension=32, model_name="tutorial")
-    # auto_embed lives in the configuration; open_store's first argument names the
-    # database, so the configuration's own path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        embeddings=EmbeddingConfig(auto_embed=True),
-    )
+    # auto_embed lives in the configuration.
+    config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
     async with open_store(":memory:", config=config, embedding_provider=provider) as store:
         notes = await ingest(store, NOTES)
 

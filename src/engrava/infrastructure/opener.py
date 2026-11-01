@@ -96,10 +96,11 @@ async def open_store(
             current working directory when the file is opened. ``":memory:"``
             opens a private in-memory database.
         config: An :class:`~engrava.config.EngravaConfig` whose settings are
-            wired. Its ``database_path`` is ignored; *database* is the file
-            opened. ``None`` means every setting at its default, which is the
-            store a configuration file holding only ``database.path`` gives:
-            the default search weights, WAL, no provider.
+            wired. It needs no ``database_path``, and one it carries is ignored;
+            *database* is the file opened. ``None`` means every setting at its
+            default, which is the store a configuration file holding only
+            ``database.path`` gives: the default search weights, WAL, no
+            provider.
         embedding_provider: A pre-built embedding provider used instead of one
             resolved from ``config.embeddings``.
         cycle_provider: Optional runtime-only cognitive-cycle source,
@@ -125,7 +126,7 @@ async def open_store(
 
     """
     path = _database_path(database)
-    effective = config if config is not None else EngravaConfig(database_path=path)
+    effective = config if config is not None else EngravaConfig()
     store = await SqliteEngravaCore._build_configured_store(  # noqa: SLF001
         effective,
         path,
@@ -247,8 +248,8 @@ async def open_read_only(
             ``":memory:"`` is refused.
         config: An :class:`~engrava.config.EngravaConfig` whose settings are
             wired (a caller passes ``config=load_config(path)`` for a
-            configuration file). Its ``database_path`` is ignored. ``None``
-            means every setting at its default.
+            configuration file). It needs no ``database_path``, and one it
+            carries is ignored. ``None`` means every setting at its default.
         embedding_provider: A pre-built embedding provider used to embed a query
             text, instead of one resolved from ``config.embeddings``.
         cycle_provider: Optional runtime-only cognitive-cycle source, forwarded
@@ -277,7 +278,7 @@ async def open_read_only(
     if str(path) == _IN_MEMORY:
         msg = "open_read_only cannot open ':memory:': an empty private database cannot be read-only"
         raise ValueError(msg)
-    effective = config if config is not None else EngravaConfig(database_path=path)
+    effective = config if config is not None else EngravaConfig()
     try:
         store = await SqliteEngravaCore._build_configured_store(  # noqa: SLF001
             effective,

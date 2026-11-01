@@ -150,8 +150,14 @@ def resolve_store_target(
 
     if cfg.config_path is not None:
         from engrava.config import load_config  # noqa: PLC0415
+        from engrava.config_validation import ConfigError  # noqa: PLC0415
 
         parsed = load_config(cfg.config_path)
+        # A loaded configuration always names its database, so this only guards
+        # the type: the field is optional for callers that build one by hand.
+        if parsed.database_path is None:
+            msg = "'database.path' is required"
+            raise ConfigError(msg)
         return ResolvedStore(
             db_path=parsed.database_path,
             source="config",

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from pathlib import Path
 
 import numpy as np
 
@@ -132,12 +131,7 @@ async def main() -> None:
     """Run the minimal agent demo."""
     # Hooks are named in the configuration by their dotted import path; this
     # module is importable under its own name, so the class path is built from it.
-    # open_store's first argument names the database, so the configuration's own
-    # path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        hooks_class=f"{__name__}.RecencyHooks",
-    )
+    config = EngravaConfig(hooks_class=f"{__name__}.RecencyHooks")
     async with open_store(":memory:", config=config) as store:
         # --- create thoughts ---
         thoughts: list[ThoughtRecord] = []

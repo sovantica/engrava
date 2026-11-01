@@ -41,16 +41,9 @@ Or with a configuration object passed to `open_store` (the manual
 switch):
 
 ```python
-from pathlib import Path
-
 from engrava import EngravaConfig, JournalConfig, open_store
 
-# open_store's first argument names the database, so the configuration's own
-# path is ignored.
-config = EngravaConfig(
-    database_path=Path("engrava.db"),
-    journal=JournalConfig(enabled=True),
-)
+config = EngravaConfig(journal=JournalConfig(enabled=True))
 async with open_store("engrava.db", config=config) as store:
     assert store.journal is not None  # the journal is on
 ```
@@ -310,7 +303,6 @@ one-time cost to every open. For periodic rather than on-open checking, call
 
 ```python
 import uuid
-from pathlib import Path
 
 from engrava import (
     EngravaConfig,
@@ -322,10 +314,7 @@ from engrava import (
     open_store,
 )
 
-config = EngravaConfig(
-    database_path=Path(":memory:"),
-    journal=JournalConfig(enabled=True),
-)
+config = EngravaConfig(journal=JournalConfig(enabled=True))
 async with open_store(":memory:", config=config) as store:
     note = ThoughtRecord(
         thought_id=str(uuid.uuid4()),

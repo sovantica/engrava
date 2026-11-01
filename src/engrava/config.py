@@ -1705,7 +1705,11 @@ class EngravaConfig:
     """Parsed configuration for ``SqliteEngravaCore``.
 
     Attributes:
-        database_path: Path to the SQLite database file.
+        database_path: Path to the SQLite database file, or ``None`` (default)
+            when the caller names the database elsewhere. ``open_store``,
+            ``open_read_only`` and ``EngravaManager`` open their own path and
+            ignore this one, so a configuration passed to them needs none; a
+            configuration loaded from YAML always carries one.
         wal_mode: Enable WAL journal mode for concurrent reads.
         hooks_class: Dotted import path to a ``EngravaHooksProtocol`` class.
         vector_backend: ``"numpy"`` (default brute-force) or ``"sqlite-vec"``
@@ -1746,7 +1750,7 @@ class EngravaConfig:
 
     """
 
-    database_path: Path
+    database_path: Path | None = None
     wal_mode: bool = True
     hooks_class: str | None = None
     vector_backend: str = "numpy"
@@ -1773,8 +1777,8 @@ class EngravaConfig:
         malformed YAML reject the same values identically (same :class:`ConfigError`).
 
         Raises:
-            ConfigError: When ``database_path`` is not a :class:`~pathlib.Path`,
-                ``wal_mode`` / ``extension_discover`` is not a ``bool``,
+            ConfigError: When ``database_path`` is neither a :class:`~pathlib.Path`
+                nor ``None``, ``wal_mode`` / ``extension_discover`` is not a ``bool``,
                 ``vector_backend`` is not a recognised backend,
                 ``embedding_dimension`` is not a positive integer, ``hooks_class`` is
                 neither a string nor ``None``, ``extension_manifest_paths`` is not a
@@ -1786,8 +1790,8 @@ class EngravaConfig:
         # this module controls and every field this object retains is the
         # value that was checked.
         _own_config_fields(self)
-        if not isinstance(self.database_path, Path):
-            msg = "EngravaConfig.database_path must be a Path"
+        if self.database_path is not None and not isinstance(self.database_path, Path):
+            msg = "EngravaConfig.database_path must be a Path or None"
             raise ConfigError(msg)
         _require_bool(self.wal_mode, "EngravaConfig.wal_mode")
         if self.vector_backend not in ("numpy", "sqlite-vec"):

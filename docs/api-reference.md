@@ -36,11 +36,12 @@ exist (the parent directory must exist) and brings an existing database to the
 current schema, running the extension migrations the configuration names, the
 same open `SqliteEngravaCore.from_config()` does.
 
-- `config`: an `EngravaConfig` whose settings are wired. Its `database_path` is
-  ignored; `database` is the file opened. `None` means every setting at its
-  default, which is the store a configuration file holding only `database.path`
-  gives: the default `SearchConfig`, WAL, no embedding provider. For a
-  configuration file, pass `config=load_config("engrava.yaml")`.
+- `config`: an `EngravaConfig` whose settings are wired. It needs no
+  `database_path`, and one it carries is ignored; `database` is the file opened.
+  `None` means every setting at its default, which is the store a configuration
+  file holding only `database.path` gives: the default `SearchConfig`, WAL, no
+  embedding provider. For a configuration file, pass
+  `config=load_config("engrava.yaml")`.
 - `embedding_provider`: a pre-built provider used instead of one resolved from
   `config.embeddings`.
 - `cycle_provider`, `write_lock_acquire_timeout_seconds` and
@@ -1333,7 +1334,7 @@ specialist guide for operational detail.
 
 | Export | Purpose |
 |---|---|
-| `EngravaConfig` | Root typed configuration returned by `load_config` |
+| `EngravaConfig` | Root typed configuration returned by `load_config`. `database_path` is optional and `None` by default; a loaded configuration always carries one, and `open_store`, `open_read_only` and `EngravaManager` use their own path |
 | `SearchConfig` | Hybrid-search weights, half-lives, graph/reflection controls, and candidate-pool bounds |
 | `DreamingConfig`, `DreamingGates` | Consolidation settings and eligibility gates |
 | `EmbeddingConfig` | Embedding provider and model settings |

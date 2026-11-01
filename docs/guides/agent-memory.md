@@ -40,8 +40,6 @@ production pass a real provider such as `SentenceTransformerProvider` or
 [`engrava.yaml`](../configuration.md)):
 
 ```python
-from pathlib import Path
-
 from engrava import CallbackProvider, EmbeddingConfig, EngravaConfig, open_store
 
 provider = CallbackProvider(
@@ -49,12 +47,8 @@ provider = CallbackProvider(
     dimension=64,
     model_name="demo",
 )
-# auto_embed lives in the configuration; open_store's first argument names the
-# database, so the configuration's own path is ignored.
-config = EngravaConfig(
-    database_path=Path("agent-memory.db"),
-    embeddings=EmbeddingConfig(auto_embed=True),
-)
+# auto_embed lives in the configuration.
+config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
 # A file path persists across runs; the schema is applied when it opens and the
 # connection closes when the block ends.
 async with open_store("agent-memory.db", config=config, embedding_provider=provider) as store:

@@ -143,7 +143,6 @@ caller-created clarification task. No LLM is involved.
 ```python
 import asyncio
 import uuid
-from pathlib import Path
 
 from engrava import (
     EdgeRecord,
@@ -189,12 +188,8 @@ def incompatible_single_value_claims(
 
 
 async def main() -> None:
-    # The journal is enabled through the configuration; open_store's first
-    # argument names the database, so the configuration's own path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        journal=JournalConfig(enabled=True),
-    )
+    # The journal is enabled through the configuration.
+    config = EngravaConfig(journal=JournalConfig(enabled=True))
     async with open_store(":memory:", config=config) as store:
         crm_evidence = await store.create_thought(
             ThoughtRecord(

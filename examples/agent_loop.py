@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from pathlib import Path
 
 from engrava import (
     ActionRecord,
@@ -176,12 +175,8 @@ async def main() -> None:
         dimension=EMBED_DIM,
         model_name="demo-deterministic",
     )
-    # auto_embed lives in the configuration; open_store's first argument names the
-    # database, so the configuration's own path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        embeddings=EmbeddingConfig(auto_embed=True),
-    )
+    # auto_embed lives in the configuration.
+    config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
     async with open_store(":memory:", config=config, embedding_provider=provider) as store:
         dreaming = DreamingExtension(
             config=DreamingConfig(

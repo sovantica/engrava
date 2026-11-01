@@ -66,7 +66,6 @@ if TYPE_CHECKING:
 #: argument missing from here fails loudly at construction rather than silently
 #: dropping out of any enumeration built on it.
 _REQUIRED_ARGS: dict[str, dict[str, object]] = {
-    "EngravaConfig": {"database_path": Path("./t.db")},
     "ServicesConfig": {"data_dir": Path("./data")},
     "EngravaCLIConfig": {"db_path": Path("./engrava.db")},
 }
@@ -560,7 +559,7 @@ class TestNewlyValidatedDataclasses:
             ServicesConfig(data_dir=Path("./d"), configs={"main": 123})  # type: ignore[dict-item]
 
     def test_engrava_non_path_database(self) -> None:
-        with pytest.raises(ConfigError, match="database_path"):
+        with pytest.raises(ConfigError, match="database_path must be a Path or None"):
             EngravaConfig(database_path="./t.db")  # type: ignore[arg-type]
 
     def test_engrava_bad_nested_type(self) -> None:
@@ -953,6 +952,7 @@ _NONE_DEFAULT_SAMPLES: dict[tuple[str, str], object] = {
     ("EmbeddingConfig", "api_key"): "a-key",
     ("EmbeddingConfig", "query_prefix"): "q: ",
     ("EmbeddingConfig", "document_prefix"): "d: ",
+    ("EngravaConfig", "database_path"): Path("./t.db"),
     ("EngravaConfig", "hooks_class"): "engrava.domain.protocols.hooks.DefaultEngravaHooks",
     ("TTLConfig", "default_ttl_seconds"): 60,
 }

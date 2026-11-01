@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
-from pathlib import Path
 
 from engrava import (
     DreamingConfig,
@@ -121,12 +120,8 @@ async def main() -> None:
     )
 
     provider = SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")
-    # auto_embed lives in the configuration; open_store's first argument names the
-    # database, so the configuration's own path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        embeddings=EmbeddingConfig(auto_embed=True),
-    )
+    # auto_embed lives in the configuration.
+    config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
     async with open_store(":memory:", config=config, embedding_provider=provider) as store:
         for index, content in enumerate(PERCEPTS):
             await store.create_thought(_percept_thought(f"p{index:02d}", content, cycle=index))

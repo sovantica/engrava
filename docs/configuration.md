@@ -258,6 +258,11 @@ provider = resolve_embedding_provider(config.embeddings)
 | `database.path` | `str` | **required** | Path to the SQLite database file (no default: omitting it raises `ConfigError`) |
 | `database.wal_mode` | `bool` | `true` | Enable WAL journal mode for concurrent reads |
 
+In Python, `EngravaConfig.database_path` is optional and `None` by default. A
+configuration loaded from this file always carries the path above, while
+`open_store()`, `open_read_only()` and `EngravaManager` open a path of their
+own, so a configuration built for them needs none.
+
 ### `search`
 
 Controls hybrid search behavior (FTS5 + vector + recency + priority).

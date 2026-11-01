@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from pathlib import Path
 
 from engrava import (
     CallbackProvider,
@@ -104,12 +103,8 @@ async def search(store: SqliteEngravaCore, query: str, cycle: int) -> None:
 async def main() -> None:
     """Build the notes memory and run a search over it."""
     provider = CallbackProvider(callback=embed, dimension=EMBED_DIM, model_name="tutorial")
-    # auto_embed lives in the configuration; open_store's first argument names the
-    # database, so the configuration's own path is ignored.
-    config = EngravaConfig(
-        database_path=Path(":memory:"),
-        embeddings=EmbeddingConfig(auto_embed=True),
-    )
+    # auto_embed lives in the configuration.
+    config = EngravaConfig(embeddings=EmbeddingConfig(auto_embed=True))
     async with open_store(":memory:", config=config, embedding_provider=provider) as store:
         notes = await ingest(store, NOTES)
 
