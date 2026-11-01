@@ -6,7 +6,7 @@
     },
     "_configure_vector_backend": {
       "kind": "coroutine function",
-      "signature": "(self, *, backend_name: 'str', embedding_dimension: 'int') -> 'None'"
+      "signature": "(self, *, backend_name: 'str', embedding_dimension: 'int', budget: 'ContentionBudget | None' = None) -> 'None'"
     },
     "_probe_fts": {
       "kind": "coroutine function",

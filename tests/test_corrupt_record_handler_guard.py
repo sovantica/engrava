@@ -118,6 +118,14 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
     ),
     (
         "engrava/infrastructure/sqlite/contention.py",
+        "ContentionBudget.commit_or_roll_back",
+    ): Allowed(
+        "commits engrava's own connection under the budget and rolls the transaction back; "
+        "re-raises its error, which only a cancellation delivered to the rollback outranks "
+        "(chained from it)"
+    ),
+    (
+        "engrava/infrastructure/sqlite/contention.py",
         "ContentionBudget.write_unit",
     ): Allowed(
         "runs the body it is given under engrava's own migration transaction and rolls it "

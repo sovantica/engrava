@@ -373,10 +373,11 @@ class LifecycleService:
                             if self._core._journal is not None
                             else None
                         )
-                        # Capture the embedding rowid before the delete drops the
-                        # embedding row; the vec0 vector is not FK-reachable and
-                        # would otherwise linger as a ghost.
+                        # Capture the embedding rowids before the delete drops the
+                        # embedding rows; the vec0 vectors are not FK-reachable and
+                        # would otherwise linger as ghosts.
                         vec_rowid = await self._core._embedding_rowid_for_thought(tid)
+                        carrier_rowids = await self._core._embedding_carrier_rowids(tid)
                         # Parent delete and explicit child deletes under one
                         # savepoint — see _delete_thought_atomic for why. Its return
                         # value must be honoured, not ignored: a RAISE(IGNORE)
@@ -384,11 +385,16 @@ class LifecycleService:
                         # a purge or journal append for a parent that still
                         # exists would purge a live vector and record false
                         # history.
-                        result = await self._core._delete_thought_atomic(tid)
+                        async with self._core._vector_mirror():
+                            result = await self._core._delete_thought_atomic(tid)
+                            if result.deleted:
+                                await self._core._purge_orphan_vector(vec_rowid)
+                                await self._core._purge_other_carrier_vectors(
+                                    carrier_rowids, handled=vec_rowid
+                                )
                         wrote_anything = result.wrote_anything or wrote_anything
                         if not result.deleted:
                             continue
-                        await self._core._purge_orphan_vector(vec_rowid)
                         if self._core._journal is not None and before_row is not None:
                             await self._core._journal.append(
                                 mutation_type="DELETE_THOUGHT",
@@ -1107,6 +1113,7 @@ class LifecycleService:
             if before_row is None:
                 continue
             vec_rowid = await self._core._embedding_rowid_for_thought(thought.thought_id)
+            carrier_rowids = await self._core._embedding_carrier_rowids(thought.thought_id)
             # Parent delete and explicit child deletes under one savepoint —
             # see _delete_thought_atomic for why. Its own ``wrote_anything``
             # is folded in unconditionally (mirroring cleanup_expired's
@@ -1116,11 +1123,14 @@ class LifecycleService:
             # a future orphan-sweep-only case reporting ``True`` here must
             # still count as a surviving write for run_hygiene's own
             # finalization, even though it does not advance ``gc_count``.
-            result = await self._core._delete_thought_atomic(thought.thought_id)
+            async with self._core._vector_mirror():
+                result = await self._core._delete_thought_atomic(thought.thought_id)
+                if result.deleted:
+                    await self._core._purge_orphan_vector(vec_rowid)
+                    await self._core._purge_other_carrier_vectors(carrier_rowids, handled=vec_rowid)
             wrote_anything = result.wrote_anything or wrote_anything
             if not result.deleted:
                 continue
-            await self._core._purge_orphan_vector(vec_rowid)
             gc_count += 1
             if self._core._journal is not None:
                 await self._core._journal.append(

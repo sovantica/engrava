@@ -2236,16 +2236,16 @@ class TestBootstrapAtomicity:
         """A pre-existing older-shape core table must not end up stamped head.
 
         This is the *cross-version* counterpart to
-        ``test_bootstrap_failure_leaves_version_unstamped_and_retryable``
-        above: that test interrupts **this build's own** bootstrap and shows a
-        retry converges cleanly, because every table it half-created already
-        has this build's full column set. Here the database instead comes
-        from an **older build** whose own bootstrap died before its stamp —
-        a real v20 schema (reconstructed the same way
+        ``test_bootstrap_failure_rolls_back_completely_and_a_retry_bootstraps_cleanly``
+        above: that test interrupts **this build's own** bootstrap, which rolls
+        back as a whole and leaves the empty file a retry starts from. Here the
+        database instead comes from an **older build** whose own bootstrap
+        died before its stamp and kept what it had created: a real v20 schema
+        (reconstructed the same way
         ``test_migration_upgrade_chains.py`` reconstructs every historical
         shape) with zero rows and ``user_version = 0``.
 
-        ``schema_core.sql`` is pure ``CREATE ... IF NOT EXISTS``, so run
+        ``schema_core.sql`` is idempotent (``CREATE ... IF NOT EXISTS``), so run
         against that file it leaves the pre-existing v20-shape ``thought`` /
         ``edge`` / ``action`` tables — missing the ``revision`` column —
         completely untouched, while its own unconditional trailing

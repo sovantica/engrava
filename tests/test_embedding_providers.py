@@ -2250,7 +2250,10 @@ class TestProviderMissingRequiredMember:
         # The whole point of this call is to write the embedding-model lock. It
         # must not have written a partial one on the way to raising, or a later
         # conformant provider would collide with a lock nobody agreed to.
-        cursor = await db.execute("SELECT key, value FROM _metadata")
+        cursor = await db.execute(
+            "SELECT key, value FROM _metadata "
+            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation')"
+        )
         assert await cursor.fetchall() == []
         assert excinfo.value.provider_class == "_PrivateDimensionProvider"
         assert excinfo.value.member == "dimension"
@@ -2272,7 +2275,10 @@ class TestProviderMissingRequiredMember:
         with pytest.raises(AttributeError) as excinfo:
             await store.verify_embedding_model()
 
-        cursor = await db.execute("SELECT key, value FROM _metadata")
+        cursor = await db.execute(
+            "SELECT key, value FROM _metadata "
+            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation')"
+        )
         assert await cursor.fetchall() == []
         assert not isinstance(excinfo.value, EmbeddingProviderContractError)
         assert "model_name" in str(excinfo.value)

@@ -495,6 +495,20 @@ class RetrievalEngine:
                 effective_fetch,
                 threshold,
             )
+            if results is None:
+                # The index is not current (a write that did not mirror it, or a table
+                # that is gone): the exact search answers, from the embedding table.
+                results = await self._search_similar_numpy(
+                    query_vector,
+                    top_k,
+                    threshold,
+                    include_archived=include_archived,
+                    _filter_clause=_filter_clause,
+                )
+                await self._core._metrics.record_search_latency(
+                    (_time.perf_counter() - _t_start) * 1000
+                )
+                return results
             filtered = await self._filter_expired_results(
                 results,
                 include_archived=include_archived,

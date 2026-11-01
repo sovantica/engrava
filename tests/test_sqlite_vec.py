@@ -56,7 +56,7 @@ class TestSqliteVecSearchBackend:
 
     async def test_sync_embeddings_empty(self) -> None:
         cursor = AsyncMock()
-        cursor.fetchall.return_value = []
+        cursor.fetchmany.return_value = []
         # The reconcile prune reuses the same mocked cursor; give it a real
         # ``rowcount`` (0 orphans) so the "any work?" check is a plain int.
         cursor.rowcount = 0
@@ -66,14 +66,15 @@ class TestSqliteVecSearchBackend:
         backend = SqliteVecSearchBackend(dimension=4)
         count = await backend.sync_embeddings(db)
         assert count == 0
+        db.executemany.assert_not_awaited()
 
     async def test_sync_embeddings_backfills(self) -> None:
         vec = [0.1, 0.2, 0.3, 0.4]
         blob = struct.pack("4f", *vec)
-        row = {"rowid": 1, "dimension": 4, "vector_blob": blob}
 
         cursor_select = AsyncMock()
-        cursor_select.fetchall.return_value = [row]
+        # One batch of one row, then the end of the rows.
+        cursor_select.fetchmany.side_effect = [[(1, blob)], []]
         # The reconcile prune reuses the same mocked cursor; 0 orphans pruned.
         cursor_select.rowcount = 0
 
@@ -83,75 +84,103 @@ class TestSqliteVecSearchBackend:
         backend = SqliteVecSearchBackend(dimension=4)
         count = await backend.sync_embeddings(db)
         assert count == 1
+        # The stored float32 blob goes in as it is, in one batched write.
+        db.executemany.assert_awaited_once()
+        sql, rows = db.executemany.await_args.args
+        assert "INSERT OR IGNORE INTO embedding_vec" in sql
+        assert rows == [(1, blob)]
         db.commit.assert_awaited_once()
 
     async def test_search_empty(self) -> None:
-        cursor = AsyncMock()
-        cursor.fetchall.return_value = []
+        # With no neighbour the statement of an untracked backend returns no row.
         db = AsyncMock()
-        db.execute.return_value = cursor
+        db.execute_fetchall.return_value = []
 
         backend = SqliteVecSearchBackend(dimension=4)
         results = await backend.search(db, [0.1, 0.2, 0.3, 0.4])
         assert results == []
+        db.execute_fetchall.assert_awaited_once()
 
     async def test_search_returns_results(self) -> None:
-        vec_cursor = AsyncMock()
-        vec_cursor.fetchall.return_value = [
-            {"rowid": 1, "distance": 0.5},
-            {"rowid": 2, "distance": 0.9},
-        ]
-        id_cursor = AsyncMock()
-        id_cursor.fetchall.return_value = [
-            {"rowid": 1, "owner_id": "t-aaa"},
-            {"rowid": 2, "owner_id": "t-bbb"},
-        ]
-
-        call_count = 0
-
-        async def mock_execute(*args: object, **kwargs: object) -> AsyncMock:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return vec_cursor
-            return id_cursor
-
         db = AsyncMock()
-        db.execute = mock_execute
+        db.execute_fetchall.return_value = [("t-aaa", 0.5), ("t-bbb", 0.9)]
 
         backend = SqliteVecSearchBackend(dimension=4)
         results = await backend.search(db, [0.1, 0.2, 0.3, 0.4], top_k=10)
+        assert results is not None
         assert len(results) == 2
         # First result should have higher similarity (smaller distance)
         assert results[0][0] == "t-aaa"
         assert results[0][1] > results[1][1]
+        # One statement does the whole read; nothing else runs on the connection.
+        db.execute_fetchall.assert_awaited_once()
+        db.execute.assert_not_called()
+
+    async def test_search_skips_a_hit_with_no_live_owner(self) -> None:
+        db = AsyncMock()
+        db.execute_fetchall.return_value = [(None, 0.1), ("t-live", 0.2)]
+
+        backend = SqliteVecSearchBackend(dimension=4)
+        results = await backend.search(db, [0.1, 0.2, 0.3, 0.4])
+        assert results is not None
+        assert [owner for owner, _ in results] == ["t-live"]
 
     async def test_search_threshold_filters(self) -> None:
-        vec_cursor = AsyncMock()
-        # cosine distance=0.8 → similarity = 1 - 0.8 = 0.2, below threshold 0.5
-        vec_cursor.fetchall.return_value = [
-            {"rowid": 1, "distance": 0.8},
-        ]
-        id_cursor = AsyncMock()
-        id_cursor.fetchall.return_value = [
-            {"rowid": 1, "owner_id": "t-aaa"},
-        ]
-
-        call_count = 0
-
-        async def mock_execute(*args: object, **kwargs: object) -> AsyncMock:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return vec_cursor
-            return id_cursor
-
+        # cosine distance=0.8 -> similarity = 1 - 0.8 = 0.2, below threshold 0.5
         db = AsyncMock()
-        db.execute = mock_execute
+        db.execute_fetchall.return_value = [("t-aaa", 0.8)]
 
         backend = SqliteVecSearchBackend(dimension=4)
         results = await backend.search(db, [0.1, 0.2, 0.3, 0.4], threshold=0.5)
         assert results == []
+
+    async def test_an_untracked_backend_reads_no_counts(self) -> None:
+        db = AsyncMock()
+        db.execute_fetchall.return_value = [("t-aaa", 0.5)]
+
+        backend = SqliteVecSearchBackend(dimension=4)
+        results = await backend.search(db, [0.1, 0.2, 0.3, 0.4])
+        assert results == [("t-aaa", 0.5)]
+        sql, params = db.execute_fetchall.await_args.args
+        assert "_metadata" not in sql
+        assert len(params) == 2  # the query vector and k
+
+    async def test_a_tracked_backend_serves_only_a_current_index(self) -> None:
+        db = AsyncMock()
+        backend = SqliteVecSearchBackend(dimension=4, tracked=True)
+
+        db.execute_fetchall.return_value = [("9", "9", "t-aaa", 0.5)]
+        assert await backend.search(db, [0.1, 0.2, 0.3, 0.4]) == [("t-aaa", 0.5)]
+
+        for stale in (("9", "8"), ("9", "-1"), (None, None), ("9", None), ("x", "x")):
+            db.execute_fetchall.return_value = [(*stale, "t-aaa", 0.5)]
+            assert await backend.search(db, [0.1, 0.2, 0.3, 0.4]) is None, stale
+
+    async def test_a_tracked_backend_without_the_table_defers_to_the_caller(self) -> None:
+        db = AsyncMock()
+        db.execute_fetchall.side_effect = sqlite3.OperationalError("no such table: embedding_vec")
+
+        tracked = SqliteVecSearchBackend(dimension=4, tracked=True)
+        assert await tracked.search(db, [0.1, 0.2, 0.3, 0.4]) is None
+
+        untracked = SqliteVecSearchBackend(dimension=4)
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            await untracked.search(db, [0.1, 0.2, 0.3, 0.4])
+
+    async def test_any_other_failure_propagates_from_a_tracked_backend(self) -> None:
+        db = AsyncMock()
+        db.execute_fetchall.side_effect = sqlite3.OperationalError("Dimension mismatch")
+
+        tracked = SqliteVecSearchBackend(dimension=4, tracked=True)
+        with pytest.raises(sqlite3.OperationalError, match="Dimension mismatch"):
+            await tracked.search(db, [0.1, 0.2, 0.3, 0.4])
+
+    async def test_search_for_no_neighbours_reads_nothing(self) -> None:
+        db = AsyncMock()
+
+        backend = SqliteVecSearchBackend(dimension=4, tracked=True)
+        assert await backend.search(db, [0.1, 0.2, 0.3, 0.4], top_k=0) == []
+        db.execute_fetchall.assert_not_called()
 
 
 # ------------------------------------------------------------------
@@ -273,32 +302,15 @@ class TestUpsertEmbedding:
 class TestSearchCosineConversion:
     async def test_cosine_similarity_formula(self) -> None:
         """Verify similarity = 1 - distance (cosine metric)."""
-        vec_cursor = AsyncMock()
-        vec_cursor.fetchall.return_value = [
-            {"rowid": 1, "distance": 0.2},
-        ]
-        id_cursor = AsyncMock()
-        id_cursor.fetchall.return_value = [
-            {"rowid": 1, "owner_id": "t-cos"},
-        ]
-
-        call_count = 0
-
-        async def mock_execute(*args: object, **kwargs: object) -> AsyncMock:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return vec_cursor
-            return id_cursor
-
         db = AsyncMock()
-        db.execute = mock_execute
+        db.execute_fetchall.return_value = [("t-cos", 0.2)]
 
         backend = SqliteVecSearchBackend(dimension=4)
         results = await backend.search(db, [0.1, 0.2, 0.3, 0.4])
+        assert results is not None
         assert len(results) == 1
         assert results[0][0] == "t-cos"
-        # distance=0.2 → similarity = 1 - 0.2 = 0.8
+        # distance=0.2 -> similarity = 1 - 0.2 = 0.8
         assert abs(results[0][1] - 0.8) < 1e-9
 
 

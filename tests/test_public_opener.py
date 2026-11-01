@@ -706,6 +706,7 @@ def setup_calls(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
     watch(SqliteEngravaCore, "verify_journal")
     watch(ExtensionMigrationRunner, "apply_pending")
     watch(SqliteVecSearchBackend, "ensure_index")
+    watch(SqliteVecSearchBackend, "prepare_index")
     watch(SqliteVecSearchBackend, "sync_embeddings")
     watch(SqliteVecSearchBackend, "upsert_embedding")
     return calls
@@ -946,7 +947,8 @@ class TestReadOnlyNeverWrites:
                 assert type(inner._hooks).__name__ == "OpenerHooks"
                 assert inner._ttl_check_every_n == 0
                 assert inner._access_tracking_enabled is False
-                assert inner._vector_backend is None
+                # A seeded sqlite-vec index is current, so the read-only store binds it.
+                assert (inner._vector_backend is not None) is (backend == "sqlite-vec")
                 hybrid = await view.search_hybrid("harbour")
                 fetched = await view.get_thought("t-vector")
                 listed = await view.list_thoughts(limit=10)
@@ -971,6 +973,7 @@ class TestReadOnlyNeverWrites:
         assert setup_calls["_ensure_embedding_model_lock"] == 0
         assert setup_calls["ensure_index"] == 0
         assert setup_calls["sync_embeddings"] == 0
+        assert setup_calls["prepare_index"] == 0
         assert setup_calls["upsert_embedding"] == 0
         assert setup_calls["verify_journal"] == 1, "journal.verify_on_open is applied (it reads)"
 
@@ -1108,14 +1111,15 @@ async def _store_corpus(writer: SqliteEngravaCore) -> None:
 @needs_sqlite_vec
 @pytest.mark.parametrize("scenario", _INDEX_SCENARIOS)
 class TestReadOnlyVectorBackend:
-    """A read-only open reads vectors from the ``embedding`` table, never the index."""
+    """A read-only open binds the index, and each search leaves a stale one for NumPy."""
 
-    async def test_numpy_is_used_whatever_state_the_index_is_in(
+    async def test_searches_are_right_whatever_state_the_index_is_in(
         self,
         scenario: str,
         tmp_path: Path,
         setup_calls: Counter[str],
         caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         path = tmp_path / "vec.db"
         current = await _build_index_scenario(path, scenario)
@@ -1126,18 +1130,30 @@ class TestReadOnlyVectorBackend:
         )
         with caplog.at_level(logging.INFO):
             async with open_read_only(path, config=config) as view:
-                assert view._inner._vector_backend is None
+                backend = view._inner._vector_backend
+                assert backend is not None
+                assert backend.tracked is True
+                numpy_searches = 0
+                real_numpy = view._inner._retrieval._search_similar_numpy
+
+                async def counting(*args: object, **kwargs: object) -> object:
+                    nonlocal numpy_searches
+                    numpy_searches += 1
+                    return await real_numpy(*args, **kwargs)  # type: ignore[arg-type]
+
+                monkeypatch.setattr(view._inner._retrieval, "_search_similar_numpy", counting)
                 for thought_id, vector in current.items():
                     hits = await view.search_similar(vector, top_k=1)
                     assert [hit[0] for hit in hits] == [thought_id], thought_id
                     assert hits[0][1] == pytest.approx(1.0)
 
+        # A current index answers every search; a stale or empty one answers none.
+        assert numpy_searches == (0 if scenario == "complete" else len(current))
         assert setup_calls["ensure_index"] == 0
         assert setup_calls["sync_embeddings"] == 0
+        assert setup_calls["prepare_index"] == 0
         assert setup_calls["upsert_embedding"] == 0
-        lines = [r.getMessage() for r in caplog.records if "NumPy vector backend" in r.getMessage()]
-        assert len(lines) == 1
-        assert "sqlite-vec" in lines[0]
+        assert not [r for r in caplog.records if "NumPy vector backend" in r.getMessage()]
         assert _logical_snapshot(path) == before
 
     async def test_numpy_configured_logs_nothing_about_the_backend(

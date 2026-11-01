@@ -20,6 +20,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import reprlib
 import sqlite3
 import struct
@@ -30,6 +31,7 @@ from itertools import islice
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Final,
     Literal,
     NamedTuple,
@@ -143,7 +145,9 @@ from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevoca
 from engrava.infrastructure.sqlite.contention import (
     CONNECTION_SETUP_STEP,
     SCHEMA_SETUP_STEP,
+    VECTOR_INDEX_SETUP_STEP,
     ContentionBudget,
+    is_busy_error,
 )
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
@@ -1813,6 +1817,16 @@ class SqliteEngravaCore:
 
     """
 
+    #: Whether every write path of this class keeps the sqlite-vec index current:
+    #: a change to an ``embedding`` row is mirrored into ``embedding_vec`` in the
+    #: same unit, and a thought delete mirrors every ``embedding`` row the thought
+    #: owned. Only a class that does declares it, and a subclass inherits the
+    #: declaration. The vector backend counts the changes it mirrors, rebuilds a
+    #: stale index and lets a read-only open bind sqlite-vec only for such a
+    #: class; any other class that opens a database with the counters in it
+    #: keeps the backend it always had.
+    _KEEPS_VECTOR_INDEX_CURRENT: ClassVar[bool] = True
+
     def __init__(  # noqa: PLR0915 -- one statement per collaborator it constructs; more
         # collaborators are still being carved out of this class, so this constructor
         # keeps gaining one wiring line at a time. Splitting this body would not shrink
@@ -2397,9 +2411,12 @@ class SqliteEngravaCore:
                 connection and the database is never written: no
                 ``journal_mode`` switch, no ``ensure_schema()`` or extension
                 migration, no ``verify_embedding_model()``, access tracking and
-                the TTL cadence off, and the NumPy vector backend whatever
-                ``config.vector_backend`` says (no ``ensure_index()``,
-                ``sync_embeddings()`` or ``upsert_embedding()``). The stamped
+                the TTL cadence off, and a vector backend that never writes
+                (no ``ensure_index()``, ``sync_embeddings()`` or ``upsert_embedding()``):
+                NumPy, or, when ``config.vector_backend`` is ``sqlite-vec`` and
+                the database has a sqlite-vec index of the configured width and
+                the counters that tell whether it is current, that index, which
+                every search checks and leaves for NumPy when it is behind. The stamped
                 ``user_version`` is read first: a database above head raises
                 ``SchemaVersionError.newer_than_head`` and one below head
                 raises ``SchemaVersionError.behind_head_read_only``. A missing
@@ -2593,13 +2610,18 @@ class SqliteEngravaCore:
                         db_path,
                     )
 
-            await store._configure_vector_backend(
-                backend_name=(
-                    cls._read_only_vector_backend_name(config.vector_backend, db_path)
-                    if read_only
-                    else config.vector_backend
-                ),
-                embedding_dimension=config.embedding_dimension,
+            await (
+                store._configure_read_only_vector_backend(
+                    configured=config.vector_backend,
+                    embedding_dimension=config.embedding_dimension,
+                    db_path=db_path,
+                )
+                if read_only
+                else store._configure_vector_backend(
+                    backend_name=config.vector_backend,
+                    embedding_dimension=config.embedding_dimension,
+                    budget=budget,
+                )
             )
         except BaseException:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives
@@ -2691,30 +2713,96 @@ class SqliteEngravaCore:
         if stamped < CORE_SCHEMA_HEAD_VERSION:
             raise SchemaVersionError.behind_head_read_only(stamped, CORE_SCHEMA_HEAD_VERSION)
 
-    @staticmethod
-    def _read_only_vector_backend_name(configured: str, db_path: Path) -> str:
-        """Return the vector backend a read-only open uses: always NumPy.
+    async def _configure_read_only_vector_backend(
+        self,
+        *,
+        configured: str,
+        embedding_dimension: int,
+        db_path: Path,
+    ) -> None:
+        """Choose the vector backend of a read-only open, without writing anything.
 
-        An existing sqlite-vec index can be empty or stale (a writer on the NumPy
-        backend re-embeds a row in place without touching it), and setting one up
-        writes. NumPy reads the ``embedding`` table, so its results are right
-        whatever state the index is in. A configured ``sqlite-vec`` logs one line.
+        A store configured for NumPy uses it. A store configured for ``sqlite-vec``
+        binds the existing index when every one of these holds, and uses NumPy,
+        with one log line saying why, when one does not:
+
+        * this class keeps the index current and the database carries both counters
+          (see :meth:`_tracks_vector_index_currency`), so each search can tell for
+          itself whether the index is current;
+        * the ``embedding_vec`` table exists and was created at
+          *embedding_dimension*;
+        * the sqlite-vec extension loads.
+
+        A database still busy after the connection's busy timeout while these are
+        read is the same as one that fails them: the store uses NumPy, without a
+        retry, and the log line says so. NumPy reads the ``embedding`` table itself,
+        so that direction never serves a stale vector.
+
+        Nothing here creates, fills or repairs the index: a bound index that is
+        behind its table is not used, because every search of a tracked backend
+        checks the counters in the same statement and answers with NumPy when they
+        differ.
 
         Args:
             configured: The backend name the configuration asks for.
+            embedding_dimension: The vector width the configuration asks for.
             db_path: The database file, named in the log line.
 
-        Returns:
-            ``"numpy"``.
-
         """
-        if isinstance(configured, str) and own_str(configured) == "sqlite-vec":
+        if not (isinstance(configured, str) and own_str(configured) == "sqlite-vec"):
+            await self._configure_numpy_vector_backend(embedding_dimension)
+            return
+        from engrava.infrastructure.sqlite.vector_sqlite_vec import (  # noqa: PLC0415
+            SqliteVecSearchBackend,
+            load_sqlite_vec,
+        )
+
+        reason = await self._read_only_index_problem(embedding_dimension)
+        if reason is None and not await load_sqlite_vec(self._db):
+            reason = "the sqlite-vec extension cannot be loaded"
+        if reason is not None:
             logger.info(
                 "Read-only open of %s uses the NumPy vector backend, not the "
-                "configured sqlite-vec index",
+                "configured sqlite-vec index: %s",
                 db_path,
+                reason,
             )
-        return "numpy"
+            await self._configure_numpy_vector_backend(embedding_dimension)
+            return
+        self._vector_backend = SqliteVecSearchBackend(embedding_dimension, tracked=True)
+
+    async def _read_only_index_problem(self, embedding_dimension: int) -> str | None:
+        """Say why a read-only open cannot bind the sqlite-vec index, or ``None`` if it can.
+
+        Reads only; the extension is not needed to read the table's declaration.
+
+        Args:
+            embedding_dimension: The vector width the configuration asks for.
+
+        Returns:
+            A short reason, or ``None`` when the index can be bound.
+
+        """
+        try:
+            if not await self._tracks_vector_index_currency():
+                return "the store cannot tell whether the index is current"
+            cursor = await self._db.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vec'"
+            )
+            row = await cursor.fetchone()
+        except sqlite3.OperationalError as exc:
+            # A busy database is not an answer. NumPy reads the ``embedding`` table itself,
+            # so it is right whatever state the index is in, and a read-only open has no
+            # budget to wait under. Any other failure is not contention and is raised.
+            if not is_busy_error(exc):
+                raise
+            return "the database was busy while the open looked for the index"
+        if row is None:
+            return "the database has no index"
+        declared = re.search(r"float\[(\d+)\]", str(row[0]))
+        if declared is None or int(declared.group(1)) != embedding_dimension:
+            return f"the index is not {embedding_dimension} wide"
+        return None
 
     @classmethod
     async def from_config(
@@ -3214,17 +3302,29 @@ class SqliteEngravaCore:
         *,
         backend_name: str,
         embedding_dimension: int,
+        budget: ContentionBudget | None = None,
     ) -> None:
         """Configure the requested vector backend with graceful fallback.
 
         Args:
             backend_name: Backend identifier from config.
             embedding_dimension: Expected embedding vector dimension.
+            budget: The open's contention budget, what is left of it after the
+                schema upgrade. The sqlite-vec backend waits under it for a busy
+                database: for the read that tells whether the database counts index
+                currency and, when it does, for the write lock taken to make the
+                index current; ``None`` gives them a budget of their own.
+
+        Raises:
+            WriteContentionError: When a peer holds the database busy past the
+                budget while the sqlite-vec backend is configured.
 
         """
-        backend_handlers = {
+        backend_handlers: dict[str, Callable[[int], Coroutine[Any, Any, None]]] = {
             "numpy": self._configure_numpy_vector_backend,
-            "sqlite-vec": self._configure_sqlite_vec_vector_backend,
+            "sqlite-vec": functools.partial(
+                self._configure_sqlite_vec_vector_backend, budget=budget
+            ),
         }
         # Which handler runs is decided by ``__hash__`` / ``__eq__`` on the name,
         # so a ``str`` subclass can read as one backend everywhere it is checked
@@ -3246,13 +3346,28 @@ class SqliteEngravaCore:
         del embedding_dimension
         self._vector_backend = None
 
-    async def _configure_sqlite_vec_vector_backend(self, embedding_dimension: int) -> None:
+    async def _configure_sqlite_vec_vector_backend(
+        self, embedding_dimension: int, *, budget: ContentionBudget | None = None
+    ) -> None:
         """Configure the sqlite-vec backend when the extension is available.
 
         Falls back to numpy when the extension cannot be loaded.
 
         Args:
             embedding_dimension: Expected embedding vector dimension.
+            budget: The contention budget that the read telling whether the
+                database counts index currency, and taking and ending the write
+                lock of the index preparation, wait under; see
+                :meth:`_configure_vector_backend`. A wait SQLite makes inside that
+                unit once the lock is held uses the connection's own busy timeout
+                and is not charged. ``None`` gives it a budget of its own. The busy
+                timeout the budget cut is put back when this returns, whichever way
+                it ends.
+
+        Raises:
+            WriteContentionError: When a peer holds the database busy past the
+                budget. The store never falls back to the mode that does not count
+                index currency because of contention.
 
         """
         from engrava.infrastructure.sqlite.vector_sqlite_vec import (  # noqa: PLC0415
@@ -3266,10 +3381,70 @@ class SqliteEngravaCore:
             self._vector_backend = None
             return
 
-        backend = SqliteVecSearchBackend(embedding_dimension)
-        await backend.ensure_index(self._db)
-        await backend.sync_embeddings(self._db)
+        waiting = budget if budget is not None else ContentionBudget()
+        try:
+            backend = SqliteVecSearchBackend(
+                embedding_dimension, tracked=await self._tracks_vector_index_currency(waiting)
+            )
+            await backend.prepare_index(self._db, waiting)
+        finally:
+            await waiting.restore()
         self._vector_backend = backend
+
+    async def _tracks_vector_index_currency(self, budget: ContentionBudget | None = None) -> bool:
+        """Say whether the vector backend of this store counts and checks index currency.
+
+        Two conditions must hold, and both are read once per store: this class
+        declares that its write paths keep the index current
+        (:attr:`_KEEPS_VECTOR_INDEX_CURRENT`), and the database carries both
+        counters. A database without them (one that has not been migrated)
+        leaves the backend in the mode it has always had, and so does a class
+        without the declaration, even on a database that carries them.
+
+        **Contention never decides this.** The counters are absent when the
+        ``_metadata`` table is not in the catalog or does not hold both keys, and only
+        then. The read is a single transaction-free attempt, issued again under
+        *budget* while the database is busy, so a store whose counters exist is never
+        taken for one that has none because a peer held the file for a moment.
+
+        Args:
+            budget: The open's contention budget. ``None`` reads once, and a busy
+                database raises ``sqlite3.OperationalError``.
+
+        Returns:
+            ``True`` when the backend is to run tracked.
+
+        Raises:
+            WriteContentionError: When *budget* is spent and the database is still
+                busy.
+            sqlite3.OperationalError: For a busy database when no *budget* is given,
+                and for any other failure of the read.
+
+        """
+        from engrava.infrastructure.sqlite.vector_sqlite_vec import (  # noqa: PLC0415
+            _EMBEDDING_GENERATION_KEY,
+            _VECTOR_INDEX_GENERATION_KEY,
+        )
+
+        if not type(self)._KEEPS_VECTOR_INDEX_CURRENT:  # noqa: SLF001
+            return False
+
+        async def _counters_are_there() -> bool:
+            cursor = await self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_metadata'"
+            )
+            if await cursor.fetchone() is None:
+                return False
+            cursor = await self._db.execute(
+                "SELECT COUNT(*) FROM _metadata WHERE key IN (?, ?)",
+                (_EMBEDDING_GENERATION_KEY, _VECTOR_INDEX_GENERATION_KEY),
+            )
+            row = await cursor.fetchone()
+            return row is not None and int(row[0]) == 2  # noqa: PLR2004 -- both counters
+
+        if budget is None:
+            return await _counters_are_there()
+        return await budget.run(VECTOR_INDEX_SETUP_STEP, _counters_are_there, db=self._db)
 
     # ------------------------------------------------------------------
     # Schema bootstrap (standalone usage)
@@ -6416,13 +6591,15 @@ class SqliteEngravaCore:
             rowids = (await self._embedding_residue_rowids((thought_id,))).get(thought_id, [])
         if not rowids:
             return
-        for rowid in rowids:
-            carrier = await self._db.execute(
-                "DELETE FROM embedding WHERE rowid = ? AND owner_type = 'THOUGHT' AND owner_id = ?",
-                (rowid, thought_id),
-            )
-            if carrier.rowcount == 1 and self._vector_backend is not None:
-                await self._vector_backend.delete_embedding(self._db, rowid=rowid)
+        async with self._vector_mirror():
+            for rowid in rowids:
+                carrier = await self._db.execute(
+                    "DELETE FROM embedding WHERE rowid = ? "
+                    "AND owner_type = 'THOUGHT' AND owner_id = ?",
+                    (rowid, thought_id),
+                )
+                if carrier.rowcount == 1 and self._vector_backend is not None:
+                    await self._vector_backend.delete_embedding(self._db, rowid=rowid)
 
     async def _embedding_residue_rowids(self, thought_ids: Sequence[str]) -> dict[str, list[int]]:
         # Write-lock classification: read-only; its callers hold _write_lock.
@@ -9973,11 +10150,12 @@ class SqliteEngravaCore:
                         revision=expectation.revision, epoch_fingerprint=epoch_fingerprint
                     )
 
-                # Capture the embedding rowid *before* the delete removes the
-                # row: the vec0 vector table is not reachable by the
-                # embedding FK's ON DELETE CASCADE, so the vector must be
-                # purged explicitly to avoid a ghost.
+                # Capture the embedding rowids *before* the delete removes the
+                # rows: the vec0 vector table is not reachable by the
+                # embedding FK's ON DELETE CASCADE, so the vectors must be
+                # purged explicitly to avoid ghosts.
                 vec_rowid = await self._embedding_rowid_for_thought(thought_id)
+                carrier_rowids = await self._embedding_carrier_rowids(thought_id)
 
                 # Parent delete and explicit child deletes under one
                 # savepoint — see _delete_thought_atomic for why the parent goes
@@ -10011,13 +10189,17 @@ class SqliteEngravaCore:
                     # deleted while the provenance indexes exist: the check names it
                     # before the write instead of failing inside SQLite.
                     await self._refuse_unparseable_provenance(thought_id)
-                    result = await self._delete_thought_atomic(
-                        thought_id, expectation=delete_expectation
-                    )
-                    deleted = result.deleted
+                    async with self._vector_mirror():
+                        result = await self._delete_thought_atomic(
+                            thought_id, expectation=delete_expectation
+                        )
+                        deleted = result.deleted
 
-                    if deleted:
-                        await self._purge_orphan_vector(vec_rowid)
+                        if deleted:
+                            await self._purge_orphan_vector(vec_rowid)
+                            await self._purge_other_carrier_vectors(
+                                carrier_rowids, handled=vec_rowid
+                            )
 
                     if deleted and self._journal is not None and before_row is not None:
                         # A damaged record is a repair target: its before-image has the
@@ -11833,44 +12015,51 @@ class SqliteEngravaCore:
                 )
                 existing_row = await cursor.fetchone()
 
-                rowid: int
-                if existing_row is None:
-                    await self._db.execute(
-                        "INSERT INTO embedding "
-                        "(embedding_id, owner_type, owner_id, model_name, "
-                        "dimension, vector_blob, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (eid, "THOUGHT", thought_id, model_name, dimension, blob, created_at),
-                    )
-                    cursor = await self._db.execute(
-                        "SELECT rowid FROM embedding WHERE embedding_id = ?",
-                        (eid,),
-                    )
-                    inserted_row = await cursor.fetchone()
-                    if inserted_row is None:
-                        msg = f"Embedding row missing after insert: {eid}"
-                        raise RuntimeError(msg)
-                    rowid = int(inserted_row["rowid"])
-                else:
-                    rowid = int(existing_row["rowid"])
-                    await self._db.execute(
-                        "UPDATE embedding SET "
-                        "owner_type = ?, owner_id = ?, model_name = ?, dimension = ?, "
-                        "vector_blob = ?, created_at = ? "
-                        "WHERE embedding_id = ?",
-                        ("THOUGHT", thought_id, model_name, dimension, blob, created_at, eid),
-                    )
+                # The statements on ``embedding`` and the vector write that mirrors them
+                # are one window: the backend counts the index as current afterwards only
+                # if every change the table took was mirrored (see ``_vector_mirror``).
+                async with self._vector_mirror():
+                    rowid: int
+                    if existing_row is None:
+                        written = await self._db.execute(
+                            "INSERT INTO embedding "
+                            "(embedding_id, owner_type, owner_id, model_name, "
+                            "dimension, vector_blob, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (eid, "THOUGHT", thought_id, model_name, dimension, blob, created_at),
+                        )
+                        cursor = await self._db.execute(
+                            "SELECT rowid FROM embedding WHERE embedding_id = ?",
+                            (eid,),
+                        )
+                        inserted_row = await cursor.fetchone()
+                        if inserted_row is None:
+                            msg = f"Embedding row missing after insert: {eid}"
+                            raise RuntimeError(msg)
+                        rowid = int(inserted_row["rowid"])
+                    else:
+                        rowid = int(existing_row["rowid"])
+                        written = await self._db.execute(
+                            "UPDATE embedding SET "
+                            "owner_type = ?, owner_id = ?, model_name = ?, dimension = ?, "
+                            "vector_blob = ?, created_at = ? "
+                            "WHERE embedding_id = ?",
+                            ("THOUGHT", thought_id, model_name, dimension, blob, created_at, eid),
+                        )
 
-                # Keep the vec0 vector table in sync when a vector backend is
-                # active. A rejection here (e.g. a wrong-dimension vector) is
-                # unwound together with the base row write above, by the
-                # savepoint this block is nested in.
-                if self._vector_backend is not None:
-                    await self._vector_backend.upsert_embedding(
-                        self._db,
-                        rowid=rowid,
-                        vector=vector,
-                    )
+                    # Keep the vec0 vector table in sync when a vector backend is
+                    # active, with what the statement above actually wrote: a
+                    # trigger of the caller's can veto the write (``RAISE(IGNORE)``),
+                    # and then the table still holds the old vector, so the index
+                    # must not take the new one. A rejection here (e.g. a
+                    # wrong-dimension vector) is unwound together with the base row
+                    # write above, by the savepoint this block is nested in.
+                    if self._vector_backend is not None and written.rowcount == 1:
+                        await self._vector_backend.upsert_embedding(
+                            self._db,
+                            rowid=rowid,
+                            vector=vector,
+                        )
 
             await self._maybe_commit()
         return EmbeddingRecord(
@@ -12327,6 +12516,9 @@ class SqliteEngravaCore:
         vector backend is active (the numpy path needs no purge) or when the
         thought has no embedding, so the caller can skip the purge entirely.
 
+        A thought can own several ``embedding`` rows; this returns the first one
+        the lookup finds, and :meth:`_embedding_carrier_rowids` lists them all.
+
         Args:
             thought_id: UUID of the thought whose embedding rowid to resolve.
 
@@ -12344,12 +12536,61 @@ class SqliteEngravaCore:
         row = await cursor.fetchone()
         return int(row["rowid"]) if row is not None else None
 
+    def _vector_mirror(self) -> contextlib.AbstractAsyncContextManager[None]:
+        """Bracket the changes a write unit makes to ``embedding`` and mirrors into the index.
+
+        Wrap the unit's statements on ``embedding`` and the vector writes that mirror them
+        with ``async with self._vector_mirror():``, inside the unit's transaction. The
+        backend then sets its mirrored count from the change count of ``embedding`` when the
+        block ends, and only when every change the block made to the table was mirrored (see
+        :meth:`SqliteVecSearchBackend.mirror_window`). A store without a vector backend
+        gets a block that does nothing.
+
+        Returns:
+            An async context manager.
+
+        """
+        if self._vector_backend is None:
+            return contextlib.nullcontext()
+        return self._vector_backend.mirror_window(self._db)
+
+    async def _embedding_carrier_rowids(self, thought_id: str) -> list[int]:
+        """Resolve the rowids of every ``embedding`` row a thought owns.
+
+        A thought can own several (``store_embedding`` accepts an ``embedding_id``,
+        and each distinct one is its own row), and deleting the thought removes all
+        of them. Call this *before* the delete, next to
+        :meth:`_embedding_rowid_for_thought`, so that
+        :meth:`_purge_other_carrier_vectors` can purge the vectors of the rows the
+        delete removed. The rows are matched on ``owner_id`` alone, the way the
+        delete removes them.
+
+        Args:
+            thought_id: UUID of the thought whose carriers to list.
+
+        Returns:
+            The rowids in ascending order; empty if there is no vector backend or no
+            ``embedding`` row for the thought.
+
+        """
+        if self._vector_backend is None:
+            return []
+        cursor = await self._db.execute(
+            "SELECT rowid FROM embedding WHERE owner_id = ? ORDER BY rowid",
+            (thought_id,),
+        )
+        return [int(row["rowid"]) for row in await cursor.fetchall()]
+
     async def _purge_orphan_vector(self, rowid: int | None) -> None:
         """Remove a now-orphaned vec0 vector left behind by a thought delete.
 
         Paired with :meth:`_embedding_rowid_for_thought`: the numpy backend
         yields ``None`` (nothing to do), while an active sqlite-vec backend
-        deletes the vec0 vector at ``rowid``.
+        deletes the vec0 vector at ``rowid``, unless an ``embedding`` row still has
+        that rowid (see :meth:`_purge_departed_vectors`).
+
+        This is the seam a thought delete calls once, right after the delete, with the
+        rowid :meth:`_embedding_rowid_for_thought` returned, whether or not there is one.
 
         Args:
             rowid: The vec0 rowid to delete, or ``None`` to no-op.
@@ -12357,7 +12598,52 @@ class SqliteEngravaCore:
         """
         if self._vector_backend is None or rowid is None:
             return
-        await self._vector_backend.delete_embedding(self._db, rowid=rowid)
+        await self._purge_departed_vectors((rowid,))
+
+    async def _purge_other_carrier_vectors(
+        self, carrier_rowids: Sequence[int], *, handled: int | None
+    ) -> None:
+        """Remove the vec0 vectors of a deleted thought's other carriers.
+
+        A thought delete calls :meth:`_purge_orphan_vector` for the one rowid
+        :meth:`_embedding_rowid_for_thought` found; this removes the vectors of the
+        rest of the rows listed by :meth:`_embedding_carrier_rowids`, in the same unit.
+
+        Args:
+            carrier_rowids: Every rowid the thought owned before the delete.
+            handled: The rowid :meth:`_purge_orphan_vector` was given, which is not
+                purged again.
+
+        """
+        await self._purge_departed_vectors([rowid for rowid in carrier_rowids if rowid != handled])
+
+    async def _purge_departed_vectors(self, rowids: Sequence[int]) -> None:
+        """Remove the vec0 vectors of those ``rowids`` that no ``embedding`` row has any more.
+
+        Only a vector whose ``embedding`` row is gone is orphaned. A trigger of
+        the caller's can move a thought's embedding to another thought while the delete
+        runs, and then the row, and its vector, are still live; those are left alone.
+        A tracked backend counts one mirrored change per vector removed, the same number
+        of changes the delete made to ``embedding``. The check and the removal run in the
+        delete's own unit.
+
+        Args:
+            rowids: Rowids that an ``embedding`` row had before the delete.
+
+        """
+        if self._vector_backend is None or not rowids:
+            return
+        remaining: set[int] = set()
+        for first in range(0, len(rowids), _RESIDUE_LOOKUP_CHUNK):
+            chunk = rowids[first : first + _RESIDUE_LOOKUP_CHUNK]
+            cursor = await self._db.execute(
+                f"SELECT rowid FROM embedding WHERE rowid IN ({','.join('?' * len(chunk))})",  # noqa: S608 -- placeholders only
+                tuple(chunk),
+            )
+            remaining.update(int(row["rowid"]) for row in await cursor.fetchall())
+        departed = [rowid for rowid in rowids if rowid not in remaining]
+        if departed:
+            await self._vector_backend.delete_embeddings(self._db, rowids=departed)
 
     async def get_embedding(self, thought_id: str) -> EmbeddingRecord | None:
         """Retrieve the embedding for a thought, or None if not found.

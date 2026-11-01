@@ -196,7 +196,11 @@ async def _snapshot(store: SqliteEngravaCore) -> _Snapshot:
     if store._vector_backend is not None:
         cursor = await db.execute("SELECT rowid, embedding FROM embedding_vec ORDER BY rowid")
         vec_rows = [tuple(row) for row in await cursor.fetchall()]
-    cursor = await db.execute("SELECT key, value FROM _metadata ORDER BY key")
+    # The identity lock only: the two index counters move with every embedding write.
+    cursor = await db.execute(
+        "SELECT key, value FROM _metadata "
+        "WHERE key NOT IN ('embedding_generation', 'vector_index_generation') ORDER BY key"
+    )
     identity = [tuple(row) for row in await cursor.fetchall()]
     return _Snapshot(embedding_rows=embedding_rows, vec_rows=vec_rows, identity=identity)
 

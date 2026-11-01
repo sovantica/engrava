@@ -1,7 +1,9 @@
 -- engrava: Core thought-graph schema (free-tier boundary — no internal-cognitive columns).
 -- Version: core-22 (idx_thought_cycle_id, idx_thought_type_cycle_id and
 --          idx_thought_type_id added next to idx_thought_updated_cycle and
---          idx_thought_type, which stay; no table or column changes);
+--          idx_thought_type, which stay; the three embedding_generation_*
+--          triggers and the two counters in _metadata that tell whether the
+--          sqlite-vec index is current; no table or column changes);
 --          core-21 (thought.revision / edge.revision / action.revision - the
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
 --          incremented atomically by every guarded UPDATE as part of the same
@@ -223,6 +225,40 @@ AFTER UPDATE OF essence, content ON thought BEGIN
     VALUES ('delete', old.rowid, old.essence, old.content);
     INSERT INTO thought_fts(rowid, essence, content)
     VALUES (new.rowid, new.essence, new.content);
+END;
+
+-- -------------------------------------------------------------------
+-- Embedding change counters
+-- -------------------------------------------------------------------
+-- ``embedding_generation`` counts every insert, update and delete on
+-- ``embedding``, the deletes a foreign-key cascade makes and writes from
+-- outside engrava included. The triggers run BEFORE the change, so an attempt
+-- is counted even if a trigger of someone else's then vetoes or alters it, and
+-- the index is never taken for current over a change that went uncounted.
+-- ``vector_index_generation`` is brought level with it by a write that mirrors
+-- its changes into ``embedding_vec`` in full. The index is current exactly when
+-- its table exists and the two values are equal. -1 can never equal a count, so
+-- it marks an index that has not been filled yet. Values are decimal text.
+
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('embedding_generation', '0');
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('vector_index_generation', '-1');
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_insert
+BEFORE INSERT ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_update
+BEFORE UPDATE ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_delete
+BEFORE DELETE ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
 END;
 
 -- -------------------------------------------------------------------

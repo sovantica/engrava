@@ -170,6 +170,15 @@ _UNPARSEABLE = [
 ]
 
 
+#: The rows the 21 -> 22 step inserts into ``_metadata`` (the counters of embedding changes).
+_STEP_22_COUNTER_SEEDS = {"embedding_generation": "0", "vector_index_generation": "-1"}
+
+
+async def _metadata_rows(db: aiosqlite.Connection) -> dict[str, str]:
+    cursor = await db.execute("SELECT key, value FROM _metadata")
+    return {str(row[0]): str(row[1]) for row in await cursor.fetchall()}
+
+
 @pytest.fixture
 async def v20_db() -> AsyncIterator[aiosqlite.Connection]:
     """A real-shape v20 database (the schema 0.6.0 shipped), still empty."""
@@ -501,9 +510,11 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
 ) -> None:
     """Oracle sweep: canonical in, untouched; any other spelling in, canonical out.
 
-    ``total_changes`` counts the rows the step actually rewrote, so a GLOB
+    ``total_changes`` counts the rows the migration actually changed, so a GLOB
     that failed to recognise a canonical value (and rewrote the whole store)
-    is caught as surely as one that let a non-canonical value through.
+    is caught as surely as one that let a non-canonical value through. Besides the
+    rewrites, the ladder inserts the two embedding counters of the 21 -> 22 step
+    into ``_metadata``, and nothing else.
     """
     expected: dict[str, str] = {}
     rewrites_needed = 0
@@ -518,12 +529,20 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
             rewrites_needed += spelling != canonical
     await v20_db.commit()
     changes_before = v20_db.total_changes
+    metadata_before = await _metadata_rows(v20_db)
 
     await SqliteEngravaCore(v20_db).ensure_schema()
 
     cursor = await v20_db.execute("SELECT thought_id, expires_at FROM thought")
     assert {str(row[0]): row[1] for row in await cursor.fetchall()} == expected
-    assert v20_db.total_changes - changes_before == rewrites_needed
+    # Exactly the two counter keys were added to ``_metadata``, with their seed values.
+    metadata_after = await _metadata_rows(v20_db)
+    assert {
+        key: value for key, value in metadata_after.items() if metadata_before.get(key) != value
+    } == _STEP_22_COUNTER_SEEDS
+    assert metadata_before.items() <= metadata_after.items()
+    # Every other change is a rewrite the oracle expected, and no more.
+    assert v20_db.total_changes - changes_before == rewrites_needed + len(_STEP_22_COUNTER_SEEDS)
 
 
 async def test_paging_continues_past_a_page_of_values_it_cannot_rewrite(

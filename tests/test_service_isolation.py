@@ -55,6 +55,7 @@ from engrava.domain.protocols.derived_records import DeriveGates
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
 from engrava.infrastructure import service_manager as service_manager_module
 from engrava.infrastructure.service_manager import EngravaManager
+from engrava.infrastructure.sqlite.contention import ContentionBudget
 from engrava.infrastructure.sqlite.engrava_core import (
     CORE_SCHEMA_HEAD_VERSION,
     _close_quietly,
@@ -954,11 +955,18 @@ def _install_construction_spies(
         await real_ensure_schema(self)
 
     async def _configure(
-        self: SqliteEngravaCore, *, backend_name: str, embedding_dimension: int
+        self: SqliteEngravaCore,
+        *,
+        backend_name: str,
+        embedding_dimension: int,
+        budget: ContentionBudget | None = None,
     ) -> None:
         trace.append("configure_vector_backend")
         await real_configure(
-            self, backend_name=backend_name, embedding_dimension=embedding_dimension
+            self,
+            backend_name=backend_name,
+            embedding_dimension=embedding_dimension,
+            budget=budget,
         )
 
     mp.setattr(SqliteEngravaCore, "__init__", _init)
@@ -1082,11 +1090,18 @@ class TestEngravaManagerBaseConfig:
             real_configure = SqliteEngravaCore._configure_vector_backend
 
             async def _spy_configure(
-                self: SqliteEngravaCore, *, backend_name: str, embedding_dimension: int
+                self: SqliteEngravaCore,
+                *,
+                backend_name: str,
+                embedding_dimension: int,
+                budget: ContentionBudget | None = None,
             ) -> None:
                 configure_calls.append((backend_name, embedding_dimension))
                 await real_configure(
-                    self, backend_name=backend_name, embedding_dimension=embedding_dimension
+                    self,
+                    backend_name=backend_name,
+                    embedding_dimension=embedding_dimension,
+                    budget=budget,
                 )
 
             monkeypatch.setattr(SqliteEngravaCore, "_configure_vector_backend", _spy_configure)
@@ -2156,7 +2171,8 @@ class TestReEmbedRequiresProvider:
         async def _read_corpus_identity() -> tuple[dict[str, str], set[str], bool]:
             conn = await aiosqlite.connect(str(target_db))
             metadata_cursor = await conn.execute(
-                "SELECT key, value FROM _metadata WHERE key LIKE 'embedding_%'"
+                "SELECT key, value FROM _metadata WHERE key LIKE 'embedding_%' "
+                "AND key != 'embedding_generation'"
             )
             metadata = {str(key): str(value) for key, value in await metadata_cursor.fetchall()}
             owner_cursor = await conn.execute("SELECT DISTINCT owner_type FROM embedding")

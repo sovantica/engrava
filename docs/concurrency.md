@@ -828,22 +828,37 @@ single store object and stops at its boundary:
 
 **Opening an older database from several processes at once is supported.** The
 first open after an upgrade migrates, and workers started together can all find
-the database behind. The fresh bootstrap, every core migration step and every
-extension migration take the write lock first and decide from what they read
-under it, so each step runs once between the workers: the one that takes the
-lock migrates, and the others wait and find the work done. An open of a
-database whose schema is already current takes no write lock. In WAL mode it
+the database behind. The fresh bootstrap, every core migration step, every
+extension migration and the preparation of a sqlite-vec index take the write
+lock first and decide from what they read under it, so each step runs once
+between the workers: the one that takes the lock migrates, and the others wait
+and find the work done. The schema check of a database whose schema is already
+current (core and extension migrations) takes no write lock. In WAL mode it
 therefore does not wait for a writer; under a rollback-journal writer that
 holds the file exclusively it can still wait for its reads, under the same
-budget as below. Each extension migration still commits on its own, so the
-migrations that succeeded stay applied when a later one fails.
+budget as below. Preparing a sqlite-vec index is not part of that check: a
+store configured with `sqlite-vec` takes the write lock for it on every open,
+whether it rebuilds a stale index or finds a current one and only adds the rows
+it lacks and drops its orphans, and it waits for a peer's lock under the same
+budget (a store or database that does not count index currency keeps the
+earlier behaviour; see [Upgrade](upgrade.md)). Each extension migration still commits on its own, so the migrations
+that succeeded stay applied when a later one fails.
 
-The wait for a peer's lock is bounded by one budget per open (60 seconds,
-counted from the start of the connection setup). It covers every wait the open
-makes, including the time SQLite itself spends waiting inside one statement:
-each attempt's busy timeout is cut to what is left of the budget, never above
-the connection's own, and the connection's own timeout is back when the open
-ends. The cut is applied when each attempt starts: if the event loop is held
+The wait for a peer's lock is bounded by one budget per migrating open (60
+seconds, counted from the start of the connection setup). It covers the
+connection setup, the schema reads, taking and ending the write lock of each
+bootstrap and migration step, the read and the write lock of the sqlite-vec
+index preparation, and the time SQLite itself spends waiting inside those
+statements: each attempt's busy timeout is cut to what is
+left of the budget, never above the connection's own, and the connection's own
+timeout is back when the open ends. Work done while the lock is held runs with
+the connection's own timeout and is not charged: in rollback-journal mode a
+large migration step or index rebuild can wait for readers to finish when it
+spills its cache, up to that timeout each time, and if a reader outlasts it the
+step is rolled back and the open fails. An open with `migrate=False` waits
+under a budget only for its sqlite-vec index preparation, and the journal check
+that `journal.verify_on_open` adds is not budgeted: a busy database there fails
+after the connection's own busy timeout, as before. The cut is applied when each attempt starts: if the event loop is held
 by other code between that point and the statement, that one attempt can still
 wait up to the timeout it was given; the time is charged and the next attempt
 gets none. A peer that holds the lock past the budget makes the open raise

@@ -803,6 +803,7 @@ class EngravaManager:
             await store._configure_vector_backend(  # noqa: SLF001
                 backend_name=self._vector_backend,
                 embedding_dimension=self._embedding_dimension,
+                budget=budget,
             )
         except BaseException:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives

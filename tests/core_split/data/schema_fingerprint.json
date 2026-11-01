@@ -267,6 +267,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -551,6 +569,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -841,6 +877,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -1125,6 +1179,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -1415,6 +1487,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -1699,6 +1789,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -1989,6 +2097,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -2273,6 +2399,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -2563,6 +2707,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -2847,6 +3009,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -3137,6 +3317,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -3421,6 +3619,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -3711,6 +3927,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -3995,6 +4229,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -4285,6 +4537,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -4569,6 +4839,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -4859,6 +5147,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -5143,6 +5449,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",
@@ -5433,6 +5757,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -5720,6 +6062,24 @@
       ],
       [
         "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
         "thought_fts_delete",
         "thought",
         "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); END"
@@ -6004,6 +6364,24 @@
         "thought_fts_idx",
         "thought_fts_idx",
         "CREATE TABLE 'thought_fts_idx'(segid,term,pgno,PRIMARY KEY(segid,term))WITHOUT ROWID"
+      ],
+      [
+        "trigger",
+        "embedding_generation_delete",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_insert",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_insert BEFORE INSERT ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
+      ],
+      [
+        "trigger",
+        "embedding_generation_update",
+        "embedding",
+        "CREATE TRIGGER embedding_generation_update BEFORE UPDATE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
       ],
       [
         "trigger",

@@ -1088,6 +1088,9 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.infrastructure.sqlite.extension_migrations._PreparedMigration": "a migration to run",
     "engrava.infrastructure.sqlite.hygiene.EvictionReason": "why one thought was evicted",
     "engrava.infrastructure.sqlite.hygiene.HygieneResult": "the outcome of a hygiene run",
+    "engrava.infrastructure.sqlite.vector_sqlite_vec._MirrorWindow": (
+        "the changes one write unit mirrored into the sqlite-vec index so far, not settings"
+    ),
 }
 
 #: The configuration classes: constructed from user-supplied settings and

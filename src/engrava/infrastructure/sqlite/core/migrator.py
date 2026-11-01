@@ -13,7 +13,7 @@ than going through the facade's write-lock machinery -- schema creation and
 migration run once, before the store is handed to any other caller, so there
 is no concurrent guarded write for a transaction rule to protect against (see
 ``SqliteEngravaCore.ensure_schema``'s own docstring for the write-lock
-classification this depends on). The five methods that hold transaction
+classification this depends on). The six methods that hold transaction
 control SQL, trigger DDL or a commit/rollback/executescript reference are
 named in ``tests/core_split/test_collaborator_architecture.py``'s allow-list;
 the write transactions themselves are taken and ended by
@@ -84,6 +84,23 @@ _SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
 
 #: The start of a ``CHECK`` constraint in a table declaration.
 _CHECK_OPEN = re.compile(r"\bCHECK\s*\(", re.IGNORECASE)
+
+#: The triggers that count every change to ``embedding``, with the event each one
+#: fires on. Core-22 creates them; ``schema_core.sql`` declares the same three.
+_EMBEDDING_GENERATION_TRIGGERS = (
+    ("embedding_generation_insert", "INSERT"),
+    ("embedding_generation_update", "UPDATE"),
+    ("embedding_generation_delete", "DELETE"),
+)
+
+#: The two ``_metadata`` counters the triggers and the sqlite-vec backend keep,
+#: with the value each is seeded with: the change count starts at zero, and the
+#: mirrored count at -1, which no count equals, so an index that exists is not
+#: taken for a current one until it has been filled.
+_EMBEDDING_GENERATION_SEEDS = (
+    ("embedding_generation", "0"),
+    ("vector_index_generation", "-1"),
+)
 
 
 def _check_constraints(declaration: str) -> list[str]:
@@ -459,14 +476,17 @@ class CoreSchemaMigrator:
         Used by :meth:`SqliteEngravaCore.ensure_schema` to tell a genuinely empty file (safe to
         bootstrap) apart from a **populated** sub-floor database (refused —
         see :class:`SchemaVersionError`). Checked as row presence, not mere
-        table existence: the bootstrap script (``schema_core.sql``) is pure
-        DDL, so a bootstrap interrupted partway through (a mid-script DDL
-        failure) can leave empty table / index / trigger definitions behind
-        without ever writing a row, and a retry has to be able to re-run the
-        same idempotent ``CREATE ... IF NOT EXISTS`` script against that
-        partial, data-free state rather than being told it looks like a real
-        legacy database (see the failure-injection coverage in
-        ``TestBootstrapAtomicity``). A database that was actually used, by
+        table existence. This build's bootstrap runs in one write transaction
+        with the version stamp last, so a failure leaves nothing behind; its
+        script is no longer pure DDL either, since it seeds the two vector index
+        counters in ``_metadata``. The row check still matters for a file an
+        **older** build left behind: that build's bootstrap committed as it went,
+        so one interrupted partway through kept empty table / index / trigger
+        definitions without ever writing a row, and a retry has to be able to
+        re-run the idempotent ``CREATE ... IF NOT EXISTS`` script against that
+        data-free state rather than being told it looks like a real legacy
+        database (see ``TestBootstrapAtomicity`` in
+        ``test_referential_integrity.py``). A database that was actually used, by
         contrast, carries at least one row somewhere — that is what
         "populated" means here.
 
@@ -502,9 +522,10 @@ class CoreSchemaMigrator:
         """Return whether every already-existing core table matches ``schema_sql``.
 
         Checked **before** ``schema_sql`` is run, not after: the script is
-        pure ``CREATE ... IF NOT EXISTS``, so it can only skip an existing
-        table under an older shape, never fix it — while still stamping
-        ``user_version`` current at its own trailing statement regardless.
+        idempotent (``CREATE ... IF NOT EXISTS``, ``INSERT OR IGNORE``), so it
+        can only skip an existing table under an older shape, never fix it,
+        while still stamping ``user_version`` current at its own trailing
+        statement regardless.
         Checking first means a mismatch is refused with nothing yet written:
         no stamp has landed, so there is nothing to undo and no window
         between a stamp and an undo for a crash to split apart.
@@ -1701,7 +1722,7 @@ class CoreSchemaMigrator:
         await self._require_timestamps_canonical(21)
 
     async def _migrate_core_v21_to_v22(self) -> None:
-        """Add three thought indexes and admit the ``SUPERSEDES`` edge type (core-22).
+        """Add three thought indexes, admit ``SUPERSEDES`` and count embedding changes (core-22).
 
         **Thought indexes.** ``list_thoughts`` ends every order with
         ``thought_id`` descending, and a ``FIND`` ends its own with the id column,
@@ -1762,9 +1783,23 @@ class CoreSchemaMigrator:
         is the only thing that creates it from nothing, and that DDL declares
         no constraint on ``edge_type``.
 
+        **Embedding change counters.** Creates the three triggers on
+        ``embedding`` that add one to the ``embedding_generation`` value in
+        ``_metadata`` for every insert, update and delete, before the change is
+        made (so an attempt that another trigger then vetoes or alters is counted
+        too), and seeds that value
+        with 0 and ``vector_index_generation`` with -1 when either key is
+        absent. The second counts the changes the sqlite-vec backend mirrored
+        into ``embedding_vec``; the index is current only while the two are
+        equal, so a migrated database starts as not current and its first
+        read-write sqlite-vec open rebuilds the index once. A database without
+        an ``embedding`` or a ``_metadata`` table (a partial bootstrap) is
+        skipped.
+
         Raises:
-            CoreMigrationError: If a new index is missing after the statements
-                ran, or if ``edge_type`` carries a ``CHECK`` constraint.
+            CoreMigrationError: If a new index or trigger is missing after the
+                statements ran, if a counter key is missing, or if ``edge_type``
+                carries a ``CHECK`` constraint.
 
         """
         if await self._table_exists("thought"):
@@ -1809,9 +1844,75 @@ class CoreSchemaMigrator:
             ):
                 if created:
                     await self._require_index(22, index_name)
+        await self._add_embedding_generation_counters()
+        await self._require_embedding_counters(22)
         if not await self._table_exists("edge"):
             return
         await self._require_edge_type_unrestricted(22)
+
+    async def _embedding_counter_tables_exist(self) -> bool:
+        """Return whether the tables the embedding counters live in and count are there.
+
+        A partial bootstrap (a thought-only database) has neither, and the counters
+        have nothing to count in it.
+
+        Returns:
+            ``True`` when both ``embedding`` and ``_metadata`` exist.
+
+        """
+        return await self._table_exists("embedding") and await self._table_exists("_metadata")
+
+    async def _add_embedding_generation_counters(self) -> None:
+        # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
+        """Create the triggers that count ``embedding`` changes and seed their counters.
+
+        The statements of the ``embedding`` part of :meth:`_migrate_core_v21_to_v22`,
+        run in that step's transaction. Idempotent: each trigger is created with
+        ``IF NOT EXISTS`` and a key that already exists keeps its value. A database
+        without an ``embedding`` or a ``_metadata`` table is left alone.
+        """
+        if not await self._embedding_counter_tables_exist():
+            return
+        for name, event in _EMBEDDING_GENERATION_TRIGGERS:
+            await self._core._db.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {name} "  # noqa: S608 - fixed names
+                f"BEFORE {event} ON embedding BEGIN "
+                "UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+                "WHERE key = 'embedding_generation'; "
+                "END"
+            )
+        for key, value in _EMBEDDING_GENERATION_SEEDS:
+            await self._core._db.execute(
+                "INSERT OR IGNORE INTO _metadata (key, value) VALUES (?, ?)", (key, value)
+            )
+
+    async def _require_embedding_counters(self, target_version: int) -> None:
+        """Raise :class:`CoreMigrationError` unless the triggers and both counters are there.
+
+        Skipped for a database without an ``embedding`` or a ``_metadata`` table.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+
+        Raises:
+            CoreMigrationError: If a trigger is missing, or either counter key is.
+
+        """
+        if not await self._embedding_counter_tables_exist():
+            return
+        for name, _ in _EMBEDDING_GENERATION_TRIGGERS:
+            await self._require_trigger(target_version, name)
+        keys = [key for key, _ in _EMBEDDING_GENERATION_SEEDS]
+        present = await self._count(
+            f"SELECT COUNT(*) FROM _metadata WHERE key IN ({','.join('?' * len(keys))})",  # noqa: S608 - placeholders only
+            tuple(keys),
+        )
+        self._require_data(
+            target_version,
+            "_metadata",
+            holds=present == len(keys),
+            message=f"holds {present} of the {len(keys)} embedding counters",
+        )
 
     async def _normalise_stored_timestamps(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.

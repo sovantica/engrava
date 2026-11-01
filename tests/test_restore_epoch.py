@@ -406,7 +406,14 @@ class TestEveryRestoreBumpsTheEpoch:
         result = _restore(db, snap, "--clear", "--clear-identity")
 
         assert result.exit_code == 0, result.output
-        assert _sql(db, "SELECT key FROM _metadata WHERE key LIKE 'embedding_%'") == []
+        assert (
+            _sql(
+                db,
+                "SELECT key FROM _metadata WHERE key LIKE 'embedding_%' "
+                "AND key != 'embedding_generation'",
+            )
+            == []
+        )
         assert _epoch(db) == "6"
 
     @staticmethod

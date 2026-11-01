@@ -698,6 +698,7 @@ _NOT_EFFECTFUL = frozenset(
         "_table_exists",
         "_index_exists",
         "_trigger_exists",
+        "_embedding_counter_tables_exist",
         "_column_exists",
         "_fk_present",
         "_restore_after_successful_recreate",
@@ -912,6 +913,10 @@ _REQUIRED_EFFECTS: dict[int, frozenset[Effect]] = {
             ("index", "idx_thought_cycle_id"),
             ("index", "idx_thought_type_cycle_id"),
             ("index", "idx_thought_type_id"),
+            ("trigger", "embedding_generation_insert"),
+            ("trigger", "embedding_generation_update"),
+            ("trigger", "embedding_generation_delete"),
+            ("data", "_metadata"),
         }
     ),
 }

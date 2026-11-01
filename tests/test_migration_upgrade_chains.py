@@ -2305,10 +2305,10 @@ async def test_has_any_core_table_distinguishes_empty_tables_from_real_rows(
 
     Directly exercises the private helper ``ensure_schema`` uses to draw that
     line, independent of what ``schema_core.sql`` happens to contain: an
-    empty table — the shape a bootstrap interrupted partway through can
-    leave behind, since the bootstrap script is pure DDL and writes no rows —
-    must not read as populated, or a legitimate retry would be refused
-    alongside a genuine legacy database.
+    empty table (the shape a bootstrap interrupted partway through can leave
+    behind, since an older build's bootstrap wrote no rows) must not read as
+    populated, or a legitimate retry would be refused alongside a genuine
+    legacy database.
     """
     store = SqliteEngravaCore(fresh_db)
     assert await store._migrator._has_any_core_table() is False

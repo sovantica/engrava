@@ -18,6 +18,7 @@ Two residue shapes are used throughout:
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -430,7 +431,10 @@ class TestACreateCostsOneLookup:
         )
 
         assert len([s for s in statements if _LOOKUP_PATTERN.search(s)]) == 1
-        deletes = [s for s in statements if s.startswith("DELETE FROM")]
+        # A trigger that runs for a statement shows the statement's text again in the trace.
+        deletes = [
+            s for s, _ in itertools.groupby(s for s in statements if s.startswith("DELETE FROM"))
+        ]
         assert [d.split(" WHERE")[0] for d in deletes] == [
             "DELETE FROM embedding",
             "DELETE FROM embedding_vec",

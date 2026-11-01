@@ -59,8 +59,12 @@ _T = TypeVar("_T")
 
 #: Cumulative seconds one open may spend waiting out lock contention across all
 #: of its retried operations: the connection setup, the first version read, each
-#: ``BEGIN IMMEDIATE`` and ``COMMIT`` of the upgrade, and the FTS probe. The
-#: time a step body spends doing its own work is not counted.
+#: ``BEGIN IMMEDIATE`` and ``COMMIT`` of the upgrade, the FTS probe, and the
+#: ``BEGIN IMMEDIATE`` and ``COMMIT`` of the sqlite-vec index preparation that
+#: follows it, and the reads that decide it. The time a step body spends doing
+#: its own work is not counted, nor is a wait SQLite makes inside it while the
+#: lock is held (in rollback-journal mode, for readers when it spills its cache);
+#: that wait is bounded by the connection's own busy timeout.
 MIGRATION_CONTENTION_BUDGET_SECONDS: Final = 60.0
 
 #: Names the connection pragmas of a migrating open in the error raised when the
@@ -70,6 +74,16 @@ CONNECTION_SETUP_STEP: Final = "connection setup"
 #: Names the reads an open makes outside any transaction (the first version
 #: read, the FTS probe) in the same error.
 SCHEMA_SETUP_STEP: Final = "schema setup"
+
+#: Names the write unit that makes the sqlite-vec index current (it rebuilds an
+#: index that is behind, and otherwise adds the rows the index lacks and drops its
+#: orphans), in the same error.
+VECTOR_INDEX_REBUILD_STEP: Final = "sqlite-vec index rebuild"
+
+#: Names what an open does before that write unit (the read that tells whether the
+#: database counts index currency, the commit that ends a transaction the caller
+#: left open), in the same error.
+VECTOR_INDEX_SETUP_STEP: Final = "sqlite-vec index setup"
 
 #: Delay before the second attempt of a retried operation, doubling per attempt
 #: up to :data:`_RETRY_DELAY_CAP_SECONDS`. Each attempt has already waited out
@@ -346,6 +360,32 @@ class ContentionBudget:
 
         """
         await self.run(step, db.commit, db=db, resumable=lambda: db.in_transaction)
+
+    async def commit_or_roll_back(self, db: aiosqlite.Connection, step: str) -> None:
+        """Commit the open transaction under the budget, or end it when that fails.
+
+        For a caller that holds a transaction it did not open and needs the
+        connection free before it takes a unit of its own. :meth:`commit` leaves
+        the transaction open when the budget runs out; this rolls it back after a
+        failure of any kind, a cancellation included. A rollback that itself
+        fails is logged.
+
+        Args:
+            db: The connection whose transaction to commit.
+            step: Names the work, for the error raised when the budget is spent.
+
+        Raises:
+            WriteContentionError: When the budget is spent and the commit is
+                still busy; the transaction has been rolled back.
+
+        """
+        try:
+            await self.commit(db, step)
+        except BaseException as exc:
+            cancelled = await _roll_back_quietly(db, step)
+            if cancelled is not None:
+                raise cancelled from exc
+            raise
 
     async def write_unit(
         self,

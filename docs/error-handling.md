@@ -609,7 +609,9 @@ paths can still surface the raw `OperationalError` from the table above.
 A store that migrates when it opens (`ensure_schema()`, `open_store()`,
 `engrava migrate`) raises `WriteContentionError` too, once its wait for a peer's
 write lock outlasts the open's 60-second budget. `operation` names the step (for
-example `core migration to schema version 13`), the step in progress is rolled
+example `core migration to schema version 13`, or `sqlite-vec index rebuild` for the
+preparation of a sqlite-vec index: its rebuild, or the rows it adds to a current
+index), the step in progress is rolled
 back, and a later open carries on from the last step that committed.
 
 Prefer removing contention over adding a generic retry loop:

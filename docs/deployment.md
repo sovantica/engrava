@@ -108,7 +108,12 @@ servers (Gunicorn/Uvicorn workers, etc.):
   [Concurrency: Multiple stores, one database file](concurrency.md#multiple-stores-one-database-file).
 - **Workers that start together after an upgrade converge.** If they all find
   the database behind, the one that takes the write lock migrates it and the
-  others wait and find the work done. See
+  others wait and find the work done. A stale sqlite-vec index is rebuilt the
+  same way, once: the others wait for the lock under the open's budget and find
+  the index current. A read-write open of a sqlite-vec store takes the write
+  lock for its index on every open, so it can wait for a writer even when the
+  schema is current, under the same budget (the stores that keep the earlier
+  behaviour are listed in [Upgrade](upgrade.md)). See
   [Concurrency](concurrency.md#multiple-stores-one-database-file) and
   [Rolling upgrades](upgrade.md#rolling-upgrades-multiple-workers).
 - **Per-tenant or per-worker isolation:** give each its own database file via
@@ -263,16 +268,25 @@ creates a file.
   once with `open_store()`, or run `engrava migrate`, from the application that
   owns the database, then serve it read-only. A database written by a newer
   engrava raises it with reason `"newer_than_head"`.
-- **Vectors are read from the `embedding` table.** A read-only open always uses
-  the NumPy vector backend, even when the configuration names `sqlite-vec`, and
-  logs one line saying so. An existing sqlite-vec index can be empty or stale (a
-  writer on the NumPy backend re-embeds a row without touching the index), and
-  setting one up is a write, so a reader does not trust it. NumPy reads every
-  vector from the table, so results are correct, at a cost in memory and latency
-  that grows with the store: in the project's own measurements the NumPy backend
-  took about 1.5 seconds per query at 100,000 thoughts and ran out of memory at
-  about a million. For a store that size, serve queries from the process that owns
-  the sqlite-vec index.
+- **Vectors come from the sqlite-vec index only while it is current.** The
+  database counts every change to the `embedding` table, when it is attempted, and
+  keeps a second count level with it for each write the sqlite-vec backend mirrored
+  into its index in full, and the index is current exactly when the two counts are
+  equal. A read-only open with `vector_backend` set to
+  `sqlite-vec` binds the existing index when the database carries the counters,
+  the index table exists at the configured `dimension` and the extension loads.
+  Every search then reads the counts and the nearest vectors in one statement and,
+  when they differ, answers from the `embedding` table with NumPy, so results are
+  right whatever state the index is in. A read-only open never creates, fills or
+  repairs the index: a read-write open with `sqlite-vec` rebuilds a stale index
+  once, and until then a reader searches with NumPy. A write made on the NumPy
+  backend makes the index stale. When the index cannot be bound (no table, another
+  width, no counters, the extension missing, or the database busy while the open
+  looks) the store uses NumPy and the open logs one line saying why. NumPy reads every vector from the table, at a cost in memory
+  and latency that grows with the store: in the project's own measurements it took
+  about 1.5 seconds per query at 100,000 thoughts and ran out of memory at about a
+  million. For a store that size, keep the index current by writing through the
+  sqlite-vec backend.
 
 ## See also
 

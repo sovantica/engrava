@@ -518,8 +518,9 @@ same migration as `from_config()`, and it takes `config=`, `embedding_provider=`
 `ReadOnlyEngrava`. It never switches the journal mode, migrates, creates a file or writes: a database whose schema is
 behind this build raises `SchemaVersionError` with the new reason `"behind_head_read_only"` (open it once read-write
 first), a missing file raises the new `ReadOnlyOpenError`, and so does a WAL database in a directory the process cannot
-write while no writer holds it open. A read-only open always uses the NumPy vector backend, whatever `vector_backend`
-says. Both are async context managers only; there is no awaited form. See
+write while no writer holds it open. A read-only open uses the NumPy vector backend, or the sqlite-vec index when
+`vector_backend` is `sqlite-vec` and the index can be told current (see the sqlite-vec index note below). Both are async
+context managers only; there is no awaited form. See
 [Open a store from a path](api-reference.md#open-a-store-from-a-path) and
 [Serving a database read-only](deployment.md#serving-a-database-read-only).
 
@@ -1150,6 +1151,59 @@ could fail with `database is locked` or a constraint error. A fresh database is 
 failed bootstrap leaves the file empty at version 0, and the foreign-key step (`user_version` 11 to 12) is one atomic
 unit. A wait for a peer's lock that outlasts one 60-second budget per open raises `WriteContentionError` naming the
 step. See [Concurrency](concurrency.md#multiple-stores-one-database-file).
+
+**Fix: the sqlite-vec index knows whether it is current, and a read-only open can use it.**
+
+**Who is affected.** Stores that use `vector_backend: sqlite-vec`. Every database gets the new triggers, so a
+store on the NumPy backend pays their small write cost too (see below).
+
+**What changed.** The migration to schema 22 adds three triggers on `embedding` that add one to the
+`embedding_generation` value in `_metadata` for every insert, update and delete, whoever makes it (the library, a
+foreign-key cascade or SQL from outside), when the change is attempted and before it is made. It seeds that value with `0` and `vector_index_generation` with `-1`. A
+write that mirrors its changes into the `embedding_vec` index sets `vector_index_generation` to
+`embedding_generation`, in the same transaction, only if the index was current when the write began and the table
+took exactly the changes the write mirrored. An attempted change that something then vetoes is still counted, so the
+store reads as not current until the next read-write open rebuilds the index. The value is never set above
+`embedding_generation`. The index is current exactly when its table exists and the two values are equal. User-defined
+triggers on engrava's internal tables (`embedding` included), and direct writes to `_metadata` or `embedding_vec`, are not
+supported, and the values make no promise under them; plain SQL writes to `embedding` without such triggers are covered.
+
+- A read-write open with `sqlite-vec` rebuilds a stale index. It empties the `vec0` table, refills it from the live
+  `embedding` rows a thousand at a time and sets the second value to the first, in one write transaction. A failure
+  part-way rolls everything back and the next open tries again. An index that is current is not rebuilt. Workers that
+  start together wait for the first one's rebuild under the open's 60-second budget, which the migration shares, and
+  find the index current; a wait that outlasts the budget raises `WriteContentionError` with `operation` set to
+  `sqlite-vec index rebuild` (or `sqlite-vec index setup` for the read that tells whether the database counts), leaves
+  no transaction open, and the next open tries again. A busy database never makes the open fall back to the earlier
+  behaviour; only a database that has no such counters does. A read-write open takes the write lock for its index on
+  every open, also when the index is current, under the same budget.
+- Every sqlite-vec search reads the two values, the nearest vectors and their owners in one statement. When the
+  values differ it answers from the `embedding` table with NumPy, so a stale index is never served. This also closes
+  a race in which a write committed between the two reads of the old search could give a distance to the wrong thought.
+- A read-only open with `vector_backend: sqlite-vec` uses the index when the database carries the two values, the
+  index table exists at the configured `dimension` and the extension loads. It never creates, fills or repairs the
+  index. Otherwise (a database that is busy while the open looks included) it uses NumPy, as before, and logs one
+  line saying why.
+- Deleting a thought removes the vector of every `embedding` row it owned. It removed one of them, so a thought
+  stored under several `embedding_id` values left vectors behind.
+- A store class that does not keep the index current, and a database that lacks the two values, keep the earlier
+  behaviour: nothing is counted, the open only adds the rows the index lacks, and a read-only open uses NumPy.
+
+**What you see.** A write made on the NumPy backend, SQL from outside, `engrava gc` and a snapshot restore make the
+index stale until the next read-write open with `sqlite-vec` rebuilds it; sqlite-vec searches use NumPy in between and
+their results stay right. This repairs a defect in 0.7.x: re-embedding a thought on the NumPy backend, or deleting one
+there and creating another that reused its `embedding` rowid, left the old vector in the index, and the next sqlite-vec
+open kept it, so a search for the old vector could return the new thought.
+
+- **One rebuild after the upgrade.** The first read-write `sqlite-vec` open after the upgrade rebuilds the index. On a
+  shared 8-core host with 100,000 vectors of 384 dimensions the rebuild took about 3 seconds, where the backfill of
+  the same rows by the previous open took about 56 seconds. Until then read-only searches use NumPy, as in 0.7.x.
+- **Cost of the triggers.** Medians of three or more runs on the same host, 384 dimensions. 5,000 `store_embedding` calls took
+  4.9 to 5.5 seconds on NumPy before the change and 5.2 to 5.6 after (inside the spread between runs), and 8.6 to
+  9.0 seconds before and 9.8 to 10.2 after on sqlite-vec, where each write also reads and settles the two values.
+  A `restore --clear` of 5,000 thoughts with embeddings took 4.19 seconds before and 4.29 after, into a database
+  with a sqlite-vec index 4.33 before and 4.50 after. That is about 20 microseconds per row on NumPy and about
+  200 microseconds per row on sqlite-vec.
 
 ### 0.7.1 -> 0.7.2
 

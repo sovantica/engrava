@@ -68,7 +68,10 @@ async def _state(
     """The embedding rows and the identity lock, to show a refused write changed neither."""
     cursor = await store._db.execute("SELECT * FROM embedding ORDER BY rowid")
     rows = [tuple(row) for row in await cursor.fetchall()]
-    cursor = await store._db.execute("SELECT key, value FROM _metadata ORDER BY key")
+    cursor = await store._db.execute(
+        "SELECT key, value FROM _metadata "
+        "WHERE key NOT IN ('embedding_generation', 'vector_index_generation') ORDER BY key"
+    )
     return rows, [(row["key"], row["value"]) for row in await cursor.fetchall()]
 
 

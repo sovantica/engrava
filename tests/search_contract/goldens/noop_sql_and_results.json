@@ -1660,11 +1660,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -1794,17 +1794,17 @@
      []
     ],
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
     ],
     [
-     40,
+     39,
      [
       "'widget'",
       "'2026-06-15T12:00:00+00:00'",
@@ -1813,14 +1813,14 @@
      ]
     ],
     [
-     41,
+     40,
      [
       "'2026-06-15T12:00:00+00:00'",
       "'OBSERVATION'"
      ]
     ],
     [
-     42,
+     41,
      [
       "'t05'",
       "'t02'",
@@ -1830,7 +1830,7 @@
      ]
     ],
     [
-     43,
+     42,
      [
       "'t02'",
       "'t03'",
@@ -1840,7 +1840,7 @@
      ]
     ],
     [
-     44,
+     43,
      [
       "'t02'",
       "'t03'",
@@ -1886,11 +1886,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -2016,11 +2016,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -2127,11 +2127,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -2252,24 +2252,24 @@
      []
     ],
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
     ],
     [
-     41,
+     40,
      [
       "'2026-06-15T12:00:00+00:00'",
       "'OBSERVATION'"
      ]
     ],
     [
-     42,
+     41,
      [
       "'t05'",
       "'t02'",
@@ -2279,7 +2279,7 @@
      ]
     ],
     [
-     43,
+     42,
      [
       "'t01'",
       "'t02'",
@@ -2289,7 +2289,7 @@
      ]
     ],
     [
-     44,
+     43,
      [
       "'t01'",
       "'t02'",
@@ -2345,28 +2345,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "200"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -2486,28 +2472,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "500"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -2655,28 +2627,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "200"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -2904,28 +2862,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "200"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -3101,11 +3045,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -3121,28 +3065,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "200"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -3267,17 +3197,17 @@
      []
     ],
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
     ],
     [
-     40,
+     39,
      [
       "'widget'",
       "'2026-06-15T12:00:00+00:00'",
@@ -3286,14 +3216,14 @@
      ]
     ],
     [
-     41,
+     40,
      [
       "'2026-06-15T12:00:00+00:00'",
       "'OBSERVATION'"
      ]
     ],
     [
-     42,
+     41,
      [
       "'t05'",
       "'t02'",
@@ -3303,7 +3233,7 @@
      ]
     ],
     [
-     43,
+     42,
      [
       "'t02'",
       "'t03'",
@@ -3313,7 +3243,7 @@
      ]
     ],
     [
-     44,
+     43,
      [
       "'t02'",
       "'t03'",
@@ -3358,11 +3288,11 @@
    },
    "statements": [
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
@@ -3370,28 +3300,14 @@
     [
      35,
      [
+      "'embedding_generation'",
+      "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
       "200"
      ]
     ],
     [
      36,
-     [
-      "9",
-      "1",
-      "10",
-      "2",
-      "11",
-      "3",
-      "7",
-      "8",
-      "5",
-      "6",
-      "4"
-     ]
-    ],
-    [
-     37,
      [
       "'t09'",
       "'t01'",
@@ -3515,24 +3431,24 @@
      []
     ],
     [
-     38,
+     37,
      []
     ],
     [
-     39,
+     38,
      [
       "'embedding_query_prefix'"
      ]
     ],
     [
-     41,
+     40,
      [
       "'2026-06-15T12:00:00+00:00'",
       "'OBSERVATION'"
      ]
     ],
     [
-     42,
+     41,
      [
       "'t05'",
       "'t02'",
@@ -3542,7 +3458,7 @@
      ]
     ],
     [
-     43,
+     42,
      [
       "'t01'",
       "'t02'",
@@ -3552,7 +3468,7 @@
      ]
     ],
     [
-     44,
+     43,
      [
       "'t01'",
       "'t02'",
@@ -3600,8 +3516,7 @@
   "execute: SELECT thought_id, updated_cycle FROM thought WHERE thought_id IN (?, ?, ?)",
   "execute: SELECT thought_id, CASE WHEN typeof(k0) = 'text' THEN CAST(k0 AS BLOB) ELSE k0 END FROM (SELECT thought_id, CASE WHEN json_valid(metadata_json) THEN CASE WHEN typeof(metadata_json) = 'text' AND metadata_json NOT GLOB '*\\u0000*' THEN json_extract(metadata_json, ?) ELSE (SELECT value FROM json_each(metadata_json) WHERE key = ? LIMIT 1) END ELSE NULL END AS k0 FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?, ?, ?))",
   "execute: WITH matched AS (  SELECT from_thought_id AS candidate_id, to_thought_id AS neighbour_id,          weight, edge_id   FROM edge WHERE from_thought_id IN (?, ?, ?, ?, ?, ?, ?)   AND from_thought_id != to_thought_id   AND (valid_until IS NULL OR valid_until > ?)   AND edge_type != ?   UNION ALL   SELECT to_thought_id AS candidate_id, from_thought_id AS neighbour_id,          weight, edge_id   FROM edge WHERE to_thought_id IN (?, ?, ?, ?, ?, ?, ?)   AND from_thought_id != to_thought_id   AND (valid_until IS NULL OR valid_until > ?)   AND edge_type != ? ) SELECT candidate_id, neighbour_id, weight FROM (  SELECT candidate_id, neighbour_id, weight,          ROW_NUMBER() OVER (             PARTITION BY candidate_id ORDER BY weight DESC, edge_id         ) AS rn   FROM matched ) WHERE rn <= ? ORDER BY candidate_id, weight DESC",
-  "execute: SELECT ev.rowid, ev.distance FROM embedding_vec ev WHERE ev.embedding MATCH ? ORDER BY ev.distance LIMIT ?",
-  "execute: SELECT e.rowid, e.owner_id FROM embedding e JOIN thought t ON t.thought_id = e.owner_id WHERE e.owner_type = 'THOUGHT' AND e.rowid IN (?,?,?,?,?,?,?,?,?,?,?)",
+  "execute_fetchall: WITH g AS (  SELECT (SELECT value FROM _metadata WHERE key = ?) AS e,         (SELECT value FROM _metadata WHERE key = ?) AS v), knn AS (  SELECT rowid, distance FROM embedding_vec WHERE embedding MATCH ? AND k = ?) SELECT g.e, g.v, t.thought_id, knn.distance FROM g LEFT JOIN knn ON 1 LEFT JOIN embedding em ON em.rowid = knn.rowid AND em.owner_type = 'THOUGHT' LEFT JOIN thought t ON t.thought_id = em.owner_id ORDER BY knn.distance",
   "execute: SELECT thought_id FROM thought WHERE thought_id IN (?,?,?,?,?,?,?,?,?) AND (expires_at IS NULL OR expires_at > ?) AND NOT (thought_type = 'REFLECTION' AND lifecycle_status != 'ACTIVE') AND lifecycle_status != 'ARCHIVED'",
   "execute: SELECT value FROM _metadata WHERE key = 'embedding_model_name'",
   "execute: SELECT value FROM _metadata WHERE key = ?",

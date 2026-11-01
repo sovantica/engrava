@@ -1254,9 +1254,11 @@ class WriteContentionError(EngravaError):
       write lock under one budget per open (60 seconds). Once it is spent the
       open rolls back what it holds and raises this, with ``operation``
       naming the step (``"connection setup"``, ``"schema setup"``,
-      ``"core schema bootstrap"``, ``"core migration to schema version 13"``
-      or an extension migration) and ``attempts`` counting the tries of the
-      last wait. A later open carries on from the last step that committed.
+      ``"core schema bootstrap"``, ``"core migration to schema version 13"``,
+      an extension migration, ``"sqlite-vec index setup"`` or
+      ``"sqlite-vec index rebuild"``) and
+      ``attempts`` counting the tries of the last wait. A later open carries on
+      from the last step that committed.
 
     Retrying the call outright is safe in all three cases: whichever
     transaction would have done the work never started (the dedup case),

@@ -229,10 +229,15 @@ async def open_read_only(
     write, and every write method on the yielded view raises
     :class:`~engrava.domain.exceptions.ReadOnlyViolationError`.
 
-    The vector backend is always NumPy, which reads vectors from the
-    ``embedding`` table, so results are right whatever state an sqlite-vec index
-    is in; a configured ``sqlite-vec`` backend logs one line saying so. On a
-    large store NumPy costs memory and latency.
+    With ``vector_backend`` set to ``sqlite-vec``, the store binds the database's
+    sqlite-vec index when the database carries the counters that tell whether the
+    index is current, the index table exists at the configured width and the
+    extension loads. Each search then checks the counters in the statement that
+    reads the index and answers from the ``embedding`` table with NumPy when the
+    index is behind, so results are right whatever state the index is in. The
+    open never creates, fills or repairs an index. When the index cannot be
+    bound, the backend is NumPy and one log line says why. On a large store NumPy
+    costs memory and latency.
 
     Args:
         database: A ``str`` or ``os.PathLike`` naming an existing database file.

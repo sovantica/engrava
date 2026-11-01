@@ -123,7 +123,7 @@ _OWNED_STATE: dict[str, frozenset[str]] = {
 #: ``<module stem>.<function>``) exempted from the transaction-literal and
 #: commit/rollback/executescript rules. The schema migrator keeps its own DDL
 #: transactions, unlike every other collaborator, which goes through the
-#: facade's write-lock machinery instead: these five hold every
+#: facade's write-lock machinery instead: these six hold every
 #: transaction-control site that survived the move unchanged, each with its
 #: own reason.
 _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
@@ -138,6 +138,9 @@ _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
         # Creates the FTS5 sync triggers, whose own trigger bodies contain
         # literal ``BEGIN ... END`` DDL.
         "migrator.CoreSchemaMigrator._rebuild_fts_index",
+        # Creates the triggers that count changes to ``embedding``, whose own
+        # trigger bodies contain literal ``BEGIN ... END`` DDL.
+        "migrator.CoreSchemaMigrator._add_embedding_generation_counters",
         # Owns the FK-recreate step's ``SAVEPOINT``/``ROLLBACK TO``/``RELEASE``,
         # nested in the write transaction ``_run_foreign_key_step`` opened.
         "migrator.CoreSchemaMigrator._recreate_child_tables_with_fk_atomically",
@@ -625,6 +628,40 @@ def test_every_collaborator_module_is_clean() -> None:
     assert not violations, "architecture violations found:\n" + "\n".join(
         str(v) for v in violations
     )
+
+
+def test_the_allow_listed_trigger_creator_controls_no_transaction() -> None:
+    """The one allow-listed method that only holds trigger DDL has no transaction control.
+
+    ``_add_embedding_generation_counters`` is on the allow-list because the trigger bodies it
+    creates contain the literal ``BEGIN ... END``. Being listed exempts the whole method from
+    the transaction rules, so this pins what the exemption is for: the step it belongs to runs
+    inside the write transaction that ``_apply_core_step`` opened, and the method must neither
+    commit, roll back nor run a script, and may name a transaction keyword only inside a
+    ``CREATE TRIGGER`` statement.
+    """
+    tree = ast.parse((_CORE_PACKAGE_DIR / "migrator.py").read_text(encoding="utf-8"))
+    method = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "_add_embedding_generation_counters"
+    )
+    forbidden = [
+        node.attr
+        for node in ast.walk(method)
+        if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_ATTRS
+    ]
+    assert forbidden == []
+    statements = [
+        ast.unparse(node.args[0])
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
+        if node.func.attr == "execute"
+    ]
+    naming_a_transaction = [text for text in statements if _TRANSACTION_TOKEN_RE.search(text)]
+    assert len(naming_a_transaction) == 1
+    assert "CREATE TRIGGER" in naming_a_transaction[0]
 
 
 def test_collaborator_modules_are_discovered() -> None:

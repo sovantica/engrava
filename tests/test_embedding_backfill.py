@@ -119,7 +119,10 @@ async def _tables(store: SqliteEngravaCore) -> dict[str, list[tuple[object, ...]
     for name, query in {
         "thought": "SELECT * FROM thought ORDER BY thought_id",
         "embedding": "SELECT * FROM embedding ORDER BY embedding_id",
-        "metadata": "SELECT * FROM _metadata ORDER BY key",
+        "metadata": (
+            "SELECT * FROM _metadata "
+            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation') ORDER BY key"
+        ),
     }.items():
         cursor = await store._db.execute(query)
         tables[name] = [tuple(row) for row in await cursor.fetchall()]

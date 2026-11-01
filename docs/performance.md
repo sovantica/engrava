@@ -136,6 +136,38 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 That's the whole migration: no manual re-index step, and no re-embedding,
 because the vectors are reused from the existing `embedding` table.
 
+**How a store knows its index is current.** The database counts every insert,
+update and delete on the `embedding` table when it is attempted, before the change
+is made, and the sqlite-vec backend keeps a
+second count level with it. A write that mirrors its changes into the `vec0` table
+sets the second count to the first, and only if the index was current when the write
+began and the table took exactly the changes the write mirrored. The index is
+current exactly when the table exists and the two counts are equal. A write made
+without the sqlite-vec backend, such as a store on the NumPy backend re-embedding a
+thought, or SQL run from outside engrava, moves only the first count and so makes
+the index stale. The second count is never set above the first, and an attempted
+change that something then vetoes is still counted, so the store reads as not
+current until the next read-write open rebuilds the index.
+
+User-defined triggers on engrava's internal tables (`embedding` included), and direct
+writes to `_metadata` or `embedding_vec`, are not supported, and the counts make no
+promise under them. Plain SQL writes to `embedding` without such triggers are covered.
+
+- **A read-write open rebuilds a stale index.** When the counts differ (or the
+  table is new), the open empties the `vec0` table, refills it from the live
+  `embedding` rows a thousand at a time, and sets the second count to the first, all
+  in one write transaction. A reader sees either the old index with differing counts
+  or the full new one, and a failure part-way rolls everything back and leaves the
+  next open to try again. An index that is current is not rebuilt.
+- **A read-only open can use the index.** It binds an existing index (see
+  [Serving a database read-only](deployment.md#serving-a-database-read-only)) and
+  each search compares the counts in the same statement that reads the index. When
+  they differ, that search runs the NumPy arm, which reads the `embedding` table
+  and is right whatever the index holds.
+- **A store class or a database without the counters** keeps the plain
+  behaviour: the open only adds the rows the index lacks, nothing is counted, and
+  a read-only open uses NumPy.
+
 **Important caveats.**
 
 - **Use `from_config`.** Only the `from_config` path configures the vector
