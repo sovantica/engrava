@@ -8,6 +8,7 @@ from engrava.domain.models.filters import (
     FieldPredicate,
     FilterScalar,
     MetadataFilter,
+    ValidTime,
     VisibilityQueryFilter,
 )
 from engrava.domain.models.metrics import (
@@ -46,5 +47,6 @@ __all__ = [
     "SupersessionResult",
     "ThoughtCounts",
     "ThoughtRecord",
+    "ValidTime",
     "VisibilityQueryFilter",
 ]

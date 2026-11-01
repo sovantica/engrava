@@ -129,6 +129,45 @@ And for a fact with an **open** upper bound, valid `[2026-01-01, infinity)`:
 | `valid_at '2030-01-01...'` | match | open upper bound reaches any future instant |
 | `valid_between '2026-01-01...' '2026-12-31...'` | **no match** | `valid_between` rejects the open `valid_until` |
 
+### The same predicates on search and listing
+
+`search_hybrid()`, `recall()`, `list_thoughts()` and `count_thoughts()` take a
+`valid_time` keyword holding a `ValidTime`, so ranked retrieval and listing can ask
+the same questions without MindQL. The three constructors carry the semantics of
+the predicates above, open bounds and the exclusive upper bound included:
+
+| `ValidTime` | MindQL predicate | Matches a row when... | NULL bounds |
+|---|---|---|---|
+| `ValidTime.at(<ts>)` | `valid_at <ts>` | the interval contains `<ts>` | tolerant |
+| `ValidTime.within(<start>, <end>)` | `valid_within <start> <end>` | the interval **overlaps** the half-open window `[<start>, <end>)` | tolerant |
+| `ValidTime.between(<start>, <end>)` | `valid_between <start> <end>` | the interval is **fully contained** in `[<start>, <end>]` | **strict**: open-bound rows are excluded |
+
+```python
+from engrava import ValidTime
+
+march = ValidTime.at("2026-03-15T00:00:00+00:00")
+
+# The facts that were true on 15 March 2026, best match first:
+result = await store.search_hybrid("where does the user live", valid_time=march)
+
+# The same question as a listing, and its count:
+facts = await store.list_thoughts(valid_time=march)
+total = await store.count_thoughts(valid_time=march)
+```
+
+On search the predicate is applied before ranking, so the top results are filled
+from the facts that pass (see [Scoped retrieval](search.md#scoped-retrieval)); on
+listing it is applied before `LIMIT` and `OFFSET`, so a count equals the rows over
+every page. Passing no `valid_time` changes nothing.
+
+The timestamps follow the rule above: a value with no offset is UTC, and an
+unparseable one raises `ValueError`. There is one difference from MindQL, which
+accepts a reversed window and lets it match open-ended and wide facts:
+`ValidTime.within` and `ValidTime.between` raise `ValueError` when `<start>` is
+after `<end>`, because a reversed window in an API call is a caller error. Equal
+bounds are accepted and keep the meaning above. There is no counterpart of
+`valid_now`; pass `ValidTime.at(<the current instant>)`.
+
 ## `invalidate` vs `delete`
 
 Engrava gives you two very different ways to retire a fact, and choosing the

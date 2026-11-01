@@ -846,6 +846,8 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
         "endpoint_filters=MetadataFilter",
         None,
     ),
+    ("docs/api-reference.md", "on_the_day = ValidTime.at(", None),
+    ("docs/bitemporal.md", "march = ValidTime.at(", None),
     (
         "docs/error-handling.md",
         "async def verify_journal_with_lock_retry",
@@ -908,6 +910,8 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     ("docs/recipes/index.md", "resume from the stored high-water mark", None),
     ("docs/search.md", "print(store.fts_match_failure_count)", None),
     ("docs/search.md", 'thought_type="REFLECTION"', None),
+    ("docs/search.md", "What was true on 15 March 2026", None),
+    ("docs/search.md", 'Only thoughts whose visibility column is "public"', None),
     ("docs/search.md", "the caller owns", None),
     ("docs/search.md", "OR-matched", None),
     ("docs/search.md", "python async", None),

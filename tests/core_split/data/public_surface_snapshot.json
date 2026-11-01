@@ -54,7 +54,7 @@
     },
     "count_thoughts": {
       "kind": "coroutine function",
-      "signature": "(self, *, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, priority: 'str | None' = None, include_expired: 'bool' = False, filters: 'MetadataFilter | None' = None) -> 'int'"
+      "signature": "(self, *, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, priority: 'str | None' = None, include_expired: 'bool' = False, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None) -> 'int'"
     },
     "create_action": {
       "kind": "coroutine function",
@@ -150,7 +150,7 @@
     },
     "list_thoughts": {
       "kind": "coroutine function",
-      "signature": "(self, *, priority: 'str | None' = None, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, min_cycle: 'int | None' = None, max_cycle: 'int | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, provenance_filter: 'MetadataFilter | None' = None, filters: 'MetadataFilter | None' = None, order_by: \"Literal['updated_cycle', 'updated_at', 'created_at']\" = 'updated_cycle', limit: 'int' = 50, offset: 'int' = 0) -> 'list[ThoughtRecord]'"
+      "signature": "(self, *, priority: 'str | None' = None, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, min_cycle: 'int | None' = None, max_cycle: 'int | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, provenance_filter: 'MetadataFilter | None' = None, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None, order_by: \"Literal['updated_cycle', 'updated_at', 'created_at']\" = 'updated_cycle', limit: 'int' = 50, offset: 'int' = 0) -> 'list[ThoughtRecord]'"
     },
     "max_cycle": {
       "kind": "coroutine function",
@@ -166,7 +166,7 @@
     },
     "recall": {
       "kind": "coroutine function",
-      "signature": "(self, query: 'str', *, top_k: 'int' = 10, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
+      "signature": "(self, query: 'str', *, top_k: 'int' = 10, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, valid_time: 'ValidTime | None' = None, thought_visibility: 'ThoughtVisibility | str | None' = None, exclude_thought_visibility: 'ThoughtVisibility | str | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
     },
     "record_access": {
       "kind": "coroutine function",
@@ -202,7 +202,7 @@
     },
     "search_hybrid": {
       "kind": "coroutine function",
-      "signature": "(self, query_text: 'str', query_vector: 'list[float] | None' = None, *, top_k: 'int' = 10, fts_weight: 'float | None' = None, vector_weight: 'float | None' = None, recency_weight: 'float | None' = None, recency_half_life: 'int | None' = None, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, fts_top_k: 'int' = 50, vector_top_k: 'int' = 50, priority_weight: 'float | None' = None, graph_weight: 'float | None' = None, graph_edge_decay: 'float | None' = None, include_reflections: 'bool' = True, reflection_boost: 'float | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
+      "signature": "(self, query_text: 'str', query_vector: 'list[float] | None' = None, *, top_k: 'int' = 10, fts_weight: 'float | None' = None, vector_weight: 'float | None' = None, recency_weight: 'float | None' = None, recency_half_life: 'int | None' = None, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, fts_top_k: 'int' = 50, vector_top_k: 'int' = 50, priority_weight: 'float | None' = None, graph_weight: 'float | None' = None, graph_edge_decay: 'float | None' = None, include_reflections: 'bool' = True, reflection_boost: 'float | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, valid_time: 'ValidTime | None' = None, thought_visibility: 'ThoughtVisibility | str | None' = None, exclude_thought_visibility: 'ThoughtVisibility | str | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
     },
     "search_reflections_only": {
       "kind": "coroutine function",

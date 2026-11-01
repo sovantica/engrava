@@ -74,12 +74,13 @@ if TYPE_CHECKING:
         ActionStatus,
         EdgeType,
         KnowledgeSource,
+        ThoughtVisibility,
         VerificationStatus,
     )
     from engrava.domain.models.action import ActionRecord
     from engrava.domain.models.edge import EdgeRecord
     from engrava.domain.models.embedding import EmbeddingRecord
-    from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
+    from engrava.domain.models.filters import MetadataFilter, ValidTime, VisibilityQueryFilter
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.thought import MetadataValue, ThoughtRecord
@@ -225,6 +226,9 @@ class _StoreReadsBeyondTheProtocol(Protocol):
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -240,6 +244,7 @@ class _StoreReadsBeyondTheProtocol(Protocol):
         priority: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
     ) -> int:
         """Count thoughts matching the given filters."""
         ...
@@ -388,6 +393,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -409,6 +417,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             priority: Optional exact-equality filter, forwarded verbatim.
             filters: Optional metadata filter forwarded verbatim.
             visibility: Optional bounded visibility query filter.
+            valid_time: Optional valid-time predicate, forwarded verbatim.
+            thought_visibility: Optional filter on the ``visibility`` column,
+                forwarded verbatim.
+            exclude_thought_visibility: Optional exclusion on the ``visibility``
+                column, forwarded verbatim.
             collapse_key: Optional de-fragmentation unit key.
             collapse_max_per_unit: Optional intra-unit retention depth.
             include_archived: When ``True``, re-admit archived thoughts.
@@ -430,6 +443,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 priority=priority,
                 filters=filters,
                 visibility=visibility,
+                valid_time=valid_time,
+                thought_visibility=thought_visibility,
+                exclude_thought_visibility=exclude_thought_visibility,
                 collapse_key=collapse_key,
                 collapse_max_per_unit=collapse_max_per_unit,
                 include_archived=include_archived,
@@ -479,6 +495,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
         order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
@@ -498,6 +515,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 JSON column, forwarded verbatim.
             filters: Optional metadata filter over the thought's own
                 ``metadata``, forwarded verbatim.
+            valid_time: Optional valid-time predicate, forwarded verbatim.
             order_by: What the listing is ordered by, newest first,
                 forwarded verbatim.
             limit: Maximum number of results to return.
@@ -522,6 +540,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 include_expired=include_expired,
                 provenance_filter=provenance_filter,
                 filters=filters,
+                valid_time=valid_time,
                 order_by=order_by,
                 limit=limit,
                 offset=offset,
@@ -535,6 +554,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         priority: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
     ) -> int:
         """Count thoughts matching the given filters (delegated read).
 
@@ -545,6 +565,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             include_expired: If True, include expired thoughts.
             filters: Optional metadata filter, the same one ``list_thoughts``
                 takes, forwarded verbatim.
+            valid_time: Optional valid-time predicate, the same one
+                ``list_thoughts`` takes, forwarded verbatim.
 
         Returns:
             Number of thoughts matching the filters.
@@ -558,6 +580,7 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 priority=priority,
                 include_expired=include_expired,
                 filters=filters,
+                valid_time=valid_time,
             )
 
     async def search_similar(
@@ -654,6 +677,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -693,6 +719,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             priority: Optional exact-equality filter, forwarded verbatim.
             filters: Optional metadata filter forwarded verbatim.
             visibility: Optional bounded visibility query filter.
+            valid_time: Optional valid-time predicate, forwarded verbatim.
+            thought_visibility: Optional filter on the ``visibility`` column,
+                forwarded verbatim.
+            exclude_thought_visibility: Optional exclusion on the ``visibility``
+                column, forwarded verbatim.
             collapse_key: Optional de-fragmentation unit key.
             collapse_max_per_unit: Optional intra-unit retention depth.
             include_archived: When ``True``, re-admit archived thoughts.
@@ -727,6 +758,9 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 priority=priority,
                 filters=filters,
                 visibility=visibility,
+                valid_time=valid_time,
+                thought_visibility=thought_visibility,
+                exclude_thought_visibility=exclude_thought_visibility,
                 collapse_key=collapse_key,
                 collapse_max_per_unit=collapse_max_per_unit,
                 include_archived=include_archived,

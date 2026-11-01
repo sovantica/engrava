@@ -90,6 +90,7 @@ from engrava.domain.models.filters import (
     FieldOp,
     FieldPredicate,
     MetadataFilter,
+    ValidTime,
     VisibilityQueryFilter,
 )
 from engrava.domain.models.journal import JournalEntry, JournalIntegrityResult
@@ -289,6 +290,7 @@ __all__ = [
     "ThoughtRecord",
     "ThoughtType",
     "ThoughtVisibility",
+    "ValidTime",
     "VectorDimensionMismatchError",
     "VerificationStatus",
     "Versioned",

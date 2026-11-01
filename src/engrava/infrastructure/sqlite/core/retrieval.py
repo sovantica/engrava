@@ -26,7 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from engrava.domain._page_bounds import require_non_negative_bound
-from engrava.domain.enums import EdgeType, LifecycleStatus, Priority, ThoughtType
+from engrava.domain.enums import EdgeType, LifecycleStatus, Priority, ThoughtType, ThoughtVisibility
 from engrava.domain.exceptions import (
     CorruptRecordError,
     InvalidRecencyArgumentError,
@@ -56,7 +56,7 @@ from engrava.infrastructure.sqlite.core.scoring import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
+    from engrava.domain.models.filters import MetadataFilter, ValidTime, VisibilityQueryFilter
     from engrava.domain.models.search import HybridSearchResult
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
@@ -147,13 +147,20 @@ def _compile_scoped_search_predicate(
     priority: str | None,
     metadata_column: str,
     enum_column_prefix: str,
+    thought_visibility: str | None = None,
+    exclude_thought_visibility: str | None = None,
+    valid_time: ValidTime | None = None,
 ) -> tuple[str, list[object]] | None:
     """Combine the column predicate and the guarded metadata predicate for one alias.
 
     ``thought_type`` / ``lifecycle_status`` / ``priority`` compile to exact
     equality on the thought's own enum columns -- the same semantics
     ``list_thoughts`` already has -- ``AND``-ed with each other and with the
-    effective ``filters`` / ``visibility`` predicate. The combined fragment is
+    effective ``filters`` / ``visibility`` predicate. ``thought_visibility`` and
+    ``exclude_thought_visibility`` are the ``visibility`` column's ``=`` and
+    ``!=`` (the semantics of ``list_thoughts(visibility=, exclude_visibility=)``),
+    and ``valid_time`` is the valid-time predicate over ``valid_from`` /
+    ``valid_until``; each is one more column term. The combined fragment is
     ``<column predicate> AND <guarded metadata predicate>`` when both exist:
     the column predicate sits **outside** the ``json_valid`` guard
     :func:`compile_effective_predicate` wraps the metadata half in, so a
@@ -172,8 +179,14 @@ def _compile_scoped_search_predicate(
         priority: Optional exact-equality filter on the ``priority`` column.
         metadata_column: SQL column expression holding the metadata JSON
             document for this alias (e.g. ``t.metadata_json``).
-        enum_column_prefix: SQL prefix for the three enum columns at this
+        enum_column_prefix: SQL prefix for the thought's own columns at this
             alias (e.g. ``t.``, or ``""`` for an unaliased ``thought`` query).
+        thought_visibility: Optional exact-equality filter on the ``visibility``
+            column, already validated against ``ThoughtVisibility``.
+        exclude_thought_visibility: Optional inequality filter on the
+            ``visibility`` column, already validated.
+        valid_time: Optional valid-time predicate over ``valid_from`` /
+            ``valid_until``.
 
     Returns:
         A ``(sql_fragment, params)`` pair ready to ``AND`` into a ``WHERE``
@@ -193,6 +206,18 @@ def _compile_scoped_search_predicate(
     if priority is not None:
         column_terms.append(f"{enum_column_prefix}priority = ?")
         column_params.append(priority)
+    if thought_visibility is not None:
+        column_terms.append(f"{enum_column_prefix}visibility = ?")
+        column_params.append(thought_visibility)
+    if exclude_thought_visibility is not None:
+        column_terms.append(f"{enum_column_prefix}visibility != ?")
+        column_params.append(exclude_thought_visibility)
+    if valid_time is not None:
+        valid_time_fragment, valid_time_params = valid_time.compile(
+            column_prefix=enum_column_prefix
+        )
+        column_terms.append(valid_time_fragment)
+        column_params.extend(valid_time_params)
 
     metadata_predicate = compile_effective_predicate(filters, visibility, column=metadata_column)
 
@@ -237,6 +262,38 @@ def _validate_archived_lifecycle_filter(
     if lifecycle_status == LifecycleStatus.ARCHIVED.value and not include_archived:
         msg = "lifecycle_status='ARCHIVED' requires include_archived=True to search archived rows"
         raise ValueError(msg)
+
+
+def _resolve_thought_visibility(
+    value: ThoughtVisibility | str | None, *, argument: str
+) -> str | None:
+    """Return a ``visibility`` column filter value as the stored string, or ``None``.
+
+    A ``ThoughtVisibility`` member and its string spelling both name the stored
+    value; any other string is refused at argument time, before any query,
+    rather than compiled into a predicate that can match nothing.
+
+    Args:
+        value: The caller's ``thought_visibility`` or ``exclude_thought_visibility``.
+        argument: That argument's name, for the error message.
+
+    Returns:
+        The stored string (``"private"``, ``"selective"`` or ``"public"``), or
+        ``None`` when ``value`` is ``None``.
+
+    Raises:
+        ValueError: If ``value`` is neither ``None`` nor a ``ThoughtVisibility``
+            member or its string value.
+
+    """
+    if value is None:
+        return None
+    try:
+        return ThoughtVisibility(value).value
+    except ValueError as exc:
+        allowed = ", ".join(repr(member.value) for member in ThoughtVisibility)
+        msg = f"{argument} must be a ThoughtVisibility or one of {allowed}, got {value!r}"
+        raise ValueError(msg) from exc
 
 
 #: Thought-count above which :meth:`SqliteEngravaCore.recall` emits a one-time
@@ -301,6 +358,9 @@ class RetrievalEngine:
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -316,6 +376,12 @@ class RetrievalEngine:
         # this, recall(..., lifecycle_status="ARCHIVED") would execute SQL
         # before raising. See _validate_archived_lifecycle_filter's docstring.
         _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
+        # The visibility strings are refused here for the same reason: search_hybrid
+        # below checks them too, but only after the nudge's own query.
+        _resolve_thought_visibility(thought_visibility, argument="thought_visibility")
+        _resolve_thought_visibility(
+            exclude_thought_visibility, argument="exclude_thought_visibility"
+        )
 
         # The nudge fires only when there is genuinely no recency source: no
         # explicit cycle, no configured provider, AND no transaction-time
@@ -351,6 +417,9 @@ class RetrievalEngine:
             priority=priority,
             filters=filters,
             visibility=visibility,
+            valid_time=valid_time,
+            thought_visibility=thought_visibility,
+            exclude_thought_visibility=exclude_thought_visibility,
             collapse_key=collapse_key,
             collapse_max_per_unit=collapse_max_per_unit,
             include_archived=include_archived,
@@ -2006,6 +2075,9 @@ class RetrievalEngine:
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -2024,6 +2096,15 @@ class RetrievalEngine:
         # The ARCHIVED escape hatch, checked at argument time before any
         # query -- see _validate_archived_lifecycle_filter's docstring.
         _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
+
+        # The visibility-column strings, validated at argument time too: an unknown
+        # one is a caller error, not a predicate that quietly matches nothing.
+        thought_visibility_value = _resolve_thought_visibility(
+            thought_visibility, argument="thought_visibility"
+        )
+        exclude_thought_visibility_value = _resolve_thought_visibility(
+            exclude_thought_visibility, argument="exclude_thought_visibility"
+        )
 
         # --- Recency axis selection (cognitive cycle XOR transaction time) ---
         # Two separately-typed recency references; a query selects exactly one.
@@ -2081,7 +2162,9 @@ class RetrievalEngine:
         # predicate combined into the SAME tuple -- see
         # ``_compile_scoped_search_predicate`` -- so every site below that
         # already consumes ``filter_clause_t`` / ``filter_clause_plain``
-        # applies the three column filters with no further change.
+        # applies the three column filters with no further change. The
+        # visibility-column filters and the valid-time predicate ride in the
+        # same tuple, so they reach every one of those sites too.
         filter_clause_t = _compile_scoped_search_predicate(
             filters,
             visibility,
@@ -2090,6 +2173,9 @@ class RetrievalEngine:
             priority=priority,
             metadata_column="t.metadata_json",
             enum_column_prefix="t.",
+            thought_visibility=thought_visibility_value,
+            exclude_thought_visibility=exclude_thought_visibility_value,
+            valid_time=valid_time,
         )
         filter_clause_plain = _compile_scoped_search_predicate(
             filters,
@@ -2099,6 +2185,9 @@ class RetrievalEngine:
             priority=priority,
             metadata_column="metadata_json",
             enum_column_prefix="",
+            thought_visibility=thought_visibility_value,
+            exclude_thought_visibility=exclude_thought_visibility_value,
+            valid_time=valid_time,
         )
 
         # Validate the intra-unit retention depth at argument time (never

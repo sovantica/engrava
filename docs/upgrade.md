@@ -265,6 +265,24 @@ and `recall()` gain `thought_type=`, `lifecycle_status=` and `priority=` (the sa
 `list_thoughts` already has for those three columns), applied pre-ranking at every site `filters` already
 reaches. `ReadOnlyEngrava` and the read protocol gain the same parameters.
 
+**New, additive: a valid-time filter on search and listing, and a `visibility`-column filter on search.**
+
+**Who is affected.** Nobody who does not pass a new keyword: every new parameter defaults to `None`, and the
+`None` path runs the same SQL and returns the same results as before.
+
+**What is new.** `search_hybrid()`, `recall()`, `list_thoughts()` and `count_thoughts()` take
+`valid_time=`, a `ValidTime` built with `ValidTime.at(t)`, `ValidTime.within(start, end)` or
+`ValidTime.between(start, end)`, which means what MindQL's `valid_at`, `valid_within` and `valid_between` mean. On
+search it is applied before ranking, in every arm, the query-less window, the graph signal and the
+`CONSOLIDATED_FROM` expansion, so the top results are filled from the thoughts that pass; on listing it is applied
+before `LIMIT` and `OFFSET`. `within` and `between` raise `ValueError` for a reversed window, which MindQL accepts.
+`search_hybrid()` and `recall()` also take `thought_visibility=` and `exclude_thought_visibility=`, filters on the
+thought's own `visibility` column with the semantics of `list_thoughts(visibility=, exclude_visibility=)`; they are
+not the existing `visibility=`, which reads `$.visibility` and `$.owner` from `metadata`. `ValidTime` is exported
+from `engrava`, and `ReadOnlyEngrava` and the read protocol gain the same keywords. See
+[Scoped retrieval](search.md#scoped-retrieval) and
+[the same predicates on search and listing](bitemporal.md#the-same-predicates-on-search-and-listing).
+
 **Behaviour change: `list_edges`'s tie order is now deterministic.**
 
 **Who is affected.** Any caller reading more than one row of `list_edges()` where two or more rows share the

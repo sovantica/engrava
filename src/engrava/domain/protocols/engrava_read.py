@@ -24,11 +24,11 @@ from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from engrava.domain.enums import EdgeType, KnowledgeSource
+    from engrava.domain.enums import EdgeType, KnowledgeSource, ThoughtVisibility
     from engrava.domain.models.action import ActionRecord
     from engrava.domain.models.edge import EdgeRecord
     from engrava.domain.models.embedding import EmbeddingRecord
-    from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
+    from engrava.domain.models.filters import MetadataFilter, ValidTime, VisibilityQueryFilter
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.thought import ThoughtRecord
@@ -64,6 +64,9 @@ class EngravaReadProtocol(Protocol):
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -107,6 +110,15 @@ class EngravaReadProtocol(Protocol):
             visibility: Optional bounded visibility query filter; delegated
                 to ``search_hybrid``. A query refinement, not access
                 control — it enforces nothing and is bypassable.
+            valid_time: Optional ``ValidTime`` predicate over the thought's own
+                ``valid_from`` / ``valid_until`` columns; delegated to
+                ``search_hybrid``. ``None`` leaves the candidate set unchanged.
+            thought_visibility: Optional filter on the thought's own
+                ``visibility`` column (a ``ThoughtVisibility`` or its string
+                value); delegated to ``search_hybrid``. Not the metadata
+                ``visibility`` filter above.
+            exclude_thought_visibility: Optional exclusion on the
+                ``visibility`` column; delegated to ``search_hybrid``.
             collapse_key: Optional de-fragmentation unit key (a single
                 metadata path or an ordered sequence forming a composite key);
                 delegated to ``search_hybrid``. Keeps one best-ranked row per
@@ -177,6 +189,7 @@ class EngravaReadProtocol(Protocol):
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
         order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
@@ -202,6 +215,11 @@ class EngravaReadProtocol(Protocol):
                 result unchanged. Applied before ``ORDER BY``/``LIMIT``/
                 ``OFFSET``. A row whose ``metadata_json`` is malformed JSON
                 never matches a non-empty filter.
+            valid_time: Optional ``ValidTime`` predicate over the thought's own
+                ``valid_from`` / ``valid_until`` columns (``ValidTime.at``,
+                ``ValidTime.within`` or ``ValidTime.between``, with the MindQL
+                meaning of that name). ``None`` leaves the result unchanged.
+                Applied before ``ORDER BY``/``LIMIT``/``OFFSET``.
             order_by: What the listing is ordered by, newest first:
                 ``"updated_cycle"`` (the default), ``"updated_at"`` or
                 ``"created_at"``. Every order ends with ``thought_id``
@@ -309,6 +327,9 @@ class EngravaReadProtocol(Protocol):
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -407,6 +428,22 @@ class EngravaReadProtocol(Protocol):
                 control — it performs no authentication, authorization, or
                 ownership enforcement; the caller can forge ``owner``; it is
                 bypassable; it must not be used to protect tenant data.
+            valid_time: Optional ``ValidTime`` predicate (``ValidTime.at``,
+                ``.within`` or ``.between``) over the thought's own
+                ``valid_from`` / ``valid_until`` columns, with the meaning of
+                the MindQL predicate of that name. Applied pre-ranking at every
+                site ``filters`` reaches, so the top-k is filled from the
+                thoughts that pass. ``None`` leaves the candidate set unchanged.
+            thought_visibility: Optional filter on the thought's own
+                ``visibility`` **column** (a ``ThoughtVisibility`` or its string
+                value), with the semantics of ``list_thoughts(visibility=...)``.
+                Not the metadata-based ``visibility`` filter above. Applied
+                pre-ranking like ``valid_time``. ``None`` leaves the candidate
+                set unchanged.
+            exclude_thought_visibility: Optional exclusion on the ``visibility``
+                column, with the semantics of
+                ``list_thoughts(exclude_visibility=...)`` and the same
+                pre-ranking.
             collapse_key: Optional de-fragmentation unit key — a single
                 metadata path or an ordered sequence of paths forming a
                 composite key. When set, among the already-ranked candidates

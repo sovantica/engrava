@@ -65,7 +65,8 @@ The primary store implementation.  Provides:
   Configured custom hooks are not covered by that "no LLM" property.
 - **Bi-temporal valid time**: optional `valid_from` / `valid_until` bounds on
   thoughts *and* edges (a second time axis: *when a fact is true*, distinct from
-  when it was recorded), queried via the four valid-time MindQL predicates, with
+  when it was recorded), queried via the four valid-time MindQL predicates or the
+  thought `valid_time=` filter on search and listing, with
   `invalidate_thought` / `invalidate_edge` to close an interval without deleting.
   See [The Bi-temporal Model](../docs/bitemporal.md).
 - Schema management and migrations

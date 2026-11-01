@@ -444,8 +444,10 @@ result = await store.search_hybrid(
 `search_hybrid()` and `recall()` accept optional, keyword-only filter
 arguments that scope the ranked query: `filters` and `visibility` test the
 row's `metadata`; `thought_type`, `lifecycle_status` and `priority` test the
-thought's own enum columns. Every one defaults to `None` (no filtering, the
-candidate set is unchanged).
+thought's own enum columns; `valid_time` tests its valid-time interval, and
+`thought_visibility` and `exclude_thought_visibility` test its `visibility`
+column. Every one defaults to `None` (no filtering, the candidate set is
+unchanged).
 
 ```python
 from engrava import FieldOp, FieldPredicate, MetadataFilter, VisibilityQueryFilter
@@ -504,6 +506,91 @@ query. Every arm already excludes `ARCHIVED` rows by default (see
 [Archived thoughts are excluded by default](#archived-thoughts-are-excluded-by-default)
 below), so searching *for* them has to say so explicitly rather than
 silently returning nothing.
+
+**Valid-time filter.** `valid_time` takes a `ValidTime`, built with
+`ValidTime.at(t)`, `ValidTime.within(start, end)` or
+`ValidTime.between(start, end)`. Each means what the MindQL predicate of the same
+name means (see [the four query predicates](bitemporal.md#the-four-query-predicates)),
+tested against the thought's own `valid_from` and `valid_until`:
+
+```python
+from engrava import ValidTime
+
+# What was true on 15 March 2026, ranked like any other query:
+result = await store.search_hybrid(
+    "where does the user live",
+    top_k=10,
+    valid_time=ValidTime.at("2026-03-15T00:00:00+00:00"),
+)
+
+# Facts whose interval overlaps the first quarter, through recall:
+result = await store.recall(
+    "where does the user live",
+    top_k=10,
+    valid_time=ValidTime.within("2026-01-01", "2026-04-01"),
+)
+```
+
+- `at(t)` matches a thought whose interval contains `t`. `within(start, end)`
+  matches one whose interval overlaps the half-open window `[start, end)`.
+  `between(start, end)` matches one that lies inside the closed range
+  `[start, end]`, so it needs both bounds set.
+- An open (`None`) bound counts as unbounded for `at` and `within`, so a thought you
+  never gave a valid time still matches; a thought with an open bound never
+  matches `between`.
+- Timestamps are read as MindQL reads them: a value without an offset is UTC, an
+  offset value is converted, and two spellings of one instant select the same
+  thoughts. A value that is not ISO-8601 raises `ValueError`.
+- One difference from MindQL: `within` and `between` raise `ValueError` when `start`
+  is after `end`, where MindQL accepts a reversed window. Equal bounds are accepted
+  and keep MindQL's meaning.
+- `list_thoughts(valid_time=...)` and `count_thoughts(valid_time=...)` take the same
+  value, applied before `LIMIT` and `OFFSET`.
+
+**Visibility column filters.** `thought_visibility` keeps only thoughts whose own
+`visibility` column equals the value, and `exclude_thought_visibility` drops them.
+They take a `ThoughtVisibility` or its string (`"private"`, `"selective"`,
+`"public"`) and have the semantics `list_thoughts(visibility=...)` and
+`list_thoughts(exclude_visibility=...)` already have. Any other string raises
+`ValueError` at argument time, before any query.
+
+```python
+from engrava import ThoughtVisibility
+
+# Only thoughts whose visibility column is "public":
+result = await store.search_hybrid(
+    "release plan",
+    top_k=10,
+    thought_visibility="public",
+)
+
+# Everything except private thoughts, through recall:
+result = await store.recall(
+    "release plan",
+    top_k=10,
+    exclude_thought_visibility=ThoughtVisibility.PRIVATE,
+)
+```
+
+These are not the `visibility` argument above. That one reads the keys
+`$.visibility` and `$.owner` of the thought's `metadata`; the new ones read the
+`visibility` column. The two can disagree on one thought, and they can be combined:
+
+| Argument | Reads | Takes |
+|---|---|---|
+| `visibility` | the `metadata` keys `$.visibility` and `$.owner` | a `VisibilityQueryFilter` |
+| `thought_visibility` | the thought's `visibility` column | a `ThoughtVisibility` or its string |
+| `exclude_thought_visibility` | the thought's `visibility` column | a `ThoughtVisibility` or its string |
+
+`valid_time`, `thought_visibility` and `exclude_thought_visibility` are applied
+**pre-ranking, at the same sites `filters` reaches**, and combine with every other
+filter by `AND`. A thought they exclude never takes a slot in an arm's window, in the
+query-less window or in a candidate's neighbour list, and the expansion judges each
+source against them before its per-reflection source cap and counts only the
+sources that pass toward `graph_expansion_reflection_source_ceiling`. So the top
+`top_k` is filled from the thoughts that pass. On a store with a `vec0` backend the
+vector arm takes the exhaustive scan, as it does for `filters`. Like `filters`, they
+are query refinements and not access control.
 
 **Semantics:**
 

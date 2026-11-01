@@ -238,6 +238,7 @@ lists them under `damaged_columns`. See [A damaged stored record](error-handling
 | `min_cycle` | `int \| None` | Minimum `updated_cycle`, inclusive (`list_thoughts` only) |
 | `max_cycle` | `int \| None` | Maximum `updated_cycle`, inclusive (`list_thoughts` only) |
 | `filters` | `MetadataFilter \| None` | Typed `AND` filter over the thought's own `metadata`, through the same machinery `search_hybrid`'s `filters` uses. `None` (or an empty filter) leaves the result unchanged; applied before `limit`/`offset` so it never starves a page. A row whose `metadata` is malformed JSON never matches a non-empty filter |
+| `valid_time` | `ValidTime \| None` | A [`ValidTime`](#validtime) predicate over the thought's own `valid_from` / `valid_until` (`ValidTime.at`, `ValidTime.within` or `ValidTime.between`, meaning what the MindQL predicate of that name means). `None` leaves the result unchanged; applied before `limit`/`offset`, so every page is full and `count_thoughts(valid_time=v, ...)` equals the rows over every page of `list_thoughts(valid_time=v, ...)` |
 | `order_by` | `Literal['updated_cycle', 'updated_at', 'created_at']` | What the listing is ordered by, newest first (`list_thoughts` only; default `'updated_cycle'`). See [Order and paging](#order-and-paging) |
 | `limit` | `int` | Max results (`list_thoughts` only; default `50`). An integer from `0` to `9223372036854775807`: `0` returns an empty list, a value outside that range raises `ValueError`, a `bool` or non-integer raises `TypeError` |
 | `offset` | `int` | Results to skip (`list_thoughts` only; default `0`, the first page). An integer from `0` to `9223372036854775807`; a value outside that range raises `ValueError`, a `bool` or non-integer raises `TypeError` |
@@ -465,7 +466,7 @@ returns a single `HybridSearchResult` container.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `await recall(query, *, top_k=10, current_cycle=None, recency_now=None, recency_now_half_life=None, thought_type=None, lifecycle_status=None, priority=None, filters=None, visibility=None, collapse_key=None, collapse_max_per_unit=None, include_archived=False)` | `HybridSearchResult` | Ergonomic shorthand over `search_hybrid` for the common retrieval case; supports either recency axis, scoped retrieval, collapse, and archived-row opt-in |
+| `await recall(query, *, top_k=10, current_cycle=None, recency_now=None, recency_now_half_life=None, thought_type=None, lifecycle_status=None, priority=None, filters=None, visibility=None, valid_time=None, thought_visibility=None, exclude_thought_visibility=None, collapse_key=None, collapse_max_per_unit=None, include_archived=False)` | `HybridSearchResult` | Ergonomic shorthand over `search_hybrid` for the common retrieval case; supports either recency axis, scoped retrieval, collapse, and archived-row opt-in |
 | `await search_fts(query, top_k=10, *, include_archived=False)` | `list[tuple[str, float]]` | FTS5/BM25 text search -> `(thought_id, bm25_score)`; malformed expert expressions retry once through safe bare normalization |
 | `await search_hybrid(query_text, query_vector=None, *, top_k=10, ...)` | `HybridSearchResult` | Combined FTS + vector + recency + priority + graph |
 | `await search_reflections_only(query_text, query_vector=None, *, top_k=10, current_cycle=None)` | `HybridSearchResult` | Search restricted to active, unexpired REFLECTION thoughts, ranked by vector similarity and optional cycle recency. Expiry is evaluated against one UTC instant captured for the call; `expires_at <= now` is excluded. |
@@ -505,6 +506,9 @@ async def search_hybrid(
     priority: str | None = None,
     filters: MetadataFilter | None = None,
     visibility: VisibilityQueryFilter | None = None,
+    valid_time: ValidTime | None = None,
+    thought_visibility: ThoughtVisibility | str | None = None,
+    exclude_thought_visibility: ThoughtVisibility | str | None = None,
     collapse_key: str | Sequence[str] | None = None,
     collapse_max_per_unit: int | None = None,
     include_archived: bool = False,
@@ -543,6 +547,9 @@ no change.
 | `priority` | `str \| None` | Exact-equality filter on `priority`, with the same pre-ranking semantics as `thought_type`. |
 | `filters` | `MetadataFilter \| None` | Metadata scope: an `AND` of typed `FieldPredicate`s over the thought's `metadata`, applied *in-arm* before each arm's candidate limit so it never starves `top_k`. `None` (or an empty filter) leaves the candidate set unchanged. A query refinement, **not** a security boundary. |
 | `visibility` | `VisibilityQueryFilter \| None` | Bounded `(visibility IN ... [OR owner = ...])` refinement over `$.visibility` / `$.owner`: the "public-or-mine" pattern. **A query filter, not access control:** it performs no authentication, authorization, or ownership enforcement; the caller can forge `owner`; it is bypassable and must not be used to protect tenant data (use one store per tenant for isolation). |
+| `valid_time` | `ValidTime \| None` | A [`ValidTime`](#validtime) predicate over the thought's own `valid_from` / `valid_until`, with the meaning of the MindQL predicate of that name. `None` leaves the candidate set and the SQL unchanged. Applied pre-ranking at every site `filters` reaches (each arm, the query-less window, the graph signal's neighbour fetch and the `CONSOLIDATED_FROM` expansion, which judges a source before its per-reflection cap and counts only passing sources toward the ceiling), so the top-k is filled from the thoughts that pass. `AND`-ed with every other filter. |
+| `thought_visibility` | `ThoughtVisibility \| str \| None` | Filter on the thought's own `visibility` **column**, with the semantics of `list_thoughts(visibility=...)`. A string is validated against `ThoughtVisibility`; an unknown one raises `ValueError` at argument time, before any query. **Not** the `visibility` filter above, which reads `$.visibility` and `$.owner` from `metadata`. Pre-ranking, like `valid_time`. |
+| `exclude_thought_visibility` | `ThoughtVisibility \| str \| None` | Exclusion on the `visibility` column, with the semantics of `list_thoughts(exclude_visibility=...)`, the same type and validation as `thought_visibility`, and the same pre-ranking. |
 | `collapse_key` | `str \| Sequence[str] \| None` | Opt-in de-fragmentation unit key: a single metadata path (`"$.session_id"`) or an ordered sequence forming a composite key. When set, only the single best-ranked row per caller-defined unit reaches the result and the freed slots backfill deeper distinct units. A **presentation / de-dup convenience, not a filter and not isolation.** The collapse step mutates no score, but *setting* `collapse_key` widens the internal candidate pool, which can rescale the min-max-normalized keyword scores and shift order among units; only `collapse_key=None` leaves the path byte-identical. A missing/malformed key -> the row is its own unit, never collapsed. |
 | `collapse_max_per_unit` | `int \| None` | Opt-in intra-unit retention depth for `collapse_key`. `None` (default) keeps one best row per unit; an integer `>= 1` keeps up to that many highest-ranked members of a unit and lets the freed slots backfill deeper distinct units. Only effective together with `collapse_key`; a value `< 1` is rejected. |
 
@@ -961,6 +968,47 @@ await store.update_action(
 )
 
 actions = await store.get_actions(prompting_thought_id)
+```
+
+### `ValidTime`
+
+A frozen value that names a valid-time predicate over a thought's `valid_from` /
+`valid_until`, for the `valid_time` keyword of `search_hybrid`, `recall`,
+`list_thoughts` and `count_thoughts` (and `ReadOnlyEngrava` and
+`EngravaReadProtocol`, which carry the same keyword). Exported from `engrava`;
+it lives in `engrava.domain.models.filters`. Each constructor carries the
+semantics of the MindQL predicate of the same name, open bounds and the exclusive
+upper bound included (see [The Bi-temporal Model](bitemporal.md#the-same-predicates-on-search-and-listing)).
+
+| Constructor | MindQL | Matches a thought when its interval... |
+|---|---|---|
+| `ValidTime.at(instant)` | `valid_at` | contains `instant` |
+| `ValidTime.within(start, end)` | `valid_within` | overlaps the half-open window `[start, end)` |
+| `ValidTime.between(start, end)` | `valid_between` | lies inside the closed range `[start, end]` (both bounds set) |
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `kind` | `ValidTimeKind` | `AT`, `WITHIN` or `BETWEEN` (the enum is in `engrava.domain.models.filters`) |
+| `start` | `str` | The instant, or the lower bound, in the canonical UTC form the store keeps |
+| `end` | `str \| None` | The upper bound; `None` for `at` |
+
+Timestamps are ISO-8601 strings: a value with no offset is read as UTC, an
+offset-aware value is converted to UTC, and two spellings of one instant build
+equal values. A string that is not ISO-8601 raises `ValueError`, and so does
+`within` or `between` with `start` after `end` (MindQL accepts a reversed
+window; the API call does not). Equal bounds are accepted. A non-string raises
+`TypeError`.
+
+```python
+from engrava import ValidTime
+
+on_the_day = ValidTime.at("2026-03-15T00:00:00+00:00")
+first_quarter = ValidTime.within("2026-01-01", "2026-04-01")
+lifetime = ValidTime.between("2026-01-01", "2026-12-31")
+
+rows = await store.list_thoughts(valid_time=on_the_day)
+hits = await store.search_hybrid("where does the user live", valid_time=first_quarter)
+inside = await store.count_thoughts(valid_time=lifetime)
 ```
 
 ### `HybridSearchResult`

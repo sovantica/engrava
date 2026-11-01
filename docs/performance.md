@@ -61,7 +61,8 @@ of the vector backend.
 ## Filtered search and the vector fast path
 
 `search_hybrid()` / `recall()` with a `filters=`, `visibility=`, `thought_type=`,
-`lifecycle_status=` or `priority=` argument scope the ranked query (see
+`lifecycle_status=`, `priority=`, `valid_time=`, `thought_visibility=` or
+`exclude_thought_visibility=` argument scope the ranked query (see
 [Scoped retrieval](search.md#scoped-retrieval)). There is a performance
 consequence worth knowing.
 

@@ -334,7 +334,7 @@ if TYPE_CHECKING:
     )
     from engrava.domain.exceptions import SupersessionReason
     from engrava.domain.manifest import ExtensionManifest
-    from engrava.domain.models.filters import MetadataFilter, VisibilityQueryFilter
+    from engrava.domain.models.filters import MetadataFilter, ValidTime, VisibilityQueryFilter
     from engrava.domain.models.metrics import EngravaMetrics
     from engrava.domain.models.search import HybridSearchResult
     from engrava.domain.models.versioned import RevisionToken
@@ -8500,6 +8500,9 @@ class SqliteEngravaCore:
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -8568,6 +8571,19 @@ class SqliteEngravaCore:
                 forge ``owner``; it is bypassable by passing
                 ``visibility=None``, by using another API, or by issuing raw
                 SQL; it must not be used to protect tenant data.
+            valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`
+                valid-time predicate (``ValidTime.at``, ``.within`` or
+                ``.between``) over the thought's own ``valid_from`` /
+                ``valid_until``; delegated to :meth:`search_hybrid`. ``None``
+                leaves the candidate set unchanged.
+            thought_visibility: Optional filter on the thought's own
+                ``visibility`` column, a ``ThoughtVisibility`` or its string
+                value; delegated to :meth:`search_hybrid`. Not the metadata
+                ``visibility`` filter above. ``None`` leaves the candidate set
+                unchanged.
+            exclude_thought_visibility: Optional exclusion on the ``visibility``
+                column, with the same type and semantics; delegated to
+                :meth:`search_hybrid`.
             collapse_key: Optional de-fragmentation unit key (a single
                 metadata path or an ordered sequence forming a composite key);
                 delegated to :meth:`search_hybrid`. When set, only the single
@@ -8603,7 +8619,9 @@ class SqliteEngravaCore:
         Raises:
             TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
             ValueError: If ``top_k`` is negative or above 9223372036854775807
-                (SQLite's largest integer).
+                (SQLite's largest integer), or ``thought_visibility`` /
+                ``exclude_thought_visibility`` is a string that is not a
+                ``ThoughtVisibility`` value.
             RecencyModeConflictError: If both an **explicit** ``current_cycle``
                 and ``recency_now`` are supplied.
             InvalidRecencyArgumentError: If ``recency_now`` is not a valid
@@ -8623,6 +8641,9 @@ class SqliteEngravaCore:
             priority=priority,
             filters=filters,
             visibility=visibility,
+            valid_time=valid_time,
+            thought_visibility=thought_visibility,
+            exclude_thought_visibility=exclude_thought_visibility,
             collapse_key=collapse_key,
             collapse_max_per_unit=collapse_max_per_unit,
             include_archived=include_archived,
@@ -9439,7 +9460,7 @@ class SqliteEngravaCore:
                 f"Thought {successor_id} already exists; a supersession inserts a new thought",
             )
 
-    async def list_thoughts(  # noqa: C901
+    async def list_thoughts(  # noqa: C901, PLR0915
         self,
         *,
         priority: str | None = None,
@@ -9452,6 +9473,7 @@ class SqliteEngravaCore:
         include_expired: bool = False,
         provenance_filter: MetadataFilter | None = None,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
         order_by: Literal["updated_cycle", "updated_at", "created_at"] = "updated_cycle",
         limit: int = 50,
         offset: int = 0,
@@ -9493,6 +9515,14 @@ class SqliteEngravaCore:
                 ``ORDER BY``/``LIMIT``/``OFFSET``, so it never starves a page.
                 A row whose ``metadata_json`` is malformed JSON never matches
                 a non-empty filter (the predicate is ``json_valid``-guarded).
+            valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
+                a valid-time predicate over the thought's own ``valid_from`` /
+                ``valid_until`` columns, built with ``ValidTime.at``,
+                ``ValidTime.within`` or ``ValidTime.between`` and meaning what the
+                MindQL predicate of that name means. ``None`` leaves the result
+                unchanged. Applied in the ``WHERE`` clause, before
+                ``ORDER BY``/``LIMIT``/``OFFSET``, so every page is full and
+                ``count_thoughts(valid_time=...)`` equals the rows over all pages.
             order_by: What the listing is ordered by, newest first.
                 ``"updated_cycle"`` (the default) orders by the cognitive
                 cycle of the last update; ``"updated_at"`` and ``"created_at"``
@@ -9584,6 +9614,14 @@ class SqliteEngravaCore:
             clauses.append(fragment)
             params.extend(metadata_params)
 
+        # The valid-time predicate tests the thought's own valid_from / valid_until
+        # columns, so it needs no json_valid guard and sits in the same WHERE as
+        # every other filter, ahead of ORDER BY / LIMIT / OFFSET.
+        if valid_time is not None:
+            valid_time_fragment, valid_time_params = valid_time.compile()
+            clauses.append(valid_time_fragment)
+            params.extend(valid_time_params)
+
         # The sort column is interpolated, so it is looked up here and the
         # statement carries this table's own literal, never the caller's object.
         order_columns = {
@@ -9616,6 +9654,7 @@ class SqliteEngravaCore:
         priority: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
+        valid_time: ValidTime | None = None,
     ) -> int:
         """Count thoughts matching the given filters.
 
@@ -9635,9 +9674,13 @@ class SqliteEngravaCore:
                 ``count_thoughts(filters=f, ...)`` always equals the total
                 number of matching rows across every page
                 ``list_thoughts(filters=f, ...)`` would return under the same
-                filter, not just one page's length. Only ``filters`` is added
-                here; parity with ``list_thoughts``'s other keyword arguments
-                is out of scope.
+                filter, not just one page's length. Only ``filters`` and
+                ``valid_time`` are added here; parity with ``list_thoughts``'s
+                other keyword arguments is out of scope.
+            valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
+                the same valid-time predicate ``list_thoughts(valid_time=...)``
+                takes, so the count equals the rows over every page of that
+                listing. ``None`` leaves the count unchanged.
 
         Returns:
             Number of thoughts matching the filters.
@@ -9668,6 +9711,12 @@ class SqliteEngravaCore:
             fragment, metadata_params = metadata_clause
             clauses.append(fragment)
             params.extend(metadata_params)
+
+        # The same valid-time predicate list_thoughts(valid_time=...) applies.
+        if valid_time is not None:
+            valid_time_fragment, valid_time_params = valid_time.compile()
+            clauses.append(valid_time_fragment)
+            params.extend(valid_time_params)
 
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         sql = f"SELECT COUNT(*) FROM thought{where}"  # noqa: S608
@@ -12596,6 +12645,9 @@ class SqliteEngravaCore:
         priority: str | None = None,
         filters: MetadataFilter | None = None,
         visibility: VisibilityQueryFilter | None = None,
+        valid_time: ValidTime | None = None,
+        thought_visibility: ThoughtVisibility | str | None = None,
+        exclude_thought_visibility: ThoughtVisibility | str | None = None,
         collapse_key: str | Sequence[str] | None = None,
         collapse_max_per_unit: int | None = None,
         include_archived: bool = False,
@@ -12616,6 +12668,15 @@ class SqliteEngravaCore:
         — and a narrow filter is not starved by out-of-filter candidates.
         This is a **query capability, not a security boundary** (see
         ``visibility`` below).
+
+        The thought's own columns scope a ranked query the same way: the
+        valid-time predicate ``valid_time`` (over ``valid_from`` /
+        ``valid_until``) and the ``visibility`` column filters
+        ``thought_visibility`` / ``exclude_thought_visibility`` are applied
+        at every site the filters above reach (each arm, the query-less
+        window, the graph signal's neighbour fetch and the
+        ``CONSOLIDATED_FROM`` expansion), before the arm's limit, and combine
+        with every other filter by ``AND``.
 
         Recency has two separately-typed axes; a query selects **exactly one**
         reference (supplying both raises :class:`RecencyModeConflictError`):
@@ -12754,6 +12815,32 @@ class SqliteEngravaCore:
                 tenant data — use a store per tenant (``EngravaManager``) for
                 isolation and the commercial RBAC tier for shared-corpus
                 access control.
+            valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`
+                -- a valid-time predicate over the thought's own ``valid_from`` /
+                ``valid_until`` columns, built with ``ValidTime.at(t)``,
+                ``ValidTime.within(start, end)`` or ``ValidTime.between(start,
+                end)`` and meaning what the MindQL predicate of that name
+                means (see ``docs/bitemporal.md``). ``None`` leaves the
+                candidate set and the SQL unchanged. Applied before each arm's
+                limit, in the query-less window, in the graph signal's
+                neighbour fetch and in the expansion (before its
+                per-reflection cap and its ceiling count), so the top-k is
+                filled from the thoughts that pass, never cut by ones it
+                excludes. On a ``sqlite-vec`` store the vector arm takes the
+                exhaustive path, as it does for ``filters``.
+            thought_visibility: Optional filter on the thought's own
+                ``visibility`` **column**: a ``ThoughtVisibility`` or its string
+                value (``"private"``, ``"selective"``, ``"public"``), with the
+                semantics of ``list_thoughts(visibility=...)``. **Not** the
+                metadata-based ``visibility`` filter above, which reads
+                ``$.visibility`` and ``$.owner`` from ``metadata``. ``None``
+                leaves the candidate set unchanged. Applied pre-ranking at the
+                same sites as ``valid_time``.
+            exclude_thought_visibility: Optional exclusion on the
+                ``visibility`` column, with the same type, semantics and
+                pre-ranking as ``thought_visibility`` and the semantics of
+                ``list_thoughts(exclude_visibility=...)``. ``None`` leaves the
+                candidate set unchanged.
             collapse_key: Optional de-fragmentation unit key — a single
                 metadata path (``"$.session_turn"``) or an ordered sequence of
                 paths forming a composite key (``["$.session_id",
@@ -12829,9 +12916,11 @@ class SqliteEngravaCore:
             ValueError: If ``top_k``, ``fts_top_k`` or ``vector_top_k`` is
                 negative or above 9223372036854775807 (SQLite's largest
                 integer), a fusion weight is negative, ``recency_half_life``
-                (the cognitive-cycle half-life) is not a positive integer, or
+                (the cognitive-cycle half-life) is not a positive integer,
                 ``lifecycle_status="ARCHIVED"`` is given without
-                ``include_archived=True``.
+                ``include_archived=True``, or ``thought_visibility`` /
+                ``exclude_thought_visibility`` is a string that is not a
+                ``ThoughtVisibility`` value.
 
         """
         return await self._retrieval.search_hybrid(
@@ -12857,6 +12946,9 @@ class SqliteEngravaCore:
             priority=priority,
             filters=filters,
             visibility=visibility,
+            valid_time=valid_time,
+            thought_visibility=thought_visibility,
+            exclude_thought_visibility=exclude_thought_visibility,
             collapse_key=collapse_key,
             collapse_max_per_unit=collapse_max_per_unit,
             include_archived=include_archived,

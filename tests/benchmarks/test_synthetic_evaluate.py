@@ -421,6 +421,9 @@ class TestOffOnPair:
 # Extended with CorruptRecordError: a deliberate core export, the typed error that
 # names a stored thought or edge whose payload cannot be decoded, where the reads
 # used to fail with a bare decoding error. Not benchmark code.
+#
+# Extended with ValidTime: the typed valid-time predicate that search and listing
+# take as ``valid_time=``. A deliberate additive export. Not benchmark code.
 _ALL_BASELINE = frozenset(
     {
         "ActionNotFoundError",
@@ -557,6 +560,7 @@ _ALL_BASELINE = frozenset(
         "ThoughtRecord",
         "ThoughtType",
         "ThoughtVisibility",
+        "ValidTime",
         "VectorDimensionMismatchError",
         "VerificationStatus",
         "Versioned",
