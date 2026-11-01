@@ -4,17 +4,20 @@ Moved out of ``SqliteEngravaCore`` as its second collaborator: creating the
 core schema on a fresh database, upgrading an existing one through the
 ordered migration registry, and every postcondition check and DDL helper
 those steps use. The migrator has no outbound call into the rest of the
-facade beyond reading ``core._db``, which is what let this whole block move
-in one piece with the least risk.
+facade beyond reading ``core._db`` and the open's contention budget
+(``core._open_budget``), which is what let this whole block move in one piece
+with the least risk.
 
 Unlike every other collaborator, it keeps its own DDL transactions rather
 than going through the facade's write-lock machinery -- schema creation and
 migration run once, before the store is handed to any other caller, so there
 is no concurrent guarded write for a transaction rule to protect against (see
 ``SqliteEngravaCore.ensure_schema``'s own docstring for the write-lock
-classification this depends on). The six methods that hold transaction
+classification this depends on). The five methods that hold transaction
 control SQL, trigger DDL or a commit/rollback/executescript reference are
-named in ``tests/core_split/test_collaborator_architecture.py``'s allow-list.
+named in ``tests/core_split/test_collaborator_architecture.py``'s allow-list;
+the write transactions themselves are taken and ended by
+:class:`~engrava.infrastructure.sqlite.contention.ContentionBudget`.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from __future__ import annotations
 import datetime
 import logging
 import re
+from functools import partial
 from importlib import resources
 from typing import TYPE_CHECKING
 
@@ -30,6 +34,7 @@ import aiosqlite
 from engrava.domain.exceptions import CoreMigrationError, SchemaVersionError
 from engrava.domain.models._temporal import canonical_timestamp_or_none
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.contention import SCHEMA_SETUP_STEP, ContentionBudget
 from engrava.infrastructure.sqlite.core._cleanup import _run_cleanup_step_quietly
 from engrava.infrastructure.sqlite.core._logging import CORE_LOGGER_NAME
 from engrava.infrastructure.sqlite.core.schema_constants import (
@@ -43,6 +48,7 @@ from engrava.infrastructure.sqlite.core.schema_constants import (
     _ZERO_FRACTION_GLOB,
     CORE_SCHEMA_HEAD_VERSION,
 )
+from engrava.infrastructure.sqlite.extension_migrations import _split_sql_statements
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -50,6 +56,15 @@ if TYPE_CHECKING:
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
 logger = logging.getLogger(CORE_LOGGER_NAME)
+
+#: Names the fresh-bootstrap transaction in the typed error raised when the
+#: contention budget runs out.
+_BOOTSTRAP_STEP = "core schema bootstrap"
+
+
+def _step_name(target_version: int) -> str:
+    """Return the name of the core migration step that reaches ``target_version``."""
+    return f"core migration to schema version {target_version}"
 
 
 def _not_canonical_condition(column: str) -> str:
@@ -126,6 +141,14 @@ class CoreSchemaMigrator:
         extension migrations -- none of which touches the core schema this
         method is responsible for.
 
+        The version read here is taken outside any transaction and is only a
+        hint of which path to take. The bootstrap
+        (:meth:`_bootstrap_fresh_database`) and every migration step
+        (:meth:`_run_pending_core_migrations`) take the write lock first and
+        decide from a version read after it, so two processes that open the
+        same older database at once both succeed, and every step runs once.
+        Waiting for a peer's lock is bounded by the open's contention budget.
+
         Raises:
             SchemaVersionError: When the database is a sub-floor schema with a
                 populated core table this build cannot bootstrap, is a
@@ -133,52 +156,133 @@ class CoreSchemaMigrator:
                 under an older shape the bootstrap script would leave
                 untouched, or is stamped newer than this build's head
                 version.
+            WriteContentionError: When a peer holds the lock past the open's
+                contention budget; the open holds no transaction then.
 
         """
-        cursor = await self._core._db.execute("PRAGMA user_version")
-        row = await cursor.fetchone()
-        current_version = int(row[0]) if row else 0
+        open_budget = self._core._open_budget
+        if open_budget is not None:
+            await self._ensure_core_under(open_budget)
+            return
+        # Driven outside an open: this call has a budget of its own, and puts the
+        # connection's busy timeout back when it ends.
+        budget = ContentionBudget()
+        try:
+            await self._ensure_core_under(budget)
+        finally:
+            await budget.restore()
+
+    async def _ensure_core_under(self, budget: ContentionBudget) -> None:
+        """Run :meth:`ensure_core` under *budget*; see there for the contract."""
+        # A read outside any transaction. It only tells this open which path to
+        # take: the bootstrap and every step re-read the version under the write
+        # lock before they run anything, so a peer that got there first is
+        # found there.
+        current_version = await budget.run(
+            SCHEMA_SETUP_STEP, self._read_user_version, db=self._core._db
+        )
 
         if current_version < _CORE_SCHEMA_BOOTSTRAP_FLOOR:
-            # A sub-floor database is only safe to bootstrap when it is truly
-            # empty. The bootstrap script is built entirely of
-            # ``CREATE ... IF NOT EXISTS`` statements ending in an
-            # unconditional ``PRAGMA user_version`` stamp — run against a file
-            # that already carries a core table (written by something older
-            # than this migration ladder's public history), it would leave
-            # whatever that file actually contains silently mislabelled as a
-            # fresh, fully-migrated schema.
-            if await self._has_any_core_table():
-                raise SchemaVersionError.populated_sub_floor(
-                    current_version, _CORE_SCHEMA_BOOTSTRAP_FLOOR
-                )
-            # Fresh bootstrap: ``schema_core.sql`` already carries the head DDL
-            # and stamps ``user_version`` itself, so no incremental step runs
-            # for a brand-new database.
-            schema_sql = (
-                resources.files("engrava.infrastructure.sqlite")
-                .joinpath("schema_core.sql")
-                .read_text(encoding="utf-8")
-            )
-            if not await self._existing_core_tables_match_bootstrap_shape(schema_sql):
-                # A core table already exists here (with zero rows, or
-                # ``_has_any_core_table`` above would already have refused),
-                # but not under this script's own shape -- it predates this
-                # build. Refusing *before* running anything means there is no
-                # stamp for a crash between the write and an undo to strand:
-                # nothing was written, so there is nothing to undo.
-                raise SchemaVersionError.stale_shape_sub_floor(
-                    current_version, _CORE_SCHEMA_BOOTSTRAP_FLOOR
-                )
-            await self._core._db.executescript(schema_sql)
-        elif current_version > CORE_SCHEMA_HEAD_VERSION:
+            current_version = await self._bootstrap_fresh_database(budget)
+        if current_version > CORE_SCHEMA_HEAD_VERSION:
             # The migration registry has no step targeting a version this high
-            # — the incremental loop would simply skip every entry and leave
+            # -- the incremental loop would simply skip every entry and leave
             # ``user_version`` untouched, opening a file written by a newer
             # engrava as though it were current and understood.
             raise SchemaVersionError.newer_than_head(current_version, CORE_SCHEMA_HEAD_VERSION)
-        else:
-            await self._run_pending_core_migrations(current_version)
+        await self._run_pending_core_migrations(current_version, budget)
+
+    async def _bootstrap_fresh_database(self, budget: ContentionBudget) -> int:
+        """Bootstrap a sub-floor database from ``schema_core.sql`` in one write transaction.
+
+        The decision to bootstrap is made under the write lock, from a version
+        read after the lock was taken (:meth:`_bootstrap_under_lock`), and the
+        whole script runs in that one transaction. ``executescript`` cannot be
+        used for this: it commits implicitly before it runs, so it cannot join
+        a transaction the caller already holds. The script is therefore split
+        into its statements, each executed in turn, with its own trailing
+        ``PRAGMA user_version`` stamp last.
+
+        **The bootstrap is atomic.** A failure anywhere in the script, or a
+        cancellation, rolls everything back: the file is left empty at version
+        0, where an interrupted ``executescript`` left the statements that ran
+        before the failure behind, at version 0. A retry then starts clean.
+
+        Args:
+            budget: The open's contention budget.
+
+        Returns:
+            The version the database is at once the bootstrap is done: the
+            head version when this call bootstrapped it, or the higher version
+            a peer stamped first.
+
+        Raises:
+            SchemaVersionError: As :meth:`_bootstrap_under_lock`.
+            WriteContentionError: When the budget is spent waiting for a peer.
+
+        """
+        schema_sql = (
+            resources.files("engrava.infrastructure.sqlite")
+            .joinpath("schema_core.sql")
+            .read_text(encoding="utf-8")
+        )
+        return await budget.write_unit(
+            self._core._db,
+            _BOOTSTRAP_STEP,
+            partial(self._bootstrap_under_lock, schema_sql),
+        )
+
+    async def _bootstrap_under_lock(self, schema_sql: str) -> int:
+        # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
+        """Decide and run the fresh bootstrap, inside the write transaction.
+
+        Called with the write lock held. The version is read again here, after
+        the lock was taken, and every check that decides whether the bootstrap
+        is safe runs from that state: a peer that bootstrapped (and may already
+        have written rows) since this open first read version 0 is found, and
+        this open then continues incrementally from the version the peer
+        stamped instead of refusing a populated file or bootstrapping again.
+
+        A sub-floor database is only safe to bootstrap when it is truly empty.
+        The bootstrap script is built entirely of ``CREATE ... IF NOT EXISTS``
+        statements ending in an unconditional ``PRAGMA user_version`` stamp --
+        run against a file that already carries a core table (written by
+        something older than this migration ladder's public history), it would
+        leave whatever that file actually contains silently mislabelled as a
+        fresh, fully-migrated schema.
+
+        Args:
+            schema_sql: The ``schema_core.sql`` text.
+
+        Returns:
+            The version the database is at once this call is done.
+
+        Raises:
+            SchemaVersionError: When the database is a sub-floor schema with a
+                populated core table, or whose existing zero-row core tables
+                are in an older shape than the script would leave untouched.
+                Nothing was written, so there is nothing to undo.
+
+        """
+        found = await self._read_user_version()
+        if found >= _CORE_SCHEMA_BOOTSTRAP_FLOOR:
+            return found
+        if await self._has_any_core_table():
+            raise SchemaVersionError.populated_sub_floor(found, _CORE_SCHEMA_BOOTSTRAP_FLOOR)
+        if not await self._existing_core_tables_match_bootstrap_shape(schema_sql):
+            # A core table already exists here (with zero rows, or
+            # ``_has_any_core_table`` above would already have refused), but
+            # not under this script's own shape -- it predates this build.
+            raise SchemaVersionError.stale_shape_sub_floor(found, _CORE_SCHEMA_BOOTSTRAP_FLOOR)
+        for statement in _split_sql_statements(schema_sql):
+            await self._core._db.execute(statement)
+        return await self._read_user_version()
+
+    async def _read_user_version(self) -> int:
+        """Return the stamped ``user_version`` (0 when none was ever set)."""
+        cursor = await self._core._db.execute("PRAGMA user_version")
+        row = await cursor.fetchone()
+        return int(row[0]) if row else 0
 
     def _core_migration_steps(
         self,
@@ -225,74 +329,56 @@ class CoreSchemaMigrator:
             (22, self._migrate_core_v21_to_v22),
         )
 
-    async def _run_pending_core_migrations(self, current_version: int) -> None:
+    async def _run_pending_core_migrations(
+        self, current_version: int, budget: ContentionBudget
+    ) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
         """Apply every pending core migration in registry order.
 
         Walks the ordered registry from :meth:`_core_migration_steps` and runs
-        only the steps whose target version exceeds ``current_version``. Each
-        step is idempotent and **verifies its own postcondition**, raising
-        :class:`CoreMigrationError` (or the underlying SQLite error) before it
-        returns if the migrated structure is absent.
+        only the steps whose target version exceeds the version the database is
+        at. Each step is idempotent and **verifies its own postcondition**,
+        raising :class:`CoreMigrationError` (or the underlying SQLite error)
+        before it returns if the migrated structure is absent.
 
-        **Atomicity.** Every step here except
-        :data:`_FK_RECREATE_TARGET_VERSION` runs its DDL/DML, the
-        ``PRAGMA user_version`` stamp, and the ``COMMIT`` itself all inside
-        one ``try``: SQLite's schema-modifying statements (``ALTER TABLE``,
-        ``CREATE TABLE|INDEX|TRIGGER``, ``DROP``, the FTS5 rebuild) are fully
-        transactional, so a step whose DDL/DML or version stamp raises
-        partway rolls back to exactly the database state before it began —
-        nothing it already executed survives the failure — and the version
-        is never stamped over a partial change. A failing ``COMMIT`` itself
-        (for example SQLite reporting the database locked because a
-        concurrent reader still holds a transaction) is covered the same
-        way: the rollback that follows returns the connection to that same
-        pre-step state, with no transaction left open on it and the durable
-        ``user_version`` unchanged, so a retry does not read back an
-        uncommitted stamp on this connection and mistake the step for
-        already applied. That guarantee holds when the compensating
-        rollback itself succeeds. If it instead raises an ``Exception``,
-        that failure is logged and the original migration failure is still
-        what propagates (see the ``except`` block below) — but if the
-        rollback, or the logging call right after it, raises something that
-        is not an ``Exception`` — a cancellation delivered while this
-        coroutine is suspended on that ``await`` is the case that matters
-        here, and a logging handler that itself raises from ``emit()``
-        behaves the same way — the inner ``except Exception`` does not
-        catch it: that exception propagates in the original failure's
-        place, with the original kept only as its ``__context__``. Either
-        way, once the
-        compensating rollback has failed, this connection's transaction
-        state is no longer known and it should not be reused. When the
-        rollback does succeed, a retry
-        re-enters the same step from that unchanged state, and because
-        every step is *also* independently idempotent (checks its own
-        postcondition, guards its own ``ADD COLUMN`` / uses
-        ``IF NOT EXISTS``), the retry converges whether or not this outer
-        transaction is what rolled the previous attempt back.
+        **Each step decides under the write lock.** ``current_version`` is a
+        read taken outside any transaction, so another process may have
+        migrated since. A step therefore takes the write lock with
+        ``BEGIN IMMEDIATE`` first and re-reads ``user_version`` inside it
+        (:meth:`_apply_core_step`): at or above the step's target, another
+        process applied it and nothing runs; below it, the step runs and
+        stamps its target, which is above the version it found. Two processes
+        that upgrade one database at once therefore run every step body
+        exactly once between them, and the loop carries on from the version
+        it found rather than from the one it first read.
 
-        The one exception is the foreign-key recreate step
-        (``_FK_RECREATE_TARGET_VERSION`` / :meth:`_migrate_core_v11_to_v12`),
-        which is **not** wrapped here: it must toggle
-        ``PRAGMA foreign_keys`` off and back on around its own table swap, and
-        that pragma is a documented no-op while any transaction — including
-        the one this method would open — is already active. When the swap is
-        actually needed (some child table still lacks its FK),
-        :meth:`_migrate_core_v11_to_v12` calls
-        :meth:`_recreate_child_tables_with_fk_atomically`, whose own leading
-        ``commit()`` closes any transaction left open by an earlier step
-        before toggling the pragma — from that point this step runs in
-        autocommit and provides its own atomicity for the swap via an
-        internal ``SAVEPOINT`` (see that method's docstring for exactly what
-        it can leave behind and why re-running is still safe). When no
-        *existing* table needs the swap (each one either already carries
-        its FK or was never there to begin with — a partial database is
-        "nothing to migrate" here, same as the comment above this method's
-        ``migration_needed`` computation says), that call — and its leading
-        ``commit()`` — never happens: the trailing
-        ``CREATE INDEX`` and the ``PRAGMA user_version`` stamp this step
-        still issues then run in whatever transaction state the connection
-        was already in when this step started, not necessarily autocommit.
+        **Atomicity.** A step runs its DDL/DML, the ``PRAGMA user_version``
+        stamp and the ``COMMIT`` inside one transaction: SQLite's
+        schema-modifying statements (``ALTER TABLE``, ``CREATE
+        TABLE|INDEX|TRIGGER``, ``DROP``, the FTS5 rebuild) are fully
+        transactional, so a step that fails partway rolls back to exactly the
+        database state before it began, and the version is never stamped over
+        a partial change. This covers a ``COMMIT`` that fails too, and a
+        cancellation delivered mid-step: the transaction is rolled back, so
+        no transaction is left open on the connection and a retried
+        ``ensure_schema`` on it re-reads the durable version. A rollback that
+        itself fails is logged and the original failure still propagates; the
+        connection's state is then unknown and it should not be reused.
+
+        **Contention.** ``BEGIN IMMEDIATE`` and ``COMMIT`` that meet
+        ``SQLITE_BUSY`` after SQLite's own busy wait are issued again under
+        the open's :class:`ContentionBudget`; a ``COMMIT`` is retried on the
+        same transaction, never by running the step again. When the budget is
+        spent the transaction is rolled back and ``WriteContentionError``
+        names the step.
+
+        The foreign-key recreate step (``_FK_RECREATE_TARGET_VERSION`` /
+        :meth:`_migrate_core_v11_to_v12`) is the one step that cannot start
+        inside a transaction, because it must toggle ``PRAGMA foreign_keys``,
+        a documented no-op while a transaction is open. It is run by
+        :meth:`_run_foreign_key_step`, which turns enforcement off outside any
+        transaction and then runs it through the same decide-under-the-lock
+        path, so it too runs once and is atomic as a whole.
 
         **Why the per-step transaction opens with ``BEGIN IMMEDIATE``.** Most
         steps' first statement is a postcondition-style presence check
@@ -308,48 +394,64 @@ class CoreSchemaMigrator:
         up front, through the busy handler, before any step gets to read.
 
         Args:
-            current_version: The database's current ``user_version``. It is at
-                or above the bootstrap floor; the fresh-bootstrap path is
-                handled by :meth:`SqliteEngravaCore.ensure_schema` before this method is called.
+            current_version: The database's ``user_version`` as first read. It
+                is at or above the bootstrap floor and not above head; the
+                fresh-bootstrap path is handled by :meth:`ensure_core` before
+                this method is called.
+            budget: The open's contention budget.
+
+        Raises:
+            SchemaVersionError: When a re-read under the lock finds the
+                database stamped newer than this build's head version.
+            WriteContentionError: When the budget is spent waiting for a peer.
 
         """
         for target_version, migrate in self._core_migration_steps():
             if target_version <= current_version:
                 continue
             if target_version == _FK_RECREATE_TARGET_VERSION:
-                await migrate()
-                await self._core._db.execute(f"PRAGMA user_version = {target_version}")
-                await self._core._db.commit()
-                continue
-            await self._core._db.execute("BEGIN IMMEDIATE")
-            try:
-                await migrate()
-                await self._core._db.execute(f"PRAGMA user_version = {target_version}")
-                await self._core._db.commit()
-            except BaseException:
-                # ``BaseException``, not ``Exception``: a cancellation delivered
-                # mid-step must also roll back rather than leave a half-applied
-                # schema change committed by a later, unrelated statement.
-                # ``commit()`` is inside this ``try`` (not after it) for the
-                # same reason: a ``COMMIT`` that itself fails -- e.g. SQLite
-                # reporting the database locked because a concurrent reader
-                # still holds a transaction -- otherwise left the transaction
-                # open on this connection, which then reads back the
-                # *uncommitted* new ``user_version`` and can make a retried
-                # ``ensure_schema`` on this same connection believe the step
-                # already applied when nothing durable happened at all.
-                try:
-                    await self._core._db.rollback()
-                except Exception:
-                    # A rollback failure here does not change what needs to
-                    # propagate -- the migration failure above is still the
-                    # real error. Logged rather than raised, the same
-                    # convention ``_close_quietly`` uses for a cleanup
-                    # failure while another exception is already in flight
-                    # (see its docstring), applied here to a rollback
-                    # instead of a close.
-                    logger.warning("Error rolling back failed core migration step", exc_info=True)
-                raise
+                found = await self._run_foreign_key_step(target_version, migrate, budget)
+            else:
+                found = await budget.write_unit(
+                    self._core._db,
+                    _step_name(target_version),
+                    partial(self._apply_core_step, target_version, migrate),
+                )
+            current_version = max(current_version, found)
+
+    async def _apply_core_step(
+        self, target_version: int, migrate: Callable[[], Awaitable[None]]
+    ) -> int:
+        # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
+        """Run one core step under the write lock, unless a peer already applied it.
+
+        Called inside the transaction :meth:`_run_pending_core_migrations`
+        opened with ``BEGIN IMMEDIATE``. The version is re-read here, after the
+        lock was taken, because nothing read before it can be trusted: a peer
+        may have applied this step, or every step after it, in between.
+
+        Args:
+            target_version: The ``user_version`` the step reaches.
+            migrate: The step's body.
+
+        Returns:
+            The version the database is at once this call is done: the step's
+            target when it ran, otherwise the higher version it found. A step
+            never stamps below the version it found.
+
+        Raises:
+            SchemaVersionError: When the database is stamped newer than this
+                build's head version.
+
+        """
+        found = await self._read_user_version()
+        if found > CORE_SCHEMA_HEAD_VERSION:
+            raise SchemaVersionError.newer_than_head(found, CORE_SCHEMA_HEAD_VERSION)
+        if found >= target_version:
+            return found
+        await migrate()
+        await self._core._db.execute(f"PRAGMA user_version = {target_version}")
+        return target_version
 
     async def _has_any_core_table(self) -> bool:
         """Return whether the database already carries user data in a core table.
@@ -774,92 +876,72 @@ class CoreSchemaMigrator:
         await self._add_column_if_absent("thought", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
         await self._require_column(11, "thought", "metadata_json")
 
-    async def _recreate_child_tables_with_fk_atomically(
+    async def _run_foreign_key_step(
         self,
-        *,
-        edge_needs: bool,
-        embedding_needs: bool,
-        action_needs: bool,
-    ) -> None:
+        target_version: int,
+        migrate: Callable[[], Awaitable[None]],
+        budget: ContentionBudget,
+    ) -> int:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
-        """Recreate the child tables that still lack their FK, atomically.
+        """Run the foreign-key recreate step in one write transaction, with enforcement off.
 
-        :meth:`_run_pending_core_migrations` wraps every other core-migration
-        step in one outer transaction but deliberately excludes this one's
-        target version (see ``_FK_RECREATE_TARGET_VERSION``): that pragma
-        toggle below is a no-op inside a transaction, so an outer ``BEGIN``
-        would silently defeat it. This method is where the atomicity for the
-        excluded step actually lives instead.
+        :meth:`_run_pending_core_migrations` runs every other step inside a
+        ``BEGIN IMMEDIATE`` transaction and excludes this one
+        (``_FK_RECREATE_TARGET_VERSION``): ``PRAGMA foreign_keys`` is silently
+        ignored inside an open transaction, so enforcement has to be turned
+        off *before* the transaction begins and back on *after* it ends.
 
-        All three recreations run inside ONE explicit SAVEPOINT so the whole
-        swap is atomic. Under sqlite3 legacy isolation (aiosqlite's default) the
-        driver does not implicitly begin a transaction for DDL, so a bare
-        ``rollback()`` may NOT undo a mid-recreate ``DROP`` — the child table
-        would be permanently gone and a later ``ensure_schema`` retry (which
-        recomputes ``*_exists`` as ``False``) could then stamp v12 over the
-        missing table. An explicit savepoint enrols every statement, so
-        ``ROLLBACK TO`` undoes the DROP.
+        The order is: commit anything a caller left open, turn enforcement
+        off, take the write lock, run the step through
+        :meth:`_apply_core_step` (which re-reads ``user_version`` under the
+        lock, and :meth:`_migrate_core_v11_to_v12` re-checks which child
+        tables still lack their foreign key under that same lock), commit, and
+        restore enforcement. The decision therefore never rests on a read taken
+        before a peer migrated, and the step stamps v12 only if it found the
+        database below it.
 
-        The contract on failure is **all-or-nothing, not "always the original"**:
-        the swap is either fully rolled back (the original table survives, ready
-        for a clean retry) or fully applied — never half-applied. Both outcomes
-        are self-consistent. If ``RELEASE recreate_fk`` reaches SQLite but
-        cancellation lands before this coroutine resumes, the reconstruction is
-        already committed and the later cleanup ``rollback()`` is a no-op; that
-        state is the migration's intended end state anyway, so a retry sees the
-        foreign keys present and converges on v12.
+        **The whole step is one transaction.** The table swaps, the trailing
+        edge-index repair, the postcondition checks and the version stamp
+        commit together or not at all: a failure anywhere in the step rolls the
+        swaps back too and leaves the database at the version it was found at,
+        so a retry starts clean. Nothing in the window between taking the lock
+        and the commit commits on its own.
 
-        Foreign-key enforcement is per-connection, and ``PRAGMA foreign_keys``
-        is silently ignored inside an open transaction, so a leaked "off" state
-        would make the rest of the session accept orphans and skip
-        ``ON DELETE CASCADE`` without ever raising. Both the disable and the
-        savepoint therefore live inside the outer ``try``, whose ``except``
-        (failure or cancellation) and ``else`` (success) branches both close
-        any still-open transaction and re-enable enforcement — a plain
-        ``finally`` cannot draw that distinction, and the two branches need
-        different treatment of a cleanup failure (see below). That covers
-        every transaction-control statement except the leading ``commit()``,
-        which precedes the ``try`` and runs while enforcement is still on.
-
-        On the ``except`` path, a failure rolling back or restoring the
-        pragma must not replace the exception (or cancellation) already
-        propagating from the body above — an ordinary failure in either
-        step is logged underneath instead, via ``_run_cleanup_step_quietly``,
-        and both steps are attempted even if the first one fails; a
-        cancellation of the cleanup itself is the one thing that still
-        outranks the original exception's plain ``raise``. On the ``else``
-        path there is no original exception to protect, so an ordinary
-        cleanup failure is not merely logged there — it is the error, and
-        propagates. The rollback there is usually a no-op with nothing open
-        to undo, but a no-op rollback can still raise: not only an ordinary
-        ``Exception`` (e.g. against a connection that has already gone
-        away), but a ``CancelledError`` or other ``BaseException`` raised
-        directly by the rollback call, which ``_run_cleanup_step_quietly``'s
-        own shield-then-redraw does not catch and would otherwise let escape
-        before the pragma restore is even attempted — so that path wraps the
-        pragma restore in a plain ``finally`` rather than relying on the
-        helper alone. See :meth:`_restore_after_successful_recreate` for
-        exactly which of the two exceptions is the one actually raised in
-        each case, and which is instead only chained onto it as
-        ``__cause__``.
+        **Enforcement is restored on every path.** The pragma is restored by
+        the ``except`` branch (failure or cancellation) and by the ``else``
+        branch (success) alike -- a plain ``finally`` cannot draw the
+        distinction, and the two need different treatment of a cleanup failure.
+        On the ``except`` path, a failure rolling back or restoring the pragma
+        must not replace the exception (or cancellation) already propagating:
+        an ordinary failure in either step is logged underneath instead, via
+        ``_run_cleanup_step_quietly``, and both steps are attempted even if the
+        first one fails; a cancellation delivered to the cleanup itself
+        outranks the original exception, chained from it. On the ``else`` path
+        there is no original exception to protect, so a cleanup failure is the
+        error and propagates; see :meth:`_restore_after_successful_recreate`
+        for exactly which of the two exceptions is raised in each case.
 
         This is a strong best effort, not an absolute postcondition: if the
         cleanup ``rollback()`` itself fails while leaving a transaction active,
         the following pragma is ignored, and the restore is itself an ``await``
         that a further cancellation could interrupt. A caller that swallows a
         migration failure and keeps using the connection cannot assume
-        enforcement is back on — re-asserting ``PRAGMA foreign_keys=ON`` is not
-        sufficient either, since it is ignored while a transaction is still
+        enforcement is back on -- re-asserting ``PRAGMA foreign_keys=ON`` is
+        not sufficient either, since it is ignored while a transaction is still
         open. The only reliable boundary after an uncertain cleanup is to
         discard (close) the connection.
 
         Args:
-            edge_needs: Whether ``edge`` must be recreated with its FK.
-            embedding_needs: Whether ``embedding`` must be recreated with its FK.
-            action_needs: Whether ``action`` must be recreated with its FK.
+            target_version: The ``user_version`` the step reaches.
+            migrate: The step's body, :meth:`_migrate_core_v11_to_v12`.
+            budget: The open's contention budget.
+
+        Returns:
+            The version the database is at once the step is done; see
+            :meth:`_apply_core_step`.
 
         """
-        # Close any implicit transaction opened by prior migration steps so
+        # Close any transaction left open by the caller so that
         # PRAGMA foreign_keys=OFF takes effect (it is ignored inside a txn).
         await self._core._db.commit()
         try:
@@ -867,56 +949,28 @@ class CoreSchemaMigrator:
             # may still leave the pragma applied on the connection, so the
             # ``except``/``else`` below must already cover it.
             await self._core._db.execute("PRAGMA foreign_keys=OFF")
-            await self._core._db.execute("SAVEPOINT recreate_fk")
-            try:
-                await self._purge_orphan_children()
-                await self._require_no_orphan_children()
-                if edge_needs:
-                    await self._recreate_edge_with_fk()
-                if embedding_needs:
-                    await self._recreate_embedding_with_fk()
-                if action_needs:
-                    await self._recreate_action_with_fk()
-            # ``except BaseException`` (not ``Exception``) so a cancellation
-            # during recreate also rolls the swap back before it propagates.
-            except BaseException:
-                # Undo every statement back to the savepoint so a half-completed
-                # swap never leaves a dropped table (or a leftover ``*_new``
-                # table) for the next attempt to inherit, then release it.
-                #
-                # If one of these control statements itself fails, it propagates
-                # and the outer ``except`` below discards the whole transaction —
-                # the safe outcome, and deliberately NOT a further ``RELEASE``:
-                # releasing the OUTERMOST savepoint COMMITS, so a release after a
-                # failed ``ROLLBACK TO`` would durably commit the half-swap.
-                await self._core._db.execute("ROLLBACK TO recreate_fk")
-                await self._core._db.execute("RELEASE recreate_fk")
-                raise
-            else:
-                # Success: release the savepoint (commits the swap) and land the
-                # commit outside any transaction so re-enabling FK below — a
-                # no-op inside a transaction — actually takes effect.
-                await self._core._db.execute("RELEASE recreate_fk")
-                await self._core._db.commit()
+            found = await budget.write_unit(
+                self._core._db,
+                _step_name(target_version),
+                partial(self._apply_core_step, target_version, migrate),
+            )
         except BaseException as exc:
-            # The recreate above (or its own unwind) raised, or was cancelled —
+            # The step above (or its own unwind) raised, or was cancelled --
             # that is what the caller needs to see. Rolling back and restoring
             # the pragma are real cleanup, but a failure in either one must not
             # replace it -- logged underneath instead, via
             # ``_run_cleanup_step_quietly``, exactly as ``_close_quietly``'s
             # docstring states for a connection close. Both steps are attempted
             # even if the first one fails, since leaving the pragma unrestored
-            # would silently disable FK enforcement for the whole session --
-            # matching the previous nested-``finally`` shape's guarantee.
+            # would silently disable FK enforcement for the whole session.
             # ``PRAGMA foreign_keys`` is ignored inside a transaction, so the
-            # rollback runs first, exactly as it did before. A cancellation
-            # delivered to *this* cleanup, though, is a fresh control-flow
-            # signal, not an ordinary failure: it wins over whatever was
-            # propagating before it -- the same precedence ``_close_quietly``
-            # gives a cancellation over the error it is cleaning up after --
-            # but ``from exc`` still records what that error was, rather than
-            # discarding it, since it is exactly the information a caller who
-            # catches the cancellation would want to see.
+            # rollback runs first. A cancellation delivered to *this* cleanup,
+            # though, is a fresh control-flow signal, not an ordinary failure:
+            # it wins over whatever was propagating before it -- the same
+            # precedence ``_close_quietly`` gives a cancellation over the error
+            # it is cleaning up after -- but ``from exc`` still records what
+            # that error was, rather than discarding it, since it is exactly the
+            # information a caller who catches the cancellation would want to see.
             rollback_cancelled = await _run_cleanup_step_quietly(
                 self._core._db.rollback,
                 "rolling back the migration transaction",
@@ -940,13 +994,66 @@ class CoreSchemaMigrator:
             # logged and swallowed -- see
             # :meth:`_restore_after_successful_recreate` for the shape.
             await self._restore_after_successful_recreate()
+        return found
+
+    async def _recreate_child_tables_with_fk_atomically(
+        self,
+        *,
+        edge_needs: bool,
+        embedding_needs: bool,
+        action_needs: bool,
+    ) -> None:
+        # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
+        """Recreate the child tables that still lack their FK, atomically.
+
+        Runs inside the write transaction :meth:`_run_foreign_key_step` opened
+        and with foreign-key enforcement already off, and commits nothing
+        itself: the purge, the three swaps and everything
+        :meth:`_migrate_core_v11_to_v12` does after them commit together with
+        the version stamp, or are all rolled back together.
+
+        All three recreations run inside ONE explicit SAVEPOINT, nested in that
+        transaction, so a failure in the swap is undone statement by statement
+        (``ROLLBACK TO``) before the error reaches the transaction's own
+        rollback: a ``DROP`` that ran before the failure is undone, and no
+        ``*_new`` table is left for a retry to inherit. The savepoint's
+        ``RELEASE`` commits nothing, because it is not the outermost
+        transaction.
+
+        Args:
+            edge_needs: Whether ``edge`` must be recreated with its FK.
+            embedding_needs: Whether ``embedding`` must be recreated with its FK.
+            action_needs: Whether ``action`` must be recreated with its FK.
+
+        """
+        await self._core._db.execute("SAVEPOINT recreate_fk")
+        try:
+            await self._purge_orphan_children()
+            await self._require_no_orphan_children()
+            if edge_needs:
+                await self._recreate_edge_with_fk()
+            if embedding_needs:
+                await self._recreate_embedding_with_fk()
+            if action_needs:
+                await self._recreate_action_with_fk()
+        # ``except BaseException`` (not ``Exception``) so a cancellation
+        # during recreate also rolls the swap back before it propagates.
+        except BaseException:
+            # Undo every statement back to the savepoint, then release it. If one
+            # of these control statements itself fails, it propagates and the
+            # enclosing transaction's rollback discards everything -- the safe
+            # outcome.
+            await self._core._db.execute("ROLLBACK TO recreate_fk")
+            await self._core._db.execute("RELEASE recreate_fk")
+            raise
+        await self._core._db.execute("RELEASE recreate_fk")
 
     async def _restore_after_successful_recreate(self) -> None:
         """Roll back the (normally no-op) transaction and restore the pragma.
 
         The cleanup half of the ``else`` (success) branch of
-        :meth:`_recreate_child_tables_with_fk_atomically`, split out to keep
-        that method's branch count down. Issued UNCONDITIONALLY: the caller
+        :meth:`_run_foreign_key_step`, split out to keep that method's branch
+        count down. Issued UNCONDITIONALLY: the caller
         does not gate this on ``in_transaction``, since that flag is read
         straight off the connection and can be stale relative to a statement
         still queued in aiosqlite's worker, which could skip a rollback that
@@ -1059,15 +1166,13 @@ class CoreSchemaMigrator:
         declared on it.
 
         ``PRAGMA foreign_keys=OFF`` is a documented no-op while a
-        transaction is open. This helper therefore commits any pending
-        work *before* toggling the pragma, runs the recreate steps,
-        commits the recreations, and only then re-enables enforcement.
-        The leading commit is defensive: the migration loop commits after
-        every step, but a caller that reaches this migration with an open
-        implicit transaction (from an earlier write on the same connection)
-        would otherwise leave FK enforcement on during the swap, and the
-        recreated tables would fail their first ``INSERT … SELECT *`` if any
-        unpurged orphan remained.
+        transaction is open, so :meth:`_run_foreign_key_step` turns
+        enforcement off *before* it takes the write lock, runs this method
+        inside that one transaction (the presence checks below are therefore
+        made under the lock, from the state a peer may just have left), commits
+        it together with the version stamp, and only then re-enables
+        enforcement. With enforcement left on, the recreated tables would fail
+        their first ``INSERT ... SELECT *`` if any unpurged orphan remained.
 
         Pre-existing orphan rows in any of the three child tables are
         purged before the constraint is enabled. Orphans are already

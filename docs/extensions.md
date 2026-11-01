@@ -423,6 +423,17 @@ pending set is not one all-or-nothing transaction. Re-running resumes from the
 first unapplied file after the problem is corrected by adding/fixing a migration
 that has not yet been recorded.
 
+An open of a database whose migrations are all recorded takes no write lock:
+it reads the history once, outside any transaction, finds every file recorded
+and matching the manifest, and returns. In WAL mode it does not wait for a
+writer then; under a rollback-journal writer that holds the file exclusively
+the read can still wait, under the open's budget. When anything is pending, the history, the summary and the drift checks are read
+again under the write lock, as is each pending file's own application, so two
+processes that open one database with pending migrations both succeed and each
+file runs once: the process that takes the lock applies it, and the other finds
+it recorded and skips it. A peer that holds the lock past the open's 60-second
+budget makes the open raise `WriteContentionError` naming the setup or migration step.
+
 Use a WAL-safe backup before applying migrations. Checksums protect migration
 history from accidental drift; they do not authenticate an extension publisher
 or make untrusted SQL safe.

@@ -826,6 +826,33 @@ single store object and stops at its boundary:
    longer a failure in the case this store manages: only the raw-transaction
    fallback described above still fails the same way, silently.
 
+**Opening an older database from several processes at once is supported.** The
+first open after an upgrade migrates, and workers started together can all find
+the database behind. The fresh bootstrap, every core migration step and every
+extension migration take the write lock first and decide from what they read
+under it, so each step runs once between the workers: the one that takes the
+lock migrates, and the others wait and find the work done. An open of a
+database whose schema is already current takes no write lock. In WAL mode it
+therefore does not wait for a writer; under a rollback-journal writer that
+holds the file exclusively it can still wait for its reads, under the same
+budget as below. Each extension migration still commits on its own, so the
+migrations that succeeded stay applied when a later one fails.
+
+The wait for a peer's lock is bounded by one budget per open (60 seconds,
+counted from the start of the connection setup). It covers every wait the open
+makes, including the time SQLite itself spends waiting inside one statement:
+each attempt's busy timeout is cut to what is left of the budget, never above
+the connection's own, and the connection's own timeout is back when the open
+ends. The cut is applied when each attempt starts: if the event loop is held
+by other code between that point and the statement, that one attempt can still
+wait up to the timeout it was given; the time is charged and the next attempt
+gets none. A peer that holds the lock past the budget makes the open raise
+`WriteContentionError` naming the step, with no transaction left open, and a
+later open carries on from there. SQLite gives waiters no turn order, so a peer
+that takes the lock again and again can use the budget up across several steps;
+the open succeeds whenever its own cumulative wait fits. This covers the open
+only: the writers that follow are still bound by the one-writer rule above.
+
 Several things *do* survive a second connection, and they are worth knowing so
 the rule is not read as broader than it is: **reading** (any number of
 processes may read one file under WAL); the **relative `confirmation_count`

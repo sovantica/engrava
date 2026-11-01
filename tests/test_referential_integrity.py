@@ -2125,28 +2125,30 @@ _BOOTSTRAP_INJECTION_IDS = [name for _statement, name in _BOOTSTRAP_INJECTION_PO
 
 
 class TestBootstrapAtomicity:
-    """Fresh bootstrap stamps ``user_version`` only after the full schema applies."""
+    """A fresh bootstrap applies the whole schema and stamps ``user_version`` last, or nothing."""
 
     @pytest.mark.parametrize(
         ("fail_at", "unreached_object"),
         _BOOTSTRAP_INJECTION_POINTS,
         ids=_BOOTSTRAP_INJECTION_IDS,
     )
-    async def test_bootstrap_failure_leaves_version_unstamped_and_retryable(
+    async def test_bootstrap_failure_rolls_back_completely_and_a_retry_bootstraps_cleanly(
         self,
         tmp_path: Path,
         fail_at: str,
         unreached_object: str,
     ) -> None:
-        """A mid-bootstrap DDL failure leaves version 0; a retry reaches v20.
+        """A mid-bootstrap DDL failure leaves an empty file at version 0; a retry reaches head.
 
-        The version stamp is the last statement of ``schema_core.sql``, so a DDL
-        failure before it leaves ``user_version = 0`` (never a partial 20). The
-        next ``ensure_schema`` then re-runs the idempotent bootstrap rather than
-        skipping every migration against an incomplete schema.
+        The bootstrap runs the statements of ``schema_core.sql`` one by one in a
+        single write transaction, with the version stamp as its last statement.
+        A failure before the stamp therefore rolls everything back: no core
+        table, index, trigger or virtual table survives, so the file is the
+        empty version-0 file it started as and a retry starts clean. (The
+        bootstrap used to run as a script that commits as it goes, which left
+        the statements before the failure behind at version 0.)
 
-        ``executescript`` is not atomic — whatever ran before the failure is
-        durable — so this is asserted at several offsets, right up to the last
+        The failure is injected at several offsets, right up to the last
         statement before the stamp. A stamp moved even one statement earlier
         would durably mark an incomplete schema as current, and ``ensure_schema``
         never revisits a database that already reads as head. The structural
@@ -2154,35 +2156,50 @@ class TestBootstrapAtomicity:
         once) lives in ``test_migration_upgrade_chains.py``.
         """
         db_path = tmp_path / "bootstrap.sqlite"
+        schema_sql = (
+            resources.files("engrava.infrastructure.sqlite")
+            .joinpath("schema_core.sql")
+            .read_text(encoding="utf-8")
+        )
+        # The count keeps the injection at the statement this case names: a second
+        # textual occurrence would silently move it and the test would stop
+        # probing what it claims to.
+        assert schema_sql.count(fail_at) == 1, f"expected one occurrence of {fail_at!r}"
         async with aiosqlite.connect(db_path) as db:
             db.row_factory = aiosqlite.Row
             core = SqliteEngravaCore(db=db, embedding_provider=None, auto_embed=False)
 
-            real_executescript = db.executescript
+            real_execute = db.execute
+            executed: list[str] = []
 
-            async def _failing_executescript(script: str) -> object:
-                # Run the script up to ``fail_at`` then fail — a genuine
-                # mid-bootstrap DDL error that leaves a *partial* schema before
-                # the final ``PRAGMA user_version`` stamp. The count assertion
-                # keeps the split at the statement this case names: a second
-                # textual occurrence would silently move the injection point and
-                # the test would stop probing what it claims to.
-                assert script.count(fail_at) == 1, f"expected one occurrence of {fail_at!r}"
-                head, _sep, _tail = script.partition(fail_at)
-                await real_executescript(head)
-                msg = "injected bootstrap DDL failure"
-                raise aiosqlite.OperationalError(msg)
+            async def _failing_execute(sql: str, *args: object, **kwargs: object) -> object:
+                # Run the script up to ``fail_at`` then fail -- a genuine
+                # mid-bootstrap DDL error after earlier statements of the script
+                # ran, before the final ``PRAGMA user_version`` stamp.
+                executed.append(sql)
+                if fail_at in sql:
+                    msg = "injected bootstrap DDL failure"
+                    raise aiosqlite.OperationalError(msg)
+                return await real_execute(sql, *args, **kwargs)
 
             with (
-                patch.object(db, "executescript", _failing_executescript),
+                patch.object(db, "execute", _failing_execute),
                 pytest.raises(aiosqlite.OperationalError) as bootstrap_error,
             ):
                 await core.ensure_schema()
 
-            # The failed bootstrap left a PARTIAL schema (everything before the
-            # injection point) and did NOT durably stamp the version. Asserted
-            # before the raised error is inspected, so a mismatched message
-            # cannot shadow what actually happened to the database.
+            # The injection landed after real work and before the stamp: the
+            # table the script declares first was created, then rolled back.
+            assert any("CREATE TABLE IF NOT EXISTS thought (" in sql for sql in executed)
+            assert not any("PRAGMA user_version = " in sql for sql in executed), (
+                "the stamp must not run once a statement before it has failed"
+            )
+
+            # The failed bootstrap left NOTHING: version 0, no transaction open
+            # and no schema object at all. Asserted before the raised error is
+            # inspected, so a mismatched message cannot shadow what actually
+            # happened to the database.
+            assert not db.in_transaction
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
             assert version_row[0] == 0
@@ -2190,10 +2207,8 @@ class TestBootstrapAtomicity:
                 str(row[0])
                 for row in await (await db.execute("SELECT name FROM sqlite_master")).fetchall()
             }
-            assert "thought" in present
-            assert unreached_object not in present, (
-                f"partial bootstrap should not have reached {unreached_object}"
-            )
+            assert present == set(), f"the failed bootstrap left behind: {sorted(present)}"
+            assert unreached_object not in present
             assert "injected bootstrap" in str(bootstrap_error.value)
 
             # A retry with the real bootstrap converges on a complete head schema.

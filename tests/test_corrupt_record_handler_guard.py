@@ -117,18 +117,22 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "runs a rollback or pragma coroutine that engrava itself passes in"
     ),
     (
-        "engrava/infrastructure/sqlite/core/migrator.py",
-        "CoreSchemaMigrator._run_pending_core_migrations",
-    ): Allowed("rolls back engrava's own connection; the migration's error propagates"),
+        "engrava/infrastructure/sqlite/contention.py",
+        "ContentionBudget.write_unit",
+    ): Allowed(
+        "runs the body it is given under engrava's own migration transaction and rolls it "
+        "back; re-raises its error, which only a cancellation delivered to the rollback "
+        "outranks (chained from it)"
+    ),
     (
         "engrava/infrastructure/sqlite/core/migrator.py",
         "CoreSchemaMigrator._restore_after_successful_recreate",
     ): Allowed("rolls back and restores a pragma on engrava's own connection"),
     (
         "engrava/infrastructure/sqlite/core/migrator.py",
-        "CoreSchemaMigrator._recreate_child_tables_with_fk_atomically",
+        "CoreSchemaMigrator._run_foreign_key_step",
     ): Allowed(
-        "runs engrava's own recreate SQL; re-raises its error, which only a cancellation "
+        "runs engrava's own recreate step; re-raises its error, which only a cancellation "
         "delivered to the cleanup outranks (chained from it)"
     ),
     ("engrava/infrastructure/sqlite/engrava_core.py", "_close_quietly"): Allowed(
@@ -147,7 +151,7 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
     ): Allowed("rolls back engrava's own connection and raises its argument, the original error"),
     (
         "engrava/infrastructure/sqlite/extension_migrations.py",
-        "ExtensionMigrationRunner.apply_pending",
+        "ExtensionMigrationRunner._apply_step",
     ): Allowed("executes migration SQL text on the connection and unwinds its savepoint"),
     (
         "engrava/infrastructure/sqlite/extension_migrations.py",

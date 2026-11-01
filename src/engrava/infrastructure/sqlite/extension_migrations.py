@@ -12,6 +12,12 @@ earlier migration is rejected as historical drift *before* any migration runs.
 
 The single-row-per-extension ``extension_schema_versions`` summary table is kept
 up to date as a convenience lookup for the latest applied migration.
+
+Several processes can open one database at once. With no transaction open on the
+connection, every decision the runner makes (the bookkeeping setup, the history,
+the summary, drift, downgrade and each pending migration) is taken under the write
+lock, and each migration commits on its own; see
+:meth:`ExtensionMigrationRunner.apply_pending`.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import importlib.resources
 import sqlite3
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -33,6 +40,7 @@ if TYPE_CHECKING:
     from engrava.domain.manifest import ExtensionManifest
 
 from engrava.domain.exceptions import CorruptRecordError, ExtensionMigrationError
+from engrava.infrastructure.sqlite.contention import ContentionBudget
 
 _CHECKSUM_ALGORITHM = "sha256"
 
@@ -259,6 +267,9 @@ def _split_sql_statements(sql: str) -> list[str]:
     return statements
 
 
+#: The two bookkeeping tables the runner keeps.
+_BOOKKEEPING_TABLES = frozenset({"extension_schema_migrations", "extension_schema_versions"})
+
 _SQL_ENSURE_VERSIONS_TABLE = """\
 CREATE TABLE IF NOT EXISTS extension_schema_versions (
     extension_name    TEXT PRIMARY KEY,
@@ -393,6 +404,47 @@ def _read_migration_sql(manifest: ExtensionManifest, path: Path) -> str:
         raise ExtensionMigrationError(manifest.name, msg, migration_file=path.name) from exc
 
 
+def _setup_step(manifest: ExtensionManifest) -> str:
+    """Name the bookkeeping and history checks of *manifest*, for a lock-timeout error."""
+    return f"extension migration setup for {manifest.name!r}"
+
+
+async def _read(
+    db: aiosqlite.Connection,
+    sql: str,
+    params: tuple[object, ...] | None = None,
+    *,
+    budget: ContentionBudget | None = None,
+    step: str = "",
+) -> aiosqlite.Cursor:
+    """Execute one read statement, as a budgeted attempt of its own when given a budget.
+
+    Every statement outside a transaction is bounded and accounted for by itself:
+    a helper that reads several must not share one attempt between them, because
+    each statement would then keep the busy timeout cut before the first.
+
+    Args:
+        db: Open connection.
+        sql: The statement.
+        params: Its parameters, or ``None`` for a statement without any.
+        budget: The open's contention budget, or ``None`` to run the statement
+            once with the connection's own busy timeout (inside a locked unit,
+            where the lock is already held).
+        step: Names the work, for the error raised when the budget is spent.
+
+    Returns:
+        The statement's cursor.
+
+    """
+    if budget is None:
+        return await (db.execute(sql) if params is None else db.execute(sql, params))
+    return await budget.run(
+        step,
+        lambda: db.execute(sql) if params is None else db.execute(sql, params),
+        db=db,
+    )
+
+
 class ExtensionMigrationRunner:
     """Applies pending SQL migration files declared in an ``ExtensionManifest``.
 
@@ -423,7 +475,16 @@ class ExtensionMigrationRunner:
         runner = ExtensionMigrationRunner()
         await runner.apply_pending(manifest, db)
 
+    Args:
+        budget: The contention budget of the open this runner belongs to, so
+            that waiting for a peer's write lock is bounded across every
+            manifest of one open. ``None`` gives each ``apply_pending`` call a
+            budget of its own.
+
     """
+
+    def __init__(self, budget: ContentionBudget | None = None) -> None:
+        self._budget = budget
 
     async def apply_pending(
         self,
@@ -431,6 +492,37 @@ class ExtensionMigrationRunner:
         db: aiosqlite.Connection,
     ) -> None:
         """Apply any pending migrations for *manifest* against *db*.
+
+        **With no transaction open on *db* (the normal open)** an open that has
+        nothing to do takes no write lock: reads outside any transaction (each
+        retried under the open's contention budget while it is busy) find the
+        history complete and matching the manifest, and the call returns. Any
+        other finding, or a read that cannot decide, falls through to the locked
+        path. There every decision is made under the write lock, so two
+        processes that open one database with the same pending migrations both
+        succeed and every migration runs once. Each of these takes
+        ``BEGIN IMMEDIATE`` through the open's contention budget, reads inside
+        it and commits on its own:
+
+        * the bookkeeping setup, which commits on its own so the tables stay
+          whatever a later check or migration does;
+        * the preflight: the history load, the summary cross-check (or the
+          legacy adoption), the downgrade check and the drift check;
+        * each pending migration, which re-validates all of that against the
+          state it finds under its own lock, skips the migration if a peer
+          already applied it, and otherwise applies it and appends its history
+          row and summary row.
+
+        A migration commits as it is applied, so the prefix that succeeded
+        stays durable when a later migration fails or is cancelled; no
+        transaction or lock is left on the connection then. A lock held by a
+        peer past the contention budget raises ``WriteContentionError`` naming
+        the migration, with nothing left open.
+
+        **With a transaction already open on *db*** behaviour is unchanged:
+        the migrations run inside it, each in its own savepoint, and each
+        commits the caller's transaction as it completes. Normal opens pass
+        none.
 
         Args:
             manifest: Extension manifest with ``schema_migrations`` paths.
@@ -442,21 +534,46 @@ class ExtensionMigrationRunner:
                 duplicate migration filenames, a summary/history bookkeeping
                 mismatch, downgrade detection, an unsupported/unterminated or
                 transaction-control migration SQL shape, SQL execution failure
-                (the savepoint is rolled back so the database is left unchanged),
+                (the migration is rolled back so the database is left unchanged),
                 or an unresolvable relative path.
-            asyncio.CancelledError: If cancelled while a migration step's
-                savepoint is open. The savepoint is rolled back first, exactly
-                as for a SQL execution failure, and the cancellation then
-                propagates unwrapped so the caller's own cancellation handling
-                still runs.
+            WriteContentionError: When a peer holds the write lock past the
+                open's contention budget.
+            asyncio.CancelledError: If cancelled while a migration step is
+                running. The step is rolled back first, exactly as for a SQL
+                execution failure, and the cancellation then propagates
+                unwrapped so the caller's own cancellation handling still runs.
 
         """
+        if self._budget is not None:
+            await self._apply_pending(manifest, db, self._budget)
+            return
+        # No open to share a budget with: this call has one of its own, and puts
+        # the connection's busy timeout back when it ends.
+        budget = ContentionBudget()
+        try:
+            await self._apply_pending(manifest, db, budget)
+        finally:
+            await budget.restore()
+
+    async def _apply_pending(
+        self,
+        manifest: ExtensionManifest,
+        db: aiosqlite.Connection,
+        budget: ContentionBudget,
+    ) -> None:
+        """Run :meth:`apply_pending` under *budget*; see there for the contract."""
+        in_caller_transaction = db.in_transaction
         if not manifest.schema_migrations:
             # An extension that ships no migrations manages nothing here — but a
             # database that already recorded applied migrations for it is a
             # downgrade (every migration file removed) that must not pass
             # silently.  Never create bookkeeping tables just to no-op.
-            recorded = await self._recorded_migration_count(db, manifest.name)
+            if in_caller_transaction:
+                recorded = await self._recorded_migration_count(db, manifest.name)
+            else:
+                recorded = await self._recorded_migration_count(
+                    db, manifest.name, budget=budget, step=_setup_step(manifest)
+                )
             if recorded > 0:
                 raise ExtensionMigrationError(manifest.name, _downgrade_message(recorded, 0))
             return
@@ -465,83 +582,303 @@ class ExtensionMigrationRunner:
         total = len(sorted_files)
         self._reject_duplicate_filenames(manifest, sorted_files)
 
-        # Ensure both bookkeeping tables exist — idempotent DDL.
+        if in_caller_transaction:
+            await self._ensure_bookkeeping(db)
+            applied = await self._read_state(
+                db, manifest, sorted_files, total, commit_adoption=True
+            )
+            for step in self._prepare_pending(manifest, sorted_files, len(applied)):
+                await self._apply_step(db, manifest, step)
+                await db.commit()
+            return
+
+        # Nothing to do: reads outside any transaction (each a budgeted attempt of
+        # its own) find every migration recorded, and no write lock is taken. A
+        # read that finds anything else falls through to the locked units, which
+        # read the state again.
+        if await self._is_up_to_date(db, manifest, sorted_files, total, budget):
+            return
+
+        # The bookkeeping setup commits on its own, ahead of the checks: the
+        # tables stay when a later check, an adoption or a migration fails.
+        await budget.write_unit(db, _setup_step(manifest), partial(self._ensure_bookkeeping, db))
+        applied = await budget.write_unit(
+            db,
+            _setup_step(manifest),
+            partial(self._read_state, db, manifest, sorted_files, total, commit_adoption=False),
+        )
+        for step in self._prepare_pending(manifest, sorted_files, len(applied)):
+            await budget.write_unit(
+                db,
+                f"extension migration {step.basename!r} of {manifest.name!r}",
+                partial(self._apply_step_under_lock, db, manifest, sorted_files, total, step),
+            )
+
+    async def _is_up_to_date(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        budget: ContentionBudget,
+    ) -> bool:
+        """Whether every migration of *manifest* is already recorded, read without a lock.
+
+        Reads outside any transaction, so it takes no write lock: in WAL mode it
+        does not wait for a writer, and under a rollback-journal writer that holds
+        the file exclusively a read can still wait, under *budget*. Each of its
+        three statements is a budgeted attempt of its own, so that the waits
+        SQLite absorbs inside them add up against the budget instead of each one
+        keeping the timeout cut before the first. It is a fast path, never a
+        decision to apply anything:
+        ``True`` means there is nothing to do, and any other finding (the
+        bookkeeping tables absent, no history so a legacy summary may need
+        adopting, a summary that disagrees with the history, a migration still
+        pending) is ``False``, which sends the caller to the locked units that
+        read everything again.
+
+        **Why a read outside a transaction can return ``True``.** Recorded
+        migrations are never removed, so what is read here can only be behind
+        the database, never ahead of it. A history that is complete when read is
+        complete for good, and a recorded filename or checksum that disagrees
+        with the manifest disagrees for good. The summary is read in a separate
+        statement and may lag a peer that has just committed, so a disagreement
+        there is not conclusive and is left to the locked path.
+
+        Args:
+            db: Open connection with no transaction open.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            budget: The open's contention budget.
+
+        Returns:
+            ``True`` when the history covers every migration and matches the
+            manifest; ``False`` when the locked path has to decide.
+
+        Raises:
+            ExtensionMigrationError: On a downgrade or on historical drift, the
+                same errors the locked path raises for them.
+            WriteContentionError: When the budget is spent waiting for a peer.
+
+        """
+        step = _setup_step(manifest)
+        cursor = await _read(
+            db,
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?)",
+            tuple(_BOOKKEEPING_TABLES),
+            budget=budget,
+            step=step,
+        )
+        if {str(row[0]) for row in await cursor.fetchall()} != _BOOKKEEPING_TABLES:
+            return False
+        applied = await self._load_history(db, manifest.name, budget=budget, step=step)
+        if not applied:
+            return False
+        try:
+            await self._verify_summary_matches_history(
+                db, manifest, len(applied), budget=budget, step=step
+            )
+        except ExtensionMigrationError:
+            return False
+        self._check_applied(manifest, sorted_files, total, applied)
+        return len(applied) == total
+
+    def _check_applied(
+        self,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        applied: list[_AppliedMigration],
+    ) -> None:
+        """Reject a downgrade and historical drift in the recorded history.
+
+        Args:
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            applied: The recorded history, ordered by ascending index.
+
+        Raises:
+            ExtensionMigrationError: If the history is longer than the manifest
+                (a downgrade), or on historical drift.
+
+        """
+        if len(applied) > total:
+            raise ExtensionMigrationError(manifest.name, _downgrade_message(len(applied), total))
+        self._verify_no_drift(manifest, sorted_files, applied)
+
+    @staticmethod
+    async def _ensure_bookkeeping(db: aiosqlite.Connection) -> None:
+        """Create the two bookkeeping tables if they are absent (idempotent DDL).
+
+        Args:
+            db: Open connection.
+
+        """
         await db.execute(_SQL_ENSURE_VERSIONS_TABLE)
         await db.execute(_SQL_ENSURE_HISTORY_TABLE)
 
+    async def _read_state(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        *,
+        commit_adoption: bool,
+    ) -> list[_AppliedMigration]:
+        """Read and check what is recorded for *manifest*.
+
+        Loads the history, cross-checks the summary against it (or adopts a
+        legacy summary row as the baseline), and rejects a downgrade and
+        historical drift. The bookkeeping tables must exist
+        (:meth:`_ensure_bookkeeping`). With the write lock held, all of it is
+        read from one state no peer can change until the transaction ends.
+
+        Args:
+            db: Open connection.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            commit_adoption: Whether a legacy adoption commits on its own. ``False``
+                under the write lock, where the unit commits.
+
+        Returns:
+            The recorded history, ordered by ascending index.
+
+        Raises:
+            ExtensionMigrationError: On a bookkeeping mismatch, a downgrade or
+                historical drift.
+
+        """
         applied = await self._load_history(db, manifest.name)
         if applied:
             await self._verify_summary_matches_history(db, manifest, len(applied))
         else:
-            applied = await self._adopt_legacy_history(db, manifest, sorted_files, total)
+            applied = await self._adopt_legacy_history(
+                db, manifest, sorted_files, total, commit=commit_adoption
+            )
 
-        current_version = len(applied)
-        if current_version > total:
-            raise ExtensionMigrationError(manifest.name, _downgrade_message(current_version, total))
+        self._check_applied(manifest, sorted_files, total, applied)
+        return applied
 
-        self._verify_no_drift(manifest, sorted_files, applied)
+    async def _apply_step_under_lock(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        step: _PreparedMigration,
+    ) -> None:
+        """Apply one pending migration, unless a peer already applied it.
 
-        prepared = self._prepare_pending(manifest, sorted_files, current_version)
+        Called with the write lock held. Everything the decision rests on is
+        read again here, so a peer that applied this migration (or several)
+        since the preflight is found, and the recorded filename and checksum of
+        what it applied are checked against the manifest by the drift check.
 
-        for step in prepared:
-            savepoint = self._savepoint_name(manifest.name, str(step.index))
-            applied_at = time.time()
+        Args:
+            db: Open connection, inside the unit's transaction.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            step: The migration to apply.
 
-            # A savepoint keeps the migration SQL, the history append and the
-            # summary upsert atomic.  SQLite DDL is transactional, so a ROLLBACK
-            # undoes CREATE TABLE / ALTER TABLE statements too.
-            try:
-                await db.execute(f"SAVEPOINT {savepoint}")
-            except asyncio.CancelledError:
-                # aiosqlite runs each statement on a worker thread through a
-                # FIFO queue; a cancellation delivered while this await is in
-                # flight does not stop that thread, so the SAVEPOINT may
-                # already have been opened even though this call never
-                # returns normally.  Unwind it the same way a failed step
-                # would, then let the cancellation propagate unwrapped.
-                await self._unwind_savepoint(db, savepoint)
+        Raises:
+            ExtensionMigrationError: On a bookkeeping mismatch, a downgrade,
+                historical drift, a history that is shorter than the migration
+                before this one, or a failure of the migration's own SQL.
+
+        """
+        applied = await self._read_state(db, manifest, sorted_files, total, commit_adoption=False)
+        if len(applied) >= step.index:
+            return
+        if len(applied) != step.index - 1:
+            msg = (
+                f"Inconsistent migration bookkeeping: migration #{step.index} is next "
+                f"to apply but the history holds {len(applied)} migration(s); the "
+                f"history changed underneath this open.  Refusing to proceed."
+            )
+            raise ExtensionMigrationError(manifest.name, msg, migration_file=step.basename)
+        await self._apply_step(db, manifest, step)
+
+    async def _apply_step(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        step: _PreparedMigration,
+    ) -> None:
+        """Run one migration in its own savepoint and record it.
+
+        The savepoint keeps the migration SQL, the history append and the
+        summary upsert atomic.  SQLite DDL is transactional, so a ROLLBACK undoes
+        CREATE TABLE / ALTER TABLE statements too.  The caller ends the
+        enclosing transaction.
+
+        Args:
+            db: Open connection.
+            manifest: Extension manifest under migration.
+            step: The migration to apply.
+
+        Raises:
+            ExtensionMigrationError: If the migration's SQL fails; the savepoint
+                is rolled back first.
+            asyncio.CancelledError: If cancelled mid-migration; the savepoint is
+                rolled back first and the cancellation propagates unwrapped.
+
+        """
+        savepoint = self._savepoint_name(manifest.name, str(step.index))
+        applied_at = time.time()
+
+        try:
+            await db.execute(f"SAVEPOINT {savepoint}")
+        except asyncio.CancelledError:
+            # aiosqlite runs each statement on a worker thread through a
+            # FIFO queue; a cancellation delivered while this await is
+            # in flight does not stop that thread, so the SAVEPOINT may
+            # already have been opened even though this call never
+            # returns normally.  Unwind it the same way a failed step
+            # would, then let the cancellation propagate unwrapped.
+            await self._unwind_savepoint(db, savepoint)
+            raise
+        try:
+            for stmt in step.statements:
+                await db.execute(stmt)
+            await db.execute(
+                _SQL_INSERT_HISTORY,
+                (
+                    manifest.name,
+                    step.index,
+                    step.basename,
+                    step.checksum,
+                    applied_at,
+                    manifest.version,
+                ),
+            )
+            await db.execute(
+                _SQL_UPSERT_VERSION,
+                (manifest.name, step.index, applied_at, step.basename, manifest.version),
+            )
+            await db.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except (Exception, asyncio.CancelledError) as exc:
+            # Roll the failed step back; suppress any secondary cleanup error
+            # so the typed migration error (or, for a cancellation, the
+            # cancellation itself) is what surfaces to the caller.
+            # ``asyncio.CancelledError`` is a ``BaseException`` subclass
+            # (not ``Exception``, since Python 3.8), so it is named
+            # explicitly here rather than relying on a bare ``except:`` --
+            # that would also swallow ``SystemExit``/``KeyboardInterrupt``,
+            # which must keep propagating unimpeded.
+            await self._unwind_savepoint(db, savepoint)
+            if isinstance(exc, asyncio.CancelledError):
+                # Not a migration failure -- the savepoint is unwound the
+                # same way, but the cancellation itself propagates
+                # unwrapped so the caller's own cancellation handling
+                # still runs.
                 raise
-            try:
-                for stmt in step.statements:
-                    await db.execute(stmt)
-                await db.execute(
-                    _SQL_INSERT_HISTORY,
-                    (
-                        manifest.name,
-                        step.index,
-                        step.basename,
-                        step.checksum,
-                        applied_at,
-                        manifest.version,
-                    ),
-                )
-                await db.execute(
-                    _SQL_UPSERT_VERSION,
-                    (manifest.name, step.index, applied_at, step.basename, manifest.version),
-                )
-                await db.execute(f"RELEASE SAVEPOINT {savepoint}")
-            except (Exception, asyncio.CancelledError) as exc:
-                # Roll the failed step back; suppress any secondary cleanup error
-                # so the typed migration error (or, for a cancellation, the
-                # cancellation itself) is what surfaces to the caller.
-                # ``asyncio.CancelledError`` is a ``BaseException`` subclass
-                # (not ``Exception``, since Python 3.8), so it is named
-                # explicitly here rather than relying on a bare ``except:`` --
-                # that would also swallow ``SystemExit``/``KeyboardInterrupt``,
-                # which must keep propagating unimpeded.
-                await self._unwind_savepoint(db, savepoint)
-                if isinstance(exc, asyncio.CancelledError):
-                    # Not a migration failure -- the savepoint is unwound the
-                    # same way, but the cancellation itself propagates
-                    # unwrapped so the caller's own cancellation handling
-                    # still runs.
-                    raise
-                msg = f"SQL execution failed: {exc}"
-                raise ExtensionMigrationError(
-                    manifest.name, msg, migration_file=step.basename
-                ) from exc
-
-            await db.commit()
+            msg = f"SQL execution failed: {exc}"
+            raise ExtensionMigrationError(manifest.name, msg, migration_file=step.basename) from exc
 
     @staticmethod
     def _savepoint_name(extension_name: str, suffix: str) -> str:
@@ -621,6 +958,9 @@ class ExtensionMigrationRunner:
     async def _recorded_migration_count(
         db: aiosqlite.Connection,
         extension_name: str,
+        *,
+        budget: ContentionBudget | None = None,
+        step: str = "",
     ) -> int:
         """Return the count of migrations already recorded for an extension.
 
@@ -632,6 +972,9 @@ class ExtensionMigrationRunner:
         Args:
             db: Open connection (bookkeeping tables may or may not exist).
             extension_name: Name of the extension to inspect.
+            budget: When given, each of the (up to three) statements is a
+                budgeted attempt of its own; see :func:`_read`.
+            step: Names the work, for the error raised when the budget is spent.
 
         Returns:
             The highest recorded applied-migration count, or ``0`` when nothing
@@ -639,24 +982,33 @@ class ExtensionMigrationRunner:
 
         """
         count = 0
-        cursor = await db.execute(
+        cursor = await _read(
+            db,
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "('extension_schema_migrations', 'extension_schema_versions')"
+            "('extension_schema_migrations', 'extension_schema_versions')",
+            budget=budget,
+            step=step,
         )
         existing = {str(row[0]) for row in await cursor.fetchall()}
 
         if "extension_schema_migrations" in existing:
-            cursor = await db.execute(
+            cursor = await _read(
+                db,
                 "SELECT COUNT(*) FROM extension_schema_migrations WHERE extension_name = ?",
                 (extension_name,),
+                budget=budget,
+                step=step,
             )
             row = await cursor.fetchone()
             count = max(count, int(row[0]) if row else 0)
 
         if "extension_schema_versions" in existing:
-            cursor = await db.execute(
+            cursor = await _read(
+                db,
                 "SELECT version FROM extension_schema_versions WHERE extension_name = ?",
                 (extension_name,),
+                budget=budget,
+                step=step,
             )
             row = await cursor.fetchone()
             count = max(count, int(row[0]) if row else 0)
@@ -667,22 +1019,30 @@ class ExtensionMigrationRunner:
         self,
         db: aiosqlite.Connection,
         extension_name: str,
+        *,
+        budget: ContentionBudget | None = None,
+        step: str = "",
     ) -> list[_AppliedMigration]:
         """Load the append-only applied-migration history for an extension.
 
         Args:
             db: Open connection with the bookkeeping tables present.
             extension_name: Name of the extension whose history to load.
+            budget: When given, the statement is a budgeted attempt; see :func:`_read`.
+            step: Names the work, for the error raised when the budget is spent.
 
         Returns:
             Recorded migrations ordered by ascending ordinal index.
 
         """
-        cursor = await db.execute(
+        cursor = await _read(
+            db,
             "SELECT migration_index, migration_file, checksum "
             "FROM extension_schema_migrations "
             "WHERE extension_name = ? ORDER BY migration_index",
             (extension_name,),
+            budget=budget,
+            step=step,
         )
         rows = await cursor.fetchall()
         return [
@@ -695,6 +1055,9 @@ class ExtensionMigrationRunner:
         db: aiosqlite.Connection,
         manifest: ExtensionManifest,
         history_length: int,
+        *,
+        budget: ContentionBudget | None = None,
+        step: str = "",
     ) -> None:
         """Cross-check the legacy summary version against the history length.
 
@@ -710,6 +1073,8 @@ class ExtensionMigrationRunner:
             db: Open connection with the bookkeeping tables present.
             manifest: Extension manifest under migration.
             history_length: Number of contiguous rows in the applied history.
+            budget: When given, the statement is a budgeted attempt; see :func:`_read`.
+            step: Names the work, for the error raised when the budget is spent.
 
         Raises:
             ExtensionMigrationError: If the summary version (``0`` when no summary
@@ -717,9 +1082,12 @@ class ExtensionMigrationRunner:
                 value is not an integer.
 
         """
-        cursor = await db.execute(
+        cursor = await _read(
+            db,
             "SELECT version FROM extension_schema_versions WHERE extension_name = ?",
             (manifest.name,),
+            budget=budget,
+            step=step,
         )
         row = await cursor.fetchone()
         stored = row[0] if row is not None else 0
@@ -750,6 +1118,8 @@ class ExtensionMigrationRunner:
         manifest: ExtensionManifest,
         sorted_files: list[Path],
         total: int,
+        *,
+        commit: bool = True,
     ) -> list[_AppliedMigration]:
         """Backfill history from a pre-checksum ``extension_schema_versions`` row.
 
@@ -771,6 +1141,8 @@ class ExtensionMigrationRunner:
             manifest: Extension manifest under migration.
             sorted_files: Migration paths in filename-sort order.
             total: Number of migration files the manifest declares.
+            commit: Whether the adoption commits on its own. ``False`` when the
+                caller holds a write transaction of its own, which then ends it.
 
         Returns:
             The adopted baseline as history entries, or an empty list when there
@@ -855,7 +1227,8 @@ class ExtensionMigrationRunner:
                 raise
             msg = f"Failed to adopt legacy migration history: {exc}"
             raise ExtensionMigrationError(manifest.name, msg) from exc
-        await db.commit()
+        if commit:
+            await db.commit()
         return baseline
 
     def _verify_no_drift(

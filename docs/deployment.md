@@ -106,6 +106,11 @@ servers (Gunicorn/Uvicorn workers, etc.):
   across stores apart from a raw-transaction fallback. Other cross-store races
   remain, so one writer per file is the contract. See
   [Concurrency: Multiple stores, one database file](concurrency.md#multiple-stores-one-database-file).
+- **Workers that start together after an upgrade converge.** If they all find
+  the database behind, the one that takes the write lock migrates it and the
+  others wait and find the work done. See
+  [Concurrency](concurrency.md#multiple-stores-one-database-file) and
+  [Rolling upgrades](upgrade.md#rolling-upgrades-multiple-workers).
 - **Per-tenant or per-worker isolation:** give each its own database file via
   [`EngravaManager`](concurrency.md#per-service-isolation) when you need
   independent writers. Construct it with the full `EngravaConfig` (not just

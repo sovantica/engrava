@@ -123,25 +123,23 @@ _OWNED_STATE: dict[str, frozenset[str]] = {
 #: ``<module stem>.<function>``) exempted from the transaction-literal and
 #: commit/rollback/executescript rules. The schema migrator keeps its own DDL
 #: transactions, unlike every other collaborator, which goes through the
-#: facade's write-lock machinery instead: these six hold every
+#: facade's write-lock machinery instead: these five hold every
 #: transaction-control site that survived the move unchanged, each with its
 #: own reason.
 _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
     {
-        # Runs the fresh-bootstrap ``executescript`` of schema_core.sql.
-        "migrator.CoreSchemaMigrator.ensure_core",
-        # Opens/commits/rolls back the per-step ``BEGIN IMMEDIATE`` transaction
-        # that wraps every core migration step but the FK recreate.
-        "migrator.CoreSchemaMigrator._run_pending_core_migrations",
+        # Commits anything a caller left open and rolls back around the FK
+        # recreate step, the one step that must switch ``PRAGMA foreign_keys``
+        # off outside any transaction before its write transaction begins.
+        "migrator.CoreSchemaMigrator._run_foreign_key_step",
         # Runs ``executescript`` against a disposable, in-memory reference
         # connection to compare column shapes -- never the live connection.
         "migrator.CoreSchemaMigrator._existing_core_tables_match_bootstrap_shape",
         # Creates the FTS5 sync triggers, whose own trigger bodies contain
         # literal ``BEGIN ... END`` DDL.
         "migrator.CoreSchemaMigrator._rebuild_fts_index",
-        # Owns the FK-recreate step's ``SAVEPOINT``/``ROLLBACK TO``/``RELEASE``
-        # and the leading/trailing ``commit()`` around it -- the one step
-        # excluded from the outer per-step transaction (see its docstring).
+        # Owns the FK-recreate step's ``SAVEPOINT``/``ROLLBACK TO``/``RELEASE``,
+        # nested in the write transaction ``_run_foreign_key_step`` opened.
         "migrator.CoreSchemaMigrator._recreate_child_tables_with_fk_atomically",
         # Passes ``self._core._db.rollback`` as the cleanup callable after a
         # successful FK recreate.

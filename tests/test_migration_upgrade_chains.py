@@ -67,7 +67,12 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
-from engrava.domain.exceptions import CoreMigrationError, SchemaVersionError
+from engrava.domain.exceptions import (
+    CoreMigrationError,
+    SchemaVersionError,
+    WriteContentionError,
+)
+from engrava.infrastructure.sqlite import contention
 from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
 
 if TYPE_CHECKING:
@@ -1529,8 +1534,9 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
 
 async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``COMMIT`` that itself fails under contention still leaves the step retryable.
+    """A ``COMMIT`` that stays busy past the budget leaves the step rolled back and retryable.
 
     Every other injected failure in this module raises from inside the step's
     own DDL/DML, before ``COMMIT`` is ever attempted. This one instead drives
@@ -1540,7 +1546,12 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     above cannot reach, since an in-memory connection has no second connection
     to contend with.
 
-    ``ensure_schema`` must still raise. The migrating connection must be left
+    The commit is retried on the same transaction under the open's contention
+    budget, shortened here so the reader outlasts it; once the budget is spent
+    ``ensure_schema`` raises ``WriteContentionError`` naming the step, where it
+    used to raise the driver's ``OperationalError`` at the first busy commit
+    (a transient reader that goes away in time is covered by
+    ``test_migration_contention.py``). The migrating connection must be left
     with no open transaction (not stuck mid-commit) and its own
     ``PRAGMA user_version`` must read back the pre-step value, not the
     uncommitted new one — otherwise a retry on this same connection reads the
@@ -1560,6 +1571,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     it.
     """
     db_path = tmp_path / "busy_commit.db"
+    monkeypatch.setattr(contention, "MIGRATION_CONTENTION_BUDGET_SECONDS", 1.0)
 
     # Half a second is generous for every wait this test needs and small
     # enough that a genuine hang shows up as a fast, readable failure instead
@@ -1589,8 +1601,9 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
         try:
             store = SqliteEngravaCore(conn)
 
-            with pytest.raises(aiosqlite.OperationalError, match="locked"):
+            with pytest.raises(WriteContentionError) as contention_error:
                 await store.ensure_schema()
+            assert contention_error.value.operation == "core migration to schema version 20"
 
             # No transaction left open on the migrating connection...
             assert conn.in_transaction is False
@@ -1675,30 +1688,27 @@ async def test_atomic_step_ddl_only_failure_rolls_back_earlier_indexes() -> None
         await conn.close()
 
 
-async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() -> None:
-    """``v11 -> v12`` is the one step excluded from the outer transaction.
+async def test_fk_recreate_step_is_one_atomic_unit_and_converges() -> None:
+    """``v11 -> v12`` rolls back as a whole when its trailing edge-index repair fails.
 
-    Its own table-swap (edge/embedding/action recreation) is atomic on its own
-    via an internal ``SAVEPOINT`` — a failure *inside* that swap rolls all
-    three back together (covered by the FK atomicity suite in
-    ``test_referential_integrity.py``). What this test demonstrates instead is
-    the residual, honestly-documented gap: the step as a **whole** is not one
-    transaction, because it must toggle ``PRAGMA foreign_keys`` — a documented
-    no-op inside any open transaction — around the swap.
+    The step toggles ``PRAGMA foreign_keys`` around its table swap, a
+    documented no-op inside any open transaction, so enforcement is switched
+    off before the write transaction begins and back on after it ends. The
+    swap, the edge-index repair, the postcondition checks and the version
+    stamp all run inside that one transaction, so a failure anywhere in it
+    undoes the swaps too. (The tip left the swaps durable at version 11, with
+    only the version stamp missing.)
 
     The scenario: a database that already carries the FK on ``edge`` (as if an
     earlier attempt already completed that part) but is missing
     ``idx_edge_type_from`` (dropped independently) with a conflicting
     placeholder object occupying that name, while ``embedding`` and ``action``
     still lack their FK entirely. ``_migrate_core_v11_to_v12`` recreates
-    ``embedding`` and ``action`` (the savepoint-guarded swap succeeds and
-    commits), and only *then* — outside that swap, back in the outer method —
-    tries to repair the missing edge index and fails. The result is exactly
-    the shape the upgrade guide describes for this step: some of the
-    step's work (embedding and action's foreign keys) is durably applied,
-    ``user_version`` never advances past 11, and the failure is retryable —
-    removing the conflict and re-running converges to head with the
-    pre-existing rows intact.
+    ``embedding`` and ``action``, and only *then* tries to repair the missing
+    edge index and fails. The result: ``user_version`` stays at 11, neither
+    ``embedding`` nor ``action`` carries a FK, no transaction is left open,
+    enforcement is back on, and removing the conflict and re-running converges
+    to head with the pre-existing rows intact.
     """
     conn = await aiosqlite.connect(":memory:")
     conn.row_factory = aiosqlite.Row
@@ -1708,7 +1718,7 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
 
         # Simulate "edge already has its FK from an earlier attempt": recreate
         # edge with the FK by hand, matching _recreate_edge_with_fk's shape,
-        # but deliberately do NOT recreate its index — then occupy that name
+        # but deliberately do NOT recreate its index -- then occupy that name
         # with a non-index object, as a legacy/partial state would leave it.
         await conn.execute(
             "CREATE TABLE edge_new ("
@@ -1744,24 +1754,29 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
         with pytest.raises(aiosqlite.OperationalError, match="idx_edge_type_from"):
             await store.ensure_schema()
 
-        # The step failed as a whole: the version never advanced past 11.
+        # The step failed as a whole: the version never advanced past 11...
         assert await _user_version(conn) == 11
-        # But part of its work is durably applied — the honestly-documented
-        # residual: embedding and action already carry their FK even though
-        # the step that was supposed to add them never "completed".
-        assert await store._migrator._fk_present("embedding", "owner_id")
-        assert await store._migrator._fk_present("action", "source_thought_id")
-        # Foreign-key enforcement itself was correctly restored despite the
-        # failure — the connection is not left with enforcement silently off.
+        # ...and none of its work survived: the swaps that ran before the failing
+        # index repair were rolled back with it, so a retry starts clean.
+        assert not await store._migrator._fk_present("embedding", "owner_id")
+        assert not await store._migrator._fk_present("action", "source_thought_id")
+        assert not await store._migrator._table_exists("embedding_new")
+        assert not await store._migrator._table_exists("action_new")
+        # No transaction is left open on the connection.
+        assert conn.in_transaction is False
+        # Foreign-key enforcement was restored despite the failure -- the
+        # connection is not left with enforcement silently off.
         fk_pragma = await (await conn.execute("PRAGMA foreign_keys")).fetchone()
         assert fk_pragma[0] == 1
 
-        # Remove the conflict and retry: convergent despite the partial state.
+        # Remove the conflict and retry: it converges from the clean state.
         await conn.execute("DROP TABLE idx_edge_type_from")
         await conn.commit()
         await store.ensure_schema()
 
         assert await _user_version(conn) == _HEAD_VERSION
+        assert await store._migrator._fk_present("embedding", "owner_id")
+        assert await store._migrator._fk_present("action", "source_thought_id")
         await _assert_legacy_rows_survive(store)
         await _assert_api_roundtrip(store)
     finally:

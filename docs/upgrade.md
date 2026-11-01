@@ -28,29 +28,32 @@ transaction**: its DDL/DML and the `PRAGMA user_version` stamp that marks it
 done run inside a single explicit `BEGIN` / `COMMIT`, so a step that raises
 partway is rolled back in full: the database comes back exactly as it was
 before that step began, and the version is never stamped over a partial
-change. The one exception is the step that adds foreign keys to `edge`,
-`embedding` and `action` (`user_version` 11 to 12): it must toggle
-`PRAGMA foreign_keys` off and back on around rebuilding those three tables,
-and that pragma is a documented no-op while a transaction is open: a
-constraint confirmed unchanged across SQLite versions from 3.31 (2020) through
-current releases. That step commits its three table rebuilds together in
-their own internal transaction, but the step as a whole is not one atomic
-unit: a failure after the rebuilds commit but before the step returns can
-leave some of `edge` / `embedding` / `action` already carrying their foreign
-key while `user_version` is still unstamped.
+change. The step that adds foreign keys to `edge`, `embedding` and `action`
+(`user_version` 11 to 12) must toggle `PRAGMA foreign_keys` off and back on
+around rebuilding those three tables, and that pragma is a documented no-op
+while a transaction is open: a constraint confirmed unchanged across SQLite
+versions from 3.31 (2020) through current releases. So it turns enforcement
+off before its transaction begins and back on after it ends, and inside the
+transaction the three table rebuilds, the repair of the edge index and the
+version stamp commit together or not at all: it is one atomic unit like the
+rest, and a failure leaves the original tables and the old version in place
+with enforcement restored.
 
-Every step (atomic or not) is also **idempotent**: it checks its own
-postcondition and skips work already done, and `PRAGMA user_version` is
-written and committed only after a step returns successfully. That is what
-makes re-running `ensure_schema()` after any failure safe: for an atomic
-step, the retry redoes the whole step from the unchanged pre-failure state;
-for the one step that is not atomic as a whole, the retry sees whatever
-partial foreign-key state the failed attempt left behind and finishes only
-the part that did not already complete. Either way, a step that raises never
-redoes completed work or double-applies anything. Most steps are **additive**
+Every step is also **idempotent**: it checks its own postcondition and skips
+work already done, and `PRAGMA user_version` is written and committed only
+after a step returns successfully. That is what makes re-running
+`ensure_schema()` after any failure safe: the retry redoes the whole step from
+the unchanged pre-failure state, and a step that raises never redoes completed
+work or double-applies anything. Most steps are **additive**
 (new columns, tables, and indexes), but some rebuild a table in place (create
 a new table, copy rows, drop the old, rename), so the on-disk shape of a
 table can change across a migration.
+
+Several workers that start together and find the database behind all succeed:
+each step takes the write lock first and decides from the version it reads
+under it, so the worker that takes the lock migrates and the others wait and
+find the work done. See
+[Concurrency](concurrency.md#multiple-stores-one-database-file).
 
 What that means for a rolling deploy:
 
@@ -1140,6 +1143,13 @@ worker process reaches the parent unchanged. See [error handling](error-handling
 search-latency samples.** Results are unchanged: same ids, scores and order, ties included. The searches a dreaming
 run (`consolidate()` or `DreamingExtension.run_consolidation()`) makes while it links promoted thoughts used to count
 in `search_latency`; they no longer do.
+
+**Fix: two processes that open the same older database at once now both succeed.** The one that takes the write
+lock migrates and the other waits and finds the work done, where a migration step could run twice or the second open
+could fail with `database is locked` or a constraint error. A fresh database is bootstrapped in one transaction, so a
+failed bootstrap leaves the file empty at version 0, and the foreign-key step (`user_version` 11 to 12) is one atomic
+unit. A wait for a peer's lock that outlasts one 60-second budget per open raises `WriteContentionError` naming the
+step. See [Concurrency](concurrency.md#multiple-stores-one-database-file).
 
 ### 0.7.1 -> 0.7.2
 

@@ -1071,6 +1071,9 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.extensions.dreaming._PartitionRun": (
         "one scope partition's pass, summed into the run's result -- not settings"
     ),
+    "engrava.infrastructure.sqlite.contention._BusyWait": (
+        "a connection's busy timeout as the migration budget found it, to put back -- not settings"
+    ),
     "engrava.infrastructure.sqlite.core.lifecycle._HygieneGcOutcome": (
         "one hygiene GC stage's outcome -- what it deleted, retired and wrote, not settings"
     ),

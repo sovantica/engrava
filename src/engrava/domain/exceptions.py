@@ -1224,7 +1224,7 @@ class ConnectionQuarantinedError(EngravaError):
 class WriteContentionError(EngravaError):
     """Raised when a guarded write cannot get past lock contention.
 
-    Two distinct mechanisms raise this, both converting a raw
+    Three distinct mechanisms raise this, all converting a raw
     :class:`sqlite3.OperationalError` (``database is locked``) into a typed,
     catchable failure:
 
@@ -1249,19 +1249,31 @@ class WriteContentionError(EngravaError):
       error — this is not retried at the application level (``attempts`` is
       always ``1``), since a caller is already free to retry the whole
       operation.
+    * A schema or extension migration at open. ``ensure_schema()``, the
+      factory's connection setup and ``engrava migrate`` wait for a peer's
+      write lock under one budget per open (60 seconds). Once it is spent the
+      open rolls back what it holds and raises this, with ``operation``
+      naming the step (``"connection setup"``, ``"schema setup"``,
+      ``"core schema bootstrap"``, ``"core migration to schema version 13"``
+      or an extension migration) and ``attempts`` counting the tries of the
+      last wait. A later open carries on from the last step that committed.
 
-    Retrying the call outright is safe in both cases: whichever transaction
-    would have done the work never started (the dedup case) or made no
-    change (a contended ``UPDATE`` affects zero rows when it fails to
-    execute at all), so nothing was read or written under it — there is no
-    partial state to reconcile, only contention to wait out.
+    Retrying the call outright is safe in all three cases: whichever
+    transaction would have done the work never started (the dedup case),
+    made no change (a contended ``UPDATE`` affects zero rows when it fails
+    to execute at all) or was rolled back before this error was raised (a
+    migration step), so nothing was read or written under it that survives
+    -- there is no partial state to reconcile, only contention to wait out.
 
     Args:
         operation: Name of the guarded method that could not get the lock
-            (e.g. ``"create_thought"``, ``"update_thought"``).
+            (e.g. ``"create_thought"``, ``"update_thought"``) or, for a
+            migrating open, the step that could not (e.g.
+            ``"core migration to schema version 13"``).
         attempts: Number of attempts made before giving up — the number of
             ``BEGIN IMMEDIATE`` attempts for the dedup window, always ``1``
-            for a guarded update's single ``execute()``.
+            for a guarded update's single ``execute()``, and the tries of
+            the last waited-on operation for a migrating open.
 
     Examples:
         >>> raise WriteContentionError(operation="create_thought", attempts=3)

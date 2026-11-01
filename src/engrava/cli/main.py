@@ -55,6 +55,7 @@ from engrava.config_validation import ConfigError
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.hooks import MindQLExtension
+from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
 from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
 from engrava.infrastructure.sqlite.core.restore_epoch import (
     RESTORE_EPOCH_METADATA_KEY,
@@ -301,7 +302,7 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
         raise cancelled
 
 
-async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
+async def _open_db(cfg: EngravaCLIConfig, budget: ContentionBudget | None = None) -> Any:  # noqa: ANN401
     """Open an aiosqlite connection with WAL + row_factory.
 
     ``aiosqlite.connect()`` succeeding only means the background worker
@@ -317,6 +318,10 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
 
     Args:
         cfg: Resolved CLI config with db_path.
+        budget: The contention budget of a command that migrates the database
+            (``migrate``). The WAL switch, which reads the file, is retried
+            under it while a peer holds the file in rollback-journal mode;
+            ``None`` runs it once.
 
     Returns:
         An open aiosqlite Connection.
@@ -324,6 +329,7 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
     Raises:
         sqlite3.DatabaseError: If the file is not a valid SQLite database
             (connection is closed first).
+        WriteContentionError: If *budget* runs out waiting for a peer.
 
     """
     import aiosqlite  # noqa: PLC0415
@@ -336,7 +342,14 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
     conn = await connect(read_write_target(cfg.db_path))
     try:
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode = WAL")
+        if budget is None:
+            await conn.execute("PRAGMA journal_mode = WAL")
+        else:
+            await budget.run(
+                CONNECTION_SETUP_STEP,
+                lambda: conn.execute("PRAGMA journal_mode = WAL"),
+                db=conn,
+            )
         await conn.execute("PRAGMA foreign_keys = ON")
     except BaseException:
         await _close_quietly(conn)
@@ -345,7 +358,9 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
 
 
 @asynccontextmanager
-async def _opened_db(cfg: EngravaCLIConfig) -> AsyncIterator[Any]:
+async def _opened_db(
+    cfg: EngravaCLIConfig, budget: ContentionBudget | None = None
+) -> AsyncIterator[Any]:
     """Open a connection and attempt to close it however the block exits.
 
     Acquiring the connection and entering the protected block are one
@@ -371,11 +386,15 @@ async def _opened_db(cfg: EngravaCLIConfig) -> AsyncIterator[Any]:
     error, and ``_close_quietly`` would swallow a close failure on the
     success path, so the command would print success and exit ``0``.
 
+    Args:
+        cfg: Resolved CLI config with db_path.
+        budget: Forwarded to :func:`_open_db`.
+
     Yields:
         The open aiosqlite connection from :func:`_open_db`.
 
     """
-    conn = await _open_db(cfg)
+    conn = await _open_db(cfg, budget)
     try:
         yield conn
     except BaseException:
@@ -4371,8 +4390,15 @@ def migrate(ctx: click.Context) -> None:
         # migrate's target may not exist yet — aiosqlite.connect() creates
         # the file, matching today's behaviour of bootstrapping a fresh
         # database.
-        async with _opened_db(cfg) as conn:
+        # One contention budget covers the connection's WAL switch and the
+        # whole of ensure_schema(), as it does for a store opened through the
+        # factory: a peer that holds the database past it fails the command
+        # with a typed error instead of a raw "database is locked".
+        budget = ContentionBudget()
+        async with _opened_db(cfg, budget) as conn:
             store = SqliteEngravaCore(conn)
+            # The store takes over the budget the connection setup began.
+            store._open_budget = budget  # noqa: SLF001 -- same package, handed to the store it opens
             try:
                 # migrate calls ensure_schema() unconditionally rather than
                 # through the schema-version gate — that is its entire job.

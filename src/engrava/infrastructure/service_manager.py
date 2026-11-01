@@ -35,6 +35,7 @@ from engrava.config import (
 from engrava.config_validation import ConfigError
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
+from engrava.infrastructure.sqlite.contention import ContentionBudget
 from engrava.infrastructure.sqlite.engrava_core import (
     _CLOSE_TIMEOUT_SECONDS,
     _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
@@ -739,6 +740,12 @@ class EngravaManager:
             logger.info("Initialized service %r: %s", service_name, db_path)
             return store
 
+        # A migrating open draws every wait on a busy database from one budget,
+        # which starts here and carries into ``ensure_schema``, exactly as the
+        # shared builder's does: the pragmas below read the file, and in
+        # rollback-journal mode a peer that holds it exclusively makes them
+        # meet ``SQLITE_BUSY``.
+        budget = ContentionBudget() if migrate else None
         db = await connect(read_write_target(db_path))
         try:
             await db.execute("PRAGMA foreign_keys=ON")
@@ -746,7 +753,9 @@ class EngravaManager:
             # database stays durable across an application crash and is only at
             # risk of losing the most recent transactions on an OS crash or
             # power loss, which is the standard recommendation for WAL.
-            await db.execute("PRAGMA synchronous=NORMAL")
+            await SqliteEngravaCore._run_setup_statement(  # noqa: SLF001
+                db, "PRAGMA synchronous=NORMAL", budget
+            )
             # busy_timeout makes a second connection wait (up to 5s) for a lock
             # instead of failing immediately with SQLITE_BUSY.
             await db.execute("PRAGMA busy_timeout=5000")
@@ -776,7 +785,9 @@ class EngravaManager:
                 provider=emb_provider,
             )
             if self._wal_mode:
-                await db.execute("PRAGMA journal_mode=WAL")
+                await SqliteEngravaCore._run_setup_statement(  # noqa: SLF001
+                    db, "PRAGMA journal_mode=WAL", budget
+                )
 
             store = SqliteEngravaCore(
                 db,
@@ -786,6 +797,7 @@ class EngravaManager:
             )
             store._owns_connection = True  # noqa: SLF001
             if migrate:
+                store._open_budget = budget  # noqa: SLF001
                 await store.ensure_schema()
 
             await store._configure_vector_backend(  # noqa: SLF001

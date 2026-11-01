@@ -140,6 +140,11 @@ from engrava.infrastructure.sqlite.aiosqlite_connect import (
     read_write_target,
 )
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
+from engrava.infrastructure.sqlite.contention import (
+    CONNECTION_SETUP_STEP,
+    SCHEMA_SETUP_STEP,
+    ContentionBudget,
+)
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
 )
@@ -1996,6 +2001,10 @@ class SqliteEngravaCore:
 
         self._metrics = MetricsCollector(self)
         self._migrator = CoreSchemaMigrator(self)
+        # The contention budget of the open in progress: set by the factory
+        # before its connection setup, taken over by ``ensure_schema`` and
+        # visible to the migrator and the extension runner while it runs.
+        self._open_budget: ContentionBudget | None = None
         self._retrieval = RetrievalEngine(self)
         self._lifecycle = LifecycleService(self)
         self._operation_count: int = 0
@@ -2331,7 +2340,7 @@ class SqliteEngravaCore:
     # ------------------------------------------------------------------
 
     @classmethod
-    async def _build_configured_store(  # noqa: C901, PLR0912 -- one fixed wiring order
+    async def _build_configured_store(  # noqa: C901, PLR0912, PLR0915 -- one fixed wiring order
         # for every caller (see the docstring); each step is a few lines and splitting
         # them would hide the order this method exists to keep in one place.
         cls,
@@ -2436,6 +2445,12 @@ class SqliteEngravaCore:
         """
         from engrava.config import resolve_hooks  # noqa: PLC0415
 
+        # A migrating open draws every wait on a busy database from one budget,
+        # which starts here and carries into ``ensure_schema``. A pragma that
+        # reads the database can meet ``SQLITE_BUSY`` in rollback-journal mode
+        # while a peer holds the file exclusively; only a migrating open retries.
+        budget = ContentionBudget() if migrate and not read_only else None
+
         if read_only:
             # ``mode=ro`` without ``immutable``: a reader still takes SQLite's
             # locks, so a writer that appears later is read consistently.
@@ -2449,7 +2464,7 @@ class SqliteEngravaCore:
             # database stays durable across an application crash and is only at
             # risk of losing the most recent transactions on an OS crash or
             # power loss, which is the standard recommendation for WAL.
-            await db.execute("PRAGMA synchronous=NORMAL")
+            await cls._run_setup_statement(db, "PRAGMA synchronous=NORMAL", budget)
             # busy_timeout makes a second connection wait (up to 5s) for a lock
             # instead of failing immediately with SQLITE_BUSY.
             await db.execute("PRAGMA busy_timeout=5000")
@@ -2487,7 +2502,7 @@ class SqliteEngravaCore:
             # Switching to WAL writes the database header, so a read-only open
             # never issues it; it reads whatever mode the writer chose.
             if config.wal_mode and not read_only:
-                await db.execute("PRAGMA journal_mode=WAL")
+                await cls._run_setup_statement(db, "PRAGMA journal_mode=WAL", budget)
 
             manifests = cls._resolve_manifests(config)
 
@@ -2544,6 +2559,7 @@ class SqliteEngravaCore:
                 # runs ``ensure_schema()`` or an extension migration.
                 schema_at_head = True
             elif migrate:
+                store._open_budget = budget
                 await store.ensure_schema()
                 schema_at_head = True
             else:
@@ -2598,6 +2614,24 @@ class SqliteEngravaCore:
             raise
 
         return store
+
+    @staticmethod
+    async def _run_setup_statement(
+        db: aiosqlite.Connection, sql: str, budget: ContentionBudget | None
+    ) -> None:
+        """Run one connection-setup statement, retrying it under *budget* while it is busy.
+
+        Args:
+            db: The connection being set up.
+            sql: The pragma to run.
+            budget: The migrating open's contention budget, or ``None`` for an
+                open that does not migrate, which runs the statement once.
+
+        """
+        if budget is None:
+            await db.execute(sql)
+        else:
+            await budget.run(CONNECTION_SETUP_STEP, lambda: db.execute(sql), db=db)
 
     @staticmethod
     def _resolve_manifests(config: EngravaConfig) -> list[ExtensionManifest]:
@@ -3291,6 +3325,22 @@ class SqliteEngravaCore:
         table and then runs any pending extension schema migrations for each
         manifest supplied via the ``manifests`` constructor parameter.
 
+        **Several processes may open one database at once.** The bootstrap,
+        every core migration step and every extension migration decide under
+        the write lock, from a state read after it was taken, so two openers
+        of an older database both succeed and every step runs once: the one
+        that takes the lock migrates, the other waits and finds the work done.
+        Waiting for a peer's lock is bounded by one cumulative budget per open
+        (60 seconds, counting the time spent in the factory's connection
+        setup, and including the time SQLite itself waits inside one
+        statement: each attempt's ``PRAGMA busy_timeout`` is cut to what is
+        left of the budget, and the connection's own value is put back when
+        this call ends); a peer that holds the lock past it makes the open raise
+        :class:`~engrava.domain.exceptions.WriteContentionError` naming the
+        step, with nothing left open, and a later open converges. SQLite gives
+        no fairness between waiters, so a peer that takes the lock again and
+        again can use the budget up across several steps of one open.
+
         Raises:
             SchemaVersionError: When the database is a sub-floor schema with
                 a populated core table this build cannot bootstrap, is a
@@ -3298,31 +3348,45 @@ class SqliteEngravaCore:
                 under an older shape the bootstrap script would leave
                 untouched, or is stamped newer than this build's head
                 version.
+            WriteContentionError: When a peer holds the write lock past the
+                open's contention budget.
 
         """
-        await self._migrator.ensure_core()
-        self._candidate_columns_sql = None
-        self._edge_columns_sql = None
-        self._payload_codec = None
+        # One contention budget covers the whole open. The factory starts it
+        # before its connection setup; a store built directly starts it here.
+        budget = self._open_budget if self._open_budget is not None else ContentionBudget()
+        self._open_budget = budget
+        try:
+            await self._migrator.ensure_core()
+            self._candidate_columns_sql = None
+            self._edge_columns_sql = None
+            self._payload_codec = None
 
-        # Ensure referential integrity is enforced for the lifetime of this
-        # connection. SQLite ships with foreign_keys=OFF by default, so any
-        # caller that constructs SqliteEngravaCore directly (rather than via
-        # the from_config factory) would otherwise miss FK enforcement even
-        # though the schema declares the constraints (core-12).
-        await self._db.execute("PRAGMA foreign_keys=ON")
+            # Ensure referential integrity is enforced for the lifetime of this
+            # connection. SQLite ships with foreign_keys=OFF by default, so any
+            # caller that constructs SqliteEngravaCore directly (rather than via
+            # the from_config factory) would otherwise miss FK enforcement even
+            # though the schema declares the constraints (core-12).
+            await self._db.execute("PRAGMA foreign_keys=ON")
 
-        await self._probe_fts()
+            # A read outside any transaction, retried under the open's budget
+            # when a peer's lock makes it meet ``SQLITE_BUSY``.
+            await budget.run(SCHEMA_SETUP_STEP, self._probe_fts, db=self._db)
 
-        # Apply extension schema migrations.
-        if self._manifests:
-            from engrava.infrastructure.sqlite.extension_migrations import (  # noqa: PLC0415
-                ExtensionMigrationRunner,
-            )
+            # Apply extension schema migrations.
+            if self._manifests:
+                from engrava.infrastructure.sqlite.extension_migrations import (  # noqa: PLC0415
+                    ExtensionMigrationRunner,
+                )
 
-            runner = ExtensionMigrationRunner()
-            for _manifest in self._manifests:
-                await runner.apply_pending(_manifest, self._db)
+                runner = ExtensionMigrationRunner(budget)
+                for _manifest in self._manifests:
+                    await runner.apply_pending(_manifest, self._db)
+        finally:
+            self._open_budget = None
+            # The open is over, whichever way it ended: the connection's own
+            # busy timeout, which the budget cut while it waited, comes back.
+            await budget.restore()
 
     async def _probe_fts(self) -> None:
         """Detect whether the ``thought_fts`` FTS5 table exists.

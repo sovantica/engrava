@@ -26,7 +26,7 @@ Engrava does not make every write idempotent.
 | `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the thought, edge or action changed, or `engrava restore` ran, since the read that issued it); a conditional delete (`delete_thought()` or `delete_edge()` with `expected_revision`) raises it when the row is gone or has changed, because an absent row is stale there, not `False`; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone; for a delete, decide again whether it is still wanted | No, not without re-reading |
 | Remote embedding timeout, network error, `408`, `409`, `425`, `429`, or selected `5xx` | Depends on the operation; a single thought/update may already be committed | Let the provider exhaust its bounded retry policy, then reconcile by thought ID | Not the whole write blindly |
 | SQLite `OperationalError` containing `locked` or `busy` | The operation did not complete successfully; reconcile durable state when the write boundary is ambiguous | Reduce writer contention or increase `busy_timeout`; retry only an operation known to converge | Only with operation-specific proof |
-| `WriteContentionError` | The call could not get the cross-connection write lock, after `busy_timeout` and, for the dedup calls, the store's own bounded retries; the failed attempt wrote nothing | Retry the call; if it keeps recurring, remove the contention (see SQLite lock contention below) | Yes, the call itself |
+| `WriteContentionError` | The call could not get the cross-connection write lock, after `busy_timeout` and, for the dedup calls, the store's own bounded retries (or, for an opening `ensure_schema()` or `engrava migrate`, the open's 60-second budget, with `operation` naming the step); the failed attempt wrote nothing | Retry the call; if it keeps recurring, remove the contention (see SQLite lock contention below) | Yes, the call itself |
 | `WriteLockTimeoutError` | A task could not get the store's in-process write lock within `write_lock_acquire_timeout_seconds`; the guarded write did not start | Find the cause first: a task spawned and awaited from inside another task's open `suspend_auto_commit()` window (drive writes from the one task that opened it), or a bound too small for a slow embedding provider (raise it) | Not until the cause is fixed |
 | `DedupLockReentryError` | A task re-entered the dedup window it already holds and was refused instead of blocking on itself | Fix the caller: an `update_thought()` override reached from `upsert_by_hash()`'s hit branch must not call back into a dedup entry point | No |
 | Rising `fts_match_failure_count` | Search retried with sanitized FTS syntax; the vector and other hybrid arms can still contribute | Inspect warning logs and offending queries | Engrava already retries the FTS arm once |
@@ -605,6 +605,12 @@ contention that outlasts `busy_timeout` into `WriteContentionError`, carrying
 `"create_thought"`, the shared dedup path's label. The failed attempt wrote
 nothing, so retrying that call outright is safe. Other write
 paths can still surface the raw `OperationalError` from the table above.
+
+A store that migrates when it opens (`ensure_schema()`, `open_store()`,
+`engrava migrate`) raises `WriteContentionError` too, once its wait for a peer's
+write lock outlasts the open's 60-second budget. `operation` names the step (for
+example `core migration to schema version 13`), the step in progress is rolled
+back, and a later open carries on from the last step that committed.
 
 Prefer removing contention over adding a generic retry loop:
 
