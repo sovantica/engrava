@@ -8,11 +8,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from engrava.domain.exceptions import InvalidRecencyArgumentError
 from engrava.domain.models._temporal import parse_iso8601_to_utc
 
 if TYPE_CHECKING:
     import datetime
+    from collections.abc import Sequence
+
+    import numpy.typing as npt
 
 
 def _parse_recency_now(value: str) -> datetime.datetime:
@@ -93,6 +98,77 @@ def _sort_scored_descending(
 
     """
     return sorted(results, key=lambda item: (-item[1], item[0]))
+
+
+#: The largest integer a float64 holds exactly. A threshold up to it, as an ``int``,
+#: compares with a float64 score exactly as Python compares the two.
+_EXACT_INT_THRESHOLD = 2**53
+
+
+def _scores_above(scores: npt.NDArray[np.float64], threshold: float) -> npt.NDArray[np.bool_]:
+    """Mark the scores that are strictly greater than ``threshold``.
+
+    The array comparison promotes the threshold to float64, which is the same
+    comparison as ``float(score) > threshold`` only when the threshold is a Python
+    ``float``, or an ``int`` a float64 holds exactly. Any other threshold (a NumPy
+    scalar of any width, a ``bool``, a larger ``int``, a ``Decimal``, a
+    ``Fraction``) is compared per score with that very expression, so it is judged
+    in its own precision and range as it always was.
+    """
+    kind = type(threshold)
+    if kind is float or (kind is int and abs(threshold) <= _EXACT_INT_THRESHOLD):
+        return scores > threshold
+    return np.fromiter(
+        (float(score) > threshold for score in scores.tolist()),
+        dtype=np.bool_,
+        count=scores.size,
+    )
+
+
+def _select_top_scored(
+    owner_ids: Sequence[str],
+    scores: npt.NDArray[np.float64],
+    threshold: float,
+    top_k: int,
+) -> list[tuple[str, float]]:
+    """Pick the ``top_k`` best ``(thought_id, score)`` pairs above a threshold.
+
+    The result is exactly what thresholding every pair, sorting all survivors
+    with :func:`_sort_scored_descending` and cutting to ``top_k`` returns: same
+    ids, same scores, same order. The threshold is strict (``score > threshold``),
+    so a ``NaN`` score never survives and an infinite one is judged as the
+    comparison judges it; :func:`_scores_above` says how the mask is built for each
+    kind of threshold. When more than ``top_k``
+    pairs survive, the ``top_k``-th largest score is found with a partial
+    selection and only the pairs at or above it are sorted; every pair tied at
+    that cut stays in, so ``thought_id`` still decides which tied pair makes it.
+
+    Args:
+        owner_ids: One thought id per score, in the same order.
+        scores: One score per id.
+        threshold: Exclusive lower bound on the score; any value that compares with a
+            ``float``.
+        top_k: Maximum number of pairs returned; the caller has already checked
+            that it is not negative.
+
+    Returns:
+        Up to ``top_k`` pairs, score descending then ``thought_id`` ascending.
+
+    """
+    survivors = np.flatnonzero(_scores_above(scores, threshold))
+    count = int(survivors.size)
+    if top_k <= 0 or count == 0:
+        return []
+    if count > top_k:
+        kept = scores[survivors]
+        partition = np.argpartition(kept, count - top_k)
+        cut = kept[partition[count - top_k]]
+        survivors = survivors[kept >= cut]
+    pairs = [
+        (owner_ids[index], score)
+        for index, score in zip(survivors.tolist(), scores[survivors].tolist(), strict=True)
+    ]
+    return _sort_scored_descending(pairs)[:top_k]
 
 
 def _normalize_min_max(

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from engrava.config import DreamingConfig
 from engrava.config_validation import require_exact_type
+from engrava.domain._search_metrics import SUPPRESS_SEARCH_METRICS
 from engrava.domain.dreaming import (
     CENTROID_MODEL_NAME,
     DEFAULT_SIGNALS,
@@ -324,6 +325,21 @@ class DreamingExtension:
             that ran in ``partitions``.
 
         """
+        # The neighbour searches of the edge stage are machinery, not caller
+        # searches: keep them out of the search-latency metric. Task-local and
+        # reset in a ``finally``, so a failure or a cancellation cannot leave it set.
+        token = SUPPRESS_SEARCH_METRICS.set(True)
+        try:
+            return await self._run_consolidation(store, current_cycle)
+        finally:
+            SUPPRESS_SEARCH_METRICS.reset(token)
+
+    async def _run_consolidation(
+        self,
+        store: DreamingStoreProtocol,
+        current_cycle: int,
+    ) -> ConsolidationResult:
+        """Body of :meth:`run_consolidation`; see its docstring."""
         partitions, skipped_partitions, default_only = await self._discover_partitions(store)
         if skipped_partitions:
             logger.info(

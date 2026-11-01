@@ -13378,7 +13378,9 @@ class SqliteEngravaCore:
         latest access counts this cycle), then runs the wired extension's
         consolidation with access tracking suppressed for the extension's own
         internal reads (its candidate scans / member resolution are machinery,
-        not caller retrievals, and must not feed the frequency signal).
+        not caller retrievals, and must not feed the frequency signal). The
+        searches the run makes are not sampled into the search-latency metric
+        either.
 
         As an operator convenience, when a hygiene policy is configured with
         ``enabled=True`` **and** this cycle satisfies the cadence
@@ -13420,10 +13422,17 @@ class SqliteEngravaCore:
         # inner run + run_hygiene, so the provider is pulled at most once.
         current_cycle = self._require_current_cycle(current_cycle, operation="consolidate()")
         await self.flush_access_buffer()
-        async with self.suppress_access_tracking():
-            result = await self._dreaming_extension.run_consolidation(self, current_cycle)
-            if self._hygiene_due(current_cycle):
-                await self.run_hygiene(current_cycle=current_cycle)
+        # The searches the run makes are machinery: they must not sample the
+        # caller-facing search-latency histogram. Task-local and reset in a
+        # ``finally``, so a failure or a cancellation cannot leave it set.
+        metrics_token = _SUPPRESS_SEARCH_METRICS.set(True)
+        try:
+            async with self.suppress_access_tracking():
+                result = await self._dreaming_extension.run_consolidation(self, current_cycle)
+                if self._hygiene_due(current_cycle):
+                    await self.run_hygiene(current_cycle=current_cycle)
+        finally:
+            _SUPPRESS_SEARCH_METRICS.reset(metrics_token)
         return result
 
     def _hygiene_due(self, current_cycle: int) -> bool:

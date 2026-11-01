@@ -1118,6 +1118,11 @@ and logs one WARNING naming the record, and `update_thought()` returns its recor
 with the message formatted twice. They now keep their type, message and attributes, so an error raised in a
 worker process reaches the parent unchanged. See [error handling](error-handling.md).
 
+**Fix: vector search on the NumPy backend picks its top results faster, and a dreaming run no longer adds
+search-latency samples.** Results are unchanged: same ids, scores and order, ties included. The searches a dreaming
+run (`consolidate()` or `DreamingExtension.run_consolidation()`) makes while it links promoted thoughts used to count
+in `search_latency`; they no longer do.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import contextvars
 
-#: Task-local suppression for the public-search latency recorder, set for the
-#: duration of an internal hybrid-search call that must not count toward the
-#: caller-facing latency histogram (``search_hybrid`` delegating to its own
-#: FTS/vector arms is the one user at present).
-_SUPPRESS_SEARCH_METRICS: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "engrava_suppress_search_metrics",
-    default=False,
-)
+from engrava.domain._search_metrics import SUPPRESS_SEARCH_METRICS
+
+#: Task-local suppression for the public-search latency recorder. The variable is
+#: defined in the domain layer (the dreaming extension sets it too, and may not
+#: import this layer); it is bound here under its established name.
+_SUPPRESS_SEARCH_METRICS = SUPPRESS_SEARCH_METRICS
 
 #: Task-local suppression for a nested write's own auto-commit, read only by
 #: :meth:`SqliteEngravaCore._maybe_commit`. ``run_hygiene`` sets this for the

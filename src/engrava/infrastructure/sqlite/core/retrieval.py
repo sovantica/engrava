@@ -49,6 +49,7 @@ from engrava.infrastructure.sqlite.core.scoring import (
     _normalize_min_max,
     _parse_recency_now,
     _parse_row_timestamp,
+    _select_top_scored,
     _sort_scored_descending,
 )
 
@@ -632,15 +633,10 @@ class RetrievalEngine:
         safe_norms = np.where(norms > 0.0, norms, 1.0)
         scores = np.where(norms > 0.0, dot_products / (safe_norms * q_norm), 0.0)
 
-        results: list[tuple[str, float]] = [
-            (owner_ids[i], float(scores[i]))
-            for i in range(len(owner_ids))
-            if float(scores[i]) > threshold
-        ]
-        # Cosine over all eligible rows is complete; apply the deterministic
-        # total order, then top-k.
-        results = _sort_scored_descending(results)
-        return results[:top_k]
+        # Cosine over all eligible rows is complete; threshold, order and cut to
+        # top-k in the deterministic total order, without sorting the rows that
+        # cannot make the cut.
+        return _select_top_scored(owner_ids, scores, threshold, top_k)
 
     # ------------------------------------------------------------------
     # Full-text search (FTS5 + BM25)

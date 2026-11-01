@@ -80,6 +80,9 @@ counts from the rows alone.
 - The latency histogram tracks completed public search calls.
 - Nested calls inside `search_hybrid()` are suppressed, so one hybrid search
   contributes one latency sample.
+- The searches a dreaming run makes while it links promoted thoughts are internal: neither `consolidate()`
+  nor `DreamingExtension.run_consolidation()` adds latency samples. A search of your own made during the run
+  still does.
 - This snapshot API tracks only aggregate counts and search latency: not individual events.
 
 ## Observability signals
