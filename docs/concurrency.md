@@ -638,10 +638,30 @@ older content. Only `engrava restore` advances the epoch.
 
 A refusal leaves a `suspend_auto_commit()` window as it found it: an update's
 early refusal opens no transaction of its own, `upsert_by_hash` ends the probe
-transaction it opened before raising, and a conditional delete rolls back only
-a transaction it opened itself. An exception that escapes the window
-rolls the whole window back, as ever; one you catch inside it keeps the
-window's earlier writes.
+transaction it opened before raising, and a delete that removes nothing (the id
+names no row, or a `BEFORE DELETE` trigger vetoes it) rolls back to its own
+savepoint, so what the trigger wrote is undone and the window's pending writes
+stay; it rolls back a transaction only when it opened that itself. An exception
+that escapes the window rolls the whole window back, as ever; one you catch
+inside it keeps the window's earlier writes.
+
+The same holds for a dedup call (`create_thought(deduplicate=True)`,
+`get_or_create()`, `upsert_by_hash()`, `confirm_thought()`) that fails having
+written nothing: an illegal lifecycle transition in `upsert_by_hash`'s
+matched-row update, a stored row the mapper refuses, `confirm_thought()` on an
+absent id. If the call opened the transaction, in an empty window, it closes it
+before raising, so a second connection can take the write lock at once and the
+window's later writes work as usual. A caller's own pending write keeps the
+transaction open, and the write survives. A failure that relies on this rule
+leaves the transaction to the window's exit, as before, in four cases: a failure
+after the call's own write (a raising embedding provider under
+`require_embedding`, say); a failure that unwound a statement of its own; a
+cancellation; and a store that replaces `update_thought`, by subclass, on the
+instance or on the class. A write still pending in those cases, the store's own
+or an override's, commits or rolls back with the window. With none pending, each
+costs only a write reservation held until the window ends. A refusal that closes
+its probe explicitly, such as a duplicate id or a token miss, does so on every
+store.
 
 ## Busy timeout
 

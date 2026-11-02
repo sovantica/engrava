@@ -3927,11 +3927,14 @@ class SqliteEngravaCore:
         **Cancellation is caught alongside every other exception**
         (``except BaseException``, not ``except Exception``):
         :class:`asyncio.CancelledError` derives from ``BaseException``, and this
-        block is the *only* thing that can close the transaction while
+        block is the thing that closes the transaction while
         ``_skip_auto_commit`` is set — a nested guard such as
-        :meth:`_serialize_dedup_probe` deliberately declines to commit or roll
-        back anything itself here, leaving that decision to this method (see its
-        own docstring). If this method only caught ``Exception``, a
+        :meth:`_serialize_dedup_probe` never commits here, and rolls back only
+        a transaction it opened itself for a call that failed having written
+        nothing, leaving every other decision to this method (see its own
+        docstring). A cancellation, a failure after a write, and a store that
+        replaces ``update_thought`` are among the cases it leaves to this
+        method. If this method only caught ``Exception``, a
         cancellation landing inside a ``bulk_store`` batch (or any other
         ``suspend_auto_commit`` caller) would skip the rollback entirely, the
         ``finally`` below would still clear ``_skip_auto_commit`` (at the
@@ -5842,11 +5845,37 @@ class SqliteEngravaCore:
         its own, still-empty transaction (never a caller's) before returning.
 
         **A rollback is kept, for the exception path only**, gated on having
-        taken the lock, on ``self._db.in_transaction`` being ``True`` at that
-        point, and on ``self._skip_auto_commit`` being ``False`` (inside a
-        ``suspend_auto_commit`` window, that caller's own block owns the
-        rollback decision, exactly as it owns the commit decision on the
-        normal path). Cancellation is caught alongside every other exception
+        taken the lock and on ``self._db.in_transaction`` being ``True`` at
+        that point. Outside a ``suspend_auto_commit`` window it always rolls
+        back. Inside one the caller's own block owns the rollback decision,
+        exactly as it owns the commit decision on the normal path, with one
+        exception: a failure that wrote nothing closes the transaction this
+        window opened, because nothing pending in it can belong to the
+        caller's block, and a caller who catches the failure would otherwise
+        hold the write reservation until the block exits. That needs all of:
+
+        * the exception is an ``Exception``: a cancellation keeps the
+          transaction for the block;
+        * ``total_changes`` equals what it was when this window took the lock,
+          so a failure after a write (an auto-embed failure under
+          ``require_embedding``, say) leaves that write pending for the
+          block's exit;
+        * the store's effective ``update_thought`` is the core's own function,
+          captured when the class is built (so a subclass, a patch on the
+          instance and a patch on the class all count as overrides): an
+          override may have run a write ``total_changes`` does not count, a
+          ``CREATE TABLE`` for one, so a store that replaces it keeps the
+          transaction for the block, a write-free refusal included.
+
+        The rollback goes through :meth:`_rollback_self_opened_transaction`,
+        so one that fails quarantines the store and the refusal propagates,
+        chained to the failure; only a cancellation raised by the rollback
+        outranks it. A failure whose savepoint unwound a real statement moved
+        ``total_changes``, so the empty transaction stays open until the
+        block's exit. In that and the two cases above, a write still pending
+        stays for the block's exit; with none pending, they cost a held write
+        reservation inside a window the caller opened, nothing more.
+        Cancellation is caught alongside every other exception
         (``except BaseException``, not ``except Exception``):
         :class:`asyncio.CancelledError` derives from ``BaseException``, and
         without catching it here a cancellation landing while this call still
@@ -5895,16 +5924,22 @@ class SqliteEngravaCore:
             the caller's). The probe-and-row body runs inside the method and is
             responsible for committing its own write, if any. A body that refuses
             before writing anything passes the flag to :meth:`_end_exploratory_probe`
-            to close its own transaction, which the exception path below does not
-            do inside a ``suspend_auto_commit`` window.
+            to close its own transaction explicitly. The exception path below
+            does so itself for a failure that wrote nothing, but not for the
+            cases the rule above leaves open inside a ``suspend_auto_commit``
+            window.
 
         """
         took_lock = not self._db.in_transaction
+        changes_at_lock = 0
         try:
             if took_lock:
                 await self._begin_dedup_write_lock(operation=operation)
+                # Sampled once the lock is held, so nothing this window does
+                # can land before it.
+                changes_at_lock = self._db.total_changes
             yield took_lock
-        except BaseException:
+        except BaseException as exc:
             if self._connection_quarantined:
                 # The dedup write inside this window (e.g. _insert_new_thought_row,
                 # _increment_confirmation) already quarantined the connection
@@ -5913,8 +5948,27 @@ class SqliteEngravaCore:
                 # exception with ConnectionQuarantinedError instead of letting
                 # it propagate. See _write_readback_savepoint for the same guard.
                 raise
-            if took_lock and not self._skip_auto_commit and self._db.in_transaction:
-                await self._db.rollback()
+            if took_lock and self._db.in_transaction:
+                if not self._skip_auto_commit:
+                    await self._db.rollback()
+                elif (
+                    isinstance(exc, Exception)
+                    and self._db.total_changes == changes_at_lock
+                    and getattr(self.update_thought, "__func__", None)
+                    is SqliteEngravaCore._CORE_UPDATE_THOUGHT
+                ):
+                    # Inside a caller's suspend_auto_commit window the window's
+                    # block owns the transaction, but this one is empty: the
+                    # failure came before anything was written, so nothing
+                    # pending belongs to the window. Close it, so a caller who
+                    # catches the refusal does not hold the write reservation
+                    # until the window exits. A failure after a write, a
+                    # cancellation, and a store whose update_thought is not the
+                    # core's (it may have written something total_changes does
+                    # not count) keep the transaction for the window's exit.
+                    await self._rollback_self_opened_transaction(
+                        opened_transaction=took_lock, exc=exc
+                    )
             raise
 
     async def _end_exploratory_probe(self, *, opened_transaction: bool) -> None:
@@ -5995,12 +6049,14 @@ class SqliteEngravaCore:
         a repeated id, or an ``expires_after_seconds`` whose expiry, counted from the
         insert's own clock, falls outside the ``datetime`` range. Outside a
         ``suspend_auto_commit`` window :meth:`_serialize_dedup_probe`'s exception path
-        rolls the probe's ``BEGIN IMMEDIATE`` back, but inside one it deliberately
-        leaves the transaction to the caller's block, so a caller that catches the
-        refusal in an otherwise empty window would be left holding a write lock a
-        peer connection cannot get past. This closes the probe's own transaction in
-        both cases, and leaves a transaction the caller already had open untouched
-        (see :meth:`_end_exploratory_probe` for the ownership test).
+        rolls the probe's ``BEGIN IMMEDIATE`` back. Inside one it does too for a failure
+        that wrote nothing, but leaves the transaction to the caller's block when the
+        store replaces ``update_thought``, and when the failure moved ``total_changes``
+        (see that method's docstring). This closes the probe's own transaction in every
+        case, so a caller that catches the refusal in an otherwise empty window is not
+        left holding a write lock a peer connection cannot get past, and leaves a
+        transaction the caller already had open untouched (see
+        :meth:`_end_exploratory_probe` for the ownership test).
 
         Args:
             thought: The prepared record to insert.
@@ -7002,8 +7058,14 @@ class SqliteEngravaCore:
         probe's own transaction before raising, and leaves a caller's
         untouched. A refusal that comes later, from the update's own validation
         of the matched row (an invalid lifecycle transition, say), is not one
-        of those: it relies on the probe's exception handler, which does not
-        roll back inside a caller's :meth:`suspend_auto_commit` window. Without
+        of those: it relies on the probe's exception handler, which rolls back
+        a transaction the probe opened, inside a caller's
+        :meth:`suspend_auto_commit` window too when the failure wrote nothing
+        (see :meth:`_serialize_dedup_probe` for the cases it leaves open). A
+        failure after the update's own write, a cancellation, and a store that
+        replaces ``update_thought`` keep the transaction for the window's
+        exit, so a caller who catches such an error inside an otherwise empty
+        window holds the write reservation until the window ends. Without
         ``expected_revision`` both probes, the preparation seam and the insert
         behave exactly as described above.
 
@@ -7152,12 +7214,13 @@ class SqliteEngravaCore:
         restore epoch has moved -- all happen with the probe's own ``BEGIN
         IMMEDIATE`` possibly open. Each ends that transaction itself, through
         :meth:`_end_exploratory_probe` (a rollback of a transaction this call
-        opened, never a caller's), before raising. Leaving it to
-        :meth:`_serialize_dedup_probe`'s exception handler would not do: the
-        handler skips the rollback inside a caller's
-        :meth:`suspend_auto_commit` window, so a caller who caught the refusal
-        in an otherwise empty window would be left holding the probe's
-        transaction.
+        opened, never a caller's), before raising. The explicit cleanup stays
+        although :meth:`_serialize_dedup_probe`'s exception handler now closes
+        an empty transaction inside a caller's :meth:`suspend_auto_commit`
+        window too: the handler leaves it open for a store that replaces
+        ``update_thought`` and for a cancellation, and a caller who caught the
+        refusal in an otherwise empty window would then be left holding the
+        probe's transaction.
 
         Args:
             expectation: The decoded ``expected_revision``, already checked for
@@ -9341,6 +9404,11 @@ class SqliteEngravaCore:
         await self._maybe_auto_cleanup(exclude_id=thought_id)
         return persisted
 
+    # The function above, bound when the class is built: a later patch of the class
+    # attribute cannot move it. _serialize_dedup_probe compares the store's effective
+    # update_thought with this one to tell the core's own from an override.
+    _CORE_UPDATE_THOUGHT = update_thought
+
     async def restore_thought(
         self,
         thought_id: str,
@@ -11203,6 +11271,15 @@ class SqliteEngravaCore:
         it never commits a caller's already-open transaction for a call that
         deleted nothing.
 
+        **A delete that removed nothing rolls back to that savepoint on both
+        forms**, as :meth:`delete_thought` does: an id that names no edge, or
+        a ``BEFORE DELETE`` trigger that writes and then vetoes the delete
+        (``RAISE(IGNORE)``). What the trigger wrote is undone, inside a
+        caller's transaction too, where the savepoint's release alone would
+        leave it for the caller's commit. With no trigger and no row the
+        rollback undoes nothing, and the caller's own pending writes are
+        untouched. Nothing is journaled.
+
         **A token held across calls (opt-in).** ``expected_revision`` is a
         token for this edge: the edge is deleted only if it is still the
         version that token names. The row and the restore epoch are read in
@@ -11222,8 +11299,8 @@ class SqliteEngravaCore:
         while the edge is still at the token's revision and epoch: nothing
         moved and the token is still valid, so ``StaleDataError`` ("read
         again and retry") could never succeed; the call returns ``False``, as
-        an unconditional delete does. Without ``expected_revision`` nothing
-        changes.
+        an unconditional delete does. Without ``expected_revision`` none of
+        the token checks apply.
 
         Args:
             edge_id: UUID of the edge to delete.
@@ -11235,8 +11312,9 @@ class SqliteEngravaCore:
             True if the edge was deleted. False if it was not found (without
             ``expected_revision`` only), or if a trigger vetoed the delete
             (with ``expected_revision``, only while the edge is still at the
-            token's revision and the restore epoch is unchanged; the trigger's
-            own writes are undone).
+            token's revision and the restore epoch is unchanged). The
+            trigger's own writes are undone on both forms, inside a caller's
+            transaction too.
 
         Raises:
             InvalidRevisionTokenError: If ``expected_revision`` is malformed,
@@ -11250,13 +11328,13 @@ class SqliteEngravaCore:
             MalformedRestoreEpochError: With ``expected_revision``, if the
                 edge exists and the stored restore epoch is not a
                 non-negative integer at the initial read.
-            ConnectionQuarantinedError: With ``expected_revision``, when the
-                connection has been quarantined (checked before the lock).
+            ConnectionQuarantinedError: When the connection has been
+                quarantined (checked after the token is decoded and before the
+                lock, on both forms).
 
         """
         expectation = self._decode_entity_token(expected_revision, entity="edge", entity_id=edge_id)
-        if expectation is not None:
-            self._ensure_connection_usable()
+        self._ensure_connection_usable()
         async with self._write_lock:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought.
@@ -11298,16 +11376,20 @@ class SqliteEngravaCore:
                     )
                     deleted = cursor.rowcount > 0
                     # Asked inside this savepoint, before anything is rolled
-                    # back, so it sees the state the guard saw.
-                    vetoed = await self._refuse_an_edge_that_moved(
+                    # back, so it sees the state the guard saw. It raises for a
+                    # moved edge; every other delete that removed nothing is
+                    # rolled back below, so the flag it returns is not needed.
+                    await self._refuse_an_edge_that_moved(
                         edge_id, guard, guard_params, delete_expectation, deleted=deleted
                     )
-                    if vetoed:
-                        # A confirmed veto: undo what the trigger wrote before
-                        # the savepoint is released, as _delete_thought_atomic
-                        # does. Inside a caller's transaction the release alone
-                        # would leave the trigger's rows in it for the caller's
-                        # commit.
+                    if not deleted:
+                        # A delete that removed nothing: a trigger's veto, or an
+                        # id that names no edge, with or without an expectation.
+                        # Undo what a trigger wrote before the savepoint is
+                        # released, as _delete_thought_atomic does. Inside a
+                        # caller's transaction the release alone would leave the
+                        # trigger's rows in it for the caller's commit. With no
+                        # trigger and no row the rollback undoes nothing.
                         await self._db.execute("ROLLBACK TO delete_edge")
 
                     if deleted and self._journal is not None and before_row is not None:

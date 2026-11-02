@@ -17,15 +17,22 @@ shows):
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
 
-from engrava import SqliteEngravaCore, StaleDataError
+from engrava import (
+    ConnectionQuarantinedError,
+    InvalidRevisionTokenError,
+    SqliteEngravaCore,
+    StaleDataError,
+)
 from tests._conditional_delete_support import (
     SIDE_EFFECT_TABLE,
     TARGETS,
+    EdgeTarget,
     Target,
     bump_revision,
     change_epoch,
@@ -272,6 +279,118 @@ class TestATriggerVeto:
         assert not db.in_transaction
         assert deleted is False
 
+    async def test_an_unconditional_veto_inside_a_caller_window_undoes_the_triggers_write(
+        self, target: Target, stores: Stores
+    ) -> None:
+        store, db, _ = stores
+        await target.install_veto_trigger()
+        rows = (await target.row(), await target.children())
+
+        async with store.suspend_auto_commit():
+            await store.create_thought(thought("pending"))
+            assert db.in_transaction
+
+            deleted = await target.delete()
+
+            assert deleted is False
+            assert db.in_transaction
+            assert await row_of(db, "pending") is not None
+            assert await count(db, SIDE_EFFECT_TABLE) == 0
+
+        assert not db.in_transaction
+        assert await row_of(db, "pending") is not None
+        assert await count(db, SIDE_EFFECT_TABLE) == 0
+        assert (await target.row(), await target.children()) == rows
+        assert await target.journal_rows() == 0
+
+    async def test_an_unconditional_veto_inside_a_raw_caller_transaction_undoes_the_triggers_write(
+        self, target: Target, stores: Stores
+    ) -> None:
+        _, db, _ = stores
+        await target.install_veto_trigger()
+        await db.execute("CREATE TABLE caller_notes (note TEXT)")
+        await db.commit()
+        await db.execute("BEGIN")
+        await db.execute("INSERT INTO caller_notes VALUES ('pending')")
+        rows = (await target.row(), await target.children())
+
+        deleted = await target.delete()
+
+        assert deleted is False
+        assert db.in_transaction
+        assert await count(db, "caller_notes") == 1
+        assert await count(db, SIDE_EFFECT_TABLE) == 0
+
+        # The caller's commit is what would have made the trigger's row durable.
+        await db.commit()
+
+        assert not db.in_transaction
+        assert await count(db, "caller_notes") == 1
+        assert await count(db, SIDE_EFFECT_TABLE) == 0
+        assert (await target.row(), await target.children()) == rows
+        assert await target.journal_rows() == 0
+
+    async def test_an_unconditional_veto_with_no_caller_transaction_leaves_nothing_open(
+        self, target: Target, stores: Stores
+    ) -> None:
+        _, db, _ = stores
+        await target.install_veto_trigger()
+        rows = (await target.row(), await target.children())
+
+        deleted = await target.delete()
+
+        assert deleted is False
+        assert not db.in_transaction
+        assert await count(db, SIDE_EFFECT_TABLE) == 0
+        assert (await target.row(), await target.children()) == rows
+        assert await target.journal_rows() == 0
+
+    async def test_a_delete_that_names_no_row_inside_a_caller_window_keeps_the_callers_write(
+        self, target: Target, stores: Stores
+    ) -> None:
+        store, db, _ = stores
+        assert await target.delete() is True
+        assert await target.journal_rows() == 1
+
+        async with store.suspend_auto_commit():
+            await store.create_thought(thought("pending"))
+            assert db.in_transaction
+
+            deleted = await target.delete()
+
+            assert deleted is False
+            assert db.in_transaction
+            assert await row_of(db, "pending") is not None
+
+        assert not db.in_transaction
+        assert await row_of(db, "pending") is not None
+        assert await target.journal_rows() == 1
+
+    async def test_a_delete_after_the_veto_trigger_is_dropped_is_journaled_and_commits(
+        self, target: Target, stores: Stores
+    ) -> None:
+        store, db, other = stores
+        await target.install_veto_trigger()
+        async with store.suspend_auto_commit():
+            await store.create_thought(thought("pending"))
+            assert await target.delete() is False
+        assert await target.journal_rows() == 0
+        await db.execute(f"DROP TRIGGER veto_{target.table}")
+        await db.commit()
+
+        deleted = await target.delete()
+
+        assert deleted is True
+        assert await target.journal_rows() == 1
+        assert not db.in_transaction
+        cursor = await other.execute(
+            f"SELECT COUNT(*) FROM {target.table} WHERE {target.id_column} = ?",  # noqa: S608 -- a test literal
+            (target.entity_id,),
+        )
+        found = await cursor.fetchone()
+        assert found is not None
+        assert found[0] == 0
+
     async def test_a_veto_does_not_hide_a_real_mismatch(
         self, target: Target, stores: Stores
     ) -> None:
@@ -416,3 +535,67 @@ class TestASuccessfulDeleteIsStillOneUnit:
 
         assert await target.state() == before
         assert not db.in_transaction
+
+
+@pytest.fixture
+async def edge_target(stores: Stores) -> EdgeTarget:
+    store, db, _ = stores
+    seeded = EdgeTarget(store, db)
+    await seeded.seed()
+    return seeded
+
+
+async def _delete_edge_while_another_task_holds_the_write_lock(
+    store: SqliteEngravaCore, **keywords: object
+) -> bool:
+    """Run ``delete_edge`` while a second task holds the lock, and give up after a second."""
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def holder() -> None:
+        async with store._write_lock:
+            held.set()
+            await release.wait()
+
+    task = asyncio.create_task(holder())
+    await held.wait()
+    try:
+        return await asyncio.wait_for(
+            store.delete_edge("e-1", **keywords),  # type: ignore[arg-type]
+            timeout=1.0,
+        )
+    finally:
+        release.set()
+        await task
+
+
+class TestAQuarantinedStoreRefusesBeforeTheLock:
+    """The connection check comes after the token decode and before the write lock."""
+
+    @pytest.mark.parametrize("conditional", [False, True], ids=["unconditional", "conditional"])
+    async def test_it_raises_while_another_task_holds_the_write_lock(
+        self, edge_target: EdgeTarget, stores: Stores, conditional: bool
+    ) -> None:
+        store, _, _ = stores
+        keywords = {"expected_revision": await edge_target.token()} if conditional else {}
+        await store._quarantine_connection("test")
+        try:
+            with pytest.raises(ConnectionQuarantinedError):
+                await _delete_edge_while_another_task_holds_the_write_lock(store, **keywords)
+        finally:
+            # The quarantine closes the connection on a detached task; let it
+            # finish so the fixture's own close does not wait on it.
+            assert store._quarantine_close_task is not None
+            await asyncio.gather(store._quarantine_close_task, return_exceptions=True)
+
+    async def test_a_malformed_token_is_refused_before_the_quarantine_is(
+        self, edge_target: EdgeTarget, stores: Stores
+    ) -> None:
+        store, _, _ = stores
+        await store._quarantine_connection("test")
+        try:
+            with pytest.raises(InvalidRevisionTokenError):
+                await store.delete_edge("e-1", expected_revision="not-a-token")  # type: ignore[arg-type]
+        finally:
+            assert store._quarantine_close_task is not None
+            await asyncio.gather(store._quarantine_close_task, return_exceptions=True)
