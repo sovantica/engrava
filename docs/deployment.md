@@ -188,33 +188,43 @@ doing before it can close the connection: including flushing buffered
 access-tracking data first, when that feature is on. Those are two separate
 waits, each bounded on its own by `close_timeout_seconds` (30 seconds by
 default; tune it on `from_config()` / the manual constructor) rather than
-open-ended, **not one shared budget for the call, and not the same
+open-ended (a flush cut short gets one more such bound to settle its queued
+statement), **not one shared budget for the call, and not the same
 consequence if either one expires:**
 
-- **The flush wait's bound expiring** is treated as an ordinary flush
-  failure (the buffered access-tracking counts are best-effort telemetry
-  that self-heals from a lost flush), so it quarantines nothing by itself.
-  `close()` still goes on to attempt the physical close afterwards on an
+- **The flush wait's bound expiring** cancels the flush. The flush's
+  `UPDATE` is then still queued behind the worker, so the flush waits for it,
+  for at most one more `close_timeout_seconds`, before it gives up (see
+  [Concurrency](concurrency.md#a-cancelled-write-call-leaves-the-connection-as-it-found-it)).
+  If the worker answers in that time, the cancelled flush is an ordinary
+  flush failure (the buffered access-tracking counts are best-effort
+  telemetry that self-heals from a lost flush) and quarantines nothing.
+  If it does not, the flush quarantines the store with the reason
+  `flush_access_buffer could not settle its UPDATE`, and `close()` goes on
+  to the physical close, which that quarantine has already started.
+  Otherwise `close()` goes on to attempt the physical close afterwards on an
   owned connection.
-- **The physical-close wait's bound expiring** is the one with a lasting
-  consequence: the store is left permanently unusable (every further
-  operation on it raises `ConnectionQuarantinedError`) because the worker's
-  last operation never reported and the connection's true state can no
-  longer be trusted. A second `close()` call is the one exception with a
-  timing-dependent outcome: while the abandoned physical close is still
+- **The physical-close wait's bound expiring** has a lasting consequence
+  too, as the flush's recovery running out does: the store is left
+  permanently unusable (every further operation on it raises
+  `ConnectionQuarantinedError`) because the worker's last operation never
+  reported and the connection's true state can no longer be trusted. A
+  second `close()` call is the one exception with a timing-dependent outcome: while the abandoned physical close is still
   pending, it waits out its own bound on that same close and raises
   `ConnectionQuarantinedError` too, but once that close finishes, a later
   `close()` call returns normally instead; every other operation on the
   store still raises.
 
 A worker that never answers at all can therefore make one `close()` call on
-an owned connection wait up to *twice* `close_timeout_seconds` (60 seconds
-at the default) before returning: up to the full bound stuck in the flush
-(no lasting effect on its own), then up to the full bound again stuck in the
-physical close (the one that quarantines). Either way, a caller closing a
-store whose worker has stopped responding still gets control back instead
-of hanging forever, just not within a single `close_timeout_seconds`
-window.
+an owned connection wait up to *three times* `close_timeout_seconds` (90
+seconds at the default) before returning: up to the full bound stuck in the
+flush, up to the full bound again while the cancelled flush waits for its
+queued statement (which quarantines the store if the worker is still silent),
+then up to the full bound again stuck in the physical close. With access
+tracking off there is no flush, and the wait is up to the one bound of the
+physical close. Either way, a caller closing a store whose worker has
+stopped responding still gets control back instead of hanging forever, just
+not within a single `close_timeout_seconds` window.
 
 Bounding `close()` does not bound the ordinary ~20-second residual delay
 measured behind this bound, and for that delay the reason is not the worker

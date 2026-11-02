@@ -1,28 +1,23 @@
-"""A cancellation between an executed ``BEGIN``/``SAVEPOINT`` and its ``await`` leaves nothing open.
+"""A cancellation that lands while ``BEGIN``/``SAVEPOINT`` is queued leaves nothing open.
 
 ``delete_thought`` and ``delete_edge`` each open their own ``BEGIN
 IMMEDIATE`` before reading the row their delete depends on.
 ``_write_readback_savepoint`` opens its own transaction (when one is not
 already open) and then a ``SAVEPOINT``, for every guarded write in this
 module. All three statements are awaited individually, and a cancellation
-can be delivered to the awaiting coroutine *after* SQLite has already
-executed the statement on aiosqlite's worker thread but *before* that
-``await`` itself returns control here -- the worker thread is a real OS
-thread, unaffected by asyncio cancelling the ``Future`` wrapping it. Code
-written as ``if opened_transaction: await self._db.execute("BEGIN
-IMMEDIATE")`` *outside* the ``try`` whose ``except`` rolls a self-opened
-transaction back cannot see that cancellation at all: the statement ran, a
-real transaction now exists, and nothing ever closes it.
+can be delivered to the awaiting coroutine while the statement is still queued
+on aiosqlite's worker thread: the awaiting task stops waiting at once, but the
+worker thread is a real OS thread, unaffected by asyncio cancelling the
+``Future`` wrapping it, and runs the statement afterwards. A unit that read the
+connection's state at the moment of the cancellation concluded that nothing had
+run, and the statement then opened a transaction nobody owned.
 
-Each test below wraps the connection's own ``execute`` so that the specific
-statement under test runs for real -- SQLite genuinely executes it -- and
-then raises ``asyncio.CancelledError`` in the awaiting coroutine, exactly
-reproducing the race described above without needing real concurrency or
-timing to land it. Every test then asserts the same three things: the
-``CancelledError`` propagates unchanged, a transaction this call opened is
-not left open (``in_transaction`` is ``False``), and the connection was
-never quarantined -- a plain rollback was enough, because nothing had
-written anything yet.
+Each test below holds the worker with a gate so that the specific statement under
+test is queued behind it, cancels the calling task, and only then lets the worker
+run (see ``tests/_cancel_unit_support.py``). Every test then asserts the same three
+things: the ``CancelledError`` propagates, a transaction this call opened is not
+left open (``in_transaction`` is ``False``), and the connection was never
+quarantined -- a plain rollback was enough, because nothing had written anything yet.
 """
 
 from __future__ import annotations
@@ -31,13 +26,20 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import aiosqlite
-import pytest
 
 from engrava import SqliteEngravaCore
+from tests._cancel_unit_support import (
+    cancel_while_queued,
+    drain,
+    outcome_of,
+    parked,
+    run_in_task,
+    starts,
+)
 from tests.test_partial_field_updates import _edge, _thought
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 
 async def _in_memory_store() -> SqliteEngravaCore:
@@ -55,36 +57,28 @@ async def _in_memory_store() -> SqliteEngravaCore:
     return store
 
 
-def _cancel_after_real_execute(conn: aiosqlite.Connection, match_sql: str) -> Callable[[], bool]:
-    """Make the *first* ``conn.execute(match_sql)`` run for real, then raise ``CancelledError``.
-
-    Every other statement (including a second call with the same SQL, since
-    a rollback issues a bare ``ROLLBACK`` with no risk of colliding with
-    ``match_sql``) passes through to the real ``execute`` untouched.
+async def _cancel_while_queued(
+    store: SqliteEngravaCore, match_sql: str, call: Callable[[], Awaitable[object]]
+) -> BaseException | None:
+    """Run *call* with the statement starting *match_sql* queued, cancel it, then run the worker.
 
     Args:
-        conn: The connection whose ``execute`` is wrapped.
-        match_sql: The exact SQL text to intercept once.
+        store: The store whose connection runs the call.
+        match_sql: The text the statement under test starts with.
+        call: The call to cancel.
 
     Returns:
-        A zero-argument callable that reports whether the interception has
-        already fired, so a test can confirm the statement it meant to
-        target was actually reached.
+        What the call raised, or ``None``. The worker has run everything queued when
+        this returns.
 
     """
-    original_execute = conn.execute
-    fired = False
-
-    async def wrapper(sql: str, *args: object, **kwargs: object) -> object:
-        nonlocal fired
-        if not fired and sql == match_sql:
-            fired = True
-            await original_execute(sql, *args, **kwargs)
-            raise asyncio.CancelledError
-        return await original_execute(sql, *args, **kwargs)
-
-    conn.execute = wrapper  # type: ignore[method-assign, assignment]
-    return lambda: fired
+    conn = store._db
+    with parked(conn, starts(match_sql)) as watch:
+        task = run_in_task(call())
+        await cancel_while_queued(task, watch)
+        outcome = await outcome_of(task)
+        await drain(conn)
+    return outcome
 
 
 class TestDeleteThoughtCancelledDuringItsOwnBegin:
@@ -94,17 +88,16 @@ class TestDeleteThoughtCancelledDuringItsOwnBegin:
         store = await _in_memory_store()
         await store.create_thought(_thought("t-1"))
 
-        has_fired = _cancel_after_real_execute(store._db, "BEGIN IMMEDIATE")
-
         try:
-            with pytest.raises(asyncio.CancelledError):
-                await store.delete_thought("t-1")
+            outcome = await _cancel_while_queued(
+                store, "BEGIN IMMEDIATE", lambda: store.delete_thought("t-1")
+            )
 
-            assert has_fired(), "the interception never actually reached BEGIN IMMEDIATE"
             assert store._db.in_transaction is False, (
                 "a transaction this call opened was left open after cancellation"
             )
             assert store._connection_quarantined is False
+            assert isinstance(outcome, asyncio.CancelledError)
         finally:
             await store._db.close()
 
@@ -118,17 +111,16 @@ class TestDeleteEdgeCancelledDuringItsOwnBegin:
         await store.create_thought(_thought("t-2"))
         await store.create_edge(_edge("e-1"))
 
-        has_fired = _cancel_after_real_execute(store._db, "BEGIN IMMEDIATE")
-
         try:
-            with pytest.raises(asyncio.CancelledError):
-                await store.delete_edge("e-1")
+            outcome = await _cancel_while_queued(
+                store, "BEGIN IMMEDIATE", lambda: store.delete_edge("e-1")
+            )
 
-            assert has_fired(), "the interception never actually reached BEGIN IMMEDIATE"
             assert store._db.in_transaction is False, (
                 "a transaction this call opened was left open after cancellation"
             )
             assert store._connection_quarantined is False
+            assert isinstance(outcome, asyncio.CancelledError)
         finally:
             await store._db.close()
 
@@ -149,17 +141,18 @@ class TestWriteReadbackSavepointCancelledDuringItsOwnEntry:
         store = await _in_memory_store()
         await store.create_thought(_thought("t-1"))
 
-        has_fired = _cancel_after_real_execute(store._db, "BEGIN DEFERRED")
-
         try:
-            with pytest.raises(asyncio.CancelledError):
-                await store.update_thought("t-1", essence="new essence")
+            outcome = await _cancel_while_queued(
+                store,
+                "BEGIN DEFERRED",
+                lambda: store.update_thought("t-1", essence="new essence"),
+            )
 
-            assert has_fired(), "the interception never actually reached BEGIN DEFERRED"
             assert store._db.in_transaction is False, (
                 "a transaction this call opened was left open after cancellation"
             )
             assert store._connection_quarantined is False
+            assert isinstance(outcome, asyncio.CancelledError)
         finally:
             await store._db.close()
 
@@ -167,19 +160,18 @@ class TestWriteReadbackSavepointCancelledDuringItsOwnEntry:
         store = await _in_memory_store()
         await store.create_thought(_thought("t-1"))
 
-        has_fired = _cancel_after_real_execute(store._db, "SAVEPOINT update_thought_readback")
-
         try:
-            with pytest.raises(asyncio.CancelledError):
-                await store.update_thought("t-1", essence="new essence")
-
-            assert has_fired(), (
-                "the interception never actually reached SAVEPOINT update_thought_readback"
+            outcome = await _cancel_while_queued(
+                store,
+                "SAVEPOINT update_thought_readback",
+                lambda: store.update_thought("t-1", essence="new essence"),
             )
+
             assert store._db.in_transaction is False, (
                 "a transaction this call opened was left open after cancellation, even "
-                "though this call cannot prove the SAVEPOINT itself was ever created"
+                "though the SAVEPOINT was still queued when the call was cancelled"
             )
             assert store._connection_quarantined is False
+            assert isinstance(outcome, asyncio.CancelledError)
         finally:
             await store._db.close()

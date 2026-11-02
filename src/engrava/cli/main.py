@@ -204,8 +204,11 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
     rolls it back on any validation or insert failure. That rollback runs
     while the failure that triggered it is already propagating, so it must
     follow the same rule :func:`_close_quietly`'s docstring states for a
-    connection close: a cleanup failure is real information, but it belongs
-    logged underneath the original error, not raised in front of it. A bare
+    connection close: an ordinary cleanup failure, or a ``CancelledError`` the
+    rollback raises itself, is real information, but it belongs logged
+    underneath the original error, not raised in front of it. A
+    ``KeyboardInterrupt``, ``SystemExit`` or other ``BaseException`` the
+    rollback raises still propagates, in place of the original error. A bare
     ``await conn.rollback()`` in that cleanup would let a rollback failure
     silently replace the record/insert error the caller actually needs to
     see.
@@ -221,7 +224,7 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
 
     """
 
-    def _log_rollback_failure(rollback_exc: Exception) -> None:
+    def _log_rollback_failure(rollback_exc: BaseException) -> None:
         logger.warning(
             "Error rolling back transaction during cleanup: %s; stack (file:line "
             "in function, not a full exception-chain rendering):\n%s",

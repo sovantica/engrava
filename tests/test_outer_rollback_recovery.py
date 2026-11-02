@@ -16,6 +16,7 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
+from tests._cancel_unit_support import waited
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -203,22 +204,27 @@ async def test_real_task_cancel_during_rollback_outranks_body(
     monkeypatch: pytest.MonkeyPatch,
     body_cancelled: bool,
 ) -> None:
+    """A cancellation that lands while the rollback runs outranks the body, and costs no quarantine.
+
+    The rollback is held at a gate the test opens after cancelling the task. The window waits for
+    it (the cancellation is the caller's and the rollback is not what it cancels), the rollback
+    completes, and the cancellation propagates in place of the body's outcome. A rollback that
+    finished is not a failure, so the connection is not retired and a later write succeeds.
+    """
     path, db, core = file_store
     entered = asyncio.Event()
     release = asyncio.Event()
-    cancellations: list[asyncio.CancelledError] = []
     original = db.rollback
+    rollbacks: list[bool] = []
     primary = (
         asyncio.CancelledError("body cancellation") if body_cancelled else ValueError("body error")
     )
 
     async def rollback() -> None:
         entered.set()
-        try:
-            await release.wait()
-        except asyncio.CancelledError as exc:
-            cancellations.append(exc)
-            raise
+        await waited(release)
+        await original()
+        rollbacks.append(True)
 
     async def worker() -> None:
         observed = await _failure_from_window(core, primary)
@@ -232,6 +238,7 @@ async def test_real_task_cancel_during_rollback_outranks_body(
         async with asyncio.timeout(5):
             await entered.wait()
             task.cancel("rollback task cancelled")
+            release.set()
             observed: asyncio.CancelledError | None = None
             try:
                 await task
@@ -239,13 +246,14 @@ async def test_real_task_cancel_during_rollback_outranks_body(
                 observed = exc
         monkeypatch.setattr(db, "rollback", original)
         later = await _later_write(core)
-        assert await _durable_ids(path) == {"sentinel"}
-        assert isinstance(later, ConnectionQuarantinedError)
+        assert await _durable_ids(path) == {"sentinel", "later"}
+        assert not core._connection_quarantined
+        assert later is None
+        assert rollbacks == [True]
         assert task.cancelled()
         assert task.cancelling() == 1
-        assert len(cancellations) == 1
-        assert observed is cancellations[0]
         assert observed is not primary
+        assert observed is not None
         assert observed.args == ("rollback task cancelled",)
     finally:
         release.set()
@@ -682,11 +690,17 @@ async def test_exception_representation_cannot_prevent_retirement(
 
 
 async def _cancel_when_entered(
-    task: asyncio.Task[None], entered: asyncio.Event, message: object
+    task: asyncio.Task[None],
+    entered: asyncio.Event,
+    message: object,
+    release: asyncio.Event | None = None,
 ) -> BaseException | None:
+    """Cancel *task* once it is parked, opening *release* right after when one is given."""
     async with asyncio.timeout(5):
         await entered.wait()
         task.cancel(message)
+        if release is not None:
+            release.set()
         try:
             await task
         except BaseException as exc:  # noqa: BLE001 -- inspect state before opaque cancellation identity
@@ -718,7 +732,10 @@ async def test_real_task_cancel_with_opaque_message_still_retires_connection(
 
     async def failed_rollback() -> None:
         if phase == "rollback":
-            await await_cancellation()
+            # Held at a gate the test opens after cancelling the task: the rollback is not
+            # what the cancellation reaches, the caller's own wait for it is.
+            entered.set()
+            await waited(release)
         raise cleanup
 
     async def worker() -> None:
@@ -734,7 +751,9 @@ async def test_real_task_cancel_with_opaque_message_still_retires_connection(
     monkeypatch.setattr(db, "rollback", failed_rollback)
     task = asyncio.create_task(worker())
     try:
-        observed = await _cancel_when_entered(task, entered, message)
+        observed = await _cancel_when_entered(
+            task, entered, message, release if phase == "rollback" else None
+        )
         monkeypatch.setattr(db, "rollback", original)
         later = await _later_write(core)
         assert await _durable_ids(path) == {"sentinel"}, (
@@ -743,10 +762,12 @@ async def test_real_task_cancel_with_opaque_message_still_retires_connection(
         assert isinstance(later, ConnectionQuarantinedError)
         assert task.cancelled()
         assert task.cancelling() == 1
-        assert len(cancellations) == 1
-        assert observed is cancellations[0]
+        assert observed is not None
         assert observed.args[0] is message
         assert observed.__cause__ is (cleanup if phase == "body" else None)
+        # In the rollback phase the rollback is not cancelled: it fails, and the cancellation
+        # of the caller's wait outranks that.
+        assert cancellations == ([observed] if phase == "body" else [])
     finally:
         release.set()
         if not task.done():

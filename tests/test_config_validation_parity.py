@@ -1074,6 +1074,9 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.infrastructure.sqlite.contention._BusyWait": (
         "a connection's busy timeout as the migration budget found it, to put back -- not settings"
     ),
+    "engrava.infrastructure.sqlite.core._cleanup._Settled": (
+        "one settled statement's outcome -- what it did and the caller's cancellation, not settings"
+    ),
     "engrava.infrastructure.sqlite.core.lifecycle._HygieneGcOutcome": (
         "one hygiene GC stage's outcome -- what it deleted, retired and wrote, not settings"
     ),

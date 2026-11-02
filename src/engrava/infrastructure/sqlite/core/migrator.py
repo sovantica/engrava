@@ -937,15 +937,20 @@ class CoreSchemaMigrator:
         an ordinary failure in either step is logged underneath instead, via
         ``_run_cleanup_step_quietly``, and both steps are attempted even if the
         first one fails; a cancellation delivered to the cleanup itself
-        outranks the original exception, chained from it. On the ``else`` path
+        outranks the original exception, chained from it, and so does a
+        ``KeyboardInterrupt``, ``SystemExit`` or other ``BaseException`` a step
+        raises. On the ``else`` path
         there is no original exception to protect, so a cleanup failure is the
         error and propagates; see :meth:`_restore_after_successful_recreate`
         for exactly which of the two exceptions is raised in each case.
 
         This is a strong best effort, not an absolute postcondition: if the
         cleanup ``rollback()`` itself fails while leaving a transaction active,
-        the following pragma is ignored, and the restore is itself an ``await``
-        that a further cancellation could interrupt. A caller that swallows a
+        the following pragma is ignored. A cancellation that arrives during the
+        restore does not cut it short: the cleanup helper waits through every
+        further cancellation until the restore has finished, and the
+        cancellation then propagates, so a restore that never finishes holds
+        the caller with it. A caller that swallows a
         migration failure and keeps using the connection cannot assume
         enforcement is back on -- re-asserting ``PRAGMA foreign_keys=ON`` is
         not sufficient either, since it is ignored while a transaction is still
@@ -1089,16 +1094,15 @@ class CoreSchemaMigrator:
         connection's life, so the pragma restore is wrapped in a plain
         ``finally`` under the rollback, rather than relying only on
         ``_run_cleanup_step_quietly``'s own
-        return-a-``CancelledError``-instead-of-raising convention: that
-        helper's own shield-then-redraw re-awaits an already-finished task
-        through an ``except Exception``, so a rollback that raises a
-        ``BaseException`` directly -- a synchronous ``CancelledError`` not
-        delivered by the outer task's own ``cancel()``, a ``SystemExit``, a
-        ``KeyboardInterrupt``, or a custom ``BaseException`` -- escapes that
-        call uncaught instead of coming back as its documented return value.
-        The ``except BaseException`` below exists to catch exactly that
-        escape (as well as anything else that could in principle escape the
-        helper) so the ``finally`` beneath it still runs either way.
+        return-a-``CancelledError``-instead-of-raising convention. That helper
+        logs a ``CancelledError`` the step raised itself (here reported through
+        ``log_failure``, so it is captured like any other failure of the step)
+        and returns only the caller's own cancellation, but it lets a
+        ``SystemExit``, a ``KeyboardInterrupt`` or a custom ``BaseException``
+        raised by the rollback propagate. The ``except BaseException`` below
+        exists to catch exactly those (as well as anything else that could in
+        principle escape the helper) so the ``finally`` beneath it still runs
+        either way.
 
         Both steps are attempted no matter what either one raises -- that
         much holds unconditionally, guaranteed by the ``finally`` above, not
@@ -1122,9 +1126,10 @@ class CoreSchemaMigrator:
         *last* (the pragma restore, always, since it runs second) is the one
         raised, cancellation or not. That differs from the ``except``
         branch's own cleanup, where an ordinary cleanup-step failure is
-        always only logged and never propagates at all, and the one thing
-        that can still outrank the original body exception's plain ``raise``
-        is a cancellation of the cleanup itself. There is no original body
+        always only logged and never propagates at all, and what can still
+        outrank the original body exception's plain ``raise`` is a cancellation
+        of the cleanup itself, or a ``KeyboardInterrupt``, ``SystemExit`` or
+        other ``BaseException`` a cleanup step raises, which propagates. There is no original body
         exception here for a cancellation to need to outrank, and an
         ordinary cleanup failure is not merely logged here -- it is the
         error, so it propagates rather than being swallowed.
@@ -1132,11 +1137,11 @@ class CoreSchemaMigrator:
         rollback_error: BaseException | None = None
         pragma_error: BaseException | None = None
 
-        def _capture_rollback_exc(exc: Exception) -> None:
+        def _capture_rollback_exc(exc: BaseException) -> None:
             nonlocal rollback_error
             rollback_error = exc
 
-        def _capture_pragma_exc(exc: Exception) -> None:
+        def _capture_pragma_exc(exc: BaseException) -> None:
             nonlocal pragma_error
             pragma_error = exc
 

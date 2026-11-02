@@ -303,7 +303,10 @@ to the number of thoughts (see [the 0.8.0 notes](upgrade.md#072---080)).
 By default each mutating call commits its own transaction. For a bulk load that
 is the wrong granularity: one commit per row dominates wall-clock. Wrap the
 batch in `suspend_auto_commit()`, which defers to a **single commit on success
-and rolls the whole batch back on any error**:
+and rolls the whole batch back when an error escapes the block** (a failed
+rollback, which quarantines the store, and a cancellation during the final
+commit, which is indeterminate, are covered in
+[Transaction context behavior](error-handling.md#transaction-context-behavior)):
 
 ```python
 async def bulk_load(store, items):

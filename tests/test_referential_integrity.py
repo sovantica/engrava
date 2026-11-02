@@ -27,6 +27,7 @@ masks them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import importlib.util
 import logging
@@ -69,6 +70,14 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _close_quietly,
 )
 from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
+from tests._cancel_unit_support import (
+    cancel_while_queued,
+    drain,
+    outcome_of,
+    parked,
+    run_in_task,
+    starts,
+)
 from tests.test_migration_upgrade_chains import _bootstrap_core_at_version
 
 if TYPE_CHECKING:
@@ -507,33 +516,27 @@ class TestDeleteThoughtChildrenAtomicity:
         assert row[0] == 1, "the rejected action row itself must still be there too"
         await db.rollback()
 
-    async def test_cancellation_after_release_with_a_caller_transaction_quarantines(
+    async def test_cancellation_after_release_with_a_caller_transaction_keeps_the_store(
         self,
     ) -> None:
-        """A cancellation racing a completed RELEASE quarantines instead of guessing.
+        """A cancellation racing a completed RELEASE leaves the store usable and the delete undone.
 
-        Simulates the exact race a real database was confirmed to hit: the
-        ``RELEASE`` genuinely executes (its SQL runs against the connection
-        below), but this coroutine observes ``CancelledError`` instead of
-        that success — aiosqlite does not cancel a statement already queued
-        on its worker thread. With a transaction already open *before*
-        ``delete_thought`` is ever called (``suspend_auto_commit`` gives one
-        exactly like TTL cleanup or hygiene GC batching several deletes
-        would), ``opened_transaction`` is ``False``, so this method cannot
-        fall back to a full ``rollback()`` of its own — the savepoint is
-        gone (``RELEASE`` already consumed it) but the transaction is not,
-        and a bare retried ``ROLLBACK TO`` fails. The only safe move left is
-        to quarantine: a later, unrelated write must be refused, never
-        allowed to commit the three already-applied child deletes as a
-        side effect.
+        The race a real database was confirmed to hit: the ``RELEASE`` genuinely runs on the
+        worker, but the task awaiting it was cancelled while the statement was still queued.
+        The unit used to read that as a failed unwind, ``ROLLBACK TO`` failed on a savepoint
+        that no longer existed, and the store quarantined itself. The unit now waits for the
+        statement and reconciles from what ran: the savepoint is gone, so no ``ROLLBACK TO``
+        is issued for it, and the enclosing units unwind their own savepoints, which undoes the
+        child deletes made inside it.
 
-        Builds its own connection rather than using the shared ``store``
-        fixture: quarantine detaches the real connection and schedules its
-        own close as an independent, un-awaited task (by design — see
-        ``_quarantine_connection``), and racing that against the fixture's
-        own ``async with aiosqlite.connect(...)`` teardown closing the same
-        connection a second time is a test-harness hazard, not something
-        this test is about.
+        With a transaction already open *before* ``delete_thought`` is ever called
+        (``suspend_auto_commit`` gives one exactly like TTL cleanup or hygiene GC batching
+        several deletes would), the caller's transaction is not ended. The window here catches
+        the cancellation, so it commits what it still holds: the earlier write, and none of the
+        cancelled delete.
+
+        Builds its own connection rather than using the shared ``store`` fixture: the
+        statement is held back through the connection's worker queue.
         """
         db = await aiosqlite.connect(":memory:")
         db.row_factory = aiosqlite.Row
@@ -545,18 +548,6 @@ class TestDeleteThoughtChildrenAtomicity:
             await store.create_thought(_make_thought("t2"))
             await store.create_edge(_make_edge("e1", "t1", "t2"))
 
-            real_execute = db.execute
-            released = {"count": 0}
-
-            async def _execute_and_cancel_after_release(
-                sql: str, *args: object, **kwargs: object
-            ) -> object:
-                cursor = await real_execute(sql, *args, **kwargs)
-                if sql == "RELEASE delete_thought_children" and released["count"] == 0:
-                    released["count"] += 1
-                    raise asyncio.CancelledError
-                return cursor
-
             async def _delete_inside_the_callers_transaction() -> None:
                 async with store.suspend_auto_commit():
                     # A transaction the caller already holds, open before
@@ -565,27 +556,23 @@ class TestDeleteThoughtChildrenAtomicity:
                     await store.create_thought(_make_thought("t3"))
                     assert db.in_transaction
 
-                    db.execute = _execute_and_cancel_after_release
-                    with pytest.raises(asyncio.CancelledError):
+                    with contextlib.suppress(asyncio.CancelledError):
                         await store.delete_thought("t1")
-                    # Falling through to let this ``async with`` block exit:
-                    # suspend_auto_commit's own exit touches the connection
-                    # (checking whether to commit), and the connection is
-                    # already quarantined by this point -- that exit is
-                    # expected to raise too, which is exactly the point: a later touch
-                    # of this connection through the store fails, not only a
-                    # fresh, unrelated write.
 
-            with pytest.raises(ConnectionQuarantinedError):
-                await _delete_inside_the_callers_transaction()
+            with parked(db, starts("RELEASE delete_thought_children")) as watch:
+                task = run_in_task(_delete_inside_the_callers_transaction())
+                await cancel_while_queued(task, watch)
+                assert await outcome_of(task) is None
+                await drain(db)
 
-            assert store._connection_quarantined is True
-            with pytest.raises(ConnectionQuarantinedError):
-                await store.create_thought(_make_thought("unrelated-after-quarantine"))
+            assert store._connection_quarantined is False
+            assert not db.in_transaction
+            assert await store.get_thought("t1") is not None
+            assert len(await store.get_edges("t1")) == 1
+            assert await store.get_thought("t3") is not None
+            await store.create_thought(_make_thought("unrelated-after-cancellation"))
         finally:
-            # Quarantine detaches the connection and closes it in its own
-            # task: wait up to 10 s for that task when the store quarantined
-            # the connection, otherwise close the connection here.
+            # A store that quarantined itself closes the connection in its own task.
             close_task = store._quarantine_close_task
             if close_task is not None:
                 await asyncio.wait({close_task}, timeout=10)
@@ -2684,6 +2671,54 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
             assert fk_row is not None
             assert fk_row[0] == 1, "FK enforcement must still be restored after a failed rollback"
 
+    async def test_a_rollback_raising_its_own_cancellation_does_not_skip_the_pragma_restore(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A cleanup step that raises ``CancelledError`` itself is that step's failure.
+
+        The task was not cancelled from outside: the rollback's own body raises. It used to
+        escape ``_run_cleanup_step_quietly``, so the step after it, the pragma restore, never
+        ran and FK enforcement stayed off for the rest of the connection's life. It is now
+        logged like any other failure of the step, the pragma is restored, and the migration
+        failure that triggered the cleanup is what the caller sees.
+        """
+        db_path = tmp_path / "rollback-own-cancellation.sqlite"
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await TestMigrationV11ToV12._bootstrap_v11_schema(db)
+            await db.commit()
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            core = SqliteEngravaCore(db=db, embedding_provider=None, auto_embed=False)
+
+            async def _fail_body() -> None:
+                msg = "injected mid-recreate failure"
+                raise RuntimeError(msg)
+
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
+
+            async def _cancelling_rollback() -> None:
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(db, "rollback", _cancelling_rollback)
+
+            with (
+                caplog.at_level(logging.WARNING),
+                pytest.raises(RuntimeError, match="injected mid-recreate failure"),
+            ):
+                await core.ensure_schema()
+
+            monkeypatch.undo()
+            fk_row = await (await db.execute("PRAGMA foreign_keys")).fetchone()
+            assert fk_row is not None
+            assert fk_row[0] == 1, (
+                "FK enforcement must be restored after the rollback's own cancellation"
+            )
+            assert "rolling back the migration transaction" in caplog.text
+
     async def test_pragma_restore_failure_during_cleanup_does_not_replace_the_original_error(
         self,
         tmp_path: Path,
@@ -2818,11 +2853,11 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
         because the rollback call's own body raises it directly (a
         ``BaseException``, not an ``Exception``).
 
-        ``_run_cleanup_step_quietly``'s shield-then-redraw re-awaits an
-        already-finished task through an ``except Exception``, which does
-        not catch a second ``CancelledError`` -- so this exact case escapes
-        that helper. The pragma restore below it still runs, because
-        ``_restore_after_successful_recreate`` runs it in a ``finally``. The
+        ``_run_cleanup_step_quietly`` tells that ``CancelledError`` of the
+        step's own from a cancellation of the caller by where it came from: it
+        is logged as that step's failure and the helper returns, so the pragma
+        restore below it runs. ``_restore_after_successful_recreate`` captures
+        the logged failure and raises it once both steps have run. The
         ``CancelledError`` must still reach the caller (never swallowed), and
         the pragma restore must still have run first.
         """

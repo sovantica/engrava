@@ -153,6 +153,7 @@ from engrava.infrastructure.sqlite.contention import (
 from engrava.infrastructure.sqlite.core._cleanup import (
     _close_quietly as _close_quietly,  # noqa: PLC0414
 )
+from engrava.infrastructure.sqlite.core._cleanup import _Recovery
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
 )
@@ -332,6 +333,7 @@ from engrava.infrastructure.sqlite.scope_partitions import (
 if TYPE_CHECKING:
     from collections.abc import (
         AsyncIterator,
+        Awaitable,
         Callable,
         Coroutine,
         Iterable,
@@ -357,6 +359,7 @@ if TYPE_CHECKING:
     from engrava.domain.protocols.cycle_provider import CycleProvider
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
     from engrava.domain.protocols.hooks import MindQLExtension
+    from engrava.infrastructure.sqlite.core._cleanup import _Settled
     from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
     from engrava.mindql.executor import MindQLResult
     from engrava.mindql.parser import MindQLQuery
@@ -1423,12 +1426,15 @@ _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS = 600.0
 #: interrupt — left ``close()`` queued behind it forever. See ``close``'s own
 #: docstring for what happens once this bound expires.
 #:
-#: **Not a per-call budget.** ``close()`` applies this same value a second
-#: time, independently, to the access-buffer flush it runs before the
-#: physical close — so one call can wait up to *twice* this figure (60s at
-#: the default) when the worker never answers at all, not this figure as a
-#: ceiling on the whole call. See :meth:`SqliteEngravaCore.close` for why
-#: the flush needs its own bound rather than sharing one with the close.
+#: **Not a per-call budget.** ``close()`` applies this same value,
+#: independently, to the access-buffer flush it runs before the physical
+#: close, and again to the cancelled flush's wait for its queued statement --
+#: so one call can wait up to *three times* this figure (90s at the default)
+#: when the worker never answers at all, not this figure as a ceiling on the
+#: whole call. See :meth:`SqliteEngravaCore.close` for why the flush needs
+#: its own bound rather than sharing one with the close. The same value also
+#: bounds each write unit's recovery from a cancellation or a failure (see
+#: :meth:`SqliteEngravaCore._new_recovery`).
 #:
 #: Derived from a number already in this file, not an unrelated one:
 #: :meth:`SqliteEngravaCore.from_config` sets ``PRAGMA busy_timeout=5000`` on
@@ -1763,7 +1769,10 @@ class SqliteEngravaCore:
             one, so a lower value also raises the odds of quarantining a store
             whose close was healthy and would have finished. The close itself
             runs to completion either way — the bound stops this call's
-            observation of it, never the close.
+            observation of it, never the close. The same value bounds each
+            write unit's recovery from a cancellation or a failure: how long
+            the unit waits for its queued statements before it quarantines
+            the store (see :meth:`_new_recovery`).
 
     """
 
@@ -2915,8 +2924,9 @@ class SqliteEngravaCore:
         task exception.
 
         **The wait on the worker is bounded, not indefinite -- applied
-        twice in sequence, once to the flush above and once to the physical
-        close below, not once as a shared budget for the whole call.** The
+        in sequence to the flush above, to the cancelled flush's recovery and
+        to the physical close below, not once as a shared budget for the
+        whole call.** The
         access-buffer flush awaits the same worker directly (through
         ``_write_lock`` and a raw ``executemany``), so it is wrapped in its
         own ``asyncio.wait_for(..., timeout=self._close_timeout_seconds)``
@@ -2926,12 +2936,18 @@ class SqliteEngravaCore:
         tracking on. A flush timeout is just another flush failure to this
         call -- caught the same way, for the same reason (the buffered
         counts are documented best-effort telemetry, self-healing after a
-        lost flush). **Because each wait gets the full
+        lost flush). It cancels the flush, whose ``UPDATE`` is then still
+        queued behind the silent worker: the flush waits for it, bounded by
+        the same :attr:`_close_timeout_seconds` once more (see
+        :meth:`flush_access_buffer`), and quarantines the store if the
+        worker still has not answered. **Because each wait gets the full
         :attr:`_close_timeout_seconds` independently, one call to this
-        method can take up to twice that value** (60s at the default) when
-        the worker never answers at all -- up to the full bound stuck in
-        the flush, then up to the full bound again stuck in the close --
-        not :attr:`_close_timeout_seconds` itself as a per-call ceiling.
+        method can take up to three times that value** (90s at the default)
+        when the worker never answers at all -- up to the full bound stuck
+        in the flush, up to the full bound again while the cancelled flush
+        waits for its queued statement, then up to the full bound again
+        stuck in the close -- not :attr:`_close_timeout_seconds` itself as a
+        per-call ceiling.
 
         The physical close is bounded the same way: both branches drain
         the task under :attr:`_close_timeout_seconds` (default
@@ -3687,26 +3703,34 @@ class SqliteEngravaCore:
             row = await cursor.fetchone()
 
             if row is None:
-                # First embedding — lock the model.
-                await self._db.execute(
-                    "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
+                # First embedding -- lock the model. The identity rows are one
+                # implicit write: a cancellation settled on any of them leaves
+                # none of the rows behind when this call owns the transaction.
+                recovery = self._new_recovery()
+                owns_transaction = not self._db.in_transaction and not self._skip_auto_commit
+                identity = [
                     ("embedding_model_name", model_name),
-                )
-                await self._db.execute(
-                    "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
                     ("embedding_dimension", str(dimension)),
-                )
-                # Only a non-empty document prefix records a fingerprint — an
-                # unprefixed corpus keeps the legacy _metadata shape untouched.
-                if active_fingerprint is not None:
-                    await self._db.execute(
-                        "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
-                        (_METADATA_DOCUMENT_PREFIX_FINGERPRINT, active_fingerprint),
-                    )
-                if _query_prefix:
-                    await self._db.execute(
-                        "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
-                        (_METADATA_QUERY_PREFIX, _query_prefix),
+                    # Only a non-empty document prefix records a fingerprint -- an
+                    # unprefixed corpus keeps the legacy _metadata shape untouched.
+                    *(
+                        [(_METADATA_DOCUMENT_PREFIX_FINGERPRINT, active_fingerprint)]
+                        if active_fingerprint is not None
+                        else []
+                    ),
+                    *([(_METADATA_QUERY_PREFIX, _query_prefix)] if _query_prefix else []),
+                ]
+                for key, value in identity:
+                    await self._run_implicit_write(
+                        recovery,
+                        functools.partial(
+                            self._db.execute,
+                            "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
+                            (key, value),
+                        ),
+                        unit="ensure_embedding_model_lock",
+                        what="INSERT",
+                        owns_transaction=owns_transaction,
                     )
                 if commit:
                     await self._maybe_commit()
@@ -3947,10 +3971,25 @@ class SqliteEngravaCore:
         If the body fails and its outer rollback also fails, the existing
         quarantine mechanism revokes core and journal admission immediately,
         without waiting for the detached physical close. The identical body
-        failure is raised from an ordinary rollback error; cancellation raised
-        by the rollback takes precedence instead. A queued writer cannot
-        publish the failed window through a later commit. Raw SQL through a
-        separately retained caller-owned connection is outside this guarantee.
+        failure is raised from an ordinary rollback error, unless a cancellation
+        of the caller arrived meanwhile and the body failure is ordinary (see
+        below). A second
+        ``KeyboardInterrupt`` or ``SystemExit`` raised by the rollback, or a
+        ``CancelledError`` it raised itself, is raised as itself instead. A
+        queued writer cannot publish the failed window through a later commit.
+        Raw SQL through a separately retained caller-owned connection is
+        outside this guarantee.
+
+        **A cancellation that settles is not a failure.** The rollback goes through
+        :meth:`_Recovery.settle`, which waits, bounded by the unit's recovery deadline, for the
+        statement to run. A caller cancelled while the rollback is queued still gets the rollback:
+        when it completes the store is not retired, and the cancellation propagates in place of
+        an ordinary body error (an original ``KeyboardInterrupt`` or ``SystemExit`` still
+        propagates as itself). A rollback that has not finished by the deadline retires the store
+        (``"suspend_auto_commit could not settle its rollback"``) and the cancellation propagates on
+        the same terms.
+        A cancellation that lands during the outermost window's own ``commit()`` is the one
+        indeterminate case: the commit may have run (see :meth:`_commit_or_recover`).
 
         This outer window owns the whole active transaction even if the caller
         opened it before entry. Nested windows still leave recovery to the
@@ -3983,16 +4022,18 @@ class SqliteEngravaCore:
                     # guard.
                     raise
                 if is_outermost and self._db.in_transaction:
-                    try:
-                        await self._db.rollback()
-                    except BaseException as rollback_exc:
-                        await self._quarantine_connection(
+                    recovery = self._new_recovery()
+                    recovery.observe()
+                    await self._unwind_unit(
+                        recovery,
+                        exc,
+                        [("rollback", self._db.rollback)],
+                        unit="suspend_auto_commit",
+                        failure_reason=(
                             "outer transaction rollback failed; "
                             "replace this store and inspect durable state"
-                        )
-                        if isinstance(rollback_exc, asyncio.CancelledError):
-                            raise
-                        raise exc from rollback_exc
+                        ),
+                    )
                 raise
             else:
                 if is_outermost and self._db.in_transaction:
@@ -4007,112 +4048,91 @@ class SqliteEngravaCore:
                 self._current_auto_commit_window.reset(window_token)
 
     async def _open_write_unit(
-        self, name: str, *, begin: Literal["DEFERRED", "IMMEDIATE"], opened_transaction: bool
+        self,
+        name: str,
+        *,
+        begin: Literal["DEFERRED", "IMMEDIATE"],
+        opened_transaction: bool,
+        recovery: _Recovery | None = None,
     ) -> None:
         """Open :meth:`_write_readback_savepoint`'s own transaction and ``SAVEPOINT``.
 
         Split out of that method purely to keep its own cyclomatic
-        complexity in check — no behavior lives here that method's callers
-        need to know about separately.
+        complexity in check. Also what :meth:`_delete_thought_children_explicit` and
+        :meth:`_delete_thought_atomic` open their own units with.
 
-        **What this recovers from, precisely.** ``BEGIN`` and ``SAVEPOINT``
-        are each awaited separately. This recovers from a cancellation that
-        surfaces *after* SQLite has already executed one of those two
-        statements for real — on a worker thread this coroutine's own
-        cancellation cannot reach — but *before* this call's own ``await``
-        returns control here, and only when this call is also the one that
-        opened the transaction (``opened_transaction`` is ``True``). In
-        that case, on any failure, this checks live connection state
-        (``self._db.in_transaction``), never whether the awaited call was
-        observed to complete: only a plain ``rollback()`` — never
-        ``ROLLBACK TO {name}``, since this call cannot prove the
-        ``SAVEPOINT`` itself was ever created, whichever of the two
-        statements actually failed. Already-quarantined is a no-op here,
-        the same guard :meth:`_write_readback_savepoint`'s own unwind
-        applies to itself: touching ``self._db`` again would replace the
-        original exception with :class:`ConnectionQuarantinedError` instead
-        of letting it propagate. A failed rollback quarantines the
-        connection, mirroring every other compensating-rollback failure in
-        this class.
+        **What this reconciles from.** ``BEGIN`` and ``SAVEPOINT`` each go through
+        :meth:`_Recovery.settle`, which keeps what the statement did apart from the
+        caller's cancellation. aiosqlite runs a statement on a worker thread, from a FIFO
+        queue, so a task cancelled while its statement is still queued stops waiting at
+        once while the statement runs later. Reading ``self._db.in_transaction`` at the
+        moment of the cancellation would then be wrong, and nothing could observe the
+        statement afterwards. Settling waits, bounded by the unit's recovery deadline,
+        until the statement has finished, and the unwind follows from what ran:
 
-        **Two related gaps exist and are deliberately not covered here.**
-        Both belong to aiosqlite's own execution model — the same class of
-        gap exists at every other call site in this class that awaits a
-        single ``self._db.execute(...)`` and predates this method — so
-        neither is patched locally; both are tracked as a separate,
-        codebase-wide backlog item instead of being half-fixed in one call
-        site:
+        * a ``BEGIN`` this call issued that completed is rolled back with a plain
+          ``rollback()``, which also ends a ``SAVEPOINT`` that completed after it;
+        * a ``SAVEPOINT`` that completed inside a transaction the caller held is rolled
+          back to and released, so a savepoint of this call's is never left on the
+          caller's transaction. The caller's transaction itself is not ended and none of
+          the caller's own writes is touched;
+        * a statement that failed, or never ran, is not unwound;
+        * a statement that had not finished by the deadline quarantines the connection
+          and the cancellation propagates.
 
-        (a) If the statement is still *queued* on aiosqlite's worker thread
-            — not yet actually executed — when the cancellation lands,
-            ``self._db.in_transaction`` can read ``False`` at the moment
-            this checks it, correctly reflecting that nothing has run yet.
-            But the worker thread does not know its queued job was
-            cancelled at the Python level, and executes it anyway once it
-            gets to it — opening a real transaction on the connection after
-            this method has already concluded there was nothing to roll
-            back, and returned. Nothing here can observe that after the
-            fact.
-        (b) If this call enters with a transaction *already* open
-            (``opened_transaction`` is ``False``) and the ``SAVEPOINT``
-            itself executes before the cancellation surfaces, that
-            savepoint is never released: the rollback above is gated on
-            ``opened_transaction`` precisely because a caller-held
-            transaction must not be ended by this call's own failure, so
-            nothing here ends it, or the savepoint nested inside it,
-            either. A transaction a caller already held is **not**
-            guaranteed to be left exactly as it was in this case — only
-            that this call never ends it and never touches any write the
-            caller made before or after this call's own attempt.
-
-        A compensating ``RELEASE {name}`` for (b) — issued only when the
-        ``SAVEPOINT`` is known to have executed before a later failure —
-        was considered and left out: the exception raised from
-        ``await self._db.execute(f"SAVEPOINT {name}")`` looks identical
-        whether that statement genuinely created the savepoint and then
-        raced with a cancellation, or never created anything because the
-        statement itself failed outright, and nothing observable here
-        distinguishes the two. Issuing ``RELEASE {name}`` on the strength
-        of a guess is not the trivially-safe addition it would need to be:
-        ``RELEASE`` targets the innermost, most-recently-created savepoint
-        with that literal name, so if this call's own ``SAVEPOINT`` never
-        actually existed, that statement would instead release some
-        unrelated, older, still-legitimate savepoint the caller's own
-        transaction happens to carry under the same name — a worse outcome
-        than the leak it would be trying to close. Left undone; this is
-        that "otherwise leave it and say so".
+        A cancellation that arrives while a statement settles is raised once the unwind
+        is done, in place of an ordinary failure of the statement; an original
+        ``KeyboardInterrupt`` or ``SystemExit`` the statement raised propagates as itself,
+        after a completed or an expired unwind alike. A failed unwind quarantines the
+        connection, as the other write units' compensating rollbacks do.
+        Already-quarantined is a no-op here,
+        the same guard :meth:`_write_readback_savepoint`'s own unwind applies to itself:
+        touching ``self._db`` again would replace the original exception with
+        :class:`ConnectionQuarantinedError` instead of letting it propagate.
 
         Args:
-            name: Savepoint name — see :meth:`_write_readback_savepoint`.
-            begin: ``"IMMEDIATE"`` or ``"DEFERRED"`` — see
+            name: Savepoint name -- see :meth:`_write_readback_savepoint`.
+            begin: ``"IMMEDIATE"`` or ``"DEFERRED"`` -- see
                 :meth:`_write_readback_savepoint`.
             opened_transaction: Whether this call is the one opening the
                 transaction, sampled by the caller before either statement
                 below ran.
+            recovery: The unit's recovery, shared with the rest of the unit so that
+                it has one deadline. A fresh one when ``None``.
 
         Raises:
-            BaseException: The original failure (``asyncio.CancelledError``
-                included), or a cancellation raised by the rollback itself,
-                which always outranks it.
+            asyncio.CancelledError: The caller's cancellation, once the unit is
+                reconciled or its recovery deadline has passed (which quarantines the
+                connection), unless the statement raised a ``KeyboardInterrupt`` or a
+                ``SystemExit``.
+            BaseException: The statement's own failure, or a second interrupt raised by an
+                unwind statement, which outranks it.
 
         """
+        recovery = recovery if recovery is not None else self._new_recovery()
+        began = False
+        savepointed = False
         try:
             if opened_transaction:
-                await self._db.execute(f"BEGIN {begin}")
-            await self._db.execute(f"SAVEPOINT {name}")
+                settled = await recovery.settle(lambda: self._db.execute(f"BEGIN {begin}"))
+                began = settled.completed
+                await self._conclude_statement(settled, unit=name, what="BEGIN")
+            settled = await recovery.settle(lambda: self._db.execute(f"SAVEPOINT {name}"))
+            savepointed = settled.completed
+            await self._conclude_statement(settled, unit=name, what="SAVEPOINT")
         except BaseException as exc:
             if self._connection_quarantined:
                 raise
-            if opened_transaction and self._db.in_transaction:
-                try:
-                    await self._db.rollback()
-                except BaseException as unwind_exc:
-                    await self._quarantine_connection(
-                        f"{name} could not roll back after failing to open its own unit"
-                    )
-                    if isinstance(unwind_exc, asyncio.CancelledError):
-                        raise
-                    raise exc from unwind_exc
+            recovery.observe()
+            steps: list[tuple[str, Callable[[], Awaitable[object]]]] = []
+            reason = f"{name} could not unwind its savepoint"
+            if opened_transaction and (began or savepointed):
+                steps.append(("rollback", self._db.rollback))
+                reason = f"{name} could not roll back after failing to open its own unit"
+            elif savepointed:
+                steps.append(("ROLLBACK TO", lambda: self._db.execute(f"ROLLBACK TO {name}")))
+                steps.append(("RELEASE", lambda: self._db.execute(f"RELEASE {name}")))
+            await self._unwind_unit(recovery, exc, steps, unit=name, failure_reason=reason)
             raise
 
     @contextlib.asynccontextmanager
@@ -4225,36 +4245,43 @@ class SqliteEngravaCore:
         than leaving it — and the write it guards — dangling on the
         connection.
 
-        **Entry itself is guarded too, not just the body — within limits.**
-        ``BEGIN`` and ``SAVEPOINT`` are each awaited separately by
-        :meth:`_open_write_unit`, and a cancellation can be delivered after
-        SQLite has already executed one of them but before that ``await``
-        returns control here — the statement still ran, on a worker thread
-        this coroutine's own cancellation cannot reach. When this call is
-        the one that opened the transaction, a failure at either point
-        rolls that transaction back (checked via live connection state,
-        never via whether the awaited call was seen to complete) with a
-        plain ``rollback()`` — never ``ROLLBACK TO`` a savepoint this call
-        cannot prove was ever created, whichever of the two statements
-        actually failed — and the original exception always propagates
-        unchanged. When a caller already held the transaction, this never
-        ends it or touches the caller's own writes either way, but a
-        ``SAVEPOINT`` that raced a cancellation right after really
-        executing can be left behind, unreleased, on that caller's
-        transaction: see :meth:`_open_write_unit`'s own docstring for
-        exactly which two gaps entry does not close, and why.
+        **Every boundary statement is settled, not just awaited.** ``BEGIN``,
+        ``SAVEPOINT`` and ``RELEASE`` go through :meth:`_Recovery.settle` (see
+        :meth:`_open_write_unit` for the first two), which keeps what the statement did
+        apart from the caller's cancellation. A task cancelled while its statement is
+        still queued on aiosqlite's worker stops waiting at once, but the statement still
+        runs; settling waits, bounded by the unit's one recovery deadline, and the unwind
+        follows from what ran instead of from the connection's state at the moment of the
+        cancellation:
+
+        * A ``RELEASE`` that completed has already removed the savepoint, so no
+          ``ROLLBACK TO`` is issued. A transaction this call opened is rolled back, so
+          the cancelled call leaves nothing behind and the store stays usable. Inside a
+          caller's transaction the write stays there and the cancellation propagates; the
+          outermost :meth:`suspend_auto_commit` window rolls it back unless the caller
+          catches the cancellation and commits, which publishes it.
+        * A cancellation that arrives while an unwind statement settles, and the
+          statement completes, is not a failure: the remaining unwind statements run and
+          the cancellation propagates, without a quarantine.
+        * A statement that had not finished by the deadline quarantines the connection
+          and the cancellation propagates, or the original error when there was none.
+
+        In both of these cases the cancellation takes the place of an ordinary error only: an
+        original ``KeyboardInterrupt`` or ``SystemExit`` propagates as itself.
 
         **When the unwind itself cannot be trusted, this refuses rather than
         guesses.** If a ``RAISE(ROLLBACK)`` trigger already ended the whole
         transaction (``self._db.in_transaction`` is already ``False`` on the
         failure path), there is nothing left to unwind and the original
-        exception propagates unchanged. If the unwind's own statements raise,
-        recovery cannot be proven, so the connection is quarantined via
-        :meth:`_quarantine_connection` — every later write then fails fast
+        exception propagates unchanged. If an unwind statement fails, recovery
+        cannot be proven, so the connection is quarantined via
+        :meth:`_quarantine_connection` -- every later write then fails fast
         with :class:`ConnectionQuarantinedError` instead of ever reaching a
-        commit that could make the dangling write durable. A cancellation
-        raised by the unwind itself always wins over the error the unwind was
-        trying to recover from.
+        commit that could make the dangling write durable. The original error
+        still propagates, chained from the failure, unless the failure is a
+        ``KeyboardInterrupt``, a ``SystemExit`` or a ``CancelledError`` the
+        statement raised itself: a second interrupt outranks the error being
+        unwound and propagates as itself.
 
         Args:
             name: Savepoint name, unique among the guarded update paths (a
@@ -4271,42 +4298,43 @@ class SqliteEngravaCore:
             unwound as described above and then re-raised unchanged.
 
         Raises:
-            ConnectionQuarantinedError: When an unwind attempt itself fails
-                and a consistent state could not be proven.
+            asyncio.CancelledError: When the call is cancelled, after the
+                unit has reconciled from what its statements did. Also
+                raised when a statement had not finished by the unit's
+                recovery deadline and a cancellation was pending, unless the
+                body's failure is a ``KeyboardInterrupt`` or ``SystemExit``. Also
+                a ``CancelledError`` an unwind statement raised itself, ahead of
+                any body failure.
+            BaseException: The body's own failure, after the unwind, also when
+                the unwind quarantined the connection (an unwind statement
+                failed, or a statement had not finished by the deadline) and no
+                cancellation was pending, or the failure is a ``KeyboardInterrupt``
+                or ``SystemExit``, which no cancellation of the caller outranks.
+                A ``KeyboardInterrupt`` or ``SystemExit`` an unwind statement
+                raises itself propagates in place of the body's failure. The call that
+                triggers a quarantine never raises
+                :class:`ConnectionQuarantinedError` itself; this store's later
+                guarded calls do.
 
         """
+        recovery = self._new_recovery()
         opened_transaction = not self._db.in_transaction
-        await self._open_write_unit(name, begin=begin, opened_transaction=opened_transaction)
+        await self._open_write_unit(
+            name, begin=begin, opened_transaction=opened_transaction, recovery=recovery
+        )
+        released = False
         try:
             yield
-            # The release lives inside this guarded region, deliberately —
+            # The release lives inside this guarded region, deliberately --
             # so that a failure or cancellation delivered while awaiting it
             # reaches the unwind below.
-            await self._db.execute(f"RELEASE {name}")
+            settled = await recovery.settle(lambda: self._db.execute(f"RELEASE {name}"))
+            released = settled.completed
+            await self._conclude_statement(settled, unit=name, what="RELEASE")
         except BaseException as exc:
-            if self._connection_quarantined:
-                # A unit this block wraps (e.g. _delete_thought_atomic) already
-                # quarantined the connection while unwinding its own nested
-                # savepoint and left `self._db` a terminal proxy — see that
-                # method's docstring. Touching `self._db` again here — even
-                # just reading `.in_transaction` — would replace `exc` with
-                # ConnectionQuarantinedError instead of letting it propagate.
-                raise
-            if not self._db.in_transaction:
-                # A RAISE(ROLLBACK) trigger already ended the whole
-                # transaction (savepoint included). Nothing is left open to
-                # unwind, and nothing this call wrote can outlive it.
-                raise
-            try:
-                await self._db.execute(f"ROLLBACK TO {name}")
-                await self._db.execute(f"RELEASE {name}")
-                if opened_transaction:
-                    await self._db.rollback()
-            except BaseException as unwind_exc:
-                await self._quarantine_connection(f"{name} could not unwind its savepoint")
-                if isinstance(unwind_exc, asyncio.CancelledError):
-                    raise
-                raise exc from unwind_exc
+            await self._unwind_savepoint(
+                recovery, exc, name, opened_transaction=opened_transaction, released=released
+            )
             raise
 
     async def _execute_revision_guarded_write(
@@ -4368,7 +4396,11 @@ class SqliteEngravaCore:
             raise WriteContentionError(operation=operation, attempts=1) from exc
 
     async def _rollback_self_opened_transaction(
-        self, *, opened_transaction: bool, exc: BaseException
+        self,
+        *,
+        opened_transaction: bool,
+        exc: BaseException,
+        recovery: _Recovery | None = None,
     ) -> None:
         """Undo a transaction this call itself opened, on a failure before any write.
 
@@ -4387,8 +4419,11 @@ class SqliteEngravaCore:
         Deliberately a plain ``rollback()``, not the savepoint-aware unwind
         :meth:`_write_readback_savepoint` uses: at this point nothing has
         been written, so undoing the whole transaction and undoing "only
-        this call's own write" are the same thing. Mirrors that method's own
-        compensating-rollback failure handling: when the rollback itself
+        this call's own write" are the same thing. The rollback goes through
+        :meth:`_Recovery.settle` with the rest of the unit, so a ``BEGIN`` that was
+        still queued when the call was cancelled has run by the time this reads
+        ``in_transaction``, and the whole recovery shares one deadline. Mirrors that
+        method's own compensating-rollback failure handling: when the rollback itself
         fails, the connection's state cannot be trusted, so it is
         quarantined via :meth:`_quarantine_connection` instead of leaving an
         indeterminate transaction for a later, unrelated commit to publish.
@@ -4405,26 +4440,31 @@ class SqliteEngravaCore:
                 connection.
             exc: The exception that triggered this cleanup — chained onto a
                 rollback failure, or left untouched when the rollback
-                succeeds (the caller re-raises it unchanged either way).
+                succeeds (the caller re-raises it when this returns).
+            recovery: The unit's recovery, so that its deadline is shared with the
+                statements the unit already ran. A fresh one when ``None``.
 
         Raises:
-            BaseException: A cancellation raised by the rollback itself,
-                which always outranks ``exc``.
+            asyncio.CancelledError: A cancellation that arrived while the rollback
+                settled, which outranks ``exc`` when ``exc`` is an ordinary error; an
+                original ``KeyboardInterrupt`` or ``SystemExit`` outranks it.
+            BaseException: A second interrupt raised by the rollback, which outranks
+                ``exc``.
 
         """
         if self._connection_quarantined:
             return
         if not opened_transaction or not self._db.in_transaction:
             return
-        try:
-            await self._db.rollback()
-        except BaseException as rollback_exc:
-            await self._quarantine_connection(
-                "the rollback of a transaction this call opened also failed"
-            )
-            if isinstance(rollback_exc, asyncio.CancelledError):
-                raise
-            raise exc from rollback_exc
+        recovery = recovery if recovery is not None else self._new_recovery()
+        recovery.observe()
+        await self._unwind_unit(
+            recovery,
+            exc,
+            [("rollback", self._db.rollback)],
+            unit="rollback_self_opened_transaction",
+            failure_reason="the rollback of a transaction this call opened also failed",
+        )
 
     def _ensure_connection_usable(self) -> None:
         """Fail fast when the connection has been quarantined.
@@ -4651,6 +4691,354 @@ class SqliteEngravaCore:
             self._quarantine_close_task = close_task
             close_task.add_done_callback(self._consume_quarantine_close)
 
+    def _new_recovery(self) -> _Recovery:
+        """Return the recovery of one write unit, bounded by :attr:`_close_timeout_seconds`.
+
+        A unit makes one and runs every boundary and unwind statement of its own through
+        it, so the whole of its recovery shares one deadline (see :class:`_Recovery`). Its
+        deadline starts only when the unit first sees a cancellation or a failure, so a
+        unit that sees neither runs as if this were not there.
+
+        Returns:
+            A recovery that has not started its deadline.
+
+        """
+        return _Recovery(self._close_timeout_seconds)
+
+    async def _conclude_statement(self, settled: _Settled, *, unit: str, what: str) -> None:
+        """Return after a clean statement; otherwise raise what the unit must propagate.
+
+        The entry and exit statements of a unit go through :meth:`_Recovery.settle`, which
+        reports a statement apart from the caller's cancellation and raises neither. This
+        turns that report back into control flow at one place:
+
+        * the statement completed and no cancellation arrived while it ran: return;
+        * it completed but the caller was cancelled meanwhile: raise the cancellation.
+          What the statement did is known to the caller of this method, which unwinds
+          from it (a ``BEGIN`` that ran is rolled back, a ``RELEASE`` that ran is not
+          rolled back to);
+        * it failed: raise its exception, or the cancellation when the caller was also
+          cancelled and the failure is an ordinary ``Exception``. A ``KeyboardInterrupt``,
+          a ``SystemExit`` and a ``CancelledError`` the statement raised itself are
+          raised as they are;
+        * it had not finished by the unit's deadline: quarantine the connection, whose
+          worker has not answered, and raise the cancellation.
+
+        Args:
+            settled: How the statement ended.
+            unit: The unit the statement belongs to, named in the quarantine reason. A
+                literal at every call site.
+            what: The statement, named in the quarantine reason. A literal.
+
+        Raises:
+            asyncio.CancelledError: The caller's cancellation.
+            TimeoutError: The statement had not finished by the deadline although no
+                cancellation arrived. Reachable only when a unit started its deadline
+                before this statement.
+            BaseException: Whatever the statement raised.
+
+        """
+        cancellation = settled.cancellation
+        failure = settled.failure
+        if settled.completed:
+            if cancellation is not None:
+                raise cancellation
+            return
+        if failure is None:
+            await self._quarantine_connection(f"{unit} could not settle its {what}")
+            if cancellation is None:
+                msg = f"{unit} could not settle its {what}"
+                raise TimeoutError(msg)
+            raise cancellation
+        if cancellation is not None and isinstance(failure, Exception):
+            raise cancellation
+        raise failure
+
+    async def _run_settled(
+        self,
+        recovery: _Recovery,
+        step: Callable[[], Awaitable[object]],
+        *,
+        unit: str,
+        what: str,
+    ) -> object:
+        """Run one statement of a unit through its recovery and return what it returned.
+
+        Settles the statement and concludes it in one step (see :meth:`_conclude_statement`),
+        for a caller that does not need to know afterwards whether the statement ran.
+
+        Args:
+            recovery: The unit's recovery.
+            step: Zero-argument callable returning the awaitable to run.
+            unit: The unit, named in the quarantine reason. A literal at every call site.
+            what: The statement, named in the quarantine reason. A literal.
+
+        Returns:
+            What the statement returned.
+
+        Raises:
+            asyncio.CancelledError: The caller's cancellation.
+            BaseException: Whatever the statement raised; see :meth:`_conclude_statement`.
+
+        """
+        settled = await recovery.settle(step)
+        await self._conclude_statement(settled, unit=unit, what=what)
+        return settled.value
+
+    async def _run_implicit_write(
+        self,
+        recovery: _Recovery,
+        step: Callable[[], Awaitable[object]],
+        *,
+        unit: str,
+        what: str,
+        owns_transaction: bool,
+    ) -> aiosqlite.Cursor:
+        """Run a write whose transaction the driver opens, and close that transaction if it fails.
+
+        ``record_access``, ``flush_access_buffer`` and the first-call embedding identity write
+        have no ``BEGIN`` of their own: the driver opens a write transaction when the ``UPDATE``
+        or ``INSERT`` runs. A task cancelled while that statement is still queued on
+        aiosqlite's worker stops waiting at once, and the statement then runs, leaves a write
+        transaction open that holds the write reservation, and is committed by whatever
+        unrelated write comes next. A statement that fails midway (a batch whose second update
+        a trigger aborts) leaves the part already applied in the transaction it opened, with
+        the same result. The statement goes through :meth:`_Recovery.settle`:
+
+        * it completed and no cancellation arrived: its cursor is returned;
+        * it failed, or a cancellation arrived while it ran and it finished, whether it
+          completed or failed: a transaction this call owns is rolled back
+          (:meth:`_roll_back_owned`), so a batch cut short does not survive in part, and then
+          the error, or the cancellation, propagates. A rollback that fails, or that has not
+          finished by the deadline, quarantines the connection. Inside a caller's window
+          (*owns_transaction* is false) the transaction is the window's: nothing is rolled
+          back, and a caller that catches the cancellation and commits publishes what
+          completed;
+        * it had not finished by the deadline: the connection is quarantined and the
+          cancellation propagates.
+
+        Args:
+            recovery: The unit's recovery.
+            step: Zero-argument callable returning the awaitable to run.
+            unit: The unit, named in a quarantine reason. A literal at every call site.
+            what: The statement, named in a quarantine reason. A literal.
+            owns_transaction: Whether no transaction was open before this call, and no
+                caller window is: the transaction the statement opens is this call's.
+
+        Returns:
+            The statement's cursor.
+
+        Raises:
+            asyncio.CancelledError: The caller's cancellation.
+            BaseException: Whatever the statement raised.
+
+        """
+        settled = await recovery.settle(step)
+        if settled.unfinished:
+            await self._conclude_statement(settled, unit=unit, what=what)
+        exc = settled.failure if settled.failure is not None else settled.cancellation
+        if exc is None:
+            return cast("aiosqlite.Cursor", settled.value)
+        if settled.cancellation is not None and isinstance(settled.failure, Exception):
+            exc = settled.cancellation
+        await self._roll_back_owned(recovery, exc, unit=unit, owns_transaction=owns_transaction)
+        raise exc
+
+    async def _roll_back_owned(
+        self,
+        recovery: _Recovery,
+        exc: BaseException,
+        *,
+        unit: str,
+        owns_transaction: bool,
+    ) -> None:
+        """End the transaction an implicit write opened, before *exc* propagates.
+
+        Called by an implicit write (see :meth:`_run_implicit_write`) that is about to raise
+        *exc* while a transaction it owns may still be open: the statement failed or was
+        cancelled, or the caller found, after a completed ``UPDATE``, that it matched no row.
+        The rollback goes through *recovery*, so it shares the unit's deadline. It is skipped
+        when the call does not own the transaction (a caller's window, or a transaction the
+        caller held), when the connection is already quarantined, and when no transaction is
+        open, as after a ``RAISE(ROLLBACK)`` trigger. A rollback that fails quarantines the
+        connection. A cancellation that arrives while it settles outranks an ordinary *exc*.
+
+        Args:
+            recovery: The unit's recovery.
+            exc: The exception the caller is about to raise.
+            unit: The unit, named in a quarantine reason. A literal at every call site.
+            owns_transaction: Whether the transaction, if open, is this call's.
+
+        Raises:
+            asyncio.CancelledError: A cancellation that arrived while the rollback settled,
+                which outranks an ordinary *exc*.
+            BaseException: See :meth:`_unwind_unit`.
+
+        """
+        if not owns_transaction or self._connection_quarantined or not self._db.in_transaction:
+            return
+        recovery.observe()
+        await self._unwind_unit(
+            recovery,
+            exc,
+            [("rollback", self._db.rollback)],
+            unit=unit,
+            failure_reason=f"{unit} could not roll back its write",
+        )
+
+    async def _unwind_unit(
+        self,
+        recovery: _Recovery,
+        exc: BaseException,
+        steps: Sequence[tuple[str, Callable[[], Awaitable[object]]]],
+        *,
+        unit: str,
+        failure_reason: str | None,
+    ) -> None:
+        """Run a unit's unwind statements after *exc*, and raise unless *exc* is still the answer.
+
+        Called from the unit's handler for *exc*, which re-raises it when this returns.
+        Every statement in *steps* goes through *recovery*, so they share the unit's one
+        deadline, and what each did is read from its outcome instead of guessed:
+
+        * A statement that completed is not a failure, whether or not the caller was
+          cancelled while it ran. The remaining statements still run; then a cancellation
+          that arrived outranks an ordinary error and is raised, without a quarantine.
+        * A statement that failed quarantines the connection with *failure_reason*, since
+          recovery cannot be proven. A ``KeyboardInterrupt``, a ``SystemExit`` or a
+          ``CancelledError`` the statement raised itself is then raised as it is, ahead of
+          *exc*. A caller's cancellation outranks an ordinary failure, and outranks *exc*
+          when *exc* is an ordinary error or a cancellation; it does not outrank an *exc*
+          that is itself a ``KeyboardInterrupt`` or a ``SystemExit``, which is raised
+          chained from the failure. Any other failure leaves *exc* the error raised,
+          chained from the failure. With no *failure_reason* nothing is quarantined and an
+          ordinary failure is raised in place of *exc*.
+        * A statement that had not finished by the deadline quarantines the connection
+          (``"<unit> could not settle its <statement>"``) and raises what
+          :meth:`_outranking` picks: the cancellation, or *exc* when there was none or *exc*
+          is a ``KeyboardInterrupt`` or a ``SystemExit``.
+
+        Nothing is quarantined here when the unit is already quarantined; callers check
+        that first.
+
+        Args:
+            recovery: The unit's recovery.
+            exc: The exception the unit is unwinding from.
+            steps: The statements to run, in order, each as a short literal name and a
+                zero-argument callable returning the awaitable.
+            unit: The unit, named in the quarantine reason. A literal at every call site.
+            failure_reason: The quarantine reason for a statement that failed, or ``None``
+                for a unit whose failed statement is raised without a quarantine.
+
+        Raises:
+            asyncio.CancelledError: The caller's cancellation, which outranks an
+                ordinary error.
+            BaseException: A second interrupt raised by a statement, the original
+                error chained from a failed statement, or *exc* itself when a statement
+                had not finished by the deadline and no cancellation outranks it.
+
+        """
+        for what, step in steps:
+            settled = await recovery.settle(step)
+            if settled.completed:
+                continue
+            failure = settled.failure
+            pending = recovery.cancellation
+            if failure is None:
+                await self._quarantine_connection(f"{unit} could not settle its {what}")
+                raise self._outranking(pending, exc)
+            if failure_reason is not None:
+                await self._quarantine_connection(failure_reason)
+            if not isinstance(failure, Exception):
+                raise failure
+            if pending is not None and self._outranking(pending, exc) is pending:
+                raise pending
+            if failure_reason is None:
+                raise failure
+            raise exc from failure
+        outcome = self._outranking(recovery.cancellation, exc)
+        if outcome is not exc:
+            raise outcome
+
+    @staticmethod
+    def _outranking(pending: asyncio.CancelledError | None, exc: BaseException) -> BaseException:
+        """Return what a unit that unwound from *exc* propagates: a pending cancellation, or *exc*.
+
+        A cancellation of the caller outranks an ordinary error and a cancellation seen
+        earlier. It does not outrank a ``KeyboardInterrupt`` or a ``SystemExit``.
+
+        Args:
+            pending: The last cancellation the unit's statements received, or ``None``.
+            exc: The exception the unit unwound from.
+
+        Returns:
+            The exception to raise.
+
+        """
+        if pending is not None and isinstance(exc, Exception | asyncio.CancelledError):
+            return pending
+        return exc
+
+    async def _unwind_savepoint(
+        self,
+        recovery: _Recovery,
+        exc: BaseException,
+        name: str,
+        *,
+        opened_transaction: bool,
+        released: bool,
+    ) -> None:
+        """Unwind a savepoint unit that *exc* ended, from what its statements did.
+
+        The handler body shared by :meth:`_write_readback_savepoint`,
+        :meth:`_delete_thought_children_explicit` and :meth:`_delete_thought_atomic`.
+        Called from their handler for *exc*, which re-raises it when this returns.
+
+        * A transaction that is no longer open (a ``RAISE(ROLLBACK)`` trigger ended it,
+          savepoint included) has nothing to unwind.
+        * A savepoint whose ``RELEASE`` completed is gone; ``ROLLBACK TO`` would fail on
+          it, so none is issued and the write has joined the enclosing transaction.
+          Otherwise the savepoint is rolled back to and released.
+        * A transaction this call opened is rolled back, so the call leaves nothing and
+          the store stays usable. A transaction the caller held stays open with only this
+          call's own write undone, or, after a completed ``RELEASE``, with the write in
+          it; the caller's window rolls it back unless the caller catches the
+          cancellation and commits.
+
+        An already quarantined connection is left alone: touching it would replace *exc*
+        with :class:`ConnectionQuarantinedError`.
+
+        Args:
+            recovery: The unit's recovery.
+            exc: The exception the unit is unwinding from.
+            name: The savepoint, which is also the unit's name.
+            opened_transaction: Whether this call opened the transaction.
+            released: Whether the savepoint's ``RELEASE`` completed.
+
+        Raises:
+            asyncio.CancelledError: The caller's cancellation, which outranks an
+                ordinary error.
+            BaseException: See :meth:`_unwind_unit`.
+
+        """
+        if self._connection_quarantined:
+            return
+        recovery.observe()
+        steps: list[tuple[str, Callable[[], Awaitable[object]]]] = []
+        if self._db.in_transaction:
+            if not released:
+                steps.append(("ROLLBACK TO", lambda: self._db.execute(f"ROLLBACK TO {name}")))
+                steps.append(("RELEASE", lambda: self._db.execute(f"RELEASE {name}")))
+            if opened_transaction:
+                steps.append(("rollback", self._db.rollback))
+        await self._unwind_unit(
+            recovery,
+            exc,
+            steps,
+            unit=name,
+            failure_reason=f"{name} could not unwind its savepoint",
+        )
+
     async def _commit_or_recover(self) -> None:
         """Commit the current transaction; unwind or quarantine when the commit itself fails.
 
@@ -4681,10 +5069,20 @@ class SqliteEngravaCore:
           mirroring :meth:`_write_readback_savepoint`'s own unwind-failure
           handling — so every later write fails fast with
           :class:`ConnectionQuarantinedError` instead of ever reaching a
-          commit that could flush the orphaned transaction. A cancellation
-          raised by the rollback itself always outranks the commit failure it
-          was trying to recover from, exactly as in
-          :meth:`_write_readback_savepoint`.
+          commit that could flush the orphaned transaction. A second
+          interrupt raised by the rollback propagates as itself, ahead of the
+          commit failure, exactly as in :meth:`_write_readback_savepoint`. A
+          cancellation of the caller that arrives while the rollback runs, and
+          the rollback completes, is not a failure: the store is not retired and
+          the cancellation propagates in place of an ordinary commit failure (an
+          original ``KeyboardInterrupt`` or ``SystemExit`` propagates as itself).
+
+        **A cancellation during the commit itself is indeterminate.** The commit is
+        not settled, so a call cancelled while its ``COMMIT`` is queued stops waiting at
+        once and the statement still runs: the write may be durable although the call
+        raised ``CancelledError``. This holds for a single call's own auto-commit as it
+        does for the outermost window's. Treat the outcome as unknown and reconcile
+        from a new store before repeating anything.
 
         Not weakened, and deliberately not retried: no application-level retry
         is added here, so a caller sees the real failure instead of it being
@@ -4694,7 +5092,9 @@ class SqliteEngravaCore:
         Raises:
             BaseException: The original commit failure (chained to the
                 rollback failure, via ``__cause__``, when the rollback also
-                fails), or a cancellation raised by the rollback itself.
+                fails), a cancellation raised by the rollback itself, or the
+                caller's cancellation, which takes the place of an ordinary
+                commit failure only.
 
         """
         try:
@@ -4702,15 +5102,15 @@ class SqliteEngravaCore:
         except BaseException as exc:
             if not self._db.in_transaction:
                 raise
-            try:
-                await self._db.rollback()
-            except BaseException as rollback_exc:
-                await self._quarantine_connection(
-                    "commit failed and the compensating rollback also failed"
-                )
-                if isinstance(rollback_exc, asyncio.CancelledError):
-                    raise
-                raise exc from rollback_exc
+            recovery = self._new_recovery()
+            recovery.observe()
+            await self._unwind_unit(
+                recovery,
+                exc,
+                [("rollback", self._db.rollback)],
+                unit="commit_or_recover",
+                failure_reason="commit failed and the compensating rollback also failed",
+            )
             raise
 
     async def _maybe_commit(self) -> None:
@@ -4793,11 +5193,13 @@ class SqliteEngravaCore:
         ended it.
 
         The connection is read from ``self._db`` at call time, never cached:
-        the slot is replaced when the connection is quarantined. No error
-        handling is added. A failing commit is recovered inside
-        :meth:`_maybe_commit`, and a failing rollback or a cancellation
-        propagates unchanged. Call it under the write lock, as the last step of
-        the write.
+        the slot is replaced when the connection is quarantined. A failing commit
+        is recovered inside :meth:`_maybe_commit`. The rollback is settled
+        (:meth:`_Recovery.settle`): a failing rollback propagates unchanged, and a
+        cancellation that arrives while it is queued waits, bounded by a recovery
+        deadline, for it to run before it propagates, quarantining the store only
+        when the worker does not answer in time. Call it under the write lock, as
+        the last step of the write.
 
         Args:
             wrote_anything: Whether this call wrote anything that must be made
@@ -4812,7 +5214,9 @@ class SqliteEngravaCore:
         if wrote_anything:
             await self._maybe_commit()
         elif opened_transaction and self._db.in_transaction:
-            await self._db.rollback()
+            await self._run_settled(
+                self._new_recovery(), self._db.rollback, unit="commit_if_written", what="rollback"
+            )
 
     # ------------------------------------------------------------------
     # Row -> Domain mappers (template methods — override in subclasses)
@@ -5730,7 +6134,9 @@ class SqliteEngravaCore:
         await self._maybe_commit()
         return after
 
-    async def _begin_dedup_write_lock(self, *, operation: str) -> None:
+    async def _begin_dedup_write_lock(
+        self, *, operation: str, recovery: _Recovery | None = None
+    ) -> None:
         # Write-lock classification: under _write_lock via callers, not its
         # own body -- reached only from _serialize_dedup_probe, itself only
         # called from _create_thought_with_dedup / get_or_create /
@@ -5760,31 +6166,45 @@ class SqliteEngravaCore:
         retried and propagates unchanged — retrying could not fix it, and
         mislabelling it as contention would hide the real cause.
 
+        Each attempt is settled (:meth:`_Recovery.settle`): a cancellation that arrives
+        while an attempt is queued waits, bounded by the unit's recovery deadline, for the
+        statement to run, so :meth:`_serialize_dedup_probe` sees a transaction this call
+        opened and rolls it back. A cancellation never starts another attempt.
+
         Args:
             operation: Name of the calling public method, carried onto
                 :class:`WriteContentionError` for a caller that logs or
                 branches on it.
+            recovery: The unit's recovery, shared with the probe's own unwind so that the
+                whole has one deadline. A fresh one when ``None``.
 
         Raises:
             WriteContentionError: The write lock could not be acquired after
                 :data:`_DEDUP_BEGIN_MAX_ATTEMPTS` attempts.
             sqlite3.OperationalError: Some other, non-busy failure opening the
                 transaction.
+            asyncio.CancelledError: The caller's cancellation, once the statement that
+                was queued has run, or once the unit's recovery deadline has passed
+                without it finishing, which quarantines the connection.
 
         """
+        recovery = recovery if recovery is not None else self._new_recovery()
         attempt = 0
         while True:
             attempt += 1
-            try:
-                await self._db.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
-                if not _is_busy_error(exc):
-                    raise
+            settled = await recovery.settle(lambda: self._db.execute("BEGIN IMMEDIATE"))
+            failure = settled.failure
+            if (
+                isinstance(failure, sqlite3.OperationalError)
+                and settled.cancellation is None
+                and _is_busy_error(failure)
+            ):
                 if attempt >= _DEDUP_BEGIN_MAX_ATTEMPTS:
-                    raise WriteContentionError(operation=operation, attempts=attempt) from exc
+                    raise WriteContentionError(operation=operation, attempts=attempt) from failure
                 await asyncio.sleep(_DEDUP_BEGIN_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
-            else:
-                return
+                continue
+            await self._conclude_statement(settled, unit=operation, what="BEGIN")
+            return
 
     @contextlib.asynccontextmanager
     async def _serialize_dedup_probe(self, *, operation: str) -> AsyncIterator[bool]:
@@ -5829,8 +6249,10 @@ class SqliteEngravaCore:
         caller's block, and a caller who catches the failure would otherwise
         hold the write reservation until the block exits. That needs all of:
 
-        * the exception is an ``Exception``: a cancellation keeps the
-          transaction for the block;
+        * the exception is an ``Exception``: a cancellation of the body keeps
+          the transaction for the block (one that landed while the opening
+          ``BEGIN IMMEDIATE`` was still queued never reached the body, and is
+          closed whatever its type);
         * ``total_changes`` equals what it was when this window took the lock,
           so a failure after a write (an auto-embed failure under
           ``require_embedding``, say) leaves that write pending for the
@@ -5844,8 +6266,12 @@ class SqliteEngravaCore:
 
         The rollback goes through :meth:`_rollback_self_opened_transaction`,
         so one that fails quarantines the store and the refusal propagates,
-        chained to the failure; only a cancellation raised by the rollback
-        outranks it. A failure whose savepoint unwound a real statement moved
+        chained to the failure; only a second interrupt raised by the rollback,
+        or a cancellation of the caller that arrives while it settles, outranks
+        it. The ``BEGIN IMMEDIATE`` goes through the same unit's recovery
+        (:meth:`_begin_dedup_write_lock`), so a call cancelled while it is queued
+        waits for it, and the rollback above then ends the transaction it opened.
+        A failure whose savepoint unwound a real statement moved
         ``total_changes``, so the empty transaction stays open until the
         block's exit. In that and the two cases above, a write still pending
         stays for the block's exit; with none pending, they cost a held write
@@ -5907,12 +6333,15 @@ class SqliteEngravaCore:
         """
         took_lock = not self._db.in_transaction
         changes_at_lock = 0
+        entered = False
+        recovery = self._new_recovery()
         try:
             if took_lock:
-                await self._begin_dedup_write_lock(operation=operation)
+                await self._begin_dedup_write_lock(operation=operation, recovery=recovery)
                 # Sampled once the lock is held, so nothing this window does
                 # can land before it.
                 changes_at_lock = self._db.total_changes
+            entered = True
             yield took_lock
         except BaseException as exc:
             if self._connection_quarantined:
@@ -5924,9 +6353,16 @@ class SqliteEngravaCore:
                 # it propagate. See _write_readback_savepoint for the same guard.
                 raise
             if took_lock and self._db.in_transaction:
+                recovery.observe()
                 if not self._skip_auto_commit:
-                    await self._db.rollback()
-                elif (
+                    await self._unwind_unit(
+                        recovery,
+                        exc,
+                        [("rollback", self._db.rollback)],
+                        unit=operation,
+                        failure_reason=None,
+                    )
+                elif not entered or (
                     isinstance(exc, Exception)
                     and self._db.total_changes == changes_at_lock
                     and getattr(self.update_thought, "__func__", None)
@@ -5937,12 +6373,16 @@ class SqliteEngravaCore:
                     # failure came before anything was written, so nothing
                     # pending belongs to the window. Close it, so a caller who
                     # catches the refusal does not hold the write reservation
-                    # until the window exits. A failure after a write, a
-                    # cancellation, and a store whose update_thought is not the
-                    # core's (it may have written something total_changes does
-                    # not count) keep the transaction for the window's exit.
+                    # until the window exits. A call that never got past the
+                    # opening ``BEGIN IMMEDIATE`` (a cancellation that landed
+                    # while it was queued, whose statement then ran) is such a
+                    # failure too, whatever its type. A failure after a write,
+                    # a cancellation of the body, and a store whose
+                    # update_thought is not the core's (it may have written
+                    # something total_changes does not count) keep the
+                    # transaction for the window's exit.
                     await self._rollback_self_opened_transaction(
-                        opened_transaction=took_lock, exc=exc
+                        opened_transaction=took_lock, exc=exc, recovery=recovery
                     )
             raise
 
@@ -5993,7 +6433,8 @@ class SqliteEngravaCore:
         Always a rollback, never a commit, when it does act: the probe only
         read, so there is nothing of its own to make durable — rollback is
         also what :meth:`_serialize_dedup_probe`'s own exception path uses to
-        end an aborted probe.
+        end an aborted probe. The rollback is settled (:meth:`_Recovery.settle`),
+        as in :meth:`_commit_if_written`.
 
         Args:
             opened_transaction: Whether *this* call's own window opened the
@@ -6006,7 +6447,12 @@ class SqliteEngravaCore:
 
         """
         if opened_transaction and self._db.in_transaction:
-            await self._db.rollback()
+            await self._run_settled(
+                self._new_recovery(),
+                self._db.rollback,
+                unit="end_exploratory_probe",
+                what="rollback",
+            )
 
     async def _insert_in_probe_window(
         self,
@@ -10278,18 +10724,24 @@ class SqliteEngravaCore:
             # right after it is anything but a read, so this and that
             # method's own sample cannot disagree.
             opened_transaction = not self._db.in_transaction
+            recovery = self._new_recovery()
             try:
                 # Taken before either read below, not after — see this
                 # method's docstring. "Already open" also covers a
                 # same-task call already inside its own unit (the
                 # task-reentrant write lock allows that) — this never
                 # begins a second transaction there. Inside the try, not
-                # before it: a cancellation delivered after SQLite has
-                # executed this BEGIN but before the ``await`` itself
-                # returns must still reach the ``except`` below and roll
-                # this transaction back, not leave it open.
+                # before it, and settled: a cancellation delivered while this
+                # BEGIN is still queued on the worker waits for it, so the
+                # ``except`` below sees the transaction it opened and rolls
+                # it back instead of leaving it open.
                 if opened_transaction:
-                    await self._db.execute("BEGIN IMMEDIATE")
+                    await self._run_settled(
+                        recovery,
+                        lambda: self._db.execute("BEGIN IMMEDIATE"),
+                        unit="delete_thought",
+                        what="BEGIN",
+                    )
 
                 delete_expectation: _DeleteExpectation | None = None
                 if expectation is None:
@@ -10381,7 +10833,7 @@ class SqliteEngravaCore:
                         )
             except BaseException as exc:
                 await self._rollback_self_opened_transaction(
-                    opened_transaction=opened_transaction, exc=exc
+                    opened_transaction=opened_transaction, exc=exc, recovery=recovery
                 )
                 raise
 
@@ -11344,15 +11796,20 @@ class SqliteEngravaCore:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought.
             opened_transaction = not self._db.in_transaction
+            recovery = self._new_recovery()
             try:
                 # Taken before the read, not after it — see this method's
-                # docstring. Inside the try, not before it: a cancellation
-                # delivered after SQLite has executed this BEGIN but before
-                # the ``await`` itself returns must still reach the
-                # ``except`` below and roll this transaction back, not
-                # leave it open.
+                # docstring. Inside the try, not before it, and settled: a
+                # cancellation delivered while this BEGIN is still queued on
+                # the worker waits for it, so the ``except`` below sees the
+                # transaction it opened and rolls it back, not leaves it open.
                 if opened_transaction:
-                    await self._db.execute("BEGIN IMMEDIATE")
+                    await self._run_settled(
+                        recovery,
+                        lambda: self._db.execute("BEGIN IMMEDIATE"),
+                        unit="delete_edge",
+                        what="BEGIN",
+                    )
 
                 before_row: aiosqlite.Row | dict[str, object] | None
                 delete_expectation: _DeleteExpectation | None = None
@@ -11409,7 +11866,7 @@ class SqliteEngravaCore:
                         )
             except BaseException as exc:
                 await self._rollback_self_opened_transaction(
-                    opened_transaction=opened_transaction, exc=exc
+                    opened_transaction=opened_transaction, exc=exc, recovery=recovery
                 )
                 raise
 
@@ -12291,16 +12748,22 @@ class SqliteEngravaCore:
         and :meth:`_delete_thought_atomic`, so the write lock is taken up
         front, through the busy handler. This method never commits.
 
-        **Failure.** When a delete or the release raises and
+        **Failure.** The savepoint is opened by :meth:`_open_write_unit` and
+        released through :meth:`_Recovery.settle`, so a cancellation that lands
+        while one of those statements is queued waits for it and unwinds from what
+        ran. When a delete or the release raises and
         ``self._db.in_transaction`` is still true, the unwind issues
         ``ROLLBACK TO`` and ``RELEASE`` for the savepoint, and rolls back the
         transaction as well if this call opened it; a transaction the caller
-        already held is left open. When it is no longer true — a trigger using
+        already held is left open. A ``RELEASE`` that completed has removed the
+        savepoint, so no ``ROLLBACK TO`` is issued for it. When the transaction is
+        no longer open -- a trigger using
         ``RAISE(ROLLBACK, ...)`` ends the whole transaction, the savepoint and
         any earlier work of the caller's in it included — the exception is
-        re-raised with nothing to unwind. If the unwind itself raises, this
+        re-raised with nothing to unwind. If an unwind statement fails, this
         method calls :meth:`_quarantine_connection` instead of guessing at a
-        consistent state.
+        consistent state; one that completes while the caller is cancelled is not
+        a failure.
 
         Args:
             thought_id: UUID of the thought whose children are being removed.
@@ -12324,16 +12787,24 @@ class SqliteEngravaCore:
                 trigger that raises).
             asyncio.CancelledError: Propagated when this call is cancelled,
                 including a cancellation that lands during the unwind, which
-                is raised in preference to the error being unwound.
+                is raised in preference to an ordinary error being unwound (an
+                original ``KeyboardInterrupt`` or ``SystemExit`` propagates as
+                itself).
             ConnectionQuarantinedError: From this store's next guarded call
                 after the connection was quarantined. This call itself
-                raises the original failure (or the cancellation).
+                raises the original failure (or the cancellation, or a second
+                interrupt raised by an unwind statement).
 
         """
+        recovery = self._new_recovery()
         opened_transaction = not self._db.in_transaction
-        if opened_transaction:
-            await self._db.execute("BEGIN IMMEDIATE")
-        await self._db.execute("SAVEPOINT delete_thought_children")
+        await self._open_write_unit(
+            "delete_thought_children",
+            begin="IMMEDIATE",
+            opened_transaction=opened_transaction,
+            recovery=recovery,
+        )
+        released = False
         try:
             # `total_changes` (not each cursor's own `rowcount`) is what
             # actually answers "did this write anything": a `BEFORE DELETE`
@@ -12359,42 +12830,23 @@ class SqliteEngravaCore:
             # The release lives INSIDE this guarded region, deliberately —
             # not after it — so that a failure or cancellation delivered
             # while awaiting it reaches the unwind below.
-            await self._db.execute("RELEASE delete_thought_children")
+            settled = await recovery.settle(
+                lambda: self._db.execute("RELEASE delete_thought_children")
+            )
+            released = settled.completed
+            await self._conclude_statement(settled, unit="delete_thought_children", what="RELEASE")
         # ``except BaseException`` (not ``Exception``) so a cancellation
         # landing anywhere in the block above — mid-delete or during the
         # release itself — also reaches the unwind below before it
         # propagates.
         except BaseException as exc:
-            if not self._db.in_transaction:
-                # A RAISE(ROLLBACK) trigger already ended the whole
-                # transaction (savepoint included) — see the docstring.
-                # Nothing is left open for a later write to inherit, so
-                # there is nothing to unwind and nothing to quarantine.
-                raise
-            try:
-                await self._db.execute("ROLLBACK TO delete_thought_children")
-                await self._db.execute("RELEASE delete_thought_children")
-                if opened_transaction:
-                    await self._db.rollback()
-            except BaseException as unwind_exc:
-                # The unwind itself failed: recovery cannot be proven, so
-                # this connection is no longer trusted to decide anything
-                # about the transaction it might still be holding open —
-                # quarantine it rather than guess. `_quarantine_connection`
-                # awaits nothing internally (every step is synchronous), so
-                # this call itself cannot be interrupted partway.
-                await self._quarantine_connection(
-                    "delete_thought_children could not unwind its savepoint"
-                )
-                if isinstance(unwind_exc, asyncio.CancelledError):
-                    # A cancellation arriving during the unwind always wins
-                    # over the error the unwind was trying to recover from —
-                    # never swallowed, or shutdown/timeout stop working.
-                    raise
-                # Any other unwind failure: the caller still sees the
-                # original error, not this one. `unwind_exc` is chained as
-                # the cause for diagnosis, never as the raised type.
-                raise exc from unwind_exc
+            await self._unwind_savepoint(
+                recovery,
+                exc,
+                "delete_thought_children",
+                opened_transaction=opened_transaction,
+                released=released,
+            )
             raise
         # No ``else`` branch: the release is the last statement inside the
         # ``try`` above, and reaching here means it already succeeded. Never
@@ -12826,18 +13278,24 @@ class SqliteEngravaCore:
                 three child deletes (e.g. a trigger that raises), once this
                 savepoint's own unwind (if one was needed) has completed.
             asyncio.CancelledError: Propagated on cancellation, in
-                preference to any error an unwind it interrupted was trying
-                to recover from.
+                preference to an ordinary error an unwind it interrupted was
+                trying to recover from (an original ``KeyboardInterrupt`` or
+                ``SystemExit`` propagates as itself).
             ConnectionQuarantinedError: On this store's *next* guarded call,
                 after an unwind attempt (here, or inside
                 :meth:`_delete_thought_children_explicit`) itself failed and
                 a consistent state could not be proven.
 
         """
+        recovery = self._new_recovery()
         opened_transaction = not self._db.in_transaction
-        if opened_transaction:
-            await self._db.execute("BEGIN IMMEDIATE")
-        await self._db.execute("SAVEPOINT delete_thought_atomic")
+        await self._open_write_unit(
+            "delete_thought_atomic",
+            begin="IMMEDIATE",
+            opened_transaction=opened_transaction,
+            recovery=recovery,
+        )
+        released = False
         try:
             # Read inside this savepoint, immediately before the parent
             # DELETE, so a DELETE that matches no row can be told apart from
@@ -12890,7 +13348,13 @@ class SqliteEngravaCore:
                 # ``RAISE(IGNORE)``, which leaves every rowcount involved at
                 # zero. ``total_changes`` counts that write; rowcount cannot.
                 await self._delete_thought_children_explicit(thought_id)
-                await self._db.execute("RELEASE delete_thought_atomic")
+                settled = await recovery.settle(
+                    lambda: self._db.execute("RELEASE delete_thought_atomic")
+                )
+                released = settled.completed
+                await self._conclude_statement(
+                    settled, unit="delete_thought_atomic", what="RELEASE"
+                )
                 # Sampled last, after the ``RELEASE`` -- not before it. See
                 # ``update_edge`` for why: this connection's own
                 # ``total_changes`` can lag a write by one further
@@ -12909,8 +13373,19 @@ class SqliteEngravaCore:
                 # ``wrote_anything`` is ``False`` here, and skipping the sweep
                 # is what keeps the parent's children attached to it.
                 wrote_anything = False
-                await self._db.execute("ROLLBACK TO delete_thought_atomic")
-                await self._db.execute("RELEASE delete_thought_atomic")
+                await self._run_settled(
+                    recovery,
+                    lambda: self._db.execute("ROLLBACK TO delete_thought_atomic"),
+                    unit="delete_thought_atomic",
+                    what="ROLLBACK TO",
+                )
+                settled = await recovery.settle(
+                    lambda: self._db.execute("RELEASE delete_thought_atomic")
+                )
+                released = settled.completed
+                await self._conclude_statement(
+                    settled, unit="delete_thought_atomic", what="RELEASE"
+                )
                 if opened_transaction:
                     # This call opened the outer transaction (sampled via
                     # ``opened_transaction`` before anything below it ran),
@@ -12925,40 +13400,29 @@ class SqliteEngravaCore:
                     # nothing of ours to preserve, and a transaction we opened
                     # ourselves cannot be carrying a caller's pending work for
                     # a commit to risk instead.
-                    await self._db.rollback()
+                    await self._run_settled(
+                        recovery,
+                        self._db.rollback,
+                        unit="delete_thought_atomic",
+                        what="rollback",
+                    )
         # ``except BaseException`` for the same reason
         # ``_delete_thought_children_explicit`` uses it: a cancellation must
         # reach the unwind below too, not just an ordinary ``Exception``.
         except BaseException as exc:
-            if self._connection_quarantined:
-                # The nested call already quarantined the connection and
-                # left `self._db` a terminal proxy — see the docstring.
-                # Nothing here can be trusted to roll back or release
-                # anything, and touching `self._db` would replace `exc`
-                # with ConnectionQuarantinedError instead of propagating it.
-                raise
-            if not self._db.in_transaction:
-                # A RAISE(ROLLBACK) trigger — on `thought` itself, or
-                # propagated up from the nested savepoint — already ended
-                # the whole transaction. Nothing is left open to unwind.
-                raise
-            try:
-                await self._db.execute("ROLLBACK TO delete_thought_atomic")
-                await self._db.execute("RELEASE delete_thought_atomic")
-                if opened_transaction:
-                    await self._db.rollback()
-            except BaseException as unwind_exc:
-                # The unwind itself failed: recovery cannot be proven, so
-                # this connection is no longer trusted to decide anything
-                # about the transaction it might still be holding open —
-                # quarantine it rather than guess, mirroring
-                # _delete_thought_children_explicit's own handling.
-                await self._quarantine_connection(
-                    "delete_thought_atomic could not unwind its savepoint"
-                )
-                if isinstance(unwind_exc, asyncio.CancelledError):
-                    raise
-                raise exc from unwind_exc
+            # A connection the nested call already quarantined is left alone:
+            # `self._db` is a terminal proxy, and touching it would replace
+            # `exc` with ConnectionQuarantinedError instead of propagating it.
+            # A RAISE(ROLLBACK) trigger -- on `thought` itself, or propagated up
+            # from the nested savepoint -- may also have ended the whole
+            # transaction already; then nothing is left open to unwind.
+            await self._unwind_savepoint(
+                recovery,
+                exc,
+                "delete_thought_atomic",
+                opened_transaction=opened_transaction,
+                released=released,
+            )
             raise
         return _DeleteAtomicResult(deleted=deleted, wrote_anything=wrote_anything)
 
@@ -13820,22 +14284,47 @@ class SqliteEngravaCore:
         Increments ``access_count`` by 1 and sets ``last_accessed_at``
         to the current UTC time.
 
+        The ``UPDATE`` opens a write transaction implicitly. A call cancelled
+        while it is queued on the connection's worker waits, bounded by
+        ``close_timeout_seconds``, for it to run; a transaction this call
+        opened is then rolled back, so the cancelled call leaves nothing
+        behind, and the cancellation propagates. Inside a
+        :meth:`suspend_auto_commit` window the transaction is the window's, and
+        a caller that catches the cancellation and commits publishes the
+        update. A cancellation during the commit itself is indeterminate. A
+        missing thought matches no row but the ``UPDATE`` still opened a
+        transaction; the same rule closes it before the error is raised.
+
         Args:
             thought_id: UUID of the thought to mark as accessed.
 
         Raises:
             ThoughtNotFoundError: If the thought does not exist.
+            asyncio.CancelledError: If the call is cancelled.
 
         """
         async with self._write_lock:
             now = datetime.datetime.now(datetime.UTC).isoformat()
-            cursor = await self._db.execute(
-                "UPDATE thought SET access_count = access_count + 1, "
-                "last_accessed_at = ? WHERE thought_id = ?",
-                (now, thought_id),
+            recovery = self._new_recovery()
+            owns_transaction = not self._db.in_transaction and not self._skip_auto_commit
+            cursor = await self._run_implicit_write(
+                recovery,
+                lambda: self._db.execute(
+                    "UPDATE thought SET access_count = access_count + 1, "
+                    "last_accessed_at = ? WHERE thought_id = ?",
+                    (now, thought_id),
+                ),
+                unit="record_access",
+                what="UPDATE",
+                owns_transaction=owns_transaction,
             )
             if cursor.rowcount == 0:
-                raise ThoughtNotFoundError(thought_id)
+                # The UPDATE matched no row but still opened a write transaction.
+                missing = ThoughtNotFoundError(thought_id)
+                await self._roll_back_owned(
+                    recovery, missing, unit="record_access", owns_transaction=owns_transaction
+                )
+                raise missing
             await self._maybe_commit()
 
     async def confirm_thought(self, thought_id: str) -> ThoughtRecord:
@@ -13945,6 +14434,16 @@ class SqliteEngravaCore:
         :class:`~engrava.domain.exceptions.WriteLockTimeoutError` and has
         taken nothing out of the buffer.
 
+        The batched ``UPDATE`` opens a write transaction implicitly. A call
+        cancelled while it is queued waits, bounded by ``close_timeout_seconds``,
+        for it to run, whether it then completes or fails; a transaction this
+        call opened is rolled back, so no part of the batch survives, and the
+        cancellation propagates. The same holds for a batch that fails midway
+        with no cancellation (a trigger aborting its second update): the error
+        propagates after the part already applied is rolled back. The drained
+        entries are not restored. Inside a :meth:`suspend_auto_commit` window
+        the transaction is the window's.
+
         Returns:
             The number of buffered access **entries flushed** — the distinct
             thought ids drained from the buffer. This counts entries submitted
@@ -13976,10 +14475,16 @@ class SqliteEngravaCore:
             # Sampled before anything below touches the connection — same
             # ownership test as delete_thought.
             opened_transaction = not self._db.in_transaction
-            cursor = await self._db.executemany(
-                "UPDATE thought SET access_count = access_count + ?, "
-                "last_accessed_at = ? WHERE thought_id = ?",
-                params,
+            cursor = await self._run_implicit_write(
+                self._new_recovery(),
+                lambda: self._db.executemany(
+                    "UPDATE thought SET access_count = access_count + ?, "
+                    "last_accessed_at = ? WHERE thought_id = ?",
+                    params,
+                ),
+                unit="flush_access_buffer",
+                what="UPDATE",
+                owns_transaction=opened_transaction and not self._skip_auto_commit,
             )
             # sqlite3 (and aiosqlite atop it) sums per-statement row counts
             # into a single ``executemany`` rowcount, so this is exact, not an

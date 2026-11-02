@@ -37,6 +37,7 @@ import pytest
 from engrava import SqliteEngravaCore
 from engrava.infrastructure.sqlite import engrava_core as core_module
 from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
+from tests._cancel_unit_support import waited
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -360,19 +361,41 @@ class TestFailuresPropagateUnchanged:
         assert len(parked.cancellations) == 1
         assert reached_the_caller is parked.cancellations[0]
 
-    async def test_a_cancellation_during_the_rollback_reaches_the_caller_unchanged(
+    async def test_a_cancellation_during_the_rollback_waits_for_it_and_then_reaches_the_caller(
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        parked = _ParkedCall()
+        """The rollback is settled: it runs to the end, then the cancellation propagates."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+        original = store._db.rollback
+        rolled_back: list[bool] = []
+
+        async def gated_rollback() -> None:
+            started.set()
+            await waited(release)
+            await original()
+            rolled_back.append(True)
+
         await _begin_pending_write(store._db, "pending")
-        monkeypatch.setattr(store._db, "rollback", parked)
+        monkeypatch.setattr(store._db, "rollback", gated_rollback)
 
-        reached_the_caller = await _cancel_while_parked(
-            store._commit_if_written(wrote_anything=False, opened_transaction=True), parked
+        task = asyncio.create_task(
+            store._commit_if_written(wrote_anything=False, opened_transaction=True)
         )
+        async with asyncio.timeout(5):
+            await started.wait()
+            task.cancel("cancelled during the rollback")
+            await asyncio.sleep(0)
+            still_waiting = not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError) as caught:
+                await task
 
-        assert len(parked.cancellations) == 1
-        assert reached_the_caller is parked.cancellations[0]
+        # State first: the rollback ran to the end, and it was not the rollback that was cancelled.
+        assert rolled_back == [True]
+        assert store._db.in_transaction is False
+        assert still_waiting
+        assert caught.value.args == ("cancelled during the rollback",)
 
 
 # ---------------------------------------------------------------------------
@@ -560,8 +583,17 @@ def _has_an_if_ancestor(
     return False
 
 
+def _is_reference_to(node: ast.AST, attribute: str) -> bool:
+    """Whether *node* is ``<anything>.<attribute>`` handed on, such as ``self._db.rollback``."""
+    return isinstance(node, ast.Attribute) and node.attr == attribute
+
+
 def _functions_pairing_a_commit_with_a_conditional_rollback(source: str) -> set[str]:
-    """Names of functions whose body calls ``_maybe_commit`` and rolls back under an ``if``."""
+    """Names of functions whose body calls ``_maybe_commit`` and rolls back under an ``if``.
+
+    A rollback is a call of ``rollback``, or ``rollback`` handed to the settle helper, which
+    runs it (``self._db.rollback`` passed on, not called).
+    """
     tree = ast.parse(source)
     parents = _parents(tree)
     found: set[str] = set()
@@ -569,7 +601,11 @@ def _functions_pairing_a_commit_with_a_conditional_rollback(source: str) -> set[
         if not isinstance(function, _FunctionNode):
             continue
         commits = [node for node in ast.walk(function) if _is_call_of(node, "_maybe_commit")]
-        rollbacks = [node for node in ast.walk(function) if _is_call_of(node, "rollback")]
+        rollbacks = [
+            node
+            for node in ast.walk(function)
+            if _is_call_of(node, "rollback") or _is_reference_to(node, "rollback")
+        ]
         if commits and any(_has_an_if_ancestor(r, function, parents) for r in rollbacks):
             found.add(function.name)
     return found

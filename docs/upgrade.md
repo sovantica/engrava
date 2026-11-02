@@ -1285,8 +1285,8 @@ trigger's writes in the caller's transaction, and the caller's commit made them 
 `delete_thought()` and the conditional `delete_edge()` already did. The call still returns `False` and journals
 nothing. A dedup call that failed having written nothing, inside an empty `suspend_auto_commit()` window, left its
 write reservation held until the window exited, so another connection waited. It now closes the transaction it opened
-before it raises. A failure after the call's own write, a cancellation, and a store that replaces `update_thought`
-keep the old behaviour.
+before it raises. A failure after the call's own write, a cancellation of the call's body, and a store that replaces
+`update_thought` keep the old behaviour.
 
 **What you see.** A veto leaves no trace of the trigger's writes, inside a window too. A caught refusal in an empty
 window no longer holds the write lock, and the window's later writes work as before. See
@@ -1340,6 +1340,39 @@ quarantine.
 
 **What you see.** Read the type and text of a logged failure from the message, not from `exc_info`. See
 [Error Handling](error-handling.md).
+
+**Fix: a cancelled write no longer leaves a transaction open, and no longer quarantines a store whose worker
+answers.**
+
+**Who is affected.** Callers that cancel write calls on a store that outlives them: a request timeout,
+`asyncio.timeout()`, `wait_for()`, a task group, or Ctrl-C.
+
+**What changed.** A call cancelled while its `BEGIN` was still queued on the connection's worker left a
+transaction nobody owned, and with `BEGIN IMMEDIATE` it held the write lock until a later write happened to commit
+it. A call cancelled while its `RELEASE` was queued quarantined the store, which ended it. `record_access()`,
+`flush_access_buffer()` and the first-call embedding identity write, whose transaction the driver opens, left a write
+transaction open in the same way, and so did `record_access()` on an id that does not exist and a batch that failed
+midway, with no cancellation at all: they now roll back the transaction they opened before the error propagates. Each call now waits for the statements it queued, for at most
+`close_timeout_seconds` counted once per write unit (a call with nested units can spend one bound per unit), and
+undoes only what ran: a transaction it opened is
+rolled back, a savepoint it created inside your transaction is removed, and a write that ran inside your own
+`suspend_auto_commit()` window stays in the window. A second `KeyboardInterrupt` or `SystemExit` raised while a call
+unwinds now propagates as itself, where it used to become the cause of the first error. The cleanup helper behind the
+migration and the CLI no longer lets a step's own `CancelledError` skip the steps after it.
+
+**What you see.** A cancelled write leaves no transaction of its own open and the store usable, provided the worker
+answers within `close_timeout_seconds`. The transaction counts as the call's own only when none was open before it.
+Inside your own `suspend_auto_commit()` window that catches the cancellation, a write that had already run (a
+released write, or a completed `record_access()` or `flush_access_buffer()`) stays in the window and becomes durable
+if the window commits, and a deduplicating call cancelled during its duplicate probe keeps the transaction it opened
+until the window ends. The other stated exceptions are unchanged: a cancellation that lands during the commit is
+indeterminate, for a single call too, and an unwind statement that genuinely fails still quarantines the store, except
+in the few rollbacks that propagate such a failure as before (see the Concurrency page linked below). A
+worker that does not answer quarantines it with a reason that names the unit and the statement. The call that
+triggers the quarantine raises its cancellation or its original error; the store's later guarded calls raise
+`ConnectionQuarantinedError`. See
+[Concurrency](concurrency.md#a-cancelled-write-call-leaves-the-connection-as-it-found-it) and
+[Error Handling](error-handling.md#terminal-connection-quarantine).
 
 ### 0.7.1 -> 0.7.2
 

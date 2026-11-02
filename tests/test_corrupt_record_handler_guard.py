@@ -113,8 +113,9 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "engrava/infrastructure/service_manager.py",
         "EngravaManager._close_unpublished_store",
     ): Allowed("closes a store the manager built itself and never published"),
-    ("engrava/infrastructure/sqlite/core/_cleanup.py", "_run_cleanup_step_quietly"): Allowed(
-        "runs a rollback or pragma coroutine that engrava itself passes in"
+    ("engrava/infrastructure/sqlite/core/_cleanup.py", "_run_to_outcome"): Allowed(
+        "runs one statement coroutine that engrava itself passes in and returns whatever it "
+        "raised to the unit that ran it, which raises it"
     ),
     (
         "engrava/infrastructure/sqlite/contention.py",
@@ -154,10 +155,6 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "engrava/infrastructure/sqlite/engrava_core.py",
         "SqliteEngravaCore._log_close_failure_over_pending_cancellation",
     ): Allowed("reads the result of the finished close task"),
-    (
-        "engrava/infrastructure/sqlite/engrava_core.py",
-        "SqliteEngravaCore._rollback_self_opened_transaction",
-    ): Allowed("rolls back engrava's own connection and raises its argument, the original error"),
     (
         "engrava/infrastructure/sqlite/extension_migrations.py",
         "ExtensionMigrationRunner._apply_step",

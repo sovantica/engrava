@@ -258,6 +258,41 @@ direct `append()` call as unmediated use of the connection.
   that loop, share it freely. (See
   [Known Limitations](known-limitations.md#aiosqlite-proxy-architecture).)
 
+### A cancelled write call leaves the connection as it found it
+
+The connection's worker thread runs its statements in the order they were queued. A task that is
+cancelled while its statement is still queued stops waiting at once, but the worker runs the statement
+afterwards. A write call therefore waits for its own boundary statements, however it is cancelled:
+`BEGIN`, `SAVEPOINT`, `RELEASE`, and the `ROLLBACK TO`, `RELEASE` and `rollback()` that undo them. It
+decides what to undo from what those statements did, not from what the connection looked like when the
+cancellation arrived. The same holds for the writes whose transaction the driver opens implicitly,
+`record_access()`, `flush_access_buffer()` and the first-call embedding identity write.
+
+What a cancellation leaves behind depends on where it lands:
+
+| Where the cancellation lands | What is left |
+|---|---|
+| At a statement that opens the call's transaction or savepoint, or anywhere in the call before its `RELEASE` ran | Nothing. A transaction or savepoint the call opened is rolled back, and the store stays usable. One exception: a deduplicating call (`create_thought(deduplicate=True)`, `get_or_create()`, `upsert_by_hash()`, `confirm_thought()`) cancelled after its opening `BEGIN` ran, inside your own `suspend_auto_commit()` window, can keep that transaction for the window, even an otherwise empty one: a cancellation during its duplicate probe keeps it, while one that lands once the call has begun rolling its probe back leaves none. A kept transaction ends when the window does. |
+| After the call's `RELEASE` ran, or after an implicit write's statement ran, inside your own `suspend_auto_commit()` window | The write stays in the window's transaction. The window rolls it back when the cancellation propagates out of it. If you catch the cancellation and the window then commits, the write is published. |
+| After an implicit write's statement ran, outside a window | Nothing. The transaction the call opened is rolled back, a partly applied batch included. A write that fails without any cancellation (`record_access()` on an id that does not exist, a batch a trigger aborts midway) leaves nothing either. |
+| During the commit | Indeterminate. The commit may have run, so the write may be durable although the call raised `CancelledError`. This is true of a single call's own commit as well as a window's. Reconcile from a new store before repeating anything. |
+
+The wait is bounded. From the moment one write unit first sees a cancellation or a failure, it has
+`close_timeout_seconds` for the rest of its own recovery, counted once for all of its statements. A call
+whose units are nested (a deduplicating create inside its dedup probe, for one) can spend one such bound per
+unit. A repeated cancellation neither ends a wait nor extends it. If the worker has not answered a statement by then, the
+store is quarantined, with a reason of the form `<unit> could not settle its <statement>` (see
+[Error handling](error-handling.md#terminal-connection-quarantine)), and the cancellation propagates, unless the
+call was unwinding an original `KeyboardInterrupt` or `SystemExit`, which propagates as itself. A
+statement of the unwind that genuinely fails still quarantines the store, with exceptions kept from before: the
+rollback a deduplicating call issues to end its own transaction after a failure outside a window, or after a probe
+that found nothing to write, and the rollback that closes a transaction a call opened but wrote nothing in (a delete
+that matched no row, say), quarantine nothing themselves when they fail. The failure propagates and can leave the
+transaction open; inside your own `suspend_auto_commit()` window, an enclosing recovery, the call's own or the
+window's, can still quarantine the store. Close the store after such a failure. A second
+`KeyboardInterrupt` or `SystemExit` raised while a call unwinds, or a `CancelledError` an unwind statement raises
+itself, propagates as itself, ahead of the error being unwound.
+
 ### `suspend_auto_commit()` is now a real, exclusive window
 
 Before this, the deferred-commit flag lived on the store instance with
@@ -656,7 +691,7 @@ transaction open, and the write survives. A failure that relies on this rule
 leaves the transaction to the window's exit, as before, in four cases: a failure
 after the call's own write (a raising embedding provider under
 `require_embedding`, say); a failure that unwound a statement of its own; a
-cancellation; and a store that replaces `update_thought`, by subclass, on the
+cancellation that lands during the duplicate probe; and a store that replaces `update_thought`, by subclass, on the
 instance or on the class. A write still pending in those cases, the store's own
 or an override's, commits or rolls back with the window. With none pending, each
 costs only a write reservation held until the window ends. A refusal that closes

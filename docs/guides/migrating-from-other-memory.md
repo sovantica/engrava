@@ -105,7 +105,10 @@ the full set of patterns and when to reach for a store-per-tenant instead.
 When migrating an existing corpus, insert under a single transaction instead of
 committing once per row. The `suspend_auto_commit()` async context manager
 defers the commit until the block exits: it **commits once on success and rolls
-back the whole batch on any error**. Pair it with `deduplicate=True` so repeated
+back the whole batch when an error escapes the block** (a failed rollback and a
+cancellation during the final commit are the exceptions: see
+[Transaction context behavior](../error-handling.md#transaction-context-behavior)).
+Pair it with `deduplicate=True` so repeated
 `content` collapses into one thought (bumping `confirmation_count`) instead of
 inserting duplicate rows.
 

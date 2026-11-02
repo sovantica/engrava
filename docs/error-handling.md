@@ -566,7 +566,11 @@ attempts a rollback of the outermost transaction. A successful rollback re-raise
 the identical body exception and leaves the connection usable. If rollback also
 fails, the store is quarantined before another guarded writer can enter: an
 ordinary rollback error is the explicit cause of the original body exception,
-while cancellation of the rollback takes precedence over the body failure.
+while a `KeyboardInterrupt`, `SystemExit` or `CancelledError` the rollback raises
+itself takes precedence over the body failure. Otherwise, a cancellation of the
+caller that arrives while the rollback runs propagates in place of an ordinary
+body error; a `KeyboardInterrupt` or `SystemExit` from the body propagates as
+itself.
 
 ```python
 async def store_atomically(store, first, second, link):
@@ -603,6 +607,18 @@ Operational rules:
   before repeating anything, and do not let a later commit decide it. See the
   `suspend_auto_commit()` entry in the
   [0.6 to 0.7 upgrade notes](upgrade.md#06---07) for the change.
+- A single call's own commit is indeterminate in the same way. A write call that
+  is cancelled while its auto-commit is queued stops waiting at once, and the
+  commit may still run, so the write may be durable although the call raised
+  `CancelledError`. Reconcile from a new store before repeating it. A
+  cancellation anywhere earlier in a call leaves no transaction of the call's
+  own behind, except that a deduplicating call cancelled during its duplicate
+  probe inside your own window keeps the transaction it opened until the window
+  ends. Inside your own `suspend_auto_commit()` window that catches the
+  cancellation, a write that had already run (a released write, or a completed
+  `record_access()` or `flush_access_buffer()`) is not the call's to undo: it
+  stays in the window and becomes durable if the window commits. See
+  [Concurrency](concurrency.md#a-cancelled-write-call-leaves-the-connection-as-it-found-it).
 
 For the supported writer topology and task boundaries, see
 [Concurrency](concurrency.md).
@@ -727,17 +743,24 @@ failing proxy. This state never clears. Any of these triggers it:
   insert or edge insert) failed;
 - the savepoint unwind of a `delete_thought` failed, including a delete made
   through the TTL delete strategy or hygiene garbage collection: an ordinary
-  error such as a trigger veto can cause this, not only a cancellation, and the
-  derived-records seam need not be involved;
+  error such as a trigger veto can cause this, and the derived-records seam need
+  not be involved;
 - the outer transaction's body failed and its rollback also failed, or the
   compensating rollback after a failed commit could not complete;
 - `close()` gave up waiting on the physical close after
   `close_timeout_seconds`: see
-  [Deployment](deployment.md#if-the-worker-never-answers).
+  [Deployment](deployment.md#if-the-worker-never-answers);
+- a write call's statement had not finished within `close_timeout_seconds` of its
+  write unit first seeing a cancellation or a failure, because the worker did not
+  answer; a call with nested units, a deduplicating create for one, can spend one
+  such bound per unit. The reason names the unit and the statement, for example
+  `insert_new_thought_row could not settle its BEGIN`. A worker that answers in
+  time costs nothing: the call waits for its queued statements and unwinds from
+  what they did.
 
 The call that triggered the quarantine can surface its original error (or a
-cancellation that outranks it); a `close()` whose bound expired raises
-`ConnectionQuarantinedError` itself. Once quarantine is installed, the next
+cancellation, or a second `KeyboardInterrupt` or `SystemExit`, that outranks
+it); a `close()` whose bound expired raises `ConnectionQuarantinedError` itself. Once quarantine is installed, the next
 newly-admitted public operation raises `ConnectionQuarantinedError`. This
 includes a writer already queued on the failed window's lock: it cannot commit
 that window's abandoned writes. Retirement does not wait for physical close,
