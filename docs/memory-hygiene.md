@@ -221,6 +221,7 @@ Stage 2 (garbage collection) runs **only** when `auto_gc_enabled` is set (it is
 - Deletion runs an orphan-reflection sweep first (so no
   [REFLECTION](dreaming.md) is left summarising a cluster the delete would empty),
   then cascades to edges/embeddings/actions, then purges the vector index.
+- Each GC delete also retires the unprotected `ACTIVE` REFLECTIONs (not pinned, not at a protected priority) the deleted thought fed, separately from that sweep: see [Dreaming: Orphan sweep](dreaming.md#orphan-sweep).
 
 **Below core schema 12 there is no such cascade.** The `ON DELETE CASCADE` on
 `edge`, `embedding` and `action` arrives with the core-12 migration.

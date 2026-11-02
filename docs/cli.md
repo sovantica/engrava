@@ -775,6 +775,14 @@ the actions sourced from them, then reconciles the vector index by removing ever
 `vec0` row no `embedding` row owns. With `--expired` it also runs the TTL expiry
 cleanup first.
 
+Each `ACTIVE` REFLECTION that was consolidated from a thought `gc` deletes is retired in the same
+transaction unless it is pinned or at a protected priority (`--include-pinned` does not lift that
+protection); see [Dreaming: Orphan sweep](dreaming.md#orphan-sweep). In the archived-collection pass, a
+trigger that refuses a retirement makes `gc` exit `1` and roll that pass back, so it deletes nothing. In the
+`--expired` TTL pass, a refusal keeps only that thought, which the pass still counts as it counts any vetoed
+delete, and the command carries on; a TTL pass that finished before a refusal in the archived pass stays
+committed.
+
 > **`gc` keeps pinned and protected-priority rows by default.** An `ARCHIVED`
 > thought that is `pinned`, or at a priority in the hygiene policy's
 > protected-priority set, survives `gc` and is reported as kept rather than

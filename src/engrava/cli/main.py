@@ -3959,7 +3959,7 @@ async def _gc_expired(
     store built below journals this pass's archive/delete the way it already
     journals every other mutation.
     """
-    from engrava.config import TTLConfig, load_config  # noqa: PLC0415
+    from engrava.config import HygienePolicyConfig, TTLConfig, load_config  # noqa: PLC0415
     from engrava.domain.models.ttl import CleanupStrategy  # noqa: PLC0415
     from engrava.infrastructure.sqlite.engrava_core import (  # noqa: PLC0415
         SqliteEngravaCore,
@@ -3967,13 +3967,20 @@ async def _gc_expired(
 
     ttl_cfg = TTLConfig()
     journal_enabled = False
+    # The configured protected priorities decide which ACTIVE REFLECTIONs a delete
+    # retires, so the store reads them from the same place the archived pass does.
+    hygiene_policy: HygienePolicyConfig | None = None
     if cfg.config_path and cfg.config_path.exists():
         ms_cfg = load_config(cfg.config_path)
         ttl_cfg = ms_cfg.ttl
         journal_enabled = ms_cfg.journal.enabled
+        hygiene_policy = ms_cfg.hygiene_policy
 
     store = SqliteEngravaCore(
-        db=conn, ttl_strategy=ttl_cfg.strategy, journal_enabled=journal_enabled
+        db=conn,
+        ttl_strategy=ttl_cfg.strategy,
+        journal_enabled=journal_enabled,
+        hygiene_policy=hygiene_policy,
     )
 
     now_iso = datetime.datetime.now(datetime.UTC).isoformat()
@@ -4016,7 +4023,7 @@ async def _gc_expired(
 
 async def _resolve_gc_protection(
     cfg: EngravaCLIConfig, *, include_pinned: bool
-) -> tuple[str, list[object], bool]:
+) -> tuple[str, list[object], bool, tuple[str, ...]]:
     """Resolve the ``gc`` protection filter and journal setting from ``--config``.
 
     Args:
@@ -4026,12 +4033,15 @@ async def _resolve_gc_protection(
             ``gc``'s pre-protection, unconditional-delete behaviour.
 
     Returns:
-        ``(archived_filter, protect_params, journal_enabled)``: ``archived_filter``
-        is a SQL predicate (``lifecycle_status = 'ARCHIVED'``, plus the
-        protection clause unless ``include_pinned``) built only from ``?``
+        ``(archived_filter, protect_params, journal_enabled, protected_priorities)``:
+        ``archived_filter`` is a SQL predicate (``lifecycle_status = 'ARCHIVED'``,
+        plus the protection clause unless ``include_pinned``) built only from ``?``
         placeholders; ``protect_params`` are its bind values; ``journal_enabled``
         is ``ms_cfg.journal.enabled`` when ``--config`` names a file, else
-        ``False``.
+        ``False``; ``protected_priorities`` is the configured set or the default,
+        resolved whether or not ``include_pinned`` lifts the protection of the
+        archived rows, because it also protects the ACTIVE REFLECTIONs a delete
+        retires.
 
     """
     protected_priorities: tuple[str, ...] = ("P1",)
@@ -4052,7 +4062,12 @@ async def _resolve_gc_protection(
             placeholders = ", ".join("?" for _ in protected_priorities)
             protect_clause += f" AND priority NOT IN ({placeholders})"
             protect_params.extend(protected_priorities)
-    return f"lifecycle_status = 'ARCHIVED'{protect_clause}", protect_params, journal_enabled
+    return (
+        f"lifecycle_status = 'ARCHIVED'{protect_clause}",
+        protect_params,
+        journal_enabled,
+        protected_priorities,
+    )
 
 
 async def _gc_archived_before_snapshots(
@@ -4146,6 +4161,42 @@ async def _journal_gc_deletes(
         )
 
 
+async def _gc_retire_fed_reflections(
+    store: SqliteEngravaCore,
+    fed_reflections: dict[str, tuple[str, ...]],
+    protected_priorities: tuple[str, ...],
+) -> None:
+    """Retire the ACTIVE REFLECTIONs the rows ``_gc_archived`` just deleted fed.
+
+    The store's own implementation, shared with every other hard delete (see
+    :meth:`~engrava.infrastructure.sqlite.engrava_core.SqliteEngravaCore._retire_fed_reflections`),
+    run on the one transaction ``_gc_archived`` holds: only a REFLECTION fed by a
+    row that is gone is retired, so a row a trigger kept retires nothing, and a
+    pinned or protected-priority REFLECTION stays.
+
+    Args:
+        store: A store over the CLI's own connection, journaling when the loaded
+            config enables the journal.
+        fed_reflections: The REFLECTIONs collected before the deletes.
+        protected_priorities: The priorities that protect a REFLECTION: the
+            configured ``hygiene_policy.protected_priorities`` or the default.
+
+    Raises:
+        click.ClickException: If a trigger refused to retire a REFLECTION. The
+            caller rolls its whole transaction back, so nothing was deleted.
+
+    """
+    refused = await store._retire_fed_reflections(  # noqa: SLF001 -- same package, one implementation for every hard delete
+        fed_reflections, protected_priorities=protected_priorities
+    )
+    if refused is not None:
+        msg = (
+            f"gc: a trigger refused to retire REFLECTION {refused}, which summarises "
+            "a thought this pass deletes. Nothing was deleted."
+        )
+        raise click.ClickException(msg)
+
+
 def _echo_gc_archived_preview(eligible_count: int, protected_count: int) -> None:
     """Report ``--dry-run``'s would-delete and would-keep counts.
 
@@ -4219,6 +4270,22 @@ async def _gc_archived(
     already gone. A failure or cancellation anywhere in that block is rolled
     back before it propagates (see :func:`_rollback_quietly`): no path leaves
     the connection inside a transaction.
+
+    **The unprotected ACTIVE REFLECTIONs the collected thoughts fed are retired in
+    the same transaction.** Before any delete, the REFLECTIONs with a
+    ``CONSOLIDATED_FROM`` edge to a thought the pass will delete are collected,
+    because the child deletes remove those edges. After the thought rows are
+    deleted, each of them fed by a row that is actually gone is archived and, when
+    the config enables the journal, journaled with an ``UPDATE_THOUGHT`` entry:
+    the store's own implementation, shared with every other hard delete. A
+    REFLECTION that is pinned or at a priority in the protected set (the
+    configured ``hygiene_policy.protected_priorities``, else ``P1``, whether or not
+    ``include_pinned`` lifts that protection from the archived rows) stays
+    ``ACTIVE``, and so does one fed only by a row a trigger kept. A retirement a
+    trigger refuses makes the command exit ``1`` naming the REFLECTION, with this
+    pass's whole transaction rolled back (a ``--expired`` TTL pass that ran first
+    has already committed). A REFLECTION retired here is not collected in
+    the same pass; the next ``gc`` collects it, like any archived row.
     """
     cursor = await conn.execute("SELECT COUNT(*) FROM thought WHERE lifecycle_status = 'ARCHIVED'")
     row = await cursor.fetchone()
@@ -4231,9 +4298,12 @@ async def _gc_archived(
             click.echo("No archived thoughts to collect.")
         return
 
-    archived_filter, protect_params, journal_enabled = await _resolve_gc_protection(
-        cfg, include_pinned=include_pinned
-    )
+    (
+        archived_filter,
+        protect_params,
+        journal_enabled,
+        protected_priorities,
+    ) = await _resolve_gc_protection(cfg, include_pinned=include_pinned)
 
     eligible_cursor = await conn.execute(
         f"SELECT COUNT(*) FROM thought WHERE {archived_filter}",  # noqa: S608 - only ``?`` placeholders
@@ -4270,6 +4340,14 @@ async def _gc_archived(
                 conn, archived_filter, protect_params
             )
 
+        # The ACTIVE REFLECTIONs the rows about to be deleted feed, collected now
+        # because the deletes below remove the edges that name them.
+        store = SqliteEngravaCore(db=conn, journal_enabled=journal_enabled)
+        fed_reflections = await store._collect_fed_reflections(  # noqa: SLF001 -- same package, one implementation shared with the store's own deletes
+            f"SELECT thought_id FROM thought WHERE {archived_filter}",  # noqa: S608 - only ``?`` placeholders
+            protect_params,
+        )
+
         # Recomputed under the lock the report below must match what this
         # pass actually did, not the preview above — a concurrent writer
         # could still have changed the picture in the window before the
@@ -4302,6 +4380,7 @@ async def _gc_archived(
             protect_params,
         )
         collected = cursor.rowcount
+        await _gc_retire_fed_reflections(store, fed_reflections, protected_priorities)
         if journal_enabled and before_snapshots:
             await _journal_gc_deletes(conn, before_snapshots)
         if purge_vectors:

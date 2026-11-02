@@ -9015,7 +9015,11 @@ class SqliteEngravaCore:
           :meth:`_hygiene_archive` does: the lifecycle just changed underneath
           any caller-held token, so that token must not survive it.
         * **delete**: Physically deletes the expired thought rows (cascading
-          to edges, embeddings, and actions via ON DELETE CASCADE).
+          to edges, embeddings, and actions via ON DELETE CASCADE). Each delete
+          also retires the unprotected ``ACTIVE`` REFLECTIONs the thought fed,
+          as :meth:`delete_thought` does. A trigger that refuses such a
+          retirement vetoes that thought's delete, which this batch counts in
+          ``expired_count`` all the same, as it counts any vetoed delete.
 
         **A pinned row is never expired.** A past-TTL thought with
         ``pinned = True`` is skipped by both strategies — neither archived nor
@@ -10259,6 +10263,24 @@ class SqliteEngravaCore:
         exactly as described above, and so do the TTL ``delete`` strategy and
         hygiene GC, which delete without an expectation.
 
+        **A hard delete retires the REFLECTIONs the thought fed.** In the same
+        atomic unit, after the thought's row is removed, every unprotected
+        ``ACTIVE`` REFLECTION with a ``CONSOLIDATED_FROM`` edge to it (any scope,
+        whoever created it) is archived: ``lifecycle_status`` becomes ``ARCHIVED``,
+        ``updated_at`` is restamped, ``revision`` rises by one, and with
+        journaling on an ``UPDATE_THOUGHT`` entry is appended, its ``after``
+        image read back from the row. A REFLECTION whose stored ``pinned`` is
+        set, or whose stored ``priority`` is protected (the store's
+        ``hygiene_policy``, or its defaults), is left ``ACTIVE``. No hook fires.
+        This is retirement, not erasure: the REFLECTION's content, excerpts and
+        vector stay, so the deleted thought's text stays in its row; search never
+        returns it. The next
+        dreaming run can form a new REFLECTION from the remaining members. A
+        trigger that refuses a retirement vetoes the delete, exactly as a
+        trigger that vetoes the thought's own ``DELETE`` does. A REFLECTION with
+        a damaged stored payload is retired like any other, and its journal
+        entry lists the damaged column under ``damaged_columns``.
+
         Args:
             thought_id: UUID of the thought to delete.
             expected_revision: Keyword-only. A token from
@@ -10270,9 +10292,10 @@ class SqliteEngravaCore:
             (without ``expected_revision`` only), or if it was found but the
             delete removed nothing (a ``RAISE(IGNORE)`` trigger, for one;
             with ``expected_revision``, only while the thought is still at
-            the token's revision and the restore epoch is unchanged). This
-            call reports both cases identically, since either way there is
-            nothing to purge or journal.
+            the token's revision and the restore epoch is unchanged), or if a
+            trigger refused the retirement of a REFLECTION the thought fed.
+            This call reports these cases identically, since either way there
+            is nothing to purge or journal.
 
         Raises:
             InvalidRevisionTokenError: If ``expected_revision`` is malformed,
@@ -12504,6 +12527,248 @@ class SqliteEngravaCore:
                 expected_version=expectation.revision,
             )
 
+    async def _collect_fed_reflections(
+        self, sources_sql: str, sources_params: Sequence[object]
+    ) -> dict[str, tuple[str, ...]]:
+        """Collect the ACTIVE REFLECTIONs that were consolidated from the thoughts a delete targets.
+
+        Call it **before** the delete: the ``CONSOLIDATED_FROM`` edges that name
+        the REFLECTIONs go with the deleted thought's children. A REFLECTION of
+        any scope, created by dreaming or through the API, is collected when it
+        has an edge to one of the targeted thoughts and is ``ACTIVE`` now. A pure
+        read.
+
+        Args:
+            sources_sql: A ``SELECT`` of one column that yields the ids of the
+                thoughts the delete targets (``SELECT ?`` for a single id).
+            sources_params: The values bound to the placeholders of
+                ``sources_sql``.
+
+        Returns:
+            Each such REFLECTION's id, in id order, mapped to the targeted
+            thoughts it was consolidated from, also in id order. Empty when
+            none is fed by them.
+
+        """
+        cursor = await self._db.execute(
+            "SELECT e.from_thought_id AS reflection_id, e.to_thought_id AS source_id "  # noqa: S608 -- sources_sql is SQL this package builds; every value is bound
+            "FROM edge e CROSS JOIN thought r ON r.thought_id = e.from_thought_id "
+            "WHERE e.edge_type = 'CONSOLIDATED_FROM' "
+            "AND r.thought_type = 'REFLECTION' AND r.lifecycle_status = 'ACTIVE' "
+            f"AND e.to_thought_id IN ({sources_sql}) "
+            "ORDER BY e.from_thought_id, e.to_thought_id",
+            tuple(sources_params),
+        )
+        sources_by_reflection: dict[str, list[str]] = {}
+        for row in await cursor.fetchall():
+            sources_by_reflection.setdefault(str(row["reflection_id"]), []).append(
+                str(row["source_id"])
+            )
+        return {
+            reflection_id: tuple(source_ids)
+            for reflection_id, source_ids in sources_by_reflection.items()
+        }
+
+    @staticmethod
+    def _is_active_and_unprotected(row: aiosqlite.Row, protected_priorities: Sequence[str]) -> bool:
+        """Report whether a stored thought row is ACTIVE and neither pinned nor protected.
+
+        Reads the ``lifecycle_status``, ``pinned`` and ``priority`` columns of the
+        row itself, never a mapped record: a store whose row mapper drops
+        ``pinned`` must not lose a stored pin.
+
+        Args:
+            row: A raw ``thought`` row, as :meth:`_get_thought_row` returns it.
+            protected_priorities: Priority values that protect a thought.
+
+        Returns:
+            ``True`` when the row is ``ACTIVE``, not pinned and not of a protected
+            priority.
+
+        """
+        keys = row.keys()
+        pinned = row["pinned"] if "pinned" in keys else 0
+        return bool(
+            row["lifecycle_status"] == LifecycleStatus.ACTIVE.value
+            and not pinned
+            and row["priority"] not in protected_priorities
+        )
+
+    async def _any_thought_gone(self, thought_ids: Sequence[str]) -> bool:
+        """Report whether at least one of the thoughts no longer has a row.
+
+        Args:
+            thought_ids: UUIDs of the thoughts to look for.
+
+        Returns:
+            ``True`` as soon as one of them has no ``thought`` row.
+
+        """
+        for thought_id in thought_ids:
+            cursor = await self._db.execute(
+                "SELECT 1 FROM thought WHERE thought_id = ?", (thought_id,)
+            )
+            if await cursor.fetchone() is None:
+                return True
+        return False
+
+    async def _retire_fed_reflections(
+        self,
+        fed: Mapping[str, tuple[str, ...]],
+        *,
+        protected_priorities: Sequence[str] | None = None,
+    ) -> str | None:
+        """Retire the REFLECTIONs a hard delete fed, after the delete removed its rows.
+
+        The one implementation behind every hard-delete path: the single
+        delete (:meth:`_delete_thought_atomic`) and ``engrava gc`` both
+        collect with :meth:`_collect_fed_reflections` before they delete and
+        call this after. For each collected REFLECTION with at least one
+        targeted thought actually gone, it re-reads the row and skips one that
+        is no longer ``ACTIVE`` or that is pinned or of a protected priority
+        now (the columns of the row, not a mapped record). It then flips the
+        row ``ACTIVE -> ARCHIVED`` in SQL: ``updated_at`` is restamped,
+        ``revision`` rises by one, and, when journaling is on, an
+        ``UPDATE_THOUGHT`` entry is appended with the ``before`` image read
+        before the flip and the ``after`` image read back from the row. Nothing
+        is committed, no hook fires, and the REFLECTION's content, excerpts,
+        ``consolidated_from`` and vector stay: this is retirement, not erasure.
+
+        A flip that matches no row is re-read. A REFLECTION that is still
+        ``ACTIVE`` and unprotected was refused by a trigger (``RAISE(IGNORE)``):
+        this stops at once and returns its id, so the caller can roll back the
+        whole unit, the delete included. A REFLECTION that left ``ACTIVE`` or
+        became protected meanwhile is skipped.
+
+        Args:
+            fed: The REFLECTIONs collected before the delete, as
+                :meth:`_collect_fed_reflections` returns them.
+            protected_priorities: Priority values that protect a REFLECTION.
+                ``None`` uses the store's hygiene policy, or the policy
+                defaults when the store has none.
+
+        Returns:
+            ``None`` when every collected REFLECTION was retired or skipped; the
+            id of the first REFLECTION whose retirement a trigger refused.
+
+        A REFLECTION with a damaged stored payload is retired like any other: the
+        flip never touches the payload columns, and with journaling on both
+        images read the damaged column as empty and the entry lists it under
+        ``damaged_columns``, as a delete's before-image does.
+
+        Raises:
+            ThoughtNotFoundError: With journaling on, if a retired REFLECTION has no
+                row when its ``after`` image is read back. The caller's unit is
+                unwound.
+
+        """
+        if not fed:
+            return None
+        protected_priorities = self._reflection_protected_priorities(protected_priorities)
+        for reflection_id, source_ids in fed.items():
+            row = await self._reflection_row_to_retire(
+                reflection_id, source_ids, protected_priorities
+            )
+            if row is None:
+                continue
+            # Each REFLECTION's flip, read-back and journal entry are one
+            # failure-atomic unit, as for every journaled write: a failed append
+            # unwinds the flip, and the caller's unit unwinds the delete.
+            async with self._write_readback_savepoint("retire_fed_reflection", begin="IMMEDIATE"):
+                cursor = await self._db.execute(
+                    "UPDATE thought SET lifecycle_status = ?, updated_at = ?, "
+                    "revision = revision + 1 "
+                    "WHERE thought_id = ? AND lifecycle_status = ?",
+                    (
+                        LifecycleStatus.ARCHIVED.value,
+                        datetime.datetime.now(datetime.UTC).isoformat(),
+                        reflection_id,
+                        LifecycleStatus.ACTIVE.value,
+                    ),
+                )
+                if cursor.rowcount == 0:
+                    current = await self._get_thought_row(reflection_id)
+                    if current is not None and self._is_active_and_unprotected(
+                        current, protected_priorities
+                    ):
+                        return reflection_id
+                    continue
+                if self._journal is not None:
+                    after_row = await self._get_thought_row(reflection_id)
+                    if after_row is None:
+                        raise ThoughtNotFoundError(reflection_id)
+                    before_image, before_damaged = self._journal_image(row)
+                    after_image, after_damaged = self._journal_image(after_row)
+                    delta: dict[str, object] = {"before": before_image, "after": after_image}
+                    damaged = tuple(dict.fromkeys((*before_damaged, *after_damaged)))
+                    if damaged:
+                        delta["damaged_columns"] = list(damaged)
+                    await self._journal.append(
+                        mutation_type="UPDATE_THOUGHT", target_id=reflection_id, delta=delta
+                    )
+        return None
+
+    def _reflection_protected_priorities(self, given: Sequence[str] | None) -> Sequence[str]:
+        """Resolve the priorities that protect a REFLECTION from retirement.
+
+        Args:
+            given: A set the caller resolved itself (``engrava gc``), or ``None``.
+
+        Returns:
+            ``given`` when there is one, else the store's hygiene policy's
+            ``protected_priorities``, else the policy defaults.
+
+        """
+        if given is not None:
+            return given
+        policy = self._hygiene_policy
+        if policy is None:
+            from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
+                HygienePolicyConfig as _HygienePolicyConfig,
+            )
+
+            policy = _HygienePolicyConfig()
+        return policy.protected_priorities
+
+    async def _reflection_row_to_retire(
+        self, reflection_id: str, source_ids: Sequence[str], protected_priorities: Sequence[str]
+    ) -> aiosqlite.Row | None:
+        """Re-read a collected REFLECTION and say whether this delete retires it now.
+
+        Args:
+            reflection_id: UUID of the collected REFLECTION.
+            source_ids: The targeted thoughts it was consolidated from.
+            protected_priorities: Priority values that protect a REFLECTION.
+
+        Returns:
+            The raw row, read now, when at least one source is gone and the row is
+            still ``ACTIVE`` and neither pinned nor of a protected priority;
+            otherwise ``None``.
+
+        """
+        if not await self._any_thought_gone(source_ids):
+            return None
+        row = await self._get_thought_row(reflection_id)
+        if row is None or not self._is_active_and_unprotected(row, protected_priorities):
+            return None
+        return row
+
+    def _journal_image(self, row: aiosqlite.Row) -> tuple[dict[str, object], tuple[str, ...]]:
+        """Build a thought's journal image from a raw row, the way a delete builds its before-image.
+
+        A payload column that cannot be decoded reads as empty, so a damaged
+        record can be journaled without any text the store could not read.
+
+        Args:
+            row: A raw ``thought`` row, as :meth:`_get_thought_row` returns it.
+
+        Returns:
+            The record as JSON, and the damaged payload columns (empty when none).
+
+        """
+        view_row, damaged = self._repair_view(row, self._row_payloads(row))
+        return self._row_to_thought(view_row).model_dump(mode="json"), damaged
+
     async def _delete_thought_atomic(
         self, thought_id: str, *, expectation: _DeleteExpectation | None = None
     ) -> _DeleteAtomicResult:
@@ -12548,6 +12813,19 @@ class SqliteEngravaCore:
         A refusal never reaches the child sweep. Callers that delete without
         an expectation pass none and see the behaviour above, unchanged.
 
+        **REFLECTIONs the thought fed are retired in the same unit.** Before the
+        parent ``DELETE`` the method collects the ``ACTIVE`` REFLECTIONs with a
+        ``CONSOLIDATED_FROM`` edge to the thought
+        (:meth:`_collect_fed_reflections`), because the edges go with the
+        children. After a ``DELETE`` that removed the row it retires them
+        (:meth:`_retire_fed_reflections`): each unprotected one is archived and
+        journaled inside this savepoint, so ``wrote_anything`` counts it. A
+        retirement that a trigger refuses is reported like a vetoed parent
+        ``DELETE``: the savepoint is rolled back (and a transaction this call
+        opened with it), the children stay attached, and ``deleted`` is
+        ``False``. A delete that removed nothing, or that raised, retires
+        nothing.
+
         Quarantine and cancellation handling wrap
         :meth:`_delete_thought_children_explicit`'s rather than duplicating
         it: if that call already quarantined the connection while unwinding
@@ -12571,10 +12849,12 @@ class SqliteEngravaCore:
         Returns:
             A :class:`_DeleteAtomicResult`. Its ``deleted`` is ``True`` if a
             thought row was deleted, ``False`` if no row matched
-            ``thought_id`` **or** a row matched but the delete removed
-            nothing (a ``RAISE(IGNORE)`` trigger, for one) — in both cases the
-            caller must treat this exactly like "nothing was deleted": no
-            vector purge, no journal append. Its ``wrote_anything`` is
+            ``thought_id``, or a row matched but the delete removed nothing
+            (a ``RAISE(IGNORE)`` trigger, for one), or the row was removed
+            but a trigger refused the retirement of a REFLECTION it fed. In
+            all these cases the caller must treat this exactly like "nothing
+            was deleted": no vector purge, no journal append. Its
+            ``wrote_anything`` is
             ``True`` if ``total_changes`` rose across the parent delete and
             the child sweep. Callers use it to decide whether they have
             anything of their own left to commit; ``deleted`` alone is not
@@ -12614,6 +12894,14 @@ class SqliteEngravaCore:
             )
             existed_before = await existence_cursor.fetchone() is not None
 
+            # Collected before the parent DELETE, because the edges that name
+            # these REFLECTIONs go with the thought's children.
+            fed = (
+                await self._collect_fed_reflections("SELECT ?", (thought_id,))
+                if existed_before
+                else {}
+            )
+
             guard, guard_params = self._thought_delete_guard(thought_id, expectation)
             changes_before = self._db.total_changes
             cursor = await self._db.execute(
@@ -12627,6 +12915,12 @@ class SqliteEngravaCore:
             await self._refuse_a_thought_that_moved(
                 thought_id, guard, guard_params, expectation, deleted=deleted
             )
+
+            # Retirement runs only for a row the parent DELETE removed, and
+            # after it: a trigger on ``thought`` saw every REFLECTION as it was.
+            # A REFLECTION a trigger refuses to retire vetoes the delete, which
+            # then takes the rollback branch below, as a vetoed parent DELETE does.
+            deleted = deleted and await self._retire_fed_reflections(fed) is None
 
             if deleted or not existed_before:
                 # Either the parent delete actually succeeded, or
@@ -12654,12 +12948,13 @@ class SqliteEngravaCore:
                 wrote_anything = self._db.total_changes > changes_before
             else:
                 # existed_before and not deleted: the row was there and the
-                # DELETE still matched zero rows. Roll the savepoint back
-                # instead of sweeping the children: this discards the DELETE
-                # and any write made inside this savepoint since it began
-                # (e.g. an audit insert by a trigger), so ``wrote_anything``
-                # is ``False`` here, and skipping the sweep is what keeps the
-                # parent's children attached to it.
+                # DELETE still matched zero rows, or a REFLECTION's retirement
+                # was refused by a trigger and vetoed the delete. Roll the
+                # savepoint back instead of sweeping the children: this
+                # discards the DELETE and any write made inside this savepoint
+                # since it began (e.g. an audit insert by a trigger), so
+                # ``wrote_anything`` is ``False`` here, and skipping the sweep
+                # is what keeps the parent's children attached to it.
                 wrote_anything = False
                 await self._db.execute("ROLLBACK TO delete_thought_atomic")
                 await self._db.execute("RELEASE delete_thought_atomic")
@@ -13807,6 +14102,15 @@ class SqliteEngravaCore:
           non-NULL ``archived_at_cycle`` (i.e. archived *by hygiene*) are ever
           auto-GC'd — a TTL/manually-archived thought (``archived_at_cycle`` is
           ``None``) is left alone.
+        * **GC retires the REFLECTIONs a collected thought fed.** Each delete
+          archives the ``ACTIVE`` REFLECTIONs consolidated from the collected
+          thought that are not pinned or protected, in the delete's own unit, as
+          :meth:`delete_thought` does; a trigger that refuses such a retirement
+          keeps the thought, and ``gc_count`` does not count it. This is separate
+          from the orphan-REFLECTION sweep that runs before the deletes: the sweep
+          retires a REFLECTION none of whose sources is live, whether or not a
+          delete follows, and its retirements stay even when every delete is
+          vetoed.
         * **Two restore windows.** GC requires a hygiene-archived thought to
           be old enough *cognitively* (the cycle window,
           ``gc_min_archive_age_cycles``) **and**, while

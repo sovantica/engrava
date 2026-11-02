@@ -1082,6 +1082,16 @@ class LifecycleService:
         full ``before`` snapshot — GC reclaims the live working set, it does not
         erase the content from the append-only journal.
 
+        **Each delete also retires the REFLECTIONs the thought fed.** The
+        ``ACTIVE`` REFLECTIONs consolidated from the deleted thought that are not
+        pinned or protected are archived inside the delete's own unit (see
+        :meth:`SqliteEngravaCore._delete_thought_atomic`), even while their other
+        sources are live. A trigger that refuses such a retirement keeps the
+        thought: the delete reports ``deleted=False`` and ``gc_count`` does not
+        count it. The sweep above is separate: it runs before any delete, counts
+        in ``retired_count``, and its retirements stay when every delete is
+        vetoed.
+
         Args:
             policy: The active hygiene policy (windows, cap, protected priorities).
             current_cycle: The current cycle (drives the cycle-window check).

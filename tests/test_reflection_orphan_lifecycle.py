@@ -256,19 +256,44 @@ class TestOrphanRetire:
     async def test_hard_deleted_sources_retires_dreaming_reflection(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Hard-deleting every source cascades its edges away; the sweep retires it.
+        """The first hard delete of a source retires the REFLECTION; the sweep has nothing left.
 
-        Reproduces the defect directly: deleting a source thought removes its
-        ``CONSOLIDATED_FROM`` edge with it (cascade), so the sweep's old
-        ``if not source_statuses: continue`` guard left a REFLECTION like this
-        ``ACTIVE`` forever. The fix treats a dreaming-sourced REFLECTION with
-        no remaining edges as fully orphaned, the same as one whose sources
-        are all non-ACTIVE.
+        Deleting a source thought removes its ``CONSOLIDATED_FROM`` edge with it
+        (cascade), so a sweep that only looked at live sources would leave a
+        REFLECTION like this ``ACTIVE`` forever. A hard delete now retires the
+        REFLECTIONs the thought fed in the same unit, so the REFLECTION is
+        ``ARCHIVED`` after the first delete, while the second source is still
+        live, and the sweep that follows retires nothing.
         """
         rid, sources = await _seed_reflection(store)
-        for sid in sources:
-            await store.delete_thought(sid)
+        await store.delete_thought(sources[0])
+        assert await _raw_lifecycle(store, rid) == "ARCHIVED"
+        await store.delete_thought(sources[1])
         # The cascade really did remove both edges -- not a vacuous orphan.
+        assert await store.consolidated_source_statuses(rid) == []
+
+        retired = await store.retire_orphan_reflections()
+
+        assert retired == 0
+        assert await _raw_lifecycle(store, rid) == "ARCHIVED"
+
+    async def test_legacy_hard_deleted_sources_are_retired_by_the_sweep(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """A REFLECTION whose sources were hard-deleted before the delete retired it is swept.
+
+        Seeds the state an older release left behind: every source row and every
+        ``CONSOLIDATED_FROM`` edge removed with plain SQL, the dreaming-created
+        REFLECTION still ``ACTIVE``. A dreaming-sourced REFLECTION with no
+        remaining edges is fully orphaned, the same as one whose sources are all
+        non-ACTIVE, and the sweep retires it.
+        """
+        rid, sources = await _seed_reflection(store)
+        await store._db.execute("DELETE FROM edge WHERE from_thought_id = ?", (rid,))
+        for sid in sources:
+            await store._db.execute("DELETE FROM thought WHERE thought_id = ?", (sid,))
+        await store._db.commit()
+        assert await _raw_lifecycle(store, rid) == "ACTIVE"
         assert await store.consolidated_source_statuses(rid) == []
 
         retired = await store.retire_orphan_reflections()

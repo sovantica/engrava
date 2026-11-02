@@ -71,7 +71,8 @@ Walking the journey:
    a pile of observations into fewer, higher-level memories. (A REFLECTION whose
    source cluster later leaves the active set (or is hard-deleted) is
    automatically retired, unless it is pinned or protected, so a stale summary
-   can't resurface; see the [orphan sweep](#orphan-sweep).)
+   can't resurface; so is an unprotected one that summarised a thought that is
+   hard-deleted, even while its other members stay live; see the [orphan sweep](#orphan-sweep).)
 6. **How it shows up in retrieval.** All of this changes future
    [hybrid search](search.md) *mechanically*: the P1 memory ranks higher via the
    priority signal, any new edges feed the opt-in graph signal, and reflections
@@ -827,6 +828,21 @@ first:
   no edges that was not created by dreaming (for example built directly
   through the API) is left alone, the same defensive guard that has always
   kept a malformed or legacy zero-edge REFLECTION from being wrongly swept.
+
+**A hard delete retires the REFLECTIONs the thought fed.** When a thought is hard-deleted
+(`delete_thought()`, the TTL `delete` strategy, Memory Hygiene's GC stage or `engrava gc`),
+every unprotected `ACTIVE` REFLECTION with a `CONSOLIDATED_FROM` edge to it is retired in the same
+atomic step as the delete, in any scope and whoever created it, even while the cluster's
+other members are still live: a summary must not keep ranking for text that was deleted.
+The retirement bumps the REFLECTION's `revision` and, with the journal on, appends an
+`UPDATE_THOUGHT` entry. A pinned REFLECTION, or one at a priority in `protected_priorities`,
+stays `ACTIVE` and keeps the deleted member's text; pin a summary only when you want that.
+The next consolidation run can form a new REFLECTION from the members that remain.
+Retirement is not erasure: search never returns the retired REFLECTION, with or without
+`include_archived=True`, but its row still holds the text and stays readable through
+`get_thought()`, `list_thoughts()` and MindQL. To remove the text, delete the retired
+REFLECTION too (`engrava gc` collects it). A trigger that refuses the retirement refuses
+the delete as well, so a delete that is vetoed, or fails, retires nothing.
 
 A REFLECTION's centroid follows the same rule. When a member is re-embedded, the
 centroid is recomputed from the members that are in the REFLECTION's scope; a member

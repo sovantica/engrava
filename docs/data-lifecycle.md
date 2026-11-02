@@ -281,6 +281,8 @@ snapshot file made after the delete but before you rotate it out, nor
 deleted-but-still-cached state on a remote embedding provider that received
 the original text: evaluate each against your own threat model.
 
+An `ACTIVE` REFLECTION consolidated from a deleted thought is retired by the delete (archived, not erased) unless it is pinned or at a protected priority, and either way keeps the thought's text in its content until it is collected or deleted too: see [Dreaming: Orphan sweep](dreaming.md#orphan-sweep).
+
 > **A database below the core-12 schema can carry a deleted thought's
 > `embedding` row.** That schema has no `ON DELETE CASCADE` on `embedding`, so
 > a delete made by an older engrava build could leave the row, vector
