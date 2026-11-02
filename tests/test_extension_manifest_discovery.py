@@ -158,11 +158,12 @@ def test_an_entry_point_that_fails_to_load_is_skipped_with_a_warning(
     assert _names(found) == ["fixture-first", "fixture-second"]
     records = _warnings(caplog)
     assert len(records) == 1
-    assert records[0].getMessage() == (
-        f"Failed to load extension manifest 'broken' from group {OTHER_GROUP!r}."
+    message = records[0].getMessage()
+    assert message.startswith(
+        f"Failed to load extension manifest 'broken' from group {OTHER_GROUP!r}: "
     )
-    assert records[0].exc_info is not None
-    assert cause in str(records[0].exc_info[1])
+    assert records[0].exc_info is None
+    assert cause in message
 
 
 @pytest.mark.parametrize(

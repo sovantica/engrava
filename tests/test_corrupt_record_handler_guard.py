@@ -85,7 +85,6 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "fixed text",
         typed=True,
     ),
-    ("engrava/cli/main.py", "_close_quietly"): Allowed("closes the CLI's own aiosqlite connection"),
     ("engrava/cli/memory_commands.py", "_opened_full_store"): Allowed(
         "closes the store the CLI built itself (no overrides) while the real error propagates"
     ),
@@ -144,8 +143,9 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "runs engrava's own recreate step; re-raises its error, which only a cancellation "
         "delivered to the cleanup outranks (chained from it)"
     ),
-    ("engrava/infrastructure/sqlite/engrava_core.py", "_close_quietly"): Allowed(
-        "closes the store's own aiosqlite connection"
+    ("engrava/infrastructure/sqlite/core/_cleanup.py", "_close_quietly"): Allowed(
+        "closes the caller's own aiosqlite connection (the store's, the service manager's or the "
+        "CLI's)"
     ),
     ("engrava/infrastructure/sqlite/engrava_core.py", "SqliteEngravaCore._drain_shielded"): Allowed(
         "reads the result of a finished asyncio waiter task"

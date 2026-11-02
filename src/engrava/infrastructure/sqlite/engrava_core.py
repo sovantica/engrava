@@ -136,6 +136,7 @@ from engrava.domain.scope import (
     scope_key_of_value,
     scope_of,
 )
+from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.aiosqlite_connect import (
     connect,
     read_only_uri,
@@ -148,6 +149,9 @@ from engrava.infrastructure.sqlite.contention import (
     VECTOR_INDEX_SETUP_STEP,
     ContentionBudget,
     is_busy_error,
+)
+from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_quietly as _close_quietly,  # noqa: PLC0414
 )
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
@@ -1345,63 +1349,6 @@ class _AccessBuffer:
 
         """
         return dict(self._pending)
-
-
-async def _close_quietly(conn: aiosqlite.Connection) -> None:
-    """Close *conn*, logging rather than raising if the close itself fails.
-
-    Cleanup code that closes a connection while another exception -- or a
-    cancellation -- is already propagating must not let a failure in the
-    close itself replace what the caller actually needs to see: a bare
-    ``raise`` after an unconditional ``await conn.close()`` only re-raises
-    the original error when that close *succeeds*. If the close itself
-    raises, its exception becomes the one that propagates and the original
-    -- a ``ConfigError``, a ``JournalIntegrityError``, an
-    ``asyncio.CancelledError`` -- is lost. A close failure is real
-    information, but it belongs logged underneath the original error, not
-    raised in front of it. **Use this for cleanup that closes a connection
-    while another exception -- or a cancellation -- is already
-    propagating.** A close on the ordinary success path, where a close
-    failure is the only thing there is to report, should propagate
-    normally instead of coming through here -- routing it through this
-    helper would silently turn a genuine close failure into a
-    successful-looking outcome. ``service_manager.py`` imports this same
-    function rather than defining its own. The CLI layer has the same rule
-    under the same name in :mod:`engrava.cli.main` -- not shared as one
-    function across the CLI/infrastructure boundary, but copied rather
-    than re-derived.
-
-    ``await conn.close()`` is itself a suspension point, so a bare
-    ``try/except Exception`` around it has the identical gap this whole
-    helper exists to close: a cancellation arriving while the close is
-    in flight is a ``BaseException``, skips that handler, and can leave
-    the close abandoned mid-way with aiosqlite's non-daemon worker thread
-    still alive. The close is run as its own task and shielded so that
-    cancelling *this* coroutine does not also cancel the close itself;
-    the shield alone would not be enough, though, since it only stops the
-    cancellation from reaching the close, not from being re-thrown into
-    this coroutine before the close finishes running. So on cancellation
-    this explicitly awaits the same task again -- now cancellation-proof,
-    since a second throw only happens on an explicit second
-    ``cancel()`` -- to hold this coroutine (and so whatever awaits it,
-    keeping the event loop alive) open until the real close has actually
-    completed, before letting the cancellation propagate.
-
-    Args:
-        conn: The aiosqlite connection to close.
-
-    """
-    try:
-        close_task = asyncio.ensure_future(conn.close())
-        await asyncio.shield(close_task)
-    except asyncio.CancelledError:
-        try:
-            await close_task
-        except Exception:
-            logger.warning("Error closing connection during cleanup", exc_info=True)
-        raise
-    except Exception:
-        logger.warning("Error closing connection during cleanup", exc_info=True)
 
 
 def _validate_provider_cycle(value: object) -> int:
@@ -3274,11 +3221,13 @@ class SqliteEngravaCore:
                 "body's exception was propagating: %s",
                 str(error),
             )
-        except Exception:
+        except Exception as close_exc:  # noqa: BLE001
             logger.warning(
                 "Error closing connection in __aexit__ while the context "
-                "body's exception was propagating",
-                exc_info=True,
+                "body's exception was propagating: %s; stack (file:line in function, "
+                "not a full exception-chain rendering):\n%s",
+                _describe_for_log(close_exc),
+                _frame_only_stack(close_exc),
             )
 
     @staticmethod
@@ -4159,8 +4108,7 @@ class SqliteEngravaCore:
                     await self._db.rollback()
                 except BaseException as unwind_exc:
                     await self._quarantine_connection(
-                        f"{name} could not roll back after failing to open its own "
-                        f"unit: {exc!r}: {unwind_exc!r}"
+                        f"{name} could not roll back after failing to open its own unit"
                     )
                     if isinstance(unwind_exc, asyncio.CancelledError):
                         raise
@@ -4355,9 +4303,7 @@ class SqliteEngravaCore:
                 if opened_transaction:
                     await self._db.rollback()
             except BaseException as unwind_exc:
-                await self._quarantine_connection(
-                    f"{name} could not unwind its savepoint after {exc!r}: {unwind_exc!r}"
-                )
+                await self._quarantine_connection(f"{name} could not unwind its savepoint")
                 if isinstance(unwind_exc, asyncio.CancelledError):
                     raise
                 raise exc from unwind_exc
@@ -4474,7 +4420,7 @@ class SqliteEngravaCore:
             await self._db.rollback()
         except BaseException as rollback_exc:
             await self._quarantine_connection(
-                f"rollback after {exc!r} also failed: {rollback_exc!r}"
+                "the rollback of a transaction this call opened also failed"
             )
             if isinstance(rollback_exc, asyncio.CancelledError):
                 raise
@@ -4569,10 +4515,12 @@ class SqliteEngravaCore:
         """
         try:
             task.result()
-        except BaseException:
+        except BaseException as close_exc:  # noqa: BLE001
             logger.warning(
-                "close() failed while a cancellation was already pending",
-                exc_info=True,
+                "close() failed while a cancellation was already pending: %s; stack "
+                "(file:line in function, not a full exception-chain rendering):\n%s",
+                _describe_for_log(close_exc),
+                _frame_only_stack(close_exc),
             )
 
     async def _abandon_expired_close(self, task: asyncio.Task[None]) -> None:
@@ -4758,8 +4706,7 @@ class SqliteEngravaCore:
                 await self._db.rollback()
             except BaseException as rollback_exc:
                 await self._quarantine_connection(
-                    f"commit failed and the compensating rollback also failed: "
-                    f"{exc!r}; rollback error: {rollback_exc!r}"
+                    "commit failed and the compensating rollback also failed"
                 )
                 if isinstance(rollback_exc, asyncio.CancelledError):
                     raise
@@ -7984,7 +7931,7 @@ class SqliteEngravaCore:
                 # A damaged stored record is a store-integrity error, not a
                 # failure of this child: it is never skipped or logged away.
                 raise
-            except Exception:
+            except Exception as child_exc:
                 if self._connection_quarantined:
                     # Non-continuable regardless of on_error: a unit's own
                     # unwind failed while persisting this child (see
@@ -7994,18 +7941,23 @@ class SqliteEngravaCore:
                     # original error through -- logged first under "log",
                     # which would otherwise swallow it.
                     if on_error == "log":
-                        logger.exception(
+                        logger.error(  # noqa: TRY400 -- exception() would render the exception again
                             "derived-record persistence quarantined the connection "
-                            "for source %s; aborting remaining children",
+                            "for source %s; aborting remaining children: %s; stack "
+                            "(file:line in function, not a full exception-chain rendering):\n%s",
                             ctx.source_thought_id,
+                            _describe_for_log(child_exc),
+                            _frame_only_stack(child_exc),
                         )
                     raise
                 if on_error == "raise":
                     raise
                 logger.warning(
-                    "derived-record persistence failed for source %s; continuing",
+                    "derived-record persistence failed for source %s; continuing: %s; stack "
+                    "(file:line in function, not a full exception-chain rendering):\n%s",
                     ctx.source_thought_id,
-                    exc_info=True,
+                    _describe_for_log(child_exc),
+                    _frame_only_stack(child_exc),
                 )
                 skipped += 1
             else:
@@ -8082,13 +8034,15 @@ class SqliteEngravaCore:
             # ``on_error`` says (nothing has been written yet): it is a store-integrity
             # error, not a producer failure.
             raise
-        except Exception:
+        except Exception as producer_exc:
             if on_error == "raise":
                 raise
             logger.warning(
-                "derive_records failed for source %s; skipping derivation",
+                "derive_records failed for source %s; skipping derivation: %s; stack "
+                "(file:line in function, not a full exception-chain rendering):\n%s",
                 ctx.source_thought_id,
-                exc_info=True,
+                _describe_for_log(producer_exc),
+                _frame_only_stack(producer_exc),
             )
             return None
         if len(collected) > cap:
@@ -12430,8 +12384,7 @@ class SqliteEngravaCore:
                 # awaits nothing internally (every step is synchronous), so
                 # this call itself cannot be interrupted partway.
                 await self._quarantine_connection(
-                    f"delete_thought_children could not unwind its savepoint "
-                    f"after {exc!r}: {unwind_exc!r}"
+                    "delete_thought_children could not unwind its savepoint"
                 )
                 if isinstance(unwind_exc, asyncio.CancelledError):
                     # A cancellation arriving during the unwind always wins
@@ -13001,8 +12954,7 @@ class SqliteEngravaCore:
                 # quarantine it rather than guess, mirroring
                 # _delete_thought_children_explicit's own handling.
                 await self._quarantine_connection(
-                    f"delete_thought_atomic could not unwind its savepoint "
-                    f"after {exc!r}: {unwind_exc!r}"
+                    "delete_thought_atomic could not unwind its savepoint"
                 )
                 if isinstance(unwind_exc, asyncio.CancelledError):
                     raise

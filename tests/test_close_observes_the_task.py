@@ -194,7 +194,7 @@ async def test_a_close_failure_under_a_drain_cancellation_is_logged_not_raised(
 
     The cancellation is what ``close()`` raises; the failure is retrieved from
     the task, so asyncio has nothing to report, and it is logged with its
-    exception because that log line is the only trace of it.
+    description because that log line is the only trace of it.
     """
     store, conn, gate = await _make_store(monkeypatch, fail_message="physical close failed")
     try:
@@ -205,9 +205,8 @@ async def test_a_close_failure_under_a_drain_cancellation_is_logged_not_raised(
         assert loop_errors.unretrieved() == []
         records = _failure_logs(caplog)
         assert len(records) == 1
-        assert records[0].exc_info is not None
-        assert isinstance(records[0].exc_info[1], RuntimeError)
-        assert str(records[0].exc_info[1]) == "physical close failed"
+        assert records[0].exc_info is None
+        assert f"{_FAILURE_LOG}: RuntimeError: physical close failed;" in records[0].getMessage()
         assert gate.calls == 1
         assert await _worker_stopped(conn)
     finally:

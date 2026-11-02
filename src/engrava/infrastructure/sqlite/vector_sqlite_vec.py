@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Final
 
 from engrava.config_validation import require_positive_int
 from engrava.domain.exceptions import CorruptRecordError, WriteContentionError
+from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.contention import (
     VECTOR_INDEX_REBUILD_STEP,
     VECTOR_INDEX_SETUP_STEP,
@@ -761,8 +762,13 @@ async def _roll_back_quietly(db: aiosqlite.Connection) -> None:
         await db.rollback()
     except CorruptRecordError:
         raise
-    except Exception:
-        logger.warning("Rolling back the sqlite-vec index update failed", exc_info=True)
+    except Exception as rollback_exc:  # noqa: BLE001
+        logger.warning(
+            "Rolling back the sqlite-vec index update failed: %s; stack (file:line in "
+            "function, not a full exception-chain rendering):\n%s",
+            _describe_for_log(rollback_exc),
+            _frame_only_stack(rollback_exc),
+        )
 
 
 async def purge_orphan_vectors(db: aiosqlite.Connection) -> int:

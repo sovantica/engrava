@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from engrava.config_validation import ConfigError
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 
 if TYPE_CHECKING:
     from engrava.domain.manifest import ExtensionManifest
@@ -97,10 +98,12 @@ def discover_manifests(
                 msg = f"Failed to load extension manifest {ep.name!r} from group {group!r}: {exc}"
                 raise ConfigError(msg) from exc
             logger.warning(
-                "Failed to load extension manifest %r from group %r.",
+                "Failed to load extension manifest %r from group %r: %s; stack (file:line "
+                "in function, not a full exception-chain rendering):\n%s",
                 ep.name,
                 group,
-                exc_info=True,
+                _describe_for_log(exc),
+                _frame_only_stack(exc),
             )
             continue
         if strict:

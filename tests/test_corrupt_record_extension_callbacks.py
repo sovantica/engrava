@@ -580,7 +580,7 @@ class TestACreationThatMeetsADamagedRecord:
         assert record.exc_info is None
         assert all(SENTINEL not in line for line in log.formatted())
 
-    async def test_an_ordinary_creation_failure_keeps_its_logged_traceback_in_close_all(
+    async def test_an_ordinary_creation_failure_keeps_its_logged_description_in_close_all(
         self, tmp_path: Path, log: RecordingHandler
     ) -> None:
         def factory(service_name: str) -> None:
@@ -607,4 +607,5 @@ class TestACreationThatMeetsADamagedRecord:
         await closer
 
         [record] = _manager_warnings(log)
-        assert record.exc_info is not None
+        assert record.exc_info is None
+        assert "RuntimeError: plain failure" in log.format(record)

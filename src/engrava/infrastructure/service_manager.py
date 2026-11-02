@@ -34,6 +34,7 @@ from engrava.config import (
 )
 from engrava.config_validation import ConfigError
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.contention import ContentionBudget
 from engrava.infrastructure.sqlite.engrava_core import (
@@ -584,8 +585,15 @@ class EngravaManager:
                 await store.close()
             except asyncio.CancelledError as exc:
                 pending_cancellation = exc
-            except Exception:  # one store's close failure must not abort closing the rest
-                logger.warning("Error closing store %r", name, exc_info=True)
+            # One store's close failure must not abort closing the rest.
+            except Exception as close_exc:  # noqa: BLE001
+                logger.warning(
+                    "Error closing store %r: %s; stack (file:line in function, not a full "
+                    "exception-chain rendering):\n%s",
+                    name,
+                    _describe_for_log(close_exc),
+                    _frame_only_stack(close_exc),
+                )
             finally:
                 async with self._lock:
                     # Only drop the entry this call actually closed. A name
@@ -1023,8 +1031,15 @@ class EngravaManager:
                 str(error),
             )
             return None
-        except Exception:  # one failed creation must not abort waiting for the rest
-            logger.warning("Error awaiting in-flight creation of service %r", name, exc_info=True)
+        # One failed creation must not abort waiting for the rest.
+        except Exception as creation_exc:  # noqa: BLE001
+            logger.warning(
+                "Error awaiting in-flight creation of service %r: %s; stack (file:line in "
+                "function, not a full exception-chain rendering):\n%s",
+                name,
+                _describe_for_log(creation_exc),
+                _frame_only_stack(creation_exc),
+            )
             return None
 
     @staticmethod
@@ -1083,5 +1098,12 @@ class EngravaManager:
         """
         try:
             await store.close()
-        except Exception:  # the exception that stopped the publication is what propagates
-            logger.warning("Error closing unpublished store for service %r", name, exc_info=True)
+        # The exception that stopped the publication is what propagates.
+        except Exception as close_exc:  # noqa: BLE001
+            logger.warning(
+                "Error closing unpublished store for service %r: %s; stack (file:line in "
+                "function, not a full exception-chain rendering):\n%s",
+                name,
+                _describe_for_log(close_exc),
+                _frame_only_stack(close_exc),
+            )

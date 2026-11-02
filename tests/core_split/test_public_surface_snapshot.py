@@ -43,6 +43,7 @@ RE_EXPORTS = frozenset(
         "_LatencyRingBuffer",
         "_SUPPRESS_SEARCH_METRICS",
         "_run_cleanup_step_quietly",
+        "_close_quietly",
         "CORE_SCHEMA_HEAD_VERSION",
         "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
         "_FK_RECREATE_TARGET_VERSION",

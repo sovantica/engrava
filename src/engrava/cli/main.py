@@ -58,6 +58,9 @@ from engrava.domain.dreaming import CENTROID_MODEL_NAME
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.hooks import MindQLExtension
 from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
+from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_quietly as _close_connection_quietly,
+)
 from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
 from engrava.infrastructure.sqlite.core.restore_epoch import (
     RESTORE_EPOCH_METADATA_KEY,
@@ -156,107 +159,42 @@ _REVISION_FLOOR_TABLE = "temp._restore_revision_floor"
 # ------------------------------------------------------------------
 
 
+def _log_close_failure(close_exc: Exception) -> None:
+    """Log a failed cleanup close as a description and a frame-only stack, under the CLI logger."""
+    logger.warning(
+        "Error closing connection during cleanup: %s; stack (file:line "
+        "in function, not a full exception-chain rendering):\n%s",
+        _describe_for_log(close_exc),
+        _frame_only_stack(close_exc),
+    )
+
+
 async def _close_quietly(conn: Any) -> None:  # noqa: ANN401
     """Close *conn*, logging rather than raising if the close itself fails.
 
     Cleanup code that closes a connection while another exception -- or a
     cancellation -- is already propagating must not let a failure in the
-    close itself replace what the caller actually needs to see: a bare
-    ``raise`` after an unconditional ``await conn.close()`` only re-raises
-    the original error when that close *succeeds*. If the close itself
-    raises, its exception becomes the one that propagates and the original
-    -- a ``sqlite3.DatabaseError``, a ``ClickException``, an
-    ``asyncio.CancelledError`` -- is lost. A close failure is real
-    information, but it belongs logged underneath the original error, not
-    raised in front of it. Every place in this module that closes a
-    connection during cleanup (as opposed to on the ordinary success path,
-    where a close failure is the only thing to report) goes through this
-    rather than re-deriving the same try/except. The infrastructure layer
-    has the same rule under the same name in
-    :mod:`engrava.infrastructure.sqlite.engrava_core` -- not shared as one
-    function across the CLI/infrastructure boundary, but copied rather
-    than re-derived.
+    close itself replace what the caller actually needs to see: a close
+    failure is real information, but it belongs logged underneath the
+    original error, not raised in front of it. Every place in this module
+    that closes a connection during cleanup (as opposed to on the ordinary
+    success path, where a close failure is the only thing to report) goes
+    through this.
 
-    ``await conn.close()`` is itself a suspension point, so a bare
-    ``try/except Exception`` around it has the identical gap this whole
-    helper exists to close: a cancellation arriving while the close is
-    in flight is a ``BaseException``, skips that handler, and can leave
-    the close abandoned mid-way with aiosqlite's non-daemon worker thread
-    still alive. The close is run as its own task and shielded so that
-    cancelling *this* coroutine does not also cancel the close itself;
-    the shield alone would not be enough, though, since it only stops the
-    cancellation from reaching the close, not from being re-thrown into
-    this coroutine before the close finishes running. So on cancellation
-    this explicitly awaits the same task again -- now cancellation-proof,
-    since a second throw only happens on an explicit second
-    ``cancel()`` -- to hold this coroutine (and so whatever awaits it,
-    keeping the event loop alive) open until the real close has actually
-    completed, before letting the cancellation propagate.
-
-    **The warning below does not pass ``exc_info=True``.** This function is
-    reached by the memory verbs' own bare/default store tier
-    (``remember`` / ``recall`` / ``link`` with no ``--config``, via
-    ``_opened_db`` above), not just the other built-ins this module owns.
-    ``exc_info=True`` would ask the standard library's traceback formatter
-    to render the close exception through its own overridable ``__str__``,
-    and that formatter wraps its own rendering in a bare ``except``, which
-    absorbs a ``KeyboardInterrupt`` or ``SystemExit`` raised during that
-    render instead of propagating it. ``_frame_only_stack`` and
-    ``_describe_exception``, shared with :mod:`engrava.cli.memory_commands`
-    through :mod:`engrava.cli.exception_reporting` (see that module's own
-    docstring for why they live there), are used instead: the
-    frame-only stack gives "where" without touching the close exception's
-    own formatting at all, and the description gives "why" -- an ordinary
-    ``PermissionError``, a full disk, a locked file -- through the same
-    single, guarded, non-absorbing read
-    :func:`~engrava.cli.exception_reporting._describe_exception` performs,
-    once, never a second render of anything.
+    This is a delegate: the shield-and-redraw close, the cancellation
+    handling and the post-failure suspension point all live in
+    :func:`~engrava.infrastructure.sqlite.core._cleanup._close_quietly`,
+    the one implementation the store and the service manager use too. Only
+    the log record is the CLI's own, passed in as ``log_failure``, so the
+    warning keeps this module's logger. It carries the close exception's
+    description and a frame-only stack, never ``exc_info=True`` (see
+    :mod:`engrava.infrastructure.exception_text` for why).
 
     Args:
         conn: The aiosqlite connection to close.
 
     """
-    try:
-        close_task = asyncio.ensure_future(conn.close())
-        await asyncio.shield(close_task)
-    except asyncio.CancelledError:
-        try:
-            await close_task
-        except Exception as close_exc:  # noqa: BLE001
-            logger.warning(
-                "Error closing connection during cleanup: %s; stack (file:line "
-                "in function, not a full exception-chain rendering):\n%s",
-                _describe_for_log(close_exc),
-                _frame_only_stack(close_exc),
-            )
-        raise
-    except Exception as close_exc:  # noqa: BLE001
-        logger.warning(
-            "Error closing connection during cleanup: %s; stack (file:line "
-            "in function, not a full exception-chain rendering):\n%s",
-            _describe_for_log(close_exc),
-            _frame_only_stack(close_exc),
-        )
-        # A real OS SIGINT delivered here -- after the warning above was
-        # already logged -- would otherwise be absorbed instead of
-        # aborting. `asyncio.run()`'s own SIGINT handler (see `asyncio.runners.Runner`)
-        # does not raise anything into this coroutine: on the first Ctrl-C it
-        # only calls the main task's `cancel()`, which *requests* a
-        # `CancelledError` but only actually throws one in at this
-        # coroutine's *next* suspension point. Nothing above this line
-        # suspends -- `_describe_exception`, `_frame_only_stack`, and
-        # `logger.warning` are all synchronous -- so a synchronous function
-        # simply cannot observe a pending cancellation at all; without an
-        # `await` here, this function would return normally, the caller's
-        # `raise` would re-raise the original error object, and the request
-        # to cancel would be silently dropped once this task finishes. This
-        # `await asyncio.sleep(0)` is a real suspension point purely to give
-        # that pending cancellation somewhere to be delivered -- it does not
-        # sleep in the timer sense, it just returns control to the event
-        # loop for one iteration, which is exactly when `Task.__step` checks
-        # for and throws in a cancellation that was requested while this
-        # coroutine was running synchronously.
-        await asyncio.sleep(0)
+    await _close_connection_quietly(conn, log_failure=_log_close_failure)
 
 
 async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
@@ -273,13 +211,9 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
     see.
 
     Delegates the actual shield-then-redraw mechanics to the infrastructure
-    layer's :func:`~engrava.infrastructure.sqlite.engrava_core._run_cleanup_step_quietly`
-    rather than re-deriving them here: unlike :func:`_close_quietly` -- which
-    is copied, not shared, between this module and the infrastructure layer --
-    there is no import cycle blocking a shared helper here, so this uses it
-    directly instead of adding a third copy of the same technique. Only the
-    logging shape is CLI-specific (``_describe_exception``/
-    ``_frame_only_stack`` instead of a bare ``exc_info=True``), so that is the
+    layer's :func:`~engrava.infrastructure.sqlite.core._cleanup._run_cleanup_step_quietly`
+    rather than re-deriving them here, as :func:`_close_quietly` does with its
+    close counterpart. Only the logger is CLI-specific, so the log call is the
     one thing passed in.
 
     Args:

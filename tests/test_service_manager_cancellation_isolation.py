@@ -752,9 +752,11 @@ class TestCancellationStaysWithTheCancelledCaller:
         await _close_all_outcome(closer)
         assert any(
             record.name == service_manager_module.__name__
-            and record.getMessage() == f"Error awaiting in-flight creation of service {_SERVICE!r}"
-            and record.exc_info is not None
-            and record.exc_info[1] is failure
+            and record.getMessage().startswith(
+                f"Error awaiting in-flight creation of service {_SERVICE!r}: "
+                f"RuntimeError: schema setup failed; stack ("
+            )
+            and record.exc_info is None
             for record in caplog.records
         )
         assert mgr._stores == {}

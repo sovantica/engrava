@@ -1320,6 +1320,27 @@ errors read as before.
 
 **What you see.** See [CLI](cli.md) and [Data lifecycle](data-lifecycle.md).
 
+**Behaviour change: the library logs a failure as a description and a stack, and a quarantine reason no longer quotes
+the exceptions.**
+
+**Who is affected.** Anything that reads the library's failure logs for cleanup and "log and carry on" failures, or
+reads `exc_info` off those records, and anything that matches the text of a `ConnectionQuarantinedError` message.
+
+**What changed.** Fourteen library log calls that carried a full traceback now carry the exception's type and text and a
+plain file, line and function stack instead, and their records have no `exc_info`: a connection that fails to close
+during cleanup, a store's `async with` that fails to close while the body's exception propagates, a close that fails
+under a pending cancellation, a derived record or its producer failing under `on_error="log"`, a failed rollback of a
+sqlite-vec index update, a service manager's failed close or failed in-flight creation, and an extension manifest that
+fails to load. Each message keeps its leading text, so a search for it still finds it. An exception whose `__str__`
+raises is described by a fixed placeholder, and a `KeyboardInterrupt` raised while describing one propagates instead of
+being absorbed by the logging module. The six places that quarantine a connection after a failed unwind now use a
+fixed reason that names the failed step. It no longer quotes the original error and the unwind error, which stay on the
+exception chain of the call that triggered the quarantine, and an exception whose `__repr__` raises no longer stops the
+quarantine.
+
+**What you see.** Read the type and text of a logged failure from the message, not from `exc_info`. See
+[Error Handling](error-handling.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.
