@@ -153,7 +153,13 @@ from engrava.mindql.executor import (
     ReadOnlyAccessor,
     ReadOnlyCursor,
 )
-from engrava.mindql.parser import MindQLCommand, MindQLParseError, MindQLQuery, parse
+from engrava.mindql.parser import (
+    MindQLAssignment,
+    MindQLCommand,
+    MindQLParseError,
+    MindQLQuery,
+    parse,
+)
 
 __all__ = [
     "ActionNotFoundError",
@@ -239,6 +245,7 @@ __all__ = [
     "MaxCycleProvider",
     "MetadataFilter",
     "MetricsConfig",
+    "MindQLAssignment",
     "MindQLCommand",
     "MindQLExecutor",
     "MindQLExtension",

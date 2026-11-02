@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.mindql.parser import (
+    MUTATION_COMMANDS,
     BoolExpr,
     Comparison,
     InCondition,
@@ -858,7 +859,10 @@ class MindQLExecutor:
                 temporal predicate on a table without valid-time columns, a
                 SELECT passthrough whose raw SQL is not a string or not a
                 single SELECT statement, an unregistered extension command,
-                and an unsupported command.
+                and an unsupported command. Also for a mutation command
+                (``CREATE``, ``UPDATE``, ``DELETE`` or ``INVALIDATE``): the
+                executor is read-only, so it refuses one before it runs any
+                SQL, with or without ``explain``.
                 ``MindQLQuery`` can be constructed directly, so all of this is
                 validated here and not only by
                 :func:`~engrava.mindql.parser.parse`.
@@ -894,6 +898,10 @@ class MindQLExecutor:
             MindQLParseError: As :meth:`execute`.
 
         """
+        if query.command in MUTATION_COMMANDS:
+            # Before the explain branch and before any SQL: this executor is read-only.
+            msg = f"{query.command} is a mutation; the store dispatches it through execute_mindql"
+            raise MindQLParseError(msg)
         if query.explain:
             return self._explain(query)
         if query.command == MindQLCommand.SELECT:

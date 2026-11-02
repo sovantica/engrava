@@ -424,6 +424,10 @@ class TestOffOnPair:
 #
 # Extended with ValidTime: the typed valid-time predicate that search and listing
 # take as ``valid_time=``. A deliberate additive export. Not benchmark code.
+#
+# Extended with MindQLAssignment: a deliberate core export, the ``path = value`` pair
+# of a MindQL mutation plan, which a caller builds by hand beside ``MindQLQuery``.
+# Not benchmark code.
 _ALL_BASELINE = frozenset(
     {
         "ActionNotFoundError",
@@ -509,6 +513,7 @@ _ALL_BASELINE = frozenset(
         "MaxCycleProvider",
         "MetadataFilter",
         "MetricsConfig",
+        "MindQLAssignment",
         "MindQLCommand",
         "MindQLExecutor",
         "MindQLExtension",
