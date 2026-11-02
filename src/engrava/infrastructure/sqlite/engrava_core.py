@@ -262,7 +262,10 @@ from engrava.infrastructure.sqlite.core.retrieval import (
 from engrava.infrastructure.sqlite.core.retrieval import (
     _VEC0_OVERFETCH_CAP as _VEC0_OVERFETCH_CAP,  # noqa: PLC0414
 )
-from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
+from engrava.infrastructure.sqlite.core.retrieval import (
+    RetrievalEngine,
+    _resolve_thought_visibility,
+)
 from engrava.infrastructure.sqlite.core.retrieval import (
     _archived_exclusion_sql as _archived_exclusion_sql,  # noqa: PLC0414
 )
@@ -9742,8 +9745,10 @@ class SqliteEngravaCore:
             thought_type: Filter by thought type.
             min_cycle: Minimum updated_cycle (inclusive).
             max_cycle: Maximum updated_cycle (inclusive).
-            visibility: Include only thoughts with this visibility.
-            exclude_visibility: Exclude thoughts with this visibility.
+            visibility: Include only thoughts with this visibility: a
+                ``ThoughtVisibility`` or its string value.
+            exclude_visibility: Exclude thoughts with this visibility: a
+                ``ThoughtVisibility`` or its string value.
             include_expired: If True, include expired thoughts. Defaults to False.
             provenance_filter: Optional
                 :class:`~engrava.domain.models.filters.MetadataFilter` — an
@@ -9798,12 +9803,18 @@ class SqliteEngravaCore:
             TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
                 ``int``.
             ValueError: If ``limit`` or ``offset`` is negative or above 9223372036854775807
-                (SQLite's largest integer), or ``order_by`` is not one of the
-                three values above. Nothing is read first.
+                (SQLite's largest integer), ``order_by`` is not one of the
+                three values above, or ``visibility`` or ``exclude_visibility``
+                is neither a ``ThoughtVisibility`` nor one of its string values
+                (``"private"``, ``"selective"``, ``"public"``). Nothing is read first.
             CorruptRecordError: If a thought on the page cannot be decoded (a damaged file). The
                 error names it; nothing is skipped.
 
         """
+        visibility_value = _resolve_thought_visibility(visibility, argument="visibility")
+        exclude_visibility_value = _resolve_thought_visibility(
+            exclude_visibility, argument="exclude_visibility"
+        )
         require_non_negative_bound("limit", limit)
         require_non_negative_bound("offset", offset)
 
@@ -9829,12 +9840,12 @@ class SqliteEngravaCore:
         if max_cycle is not None:
             clauses.append("updated_cycle <= ?")
             params.append(max_cycle)
-        if visibility is not None:
+        if visibility_value is not None:
             clauses.append("visibility = ?")
-            params.append(visibility)
-        if exclude_visibility is not None:
+            params.append(visibility_value)
+        if exclude_visibility_value is not None:
             clauses.append("visibility != ?")
-            params.append(exclude_visibility)
+            params.append(exclude_visibility_value)
 
         # Provenance filtering reuses the generic json_extract predicate
         # machinery, pointed at the ``provenance`` column. ``None`` / empty
@@ -9899,6 +9910,8 @@ class SqliteEngravaCore:
         lifecycle_status: str | None = None,
         thought_type: str | None = None,
         priority: str | None = None,
+        visibility: str | None = None,
+        exclude_visibility: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
         valid_time: ValidTime | None = None,
@@ -9913,6 +9926,12 @@ class SqliteEngravaCore:
             lifecycle_status: Filter by lifecycle status.
             thought_type: Filter by thought type.
             priority: Filter by priority level (e.g. ``"P1"``).
+            visibility: Include only thoughts with this visibility, the same
+                filter ``list_thoughts(visibility=...)`` takes: a
+                ``ThoughtVisibility`` or its string value.
+            exclude_visibility: Exclude thoughts with this visibility, the same
+                filter ``list_thoughts(exclude_visibility=...)`` takes: a
+                ``ThoughtVisibility`` or its string value.
             include_expired: If True, include expired thoughts. Defaults to False.
             filters: Optional
                 :class:`~engrava.domain.models.filters.MetadataFilter` — the
@@ -9921,9 +9940,11 @@ class SqliteEngravaCore:
                 ``count_thoughts(filters=f, ...)`` always equals the total
                 number of matching rows across every page
                 ``list_thoughts(filters=f, ...)`` would return under the same
-                filter, not just one page's length. Only ``filters`` and
-                ``valid_time`` are added here; parity with ``list_thoughts``'s
-                other keyword arguments is out of scope.
+                filter, not just one page's length. Only ``filters``,
+                ``valid_time``, ``visibility`` and ``exclude_visibility`` are
+                added here; parity with ``list_thoughts``'s other keyword
+                arguments (``min_cycle``, ``max_cycle``, ``provenance_filter``)
+                is out of scope.
             valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
                 the same valid-time predicate ``list_thoughts(valid_time=...)``
                 takes, so the count equals the rows over every page of that
@@ -9932,7 +9953,16 @@ class SqliteEngravaCore:
         Returns:
             Number of thoughts matching the filters.
 
+        Raises:
+            ValueError: If ``visibility`` or ``exclude_visibility`` is neither a
+                ``ThoughtVisibility`` nor one of its string values
+                (``"private"``, ``"selective"``, ``"public"``). Nothing is read first.
+
         """
+        visibility_value = _resolve_thought_visibility(visibility, argument="visibility")
+        exclude_visibility_value = _resolve_thought_visibility(
+            exclude_visibility, argument="exclude_visibility"
+        )
         clauses: list[str] = []
         params: list[object] = []
 
@@ -9949,6 +9979,12 @@ class SqliteEngravaCore:
         if priority is not None:
             clauses.append("priority = ?")
             params.append(priority)
+        if visibility_value is not None:
+            clauses.append("visibility = ?")
+            params.append(visibility_value)
+        if exclude_visibility_value is not None:
+            clauses.append("visibility != ?")
+            params.append(exclude_visibility_value)
 
         # Metadata filtering: the same machinery and column as
         # list_thoughts(filters=...) (see there for the json_valid-guard

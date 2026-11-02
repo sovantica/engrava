@@ -248,9 +248,20 @@ lists them under `damaged_columns`. See [A damaged stored record](error-handling
 | `limit` | `int` | Max results (`list_thoughts` only; default `50`). An integer from `0` to `9223372036854775807`: `0` returns an empty list, a value outside that range raises `ValueError`, a `bool` or non-integer raises `TypeError` |
 | `offset` | `int` | Results to skip (`list_thoughts` only; default `0`, the first page). An integer from `0` to `9223372036854775807`; a value outside that range raises `ValueError`, a `bool` or non-integer raises `TypeError` |
 
-> `list_thoughts` also supports `visibility`, `exclude_visibility`, and
-> `provenance_filter` (see
+> `list_thoughts` also supports `provenance_filter` (see
 > [Provenance capture](#provenance-capture)).
+>
+> `list_thoughts` and `count_thoughts` both take `visibility` and
+> `exclude_visibility`, filters on the thought's own `visibility` column (equal
+> to the value, and not equal to it): `count_thoughts(visibility=v,
+> exclude_visibility=w, ...)` equals the rows over every page of
+> `list_thoughts(visibility=v, exclude_visibility=w, ...)`, for the filters both
+> calls take and the rows a listing can decode. A row a listing cannot decode is
+> still counted when the filter matches it, while the listing raises on it. Both
+> calls refuse a
+> value that is not a `ThoughtVisibility` or one of its strings (`"private"`,
+> `"selective"`, `"public"`) with a `ValueError` that names the argument, before
+> any query.
 >
 > `count_thoughts` takes only `filters` from the metadata-predicate family (no
 > `min_cycle`/`max_cycle`/`provenance_filter`): `count_thoughts(filters=f, ...)`

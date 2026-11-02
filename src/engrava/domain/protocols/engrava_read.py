@@ -202,8 +202,11 @@ class EngravaReadProtocol(Protocol):
             thought_type: Filter by thought type.
             min_cycle: Minimum updated_cycle (inclusive).
             max_cycle: Maximum updated_cycle (inclusive).
-            visibility: Include only thoughts with this visibility.
-            exclude_visibility: Exclude thoughts with this visibility.
+            visibility: Include only thoughts with this visibility. A value that
+                is not a ``ThoughtVisibility`` or one of its string values raises
+                ``ValueError``.
+            exclude_visibility: Exclude thoughts with this visibility. Same
+                values and error as ``visibility``.
             include_expired: If True, include expired thoughts.
             provenance_filter: Optional typed ``AND`` filter over the
                 ``provenance`` JSON column (read-only; reuses the metadata

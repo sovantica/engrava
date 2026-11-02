@@ -242,6 +242,8 @@ class _StoreReadsBeyondTheProtocol(Protocol):
         lifecycle_status: str | None = None,
         thought_type: str | None = None,
         priority: str | None = None,
+        visibility: str | None = None,
+        exclude_visibility: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
         valid_time: ValidTime | None = None,
@@ -508,8 +510,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             thought_type: Filter by thought type.
             min_cycle: Minimum updated_cycle (inclusive).
             max_cycle: Maximum updated_cycle (inclusive).
-            visibility: Include only thoughts with this visibility.
-            exclude_visibility: Exclude thoughts with this visibility.
+            visibility: Include only thoughts with this visibility, forwarded
+                verbatim. An unknown value raises ``ValueError``.
+            exclude_visibility: Exclude thoughts with this visibility,
+                forwarded verbatim. An unknown value raises ``ValueError``.
             include_expired: If True, include expired thoughts.
             provenance_filter: Optional typed filter over the ``provenance``
                 JSON column, forwarded verbatim.
@@ -552,6 +556,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         lifecycle_status: str | None = None,
         thought_type: str | None = None,
         priority: str | None = None,
+        visibility: str | None = None,
+        exclude_visibility: str | None = None,
         include_expired: bool = False,
         filters: MetadataFilter | None = None,
         valid_time: ValidTime | None = None,
@@ -562,6 +568,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             lifecycle_status: Filter by lifecycle status.
             thought_type: Filter by thought type.
             priority: Filter by priority level.
+            visibility: Include only thoughts with this visibility, forwarded
+                verbatim. An unknown value raises ``ValueError``.
+            exclude_visibility: Exclude thoughts with this visibility,
+                forwarded verbatim. An unknown value raises ``ValueError``.
             include_expired: If True, include expired thoughts.
             filters: Optional metadata filter, the same one ``list_thoughts``
                 takes, forwarded verbatim.
@@ -578,6 +588,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 lifecycle_status=lifecycle_status,
                 thought_type=thought_type,
                 priority=priority,
+                visibility=visibility,
+                exclude_visibility=exclude_visibility,
                 include_expired=include_expired,
                 filters=filters,
                 valid_time=valid_time,

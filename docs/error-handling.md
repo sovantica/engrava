@@ -58,6 +58,9 @@ These failures require a changed request, not backoff:
   `upsert_by_hash()`. The message names the argument. The check runs before any
   lookup or write, on a content-hash hit as on a miss, so a refused call leaves
   the store, and the matched row's confirmation count, as they were.
+- `ValueError` also rejects a `visibility` or `exclude_visibility` that is not a
+  `ThoughtVisibility` on `list_thoughts()` and `count_thoughts()`, before any
+  query. The message starts with the argument's name.
 - `ValueError` also rejects a self-edge: `create_edge()` with equal
   `from_thought_id` and `to_thought_id`, or `update_edge()` moving an endpoint
   so that both become the same thought. Nothing is written.

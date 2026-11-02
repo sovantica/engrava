@@ -54,7 +54,7 @@
     },
     "count_thoughts": {
       "kind": "coroutine function",
-      "signature": "(self, *, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, priority: 'str | None' = None, include_expired: 'bool' = False, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None) -> 'int'"
+      "signature": "(self, *, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, priority: 'str | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None) -> 'int'"
     },
     "create_action": {
       "kind": "coroutine function",
