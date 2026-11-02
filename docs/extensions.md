@@ -457,3 +457,8 @@ class ExtendedStore(SqliteEngravaCore):
 
 This is the recommended pattern for adding domain-specific fields to
 the thought model without forking the core.
+
+`update_thought` takes the field names of the record type `_row_to_thought`
+returns, extra fields of a record subclass included, and refuses any other
+name, an input alias too, so a subclass that declares an alias for a field
+overrides `update_thought`.

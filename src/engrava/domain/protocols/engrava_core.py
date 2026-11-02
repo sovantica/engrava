@@ -276,6 +276,11 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         ``action_outcome_score`` are engine-owned and are refused, whatever the
         value; record a confirmation with :meth:`confirm_thought` instead.
 
+        A name in ``changes`` that is not a field of the stored record is
+        refused with :class:`ValueError`, and nothing is written. The accepted
+        names are the fields of the record's own type, so a store whose
+        records carry extra fields accepts them.
+
         With ``expected_revision`` (a token from a versioned read of this
         thought) the update is also refused if the thought changed since that
         read. That check follows the argument checks (the engine-owned fields
@@ -300,6 +305,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 another id). Raised before anything is read.
             ThoughtNotFoundError: If the thought does not exist when the call
                 starts.
+            ValueError: If ``changes`` names a field the stored record does
+                not have. Nothing is written or journaled.
             StaleDataError: If the guarded write matches no row: another
                 guarded write bumped the row's ``revision`` between this call's
                 read and its write, or deleted the row. With
@@ -499,6 +506,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         ``action_outcome_score`` are engine-owned and are refused, whatever the
         value.
 
+        A name in ``changes`` that is not a field of the stored edge is refused
+        with :class:`ValueError`, and nothing is written.
+
         With ``expected_revision`` (a token from a versioned read of this edge)
         the update is also refused if the edge changed since that read, an
         update that changes nothing included. That check follows the argument
@@ -523,7 +533,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 another id). Raised before anything is read.
             EdgeNotFoundError: If the edge does not exist (also a
                 ``ValueError``).
-            ValueError: If a change of ``from_thought_id`` or ``to_thought_id``
+            ValueError: If ``changes`` names a field the stored edge does not
+                have, or if a change of ``from_thought_id`` or ``to_thought_id``
                 would leave both endpoints on the same thought.
             StaleDataError: With ``expected_revision``, if the token's revision
                 or restore epoch is not the current one, or the guarded write

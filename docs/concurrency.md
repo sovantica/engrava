@@ -525,7 +525,9 @@ exactly as it was.
    read;
 2. an absent thought: `ThoughtNotFoundError`;
 3. a stale token: `StaleDataError`;
-4. everything the call validates on its own: the `ARCHIVED` check of
+4. everything the call validates on its own, starting with the unknown field
+   check of `update_thought` and `update_edge` (a name in `changes` that the
+   record does not have, a plain `ValueError`): the `ARCHIVED` check of
    `restore_thought`, the `created_at` guard, the lifecycle transition, the
    field and metadata checks, and `invalidate_thought`'s interval ordering.
 
@@ -539,7 +541,7 @@ argument errors in step 1 still win over it.
 field (`update_edge` only), then a token that cannot belong to the call, then
 `invalidate_edge`'s malformed `valid_until`; step 2 is an absent row with the
 error the call raised before (`EdgeNotFoundError`, still a `ValueError`, for an
-edge, `ActionNotFoundError` for an action); step 3 is a stale token; step 4 is the field and metadata
+edge, `ActionNotFoundError` for an action); step 3 is a stale token; step 4 is the unknown field check and the field and metadata
 checks of `update_edge`, the transition check of `update_action` and the
 interval ordering of `invalidate_edge`. `invalidate_edge` checks the token at
 its first read and forwards it to `update_edge`, as `invalidate_thought` does.

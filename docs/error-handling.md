@@ -64,6 +64,9 @@ These failures require a changed request, not backoff:
 - `ValueError` also rejects a self-edge: `create_edge()` with equal
   `from_thought_id` and `to_thought_id`, or `update_edge()` moving an endpoint
   so that both become the same thought. Nothing is written.
+- `ValueError` also rejects a name in `update_thought()` or `update_edge()` that
+  is not a field of the record, usually a typo. The message names the record type
+  and the unknown names. Nothing is written.
 - `InvalidFilterError` and `InvalidFilterPathError` reject an invalid compiled
   metadata or visibility filter before query execution.
 - `RecencyModeConflictError`, `InvalidRecencyArgumentError`, and

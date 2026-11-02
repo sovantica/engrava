@@ -9063,6 +9063,36 @@ class SqliteEngravaCore:
         )
         return Versioned(record=record, token=token)
 
+    @staticmethod
+    def _refuse_unknown_fields(
+        record: ThoughtRecord | EdgeRecord, changes: Mapping[str, object]
+    ) -> None:
+        """Refuse an update whose arguments name a field the stored record does not have.
+
+        The accepted names are the fields of the record's own type, the one the
+        store just read, so a store subclass whose ``_row_to_thought`` returns a
+        record subclass keeps the extra fields of that subclass. Names only are
+        read and reported, never values. An input alias is not a field name and
+        is refused too.
+
+        Args:
+            record: The record the update starts from.
+            changes: The keyword arguments the update call received.
+
+        Raises:
+            ValueError: If ``changes`` names anything that is not a field of
+                ``type(record)``. The message carries the record type and every
+                unknown name, sorted.
+
+        """
+        known = type(record).model_fields
+        unknown = sorted(name for name in changes if name not in known)
+        if unknown:
+            label = "field" if len(unknown) == 1 else "fields"
+            names = ", ".join(repr(name) for name in unknown)
+            msg = f"{type(record).__name__} has no {label} named {names}"
+            raise ValueError(msg)
+
     async def update_thought(
         self,
         thought_id: str,
@@ -9137,6 +9167,18 @@ class SqliteEngravaCore:
         journaled. Use :meth:`confirm_thought` to record a confirmation.
         ``updated_at`` stays caller-settable.
 
+        **A name the record does not have is refused.** ``changes`` may name
+        only fields of the record this call read (the fields of its own type,
+        so a store subclass whose ``_row_to_thought`` returns a record subclass
+        keeps that subclass's extra fields). Anything else, a misspelled
+        ``prioritty`` for example, raises :class:`ValueError` naming the record
+        type and every unknown name, sorted, never a value. An input alias is
+        not a field name and is refused too. The check runs as soon as the
+        record is built, before it is evolved or validated, so nothing is
+        written or journaled and no transaction is opened. A call that
+        replaces every damaged column reaches the check, and an unknown name
+        refuses that repair.
+
         **A token held across calls (opt-in).** ``expected_revision`` takes the
         token a :meth:`get_thought_versioned` read returned. The update is then
         refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
@@ -9148,10 +9190,11 @@ class SqliteEngravaCore:
         an absent thought, then a stale token (the token's revision or restore
         epoch is not the current one, compared right after the row is read and
         before any ``UPDATE`` is attempted), and only then everything the
-        update validates against the stored row (the ``created_at`` guard, the
-        lifecycle transition, the field and metadata checks). A stale token is
-        therefore reported even for an update the stored row would have
-        refused, but an engine-owned field still wins over it. The
+        update validates against the stored row (first the field names, then
+        the ``created_at`` guard, the lifecycle transition, the field and
+        metadata checks). A stale token is therefore reported even for an
+        update the stored row would have refused, but an engine-owned field
+        still wins over it. The
         write also requires, in the same ``UPDATE`` statement that checks the
         ``revision``, that the stored restore epoch is still the one the
         token's check saw, so a restore that commits between the check and the
@@ -9185,7 +9228,9 @@ class SqliteEngravaCore:
                 this update is written when it is raised.
             MalformedRestoreEpochError: With ``expected_revision``, if the
                 stored restore epoch is not a non-negative integer.
-            ValueError: If the post-``evolve`` metadata violates the
+            ValueError: If ``changes`` names a field the stored record does
+                not have (raised first, ahead of every other check in this
+                list), if the post-``evolve`` metadata violates the
                 metadata-shape or size invariants enforced by
                 :func:`_validate_metadata`, if the call supplies ``metadata``
                 whose ``scope`` is outside the scope grammar (per
@@ -9221,6 +9266,7 @@ class SqliteEngravaCore:
                 _refuse_if_damaged("thought", thought_id, payloads)
             view_row, damaged = self._repair_view(current_row, payloads)
             current = self._row_to_thought(view_row)
+            self._refuse_unknown_fields(current, changes)
 
             guarded_revision = int(current_row["revision"])
             updated = current.evolve(**changes)
@@ -10446,6 +10492,13 @@ class SqliteEngravaCore:
         write lock, the row read and ``model_validate``, whatever the value and
         whether or not the edge exists. Nothing is read, written or journaled.
 
+        **A name the record does not have is refused**, as in
+        :meth:`update_thought`: a ``changes`` that names anything that is not a
+        field of the edge raises :class:`ValueError` naming ``EdgeRecord`` and
+        every unknown name, sorted, never a value. The check runs as soon as
+        the edge is read, before the merge and its validation, so nothing is
+        written or journaled and no transaction is opened.
+
         **A token held across calls (opt-in).** ``expected_revision`` takes the
         token a :meth:`get_edge_versioned` read returned. The update is then
         refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
@@ -10456,10 +10509,10 @@ class SqliteEngravaCore:
         (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
         an absent edge (``EdgeNotFoundError``, as without a token), then a stale
         token (compared right after the row is read and before the merge), and
-        only then everything the update validates (the field and metadata
-        checks). A stale token is therefore reported even for an update the
-        stored row would have refused, and also for an edit that changes
-        nothing: with a token, a no-op is not a success when the token is
+        only then everything the update validates (first the field names, then
+        the field and metadata checks). A stale token is therefore reported
+        even for an update the stored row would have refused, and also for an
+        edit that changes nothing: with a token, a no-op is not a success when the token is
         stale. A no-op under a current token behaves as it always did,
         including its journal entry. When an ``UPDATE`` runs, it also requires,
         in the same statement that checks the ``revision``, that the stored
@@ -10488,7 +10541,9 @@ class SqliteEngravaCore:
             EdgeNotFoundError: If the edge does not exist at the initial read
                 (also a ``ValueError``, so a handler for that type still
                 catches it).
-            ValueError: If the merged ``metadata`` violates the shared metadata contract
+            ValueError: If ``changes`` names a field the edge does not have
+                (raised first, ahead of every other check in this list), if the
+                merged ``metadata`` violates the shared metadata contract
                 (a non-scalar / list value, a non-finite float, or a
                 serialized size over the 64 KiB hard limit), or if a change of
                 ``from_thought_id`` or ``to_thought_id`` would leave both
@@ -10535,6 +10590,7 @@ class SqliteEngravaCore:
                 _refuse_if_damaged("edge", edge_id, payloads)
             view_row, damaged = self._repair_view(current_row, payloads)
             current = _row_to_edge(view_row, codec=self._payload_codec)
+            self._refuse_unknown_fields(current, changes)
             guarded_revision = int(current_row["revision"])
             updated = type(current).model_validate({**current.model_dump(mode="json"), **changes})
             _validate_metadata(updated.metadata)
