@@ -628,8 +628,11 @@ Every application write the store offers raises `ReadOnlyViolationError`,
 whether or not a protocol declares it. That includes `invalidate_thought`,
 `invalidate_edge`, `run_hygiene`, `backfill_embeddings`, `consolidate`,
 `retire_orphan_reflections` and `flush_access_buffer`, each of which takes the
-same arguments as on the store. `execute_mindql(query)` works: it runs on the wrapped store like any
-other read, with access tracking suppressed. Passing a non-empty `extensions`
+same arguments as on the store. `execute_mindql(query)` works for a read: it runs on the wrapped store like any
+other read, with access tracking suppressed. A query whose command is a mutation (`CREATE`, `UPDATE`,
+`DELETE` or `INVALIDATE`) raises `ReadOnlyViolationError` naming the command, as the first thing the
+view does: before the plan or the `extensions` map is looked at, and before anything reaches the
+wrapped store. Passing a non-empty `extensions`
 map raises `ReadOnlyViolationError` before anything runs, because extension
 handlers are caller code the view cannot vouch for; omitted, `None` and `{}`
 are all accepted. `get_thought_versioned(thought_id)` is a read like
@@ -1257,7 +1260,7 @@ against the store's own connection, so you don't have to construct a
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `await execute_mindql(query, *, extensions=None)` | `MindQLResult` | Run a parsed `MindQLQuery` on the store's connection. `extensions` is an optional `dict[str, MindQLExtension]` registering extension commands. |
+| `await execute_mindql(query, *, extensions=None)` | `MindQLResult` | Run a parsed `MindQLQuery` on the store's connection. `extensions` is an optional `dict[str, MindQLExtension]` registering extension commands; a map that registers `CREATE`, `UPDATE`, `DELETE` or `INVALIDATE` raises `MindQLParseError`. A mutation command is not run as SQL: it is dispatched to the store's public method (see below). |
 
 ```python
 from engrava import parse
@@ -1268,11 +1271,32 @@ result = await store.execute_mindql(
 print(result.rows)
 ```
 
-`execute_mindql()` returns what SQLite holds. When the driver cannot decode a value (TEXT that is not valid UTF-8), it
-raises `CorruptRecordError` with `record_id=None` and `cause_types=("UnicodeDecodeError",)`: for a `FIND` or `COUNT`
-over one table whose failing column is that table's own payload column it also sets `record_kind` and `columns`; for any
-other query (a passthrough `SELECT`, an alias, a join, a union, an expression) the source is unknown (`record_kind=None`,
-`columns=()`), and the driver's label and the stored text are never in the error.
+**Mutations.** When `query.command` is `CREATE`, `UPDATE`, `DELETE` or `INVALIDATE`,
+`execute_mindql()` checks the whole plan again, as if no parser had run (a `MindQLQuery`
+can be built by hand), and then makes one call to `create_thought`, `update_thought`,
+`delete_thought`, `invalidate_thought`, `create_edge`, `update_edge`, `delete_edge`,
+`invalidate_edge`, `create_action` or `update_action`. A malformed plan raises
+`MindQLParseError` before any call; after that the method's own errors propagate
+(`StaleDataError` for a stale `expected_revision`, the not-found errors, `ValueError`
+for an unknown field on `UPDATE THOUGHT` or `UPDATE EDGE`). Refused before the call
+with `MindQLParseError` are a `CREATE` field the record does not have or its id field, an
+`UPDATE` of the id field, `expected_revision` or `self`, and an `UPDATE ACTION` field other
+than `status` and `verification_status`. A `DELETE` that removes nothing raises
+`ThoughtNotFoundError` or `EdgeNotFoundError`. The dispatcher adds no transaction,
+savepoint or commit. The result has `command` set to the verb, `columns` of
+`["command", "entity", "id", "revision"]` and one row; `revision` is the entity's
+current token, read after the call, and `None` for a `DELETE` or when that
+informational read fails with an ordinary error; a damaged record it meets raises
+`CorruptRecordError`, after the mutation has been applied. See [Mutations](mindql.md#mutations).
+
+For a read command, `execute_mindql()` returns what SQLite holds. When the driver cannot decode a value (TEXT that is
+not valid UTF-8), it raises `CorruptRecordError` with `record_id=None` and `cause_types=("UnicodeDecodeError",)`: for
+a `FIND` or `COUNT` over one table whose failing column is that table's own payload column it also sets `record_kind`
+and `columns`; for any other query (a passthrough `SELECT`, an alias, a join, a union, an expression) the source is
+unknown (`record_kind=None`, `columns=()`), and the driver's label and the stored text are never in the error. A
+mutation is the domain call, so it raises that call's `CorruptRecordError`, naming the record, when the call does (an
+update that replaces the damaged payload, or a delete, can succeed), or when the outcome row's revision read after a
+successful call meets a damaged record.
 
 ### `MindQLExtension`, `ReadOnlyAccessor`, and `ReadOnlyCursor`
 
@@ -1315,6 +1339,10 @@ print(result.count)   # int | None (set for COUNT queries)
 `MindQLResult` fields: `columns: list[str]`, `rows: list[dict]`,
 `count: int | None`, `command: str`.
 
+`MindQLExecutor` is read-only: `execute()` raises `MindQLParseError` for a mutation
+command before it runs any SQL, and for an `extensions` map that registers one of the
+four mutation verbs. Run a mutation through the store's `execute_mindql`.
+
 ### `parse`
 
 `parse()` returns a `MindQLQuery` plan (not a `MindQLCommand`). The grammar
@@ -1331,8 +1359,28 @@ print(query.conditions)  # list of parsed conditions (field / operator / value)
 print(query.limit)       # 5
 ```
 
+`MindQLCommand` has the members `FIND`, `COUNT`, `SELECT`, `EXTENSION`, `CREATE`,
+`UPDATE`, `DELETE` and `INVALIDATE`; code that matches on it exhaustively must handle
+the last four. A mutation plan fills four more `MindQLQuery` fields, all defaulted:
+`entity_id: str | None`, `assignments: tuple[MindQLAssignment, ...]`,
+`valid_until: str | None` and `expected_revision: str | None`. `MindQLAssignment(path, value)`
+is a frozen dataclass exported beside `MindQLQuery`: `path` is a tuple of field-name
+segments (only `metadata` has more than one) and `value` a `MindQLValue`, that is a `str`,
+`int`, `float`, `bool`, `None`, a `list` of values or a `dict` with `str` keys.
+
+```python
+from engrava import MindQLAssignment, MindQLCommand, MindQLQuery
+
+plan = MindQLQuery(
+    command=MindQLCommand.UPDATE,
+    table="thought",
+    entity_id="t-1",
+    assignments=(MindQLAssignment(path=("metadata", "team"), value="it"),),
+)
+```
+
 See [MindQL](mindql.md) for the full grammar, operators, and per-table
-filterable columns.
+filterable columns, and [Mutations](mindql.md#mutations) for the four mutation verbs.
 
 ## Additional top-level exports
 

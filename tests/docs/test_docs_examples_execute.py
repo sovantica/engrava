@@ -212,6 +212,8 @@ SYNC_EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
     ("docs/known-limitations.md", "FTS5 is available"),
     # docs/observability.md -- illustrative logging configuration.
     ("docs/observability.md", 'getLogger("engrava").setLevel'),
+    # docs/api-reference.md -- a hand-built MindQL mutation plan (construction only).
+    ("docs/api-reference.md", 'assignments=(MindQLAssignment(path=("metadata", "team")'),
 )
 
 # docs/tutorial.md builds one notes-memory example across five consecutive

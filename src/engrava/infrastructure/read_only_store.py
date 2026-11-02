@@ -22,10 +22,11 @@ protocols declare it: besides the core protocol's writes it blocks
 :meth:`invalidate_thought`, :meth:`invalidate_edge`, :meth:`run_hygiene`,
 :meth:`backfill_embeddings`, :meth:`consolidate`,
 :meth:`retire_orphan_reflections` and :meth:`flush_access_buffer`.  Besides the
-read protocol's reads it forwards :meth:`execute_mindql` (only without extension
-commands: a non-empty ``extensions`` map is arbitrary caller code the view cannot
-vouch for, so it is refused) and the reads a read-only consumer needs that the protocol does not
-declare: :meth:`count_thoughts`, :meth:`search_reflections_only`,
+read protocol's reads it forwards :meth:`execute_mindql` for a read command without
+extension commands (a mutation plan is refused, and so is a non-empty ``extensions``
+map: arbitrary caller code the view cannot vouch for) and the reads a read-only
+consumer needs that the protocol does not declare: :meth:`count_thoughts`,
+:meth:`search_reflections_only`,
 :meth:`consolidated_member_ids`, :meth:`consolidated_source_statuses`,
 :meth:`reflections_consolidated_from`, :meth:`thought_exists_by_source` and
 :meth:`scope_partitions`, plus
@@ -64,6 +65,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, cast, runtime_che
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.exceptions import ReadOnlyViolationError
 from engrava.domain.protocols.engrava_read import EngravaReadProtocol
+from engrava.mindql.parser import MUTATION_COMMANDS
 
 if TYPE_CHECKING:
     import contextlib
@@ -88,7 +90,7 @@ if TYPE_CHECKING:
     from engrava.domain.protocols.hooks import MindQLExtension
     from engrava.domain.scope import ScopeKey
     from engrava.mindql.executor import MindQLResult
-    from engrava.mindql.parser import MindQLQuery
+    from engrava.mindql.parser import MindQLCommand, MindQLQuery
 
 # Public store methods that neither ``EngravaCoreProtocol`` nor
 # ``EngravaReadProtocol`` declares, and how the view treats each.  The protocols
@@ -155,8 +157,9 @@ class _MindQLStore(Protocol):
     constructor accepts any :class:`_SuppressibleReadStore`, which does not
     declare ``execute_mindql``, so :meth:`ReadOnlyEngrava.execute_mindql`
     narrows the wrapped store to this protocol at the call.  Every store accepted
-    before is still accepted; an extension-free call on one without
-    ``execute_mindql`` raises the ``AttributeError`` a direct call would.
+    before is still accepted; an extension-free read on one without
+    ``execute_mindql`` raises the ``AttributeError`` a direct call would, while a
+    mutation is refused before the store is looked at.
     """
 
     async def execute_mindql(
@@ -289,6 +292,30 @@ class _StoreReadsBeyondTheProtocol(Protocol):
         ...
 
 
+def _mutation_commands_refused(command: MindQLCommand) -> ReadOnlyViolationError:
+    """Build the refusal for an ``execute_mindql`` call that carries a mutation.
+
+    The error is a plain :class:`~engrava.domain.exceptions.ReadOnlyViolationError`
+    naming ``execute_mindql``; its message additionally names the command, because the
+    operation name alone would read as if every MindQL query were refused.
+
+    Args:
+        command: The mutation command of the refused plan.
+
+    Returns:
+        The error to raise.
+
+    """
+    operation = "execute_mindql"
+    error = ReadOnlyViolationError(operation)
+    error.message = (
+        f"{error.message} ({command!s} is a mutation command; "
+        "mutation commands are refused on a read-only view)"
+    )
+    error.args = (error.message,)
+    return error
+
+
 def _extension_commands_refused() -> ReadOnlyViolationError:
     """Build the refusal for an ``execute_mindql`` call that carries extensions.
 
@@ -330,8 +357,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     ones neither protocol declares (``invalidate_thought``, ``invalidate_edge``,
     ``run_hygiene``, ``backfill_embeddings``, ``consolidate``,
     ``retire_orphan_reflections`` and ``flush_access_buffer``).  ``execute_mindql``
-    is forwarded as a guarded read when called without extension commands and
-    refused when called with any.
+    is forwarded as a guarded read for a read command without extension commands,
+    and refused for a mutation plan or with any extension command.
     The reads a read-only consumer needs beyond the read protocol
     (``count_thoughts``, ``search_reflections_only``, ``consolidated_member_ids``,
     ``consolidated_source_statuses``, ``reflections_consolidated_from``,
@@ -1067,7 +1094,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     ) -> MindQLResult:
         """Execute an already-parsed MindQL query (guarded read).
 
-        A plain MindQL query is a read, so without extension commands it is
+        A mutation (``CREATE``, ``UPDATE``, ``DELETE`` or ``INVALIDATE``) is
+        refused first, before the plan or the extension map is looked at, and
+        nothing is forwarded.  A plain MindQL query is a read, so without
+        extension commands it is
         forwarded to the wrapped store inside its ``suppress_access_tracking``
         block, with ``query`` and ``extensions`` passed through as given.  An
         omitted, ``None`` or empty ``extensions`` map carries no extension
@@ -1077,8 +1107,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
 
         The wrapped store only has to meet the constructor's requirement, which
         does not include this method.  If it lacks ``execute_mindql``, an
-        extension-free call raises the ``AttributeError`` that calling it on
-        the store directly raises.
+        extension-free read raises the ``AttributeError`` that calling it on
+        the store directly raises; a mutation is refused first.
 
         Args:
             query: A parsed MindQL query.
@@ -1088,9 +1118,13 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             The wrapped store's ``MindQLResult``.
 
         Raises:
-            ReadOnlyViolationError: If ``extensions`` is non-empty.
+            ReadOnlyViolationError: If ``query`` is a mutation command, or
+                ``extensions`` is non-empty.  A mutation is refused whatever
+                else the call holds, even a malformed plan.
 
         """
+        if query.command in MUTATION_COMMANDS:
+            raise _mutation_commands_refused(query.command)
         if extensions:
             raise _extension_commands_refused()
         store = cast("_MindQLStore", self._inner)

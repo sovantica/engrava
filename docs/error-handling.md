@@ -297,13 +297,16 @@ The one place that **skips** a damaged record is the by-hash duplicate scan (`cr
 is passed over with one WARNING per row and call (kind, id, columns, cause types), however many times the call looks, and a
 usable row behind it still matches.
 
-**Raw readers.** MindQL returns what SQLite holds. When the driver cannot decode a value (invalid UTF-8 text),
+**Raw readers.** A MindQL read returns what SQLite holds. When the driver cannot decode a value (invalid UTF-8 text),
 `execute_mindql()` and `engrava query` raise `CorruptRecordError` with `record_id=None` and
 `cause_types=("UnicodeDecodeError",)`. A `FIND` or `COUNT` over one table whose failing column is that table's own
-payload column sets `record_kind` and `columns`; any other query (a passthrough `SELECT`, an alias, a join, a union, an
-expression) leaves the source unknown (`record_kind=None`, `columns=()`). SQL your own extension runs on the connection
-it holds is its own, and meets the driver's error. `engrava snapshot` and `engrava export` check each payload as
-above and raise on the first damaged record, leaving no output file; repair first, or copy the database file.
+payload column sets `record_kind` and `columns`; any other query (a passthrough `SELECT`, an alias, a join, a union,
+an expression) leaves the source unknown (`record_kind=None`, `columns=()`). A MindQL mutation is the domain call, so
+it raises that call's error, naming the record, when the call does, or when the outcome row's revision read after a
+successful call meets a damaged record. SQL your own extension runs on the
+connection it holds is its own, and meets the driver's error. `engrava snapshot` and `engrava export` check each
+payload as above and raise on the first damaged record, leaving no output file; repair first, or copy the database
+file.
 
 **Finding damaged records.** SQL alone cannot test whether text is valid UTF-8, so list them with the reads
 themselves, which apply exactly the definition above:

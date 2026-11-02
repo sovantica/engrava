@@ -477,8 +477,8 @@ restore into an empty database, and about a third longer onto rows the database 
 **What changed.** Those six calls used to raise `AttributeError`, because the view only blocked the writes that
 `EngravaCoreProtocol` declares. They now raise `ReadOnlyViolationError` naming the method, take the same arguments
 as on the store, and never reach the wrapped store. `execute_mindql()` used to raise `AttributeError` too. It now
-runs on the wrapped store with access tracking suppressed, as long as `extensions` is omitted, `None` or empty. A
-non-empty `extensions` map raises `ReadOnlyViolationError` before anything runs.
+runs a read command on the wrapped store with access tracking suppressed, as long as `extensions` is omitted, `None`
+or empty. A mutation plan, and a non-empty `extensions` map, raise `ReadOnlyViolationError` before anything runs.
 
 **What to do.** Nothing, unless you caught `AttributeError` from one of those calls: catch
 `ReadOnlyViolationError` instead.
@@ -1373,6 +1373,39 @@ triggers the quarantine raises its cancellation or its original error; the store
 `ConnectionQuarantinedError`. See
 [Concurrency](concurrency.md#a-cancelled-write-call-leaves-the-connection-as-it-found-it) and
 [Error Handling](error-handling.md#terminal-connection-quarantine).
+
+**New, with two behaviour changes: MindQL changes one thought, edge or action by id, `engrava query` resolves its
+database like `remember` does, and `ReadOnlyEngrava` refuses mutation plans.**
+
+**Who is affected.** Anyone who matches on `MindQLCommand` exhaustively, registers a MindQL extension command named
+`CREATE`, `UPDATE`, `DELETE` or `INVALIDATE`, wraps a store in `ReadOnlyEngrava` and passes it parsed queries, or runs
+`engrava --config FILE query ...` without `--db`. Nobody else needs to change anything: every existing `FIND`, `COUNT`,
+`SELECT` and extension query parses and runs as before.
+
+**What is new.** `parse()` accepts `CREATE`, `UPDATE`, `DELETE` and `INVALIDATE` over a thought or an edge, and `CREATE`
+and `UPDATE` over an action, each naming one entity by id, with `SET` assignments, `AT` for an invalidation and an
+optional `EXPECT REVISION`. `SqliteEngravaCore.execute_mindql()` checks the plan again (a `MindQLQuery` can be built by
+hand) and makes the one domain call for it, with the journal entries, hooks, embedding work and refusals of the Python
+call and no transaction of its own. The result is one outcome row: `command`, `entity`, `id` and `revision`. See
+[Mutations](mindql.md#mutations). `MindQLCommand` gains the members `CREATE`, `UPDATE`, `DELETE` and `INVALIDATE`, and
+`MindQLQuery` gains `entity_id`, `assignments`, `valid_until` and `expected_revision`, with the new top-level
+`MindQLAssignment`. `MindQLExecutor` stays read-only and raises `MindQLParseError` for a mutation command.
+
+**What changed.**
+
+- The four verbs are reserved ahead of extensions, so an extension cannot capture one. An `extensions` map that
+  registers one of the four now raises `MindQLParseError` from `execute_mindql()` and from `MindQLExecutor.execute()`
+  before anything runs. Rename the extension command.
+- A `match` over `MindQLCommand` that is exhaustive now needs the four new members.
+- `ReadOnlyEngrava.execute_mindql()` raises `ReadOnlyViolationError`, naming the command, for a plan whose command is a
+  mutation. It does so before it looks at the rest of the call, and nothing reaches the wrapped store.
+- `engrava query` resolves its database as `remember` and `recall` do: `--db` or `ENGRAVA_DB`, then the `database.path`
+  of `--config`, then `./engrava.db`. A read with `--config` and no `--db` now reads the database that file names, where
+  it used to read `./engrava.db`, and a `--config` that cannot be loaded is an error in that case. With `--db` nothing
+  changes. A mutation takes the write schema gate, then writes through a bare store at that path, or, under `--config`,
+  through the store that file configures; opening it runs the pending migrations of the extensions the file lists.
+
+**What you see.** A statement that used to be a parse error now runs and prints its outcome row. See [CLI](cli.md#query).
 
 ### 0.7.1 -> 0.7.2
 

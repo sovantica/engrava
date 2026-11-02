@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.mindql.mutation import refuse_reserved_extension_names
 from engrava.mindql.parser import (
     MUTATION_COMMANDS,
     BoolExpr,
@@ -862,7 +863,11 @@ class MindQLExecutor:
                 and an unsupported command. Also for a mutation command
                 (``CREATE``, ``UPDATE``, ``DELETE`` or ``INVALIDATE``): the
                 executor is read-only, so it refuses one before it runs any
-                SQL, with or without ``explain``.
+                SQL, with or without ``explain``. ``execute_mindql`` on the
+                store dispatches a mutation to the store's public methods and
+                never reaches the executor with one. Also for an extension map
+                that registers one of those four verbs, which are reserved:
+                the executor refuses the map before it runs anything.
                 ``MindQLQuery`` can be constructed directly, so all of this is
                 validated here and not only by
                 :func:`~engrava.mindql.parser.parse`.
@@ -874,6 +879,7 @@ class MindQLExecutor:
                 stored text and the driver's label are never in the error.
 
         """
+        refuse_reserved_extension_names(self._extensions)
         label: str | None
         try:
             return await self._dispatch(query)
@@ -900,6 +906,9 @@ class MindQLExecutor:
         """
         if query.command in MUTATION_COMMANDS:
             # Before the explain branch and before any SQL: this executor is read-only.
+            # ``execute_mindql`` on the store dispatches a mutation to the store's own
+            # public method and never hands one to the executor; this refusal is the
+            # guard for a direct user of the executor.
             msg = f"{query.command} is a mutation; the store dispatches it through execute_mindql"
             raise MindQLParseError(msg)
         if query.explain:

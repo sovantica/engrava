@@ -2,7 +2,8 @@
 
 MindQL is a small declarative query language for the engrava thought-graph.
 It provides a human-readable syntax for retrieving and counting rows, plus a
-read-only SQL passthrough.
+read-only SQL passthrough, and four verbs that change one thought, edge or
+action named by id (see [Mutations](#mutations)).
 
 ## Syntax
 
@@ -310,6 +311,111 @@ FIND thoughts WHERE valid_between '2026-01-01T00:00:00+00:00' '2026-12-31T00:00:
 The semantics, the open-interval (`NULL` = unbounded) rule, and `invalidate` are
 documented in full on [The Bi-temporal Model](bitemporal.md).
 
+## Mutations
+
+`CREATE`, `UPDATE`, `DELETE` and `INVALIDATE` change one thought, edge or action
+that the statement names by id. Each runs the store's own public method for it
+(`create_thought`, `update_edge`, `delete_thought`, `invalidate_edge` and so on),
+never SQL, so a statement behaves exactly as the Python call does.
+
+```
+CREATE     <entity> '<id>' SET <path> = <value> [, <path> = <value> ...]
+UPDATE     <entity> '<id>' SET <path> = <value> [, <path> = <value> ...] [EXPECT REVISION '<token>']
+DELETE     <entity> '<id>' [EXPECT REVISION '<token>']
+INVALIDATE <entity> '<id>' AT '<iso-8601>' [EXPECT REVISION '<token>']
+```
+
+```
+CREATE THOUGHT 't-100' SET thought_type = OBSERVATION, essence = 'Printer jam', content = 'It jammed twice', priority = P2, lifecycle_status = ACTIVE, source = 'ops', metadata.team = 'it'
+UPDATE THOUGHT 't-100' SET priority = P1, metadata = JSON '{"team": "it", "ticket": 4021}' EXPECT REVISION 'rv1.token-from-a-read'
+INVALIDATE THOUGHT 't-100' AT '2026-12-31T00:00:00+00:00'
+DELETE EDGE 'e-7'
+UPDATE ACTION 'a-3' SET status = EXECUTING
+```
+
+- **The ten pairs.** `CREATE`, `UPDATE`, `DELETE` and `INVALIDATE` for `THOUGHT`
+  and `EDGE`, plus `CREATE` and `UPDATE` for `ACTION`. The entity word is
+  singular or plural (`THOUGHT`, `THOUGHTS`). `DELETE ACTION` and
+  `INVALIDATE ACTION` are parse errors: the store has no such call, and
+  `embedding` is not an entity.
+- **Keywords and the id.** Keywords and entity names are case-insensitive; field
+  names are not. The id is a quoted, non-empty string. The clauses come in the
+  order shown, nothing may follow the last one, and `EXPLAIN` is refused before
+  a mutation.
+- **Values.** A quoted value is a string, kept verbatim (a doubled quote is one
+  quote). An unquoted integer or float is a number. A bare `TRUE`, `FALSE` or
+  `NULL` (any case) is a boolean or `NULL`; quoted (`'TRUE'`) it is a string.
+  Any other bare word is coerced as a `WHERE` value is (`int`, then `float`, else
+  a string), which is why `priority = P2` and `thought_type = OBSERVATION` need
+  no quotes. A bare word that reads as `nan` or `inf` is refused: quote it to
+  assign the text.
+- **Structured values.** `JSON '<text>'` is the value that text decodes to, with
+  the usual quoting (a quote inside is doubled). Use it for `metadata` (an
+  object), `provenance` (an object) and `consolidated_from` (an array), and use
+  `NULL` where a field is nullable. The decoder is strict: it refuses text that
+  is not JSON, `NaN` and `Infinity`, integers past the interpreter's digit limit
+  and nesting deeper than 64 levels. The parser decides no types: the record
+  model (on `CREATE`) or the update method (on `UPDATE`) decides whether a value
+  fits, and a value the record model refuses on `CREATE` is a `MindQLParseError`
+  that names the field.
+- **`metadata.*` paths.** `metadata.a.b = 1` sets the nested key
+  `{"a": {"b": 1}}`; a key that is not an identifier (a space, a dot) needs
+  `metadata = JSON '{...}'`. Only `metadata` takes a dotted path, with at most 64
+  segments after `metadata`. In one `SET`, no path repeats, `metadata` cannot be combined with a
+  `metadata.*` path, and no path may be the prefix of another. **An `UPDATE`
+  replaces the stored mapping whole**, as `update_thought(metadata=...)` does: it
+  never merges into it, so keys the statement does not name are gone afterwards.
+- **Fields.** A `CREATE` builds the record from the id and the assignments, so
+  every field the statement leaves out takes the record's default; a name the
+  record does not have, or the id itself, is a `MindQLParseError`. An
+  `UPDATE` of a thought or an edge passes each assignment to `update_thought` or
+  `update_edge` as a keyword, so a name the record lacks raises the `ValueError`
+  those calls raise, and an engine-owned field (such as `access_count`) is
+  refused as in Python. Three names never reach the call: the entity's own id
+  field (`thought_id`, `edge_id`), `expected_revision` and `self` raise a
+  `MindQLParseError`, because the statement names the id and `EXPECT REVISION`
+  carries the revision. `UPDATE ACTION` takes only `status` and
+  `verification_status`, and any other name is a `MindQLParseError`; `NULL` for
+  either means what `None` means to `update_action`, "leave unchanged". `CREATE`
+  passes neither `deduplicate` nor `expires_after_seconds`; set `expires_at` as a
+  field instead.
+- **`EXPECT REVISION`.** The token comes from `get_thought_versioned`,
+  `get_edge_versioned` or `get_action_versioned`, or from the `revision` of an
+  earlier outcome row. With it, a stale token raises `StaleDataError` and changes
+  nothing; without it the statement applies unguarded. `CREATE` refuses the
+  clause, because a new entity has no revision.
+- **The outcome row.** A mutation returns a `MindQLResult` whose `command` is the
+  verb and whose one row is `{"command", "entity", "id", "revision"}`. The entity
+  itself is not returned, and `count` is `None`. `revision` is the entity's
+  current token, read right after the call, and a concurrent writer may already
+  have moved it. The read is best-effort: if the row is gone by then, the stored
+  restore epoch is malformed or SQLite is contended, the mutation still
+  succeeded and `revision` is `None`. A damaged record that read meets raises
+  `CorruptRecordError`, after the mutation has been applied. For `DELETE` it is
+  always `None`.
+- **Nothing is added.** A statement is one domain call. It adds no transaction,
+  savepoint or commit, so it has the same journal entries, hooks, embedding work,
+  refusals and partial-failure cases as the Python call. Each call commits as it
+  does for a Python caller; inside `suspend_auto_commit()` the write stays in the
+  window, and a no-op `UPDATE ACTION` commits nothing. A `DELETE` of an id that
+  names nothing raises `ThoughtNotFoundError` or `EdgeNotFoundError`, so running
+  a delete again is a refusal, and so is a delete that a database trigger vetoes.
+- **What is not offered.** No set mutation (`UPDATE ... WHERE`), no
+  deduplication, no `expires_after_seconds`, and no raw SQL mutation: `SELECT`
+  stays a single read-only statement.
+- **Where mutations are refused.** `ReadOnlyEngrava.execute_mindql` raises
+  `ReadOnlyViolationError` naming the command, before it looks at anything else
+  in the call. The MCP server allows only `FIND`, so a mutation never reaches the
+  store through it. The `MindQLExecutor` is read-only and refuses a mutation
+  before any SQL runs; use the store's `execute_mindql`.
+- **Reserved verbs.** `CREATE`, `UPDATE`, `DELETE` and `INVALIDATE` are
+  recognised before extension commands, so an extension cannot capture one, and
+  an `extensions` map that registers one is refused with a `MindQLParseError`.
+
+A mutation plan can also be built by hand (see [Parsing](#parsing)); the store
+checks every part of it again before the call, so a malformed plan raises
+`MindQLParseError` and calls nothing.
+
 ## Extension Commands
 
 Custom MindQL verbs are provided through an extension's
@@ -340,7 +446,11 @@ is not a sandbox against that.
 `conditions`, `temporal_predicates` (the parsed valid-time predicates, empty when
 none are used), `where` (the boolean-expression tree, or `None` on the pure-`AND`
 path), `order_by`, `limit`, `offset`, `explain`, `raw_sql`, `select_params`,
-`extension_name`, and `extension_args`.
+`extension_name`, and `extension_args`. A mutation plan also uses `entity_id` (the id),
+`assignments` (a tuple of `MindQLAssignment(path, value)`, where `path` is a tuple of
+segments and `value` a `str`, `int`, `float`, `bool`, `None`, `list` or `dict`),
+`valid_until` (an `INVALIDATE`'s instant) and `expected_revision`; its `table` is the
+canonical entity (`thought`, `edge` or `action`). All four default to empty.
 
 `where` is `None` whenever the `WHERE` uses only simple comparisons and/or
 valid-time predicates joined by `AND`: in that case `conditions` +
@@ -379,8 +489,13 @@ for row in result.rows:
     print(row["essence"])
 ```
 
+A read command goes to the executor; a mutation is dispatched to the store's
+public method instead (see [Mutations](#mutations)), and `execute_mindql` returns
+its outcome row.
+
 `MindQLExecutor` runs against an open `aiosqlite.Connection`, and `execute()`
-takes a **parsed** `MindQLQuery`: parse the string first. `MindQLResult`
+takes a **parsed** `MindQLQuery`: parse the string first. It is read-only and
+raises `MindQLParseError` for a mutation command. `MindQLResult`
 exposes `columns`, `rows`, `count`, and `command`.
 
 ```python
@@ -405,6 +520,14 @@ print(f"Active thoughts: {count_result.count}")
   outside a table's allowlist.
 - Unknown command verbs raise `MindQLParseError` unless registered as an
   extension command.
+- A mutation plan that is malformed (a pair outside the ten, an empty id, a
+  repeated or overlapping path, a value that is not a `MindQLValue`, a read field
+  set, a `CREATE` field the record does not have or its id field, an `UPDATE` that
+  assigns the id field, `expected_revision` or `self`, an `UPDATE ACTION` field
+  other than `status` and `verification_status`) raises `MindQLParseError` from
+  `execute_mindql` before any domain call. After that the call's own errors
+  propagate: `StaleDataError`, the not-found errors and `ValueError` for any other
+  unknown field on `UPDATE THOUGHT` or `UPDATE EDGE`.
 - A `WHERE` fragment must match the `field operator value` grammar **in full**.
   Trailing content after a condition (for example `WHERE priority = 'P1' OR 1=1`)
   is rejected with a `MindQLParseError` rather than silently parsing only the
@@ -422,6 +545,20 @@ engrava --db my.db query "COUNT thoughts WHERE lifecycle_status = 'ACTIVE'"
 
 # Select specific fields (raw SQL passthrough)
 engrava --db my.db query "SELECT thought_id, essence FROM thought LIMIT 5"
+
+# Change one thought by id; prints the outcome row
+engrava --db my.db query "UPDATE THOUGHT 't-100' SET priority = P1"
+
+# Guard the change with the revision from an earlier outcome row
+engrava --db my.db query "DELETE THOUGHT 't-100' EXPECT REVISION 'rv1.token-from-a-read'"
 ```
+
+`engrava query` resolves its database as `remember` and `recall` do: a non-empty
+`--db` or `ENGRAVA_DB`, then the `database.path` of `--config`, then `./engrava.db`.
+A mutation needs a database at the current schema version (a behind schema is
+refused, naming `engrava migrate`) and, under `--config`, runs through the store
+that file configures, with its journal, hooks and the rest; opening it runs the
+pending migrations of the extensions the file lists. See
+[Command-line interface](cli.md#query).
 
 Output formats: `--format table` (default), `--format json`, `--format csv`.

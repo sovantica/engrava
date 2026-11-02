@@ -1,7 +1,9 @@
 """The executor is read-only: it refuses a mutation before any SQL runs.
 
-``MindQLExecutor.execute`` and the store's ``execute_mindql`` raise ``MindQLParseError`` for the
-four mutation commands, for a parsed query and for a hand-built one, with ``explain`` set or not.
+``MindQLExecutor.execute`` raises ``MindQLParseError`` for the four mutation commands, for a parsed
+query and for a hand-built one, with ``explain`` set or not. The store's ``execute_mindql``
+dispatches a mutation to its public methods instead and never hands one to the executor; that is
+covered by ``test_mindql_mutation_dispatch.py``.
 The proof that nothing ran is the trace callback of the underlying ``sqlite3`` connection, which
 sees a statement whatever route sends it: ``execute``, ``executemany``, ``executescript``,
 ``execute_fetchall``, ``execute_insert`` and a cursor. A control test shows the trace sees each
@@ -11,7 +13,6 @@ of those routes, so an empty trace means that no route ran.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from typing import TYPE_CHECKING, Self
 
 import pytest
@@ -155,7 +156,7 @@ class TestTheTraceSeesEveryRoute:
 
 
 class TestParsedMutations:
-    """A mutation that ``parse()`` produced is refused by both entry points."""
+    """A mutation that ``parse()`` produced is refused by the executor."""
 
     @pytest.mark.parametrize(("verb", "entity"), _PAIRS)
     async def test_executor_execute(self, db: aiosqlite.Connection, verb: str, entity: str) -> None:
@@ -164,19 +165,6 @@ class TestParsedMutations:
         async with _Trace(db) as trace:
             with pytest.raises(MindQLParseError) as caught:
                 await MindQLExecutor(db).execute(query)
-        assert trace.statements == []
-        assert await _dump(db) == before
-        assert str(caught.value) == _refusal(verb)
-
-    @pytest.mark.parametrize(("verb", "entity"), _PAIRS)
-    async def test_store_execute_mindql(
-        self, db: aiosqlite.Connection, verb: str, entity: str
-    ) -> None:
-        query = parse(_PAIR_TEXTS[(verb, entity)])
-        before = await _dump(db)
-        async with _Trace(db) as trace:
-            with pytest.raises(MindQLParseError) as caught:
-                await SqliteEngravaCore(db).execute_mindql(query)
         assert trace.statements == []
         assert await _dump(db) == before
         assert str(caught.value) == _refusal(verb)
@@ -195,20 +183,6 @@ class TestHandBuiltMutations:
         async with _Trace(db) as trace:
             with pytest.raises(MindQLParseError) as caught:
                 await MindQLExecutor(db).execute(query)
-        assert trace.statements == []
-        assert await _dump(db) == before
-        assert str(caught.value) == _refusal(verb)
-
-    @pytest.mark.parametrize("explain", [False, True])
-    @pytest.mark.parametrize(("verb", "entity"), _PAIRS)
-    async def test_store_execute_mindql(
-        self, db: aiosqlite.Connection, verb: str, entity: str, *, explain: bool
-    ) -> None:
-        query = _hand_built(verb, entity, explain=explain)
-        before = await _dump(db)
-        async with _Trace(db) as trace:
-            with pytest.raises(MindQLParseError) as caught:
-                await SqliteEngravaCore(db).execute_mindql(query)
         assert trace.statements == []
         assert await _dump(db) == before
         assert str(caught.value) == _refusal(verb)
@@ -272,7 +246,7 @@ class TestReadsStillRun:
 
 
 class TestTheCommandLine:
-    """``engrava query`` parses a mutation, the store refuses it, and nothing is written."""
+    """``engrava query`` reports a malformed mutation as a parse error."""
 
     @staticmethod
     def _seed(path: Path) -> None:
@@ -285,29 +259,6 @@ class TestTheCommandLine:
             await conn.close()
 
         asyncio.run(seed())
-
-    @staticmethod
-    def _rows(path: Path) -> list[tuple[object, ...]]:
-        with sqlite3.connect(path) as conn:
-            return conn.execute("SELECT * FROM thought ORDER BY rowid").fetchall()
-
-    @pytest.mark.parametrize(
-        ("verb", "text"),
-        [
-            ("CREATE", "CREATE thought 'n-1' SET essence = 'x'"),
-            ("UPDATE", "UPDATE thought 't-1' SET essence = 'x'"),
-            ("DELETE", "DELETE thought 't-1'"),
-            ("INVALIDATE", "INVALIDATE thought 't-1' AT '2026-01-01'"),
-        ],
-    )
-    def test_query_refuses_and_writes_nothing(self, tmp_path: Path, verb: str, text: str) -> None:
-        path = tmp_path / "m.db"
-        self._seed(path)
-        before = self._rows(path)
-        result = CliRunner().invoke(cli, ["--db", str(path), "query", text])
-        assert self._rows(path) == before
-        assert result.exit_code == 1
-        assert f"Query error: {_refusal(verb)}" in result.output
 
     def test_a_malformed_mutation_is_a_parse_error(self, tmp_path: Path) -> None:
         path = tmp_path / "m.db"

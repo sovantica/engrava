@@ -362,6 +362,7 @@ if TYPE_CHECKING:
     from engrava.infrastructure.sqlite.core._cleanup import _Settled
     from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
     from engrava.mindql.executor import MindQLResult
+    from engrava.mindql.mutation import MutationPlan
     from engrava.mindql.parser import MindQLQuery
 
 logger = logging.getLogger(__name__)
@@ -9558,6 +9559,45 @@ class SqliteEngravaCore:
         )
         return Versioned(record=record, token=token)
 
+    async def _read_revision_token(
+        self, entity: Literal["thought", "edge", "action"], entity_id: str
+    ) -> RevisionToken | None:
+        """Build the token a versioned getter would build, without reading the record.
+
+        The private read behind the outcome row of a MindQL mutation. It reads the
+        stored ``revision`` and the restore epoch in one statement and builds the same
+        token :meth:`get_thought_versioned`, :meth:`get_edge_versioned` and
+        :meth:`get_action_versioned` build. Unlike them it hydrates no record, runs no
+        retrieval hook and buffers no access.
+
+        Args:
+            entity: ``"thought"``, ``"edge"`` or ``"action"``; the table, and the
+                prefix of its id column.
+            entity_id: The id of the row.
+
+        Returns:
+            The token, or ``None`` if there is no such row.
+
+        Raises:
+            MalformedRestoreEpochError: If the row exists and the stored restore epoch
+                is not a non-negative integer.
+
+        """
+        cursor = await self._db.execute(
+            f"SELECT revision, "  # noqa: S608 -- entity is one of three literals; every value is bound
+            "EXISTS(SELECT 1 FROM _metadata WHERE key = ?) AS _epoch_present, "
+            "(SELECT value FROM _metadata WHERE key = ?) AS _epoch_raw "
+            f"FROM {entity} WHERE {entity}_id = ?",
+            (RESTORE_EPOCH_METADATA_KEY, RESTORE_EPOCH_METADATA_KEY, entity_id),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        epoch = interpret_restore_epoch(present=bool(row["_epoch_present"]), raw=row["_epoch_raw"])
+        return encode_revision_token(
+            epoch=epoch, entity=entity, entity_id=entity_id, revision=int(row["revision"])
+        )
+
     @staticmethod
     def _refuse_unknown_fields(
         record: ThoughtRecord | EdgeRecord, changes: Mapping[str, object]
@@ -13850,10 +13890,29 @@ class SqliteEngravaCore:
 
         This method performs **no command-level policy filtering** — it will
         execute whatever command the parsed query carries (``FIND``,
-        ``COUNT``, ``SELECT``, or a registered extension command). Callers
-        that need to restrict the command set (for example an
-        over-the-wire consumer exposing ``FIND`` only) **must** validate
-        ``query.command`` *before* calling this method.
+        ``COUNT``, ``SELECT``, a registered extension command, or one of the
+        four mutation commands ``CREATE``, ``UPDATE``, ``DELETE`` and
+        ``INVALIDATE``). Callers that need to restrict the command set (for
+        example an over-the-wire consumer exposing ``FIND`` only) **must**
+        validate ``query.command`` *before* calling this method.
+
+        **Mutations.** A mutation names one thought, edge or action by id, and
+        this method dispatches it to the store's own public method
+        (``create_thought``, ``update_edge``, ``delete_thought``,
+        ``invalidate_edge`` and so on), never to SQL. The plan is re-checked
+        first, as if no parser had run, because a ``MindQLQuery`` can be built
+        by hand; a malformed one raises ``MindQLParseError`` before any call.
+        The mutation then behaves exactly as the Python call does: the same
+        journal entries, hooks, embedding work, refusals and commit boundary.
+        The dispatcher adds no transaction, savepoint or commit of its own, so
+        inside ``suspend_auto_commit()`` the write stays in the window. A
+        ``DELETE`` of an id that names nothing raises the entity's not-found
+        error. The result carries ``command`` and one row,
+        ``{"command", "entity", "id", "revision"}``; ``revision`` is the
+        entity's token read right after the call, ``None`` for a ``DELETE`` and
+        also when that best-effort read fails with an ordinary error (a damaged
+        record it meets raises :class:`CorruptRecordError`, after the write). A
+        concurrent writer may already have moved it.
 
         Args:
             query: A parsed MindQL query.
@@ -13864,7 +13923,8 @@ class SqliteEngravaCore:
 
         Returns:
             The ``MindQLResult`` produced by the executor, carrying
-            ``columns``, ``rows``, ``count``, and the executed ``command``.
+            ``columns``, ``rows``, ``count``, and the executed ``command``; for
+            a mutation, the outcome row described above.
 
         Raises:
             MindQLParseError: If the executor rejects the query at
@@ -13873,17 +13933,200 @@ class SqliteEngravaCore:
                 column, sort direction or ``LIMIT``/``OFFSET`` outside what
                 the executor will interpolate). A directly constructed
                 ``MindQLQuery`` is validated here just as a parsed one is.
-            CorruptRecordError: If a TEXT value the query returns is not valid
-                UTF-8, so the driver cannot decode it. The error names the table
-                and column only for a ``FIND`` or ``COUNT`` whose failing column
-                is that table's own payload column; for any other query the
-                source is unknown. It never carries the stored text.
+                Also for a malformed mutation plan, a ``CREATE`` value the
+                record model refuses, a field it does not have or its id
+                field, an
+                ``UPDATE`` that assigns the id field, ``expected_revision`` or
+                ``self``, an ``UPDATE ACTION`` field other than ``status`` and
+                ``verification_status``, and an
+                ``extensions`` map that registers ``CREATE``, ``UPDATE``,
+                ``DELETE`` or ``INVALIDATE``, which are reserved.
+            ThoughtNotFoundError: A ``DELETE THOUGHT`` that deleted nothing, or
+                the Python call's own refusal.
+            EdgeNotFoundError: A ``DELETE EDGE`` that deleted nothing, or the
+                Python call's own refusal.
+            StaleDataError: A mutation whose ``EXPECT REVISION`` token is stale.
+            ValueError: An ``UPDATE THOUGHT`` or ``UPDATE EDGE`` that names any
+                other field the record does not have, as ``update_thought`` and
+                ``update_edge`` raise it.
+            Exception: Any other refusal of the domain method a mutation
+                dispatches to, as that method raises it.
+            CorruptRecordError: If a TEXT value a read query returns is not
+                valid UTF-8, so the driver cannot decode it. The error names the
+                table and column only for a ``FIND`` or ``COUNT`` whose failing
+                column is that table's own payload column; for any other read
+                the source is unknown. It never carries the stored text. A
+                mutation raises its domain call's own error, naming the record,
+                when that call raises it, and its outcome row's revision read
+                raises one for a damaged record it meets after the write.
 
         """
         from engrava.mindql.executor import MindQLExecutor  # noqa: PLC0415
+        from engrava.mindql.mutation import refuse_reserved_extension_names  # noqa: PLC0415
+        from engrava.mindql.parser import MUTATION_COMMANDS  # noqa: PLC0415
 
+        if query.command in MUTATION_COMMANDS:
+            refuse_reserved_extension_names(extensions)
+            return await self._execute_mindql_mutation(query)
         executor = MindQLExecutor(self._db, extensions=extensions or {})
         return await executor.execute(query)
+
+    async def _execute_mindql_mutation(self, query: MindQLQuery) -> MindQLResult:
+        """Dispatch a MindQL mutation to the store's public method for it.
+
+        Re-checks the plan first (see :func:`engrava.mindql.mutation.validate_mutation_plan`),
+        then makes exactly one domain call. It adds no transaction, savepoint or commit:
+        the call commits as it does for a Python caller, or leaves its write in a
+        caller's ``suspend_auto_commit()`` window.
+
+        Args:
+            query: A plan whose command is one of the four mutation verbs.
+
+        Returns:
+            A ``MindQLResult`` with one row, ``{"command", "entity", "id", "revision"}``.
+            ``revision`` is the entity's token read after the call, ``None`` for a
+            ``DELETE`` or when that best-effort read fails with an ordinary error.
+
+        Raises:
+            MindQLParseError: If the plan is malformed, the record model refuses a
+                ``CREATE`` value, or a field cannot be passed to the domain call
+                (see :func:`~engrava.mindql.mutation.validate_mutation_plan`).
+                Nothing has been called.
+            ThoughtNotFoundError: If ``DELETE THOUGHT`` deleted nothing.
+            EdgeNotFoundError: If ``DELETE EDGE`` deleted nothing.
+            CorruptRecordError: As the domain method, or the revision read.
+            Exception: Whatever the domain method raises.
+
+        """
+        from engrava.mindql.executor import MindQLResult  # noqa: PLC0415
+        from engrava.mindql.mutation import (  # noqa: PLC0415
+            build_record,
+            validate_mutation_plan,
+        )
+        from engrava.mindql.parser import MindQLCommand  # noqa: PLC0415
+
+        plan = validate_mutation_plan(query)
+        command = plan.command
+        if command is MindQLCommand.CREATE:
+            await self._mutate_create(build_record(plan))
+        elif command is MindQLCommand.UPDATE:
+            await self._mutate_update(plan)
+        elif command is MindQLCommand.DELETE:
+            await self._mutate_delete(plan)
+        else:
+            await self._mutate_invalidate(plan)
+
+        revision: str | None = None
+        if command is not MindQLCommand.DELETE:
+            revision = await self._outcome_revision(plan.entity, plan.entity_id)
+        row: dict[str, object] = {
+            "command": command.value,
+            "entity": plan.entity,
+            "id": plan.entity_id,
+            "revision": revision,
+        }
+        return MindQLResult(columns=list(row), rows=[row], command=command.value)
+
+    async def _mutate_create(self, record: ThoughtRecord | EdgeRecord | ActionRecord) -> None:
+        """Persist the record of a MindQL ``CREATE`` through the public method for it.
+
+        Args:
+            record: The record built from the statement's id and assignments.
+
+        """
+        if isinstance(record, ThoughtRecord):
+            await self.create_thought(record)
+        elif isinstance(record, EdgeRecord):
+            await self.create_edge(record)
+        else:
+            await self.create_action(record)
+
+    async def _mutate_update(self, plan: MutationPlan) -> None:
+        """Apply a MindQL ``UPDATE`` through the public method for its entity.
+
+        Args:
+            plan: The checked plan.
+
+        """
+        expected = cast("RevisionToken | None", plan.expected_revision)
+        if plan.entity == "thought":
+            await self.update_thought(plan.entity_id, expected_revision=expected, **plan.fields)
+        elif plan.entity == "edge":
+            await self.update_edge(plan.entity_id, expected_revision=expected, **plan.fields)
+        else:
+            # The plan holds only these two fields; the domain call checks the values.
+            await self.update_action(
+                plan.entity_id,
+                status=cast("ActionStatus | None", plan.fields.get("status")),
+                verification_status=cast(
+                    "VerificationStatus | None", plan.fields.get("verification_status")
+                ),
+                expected_revision=expected,
+            )
+
+    async def _mutate_delete(self, plan: MutationPlan) -> None:
+        """Apply a MindQL ``DELETE``; a delete that removed nothing is a refusal.
+
+        Args:
+            plan: The checked plan.
+
+        Raises:
+            ThoughtNotFoundError: If ``DELETE THOUGHT`` deleted nothing.
+            EdgeNotFoundError: If ``DELETE EDGE`` deleted nothing.
+
+        """
+        expected = cast("RevisionToken | None", plan.expected_revision)
+        if plan.entity == "thought":
+            if not await self.delete_thought(plan.entity_id, expected_revision=expected):
+                raise ThoughtNotFoundError(plan.entity_id)
+        elif not await self.delete_edge(plan.entity_id, expected_revision=expected):
+            raise EdgeNotFoundError(plan.entity_id)
+
+    async def _mutate_invalidate(self, plan: MutationPlan) -> None:
+        """Apply a MindQL ``INVALIDATE`` through the public method for its entity.
+
+        Args:
+            plan: The checked plan.
+
+        """
+        expected = cast("RevisionToken | None", plan.expected_revision)
+        # Validated: an INVALIDATE plan always carries its instant.
+        valid_until = cast("str", plan.valid_until)
+        if plan.entity == "thought":
+            await self.invalidate_thought(plan.entity_id, valid_until, expected_revision=expected)
+        else:
+            await self.invalidate_edge(plan.entity_id, valid_until, expected_revision=expected)
+
+    async def _outcome_revision(
+        self, entity: Literal["thought", "edge", "action"], entity_id: str
+    ) -> str | None:
+        """Read the revision token for a mutation's outcome row, if it can be read.
+
+        Informational and best-effort: the mutation has already succeeded, so a row
+        that is gone, a malformed restore epoch or SQLite contention on ``_metadata``
+        leaves the token ``None`` instead of turning a committed write into a failure.
+        Only this lookup is covered; the domain call's own errors never reach here.
+
+        Args:
+            entity: ``"thought"``, ``"edge"`` or ``"action"``.
+            entity_id: The id the mutation named.
+
+        Returns:
+            The token, or ``None``.
+
+        Raises:
+            CorruptRecordError: If the lookup meets a damaged stored record.
+
+        """
+        try:
+            return await self._read_revision_token(entity, entity_id)
+        except CorruptRecordError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- informational read after a successful write
+            logger.debug(
+                "The revision of a MindQL mutation could not be read: %s", type(exc).__name__
+            )
+            return None
 
     # ------------------------------------------------------------------
     # Hybrid search (FTS5 + vector + recency fusion)

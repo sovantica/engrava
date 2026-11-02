@@ -27,8 +27,9 @@ Supports three query forms:
        DELETE THOUGHT 't1' EXPECT REVISION 'rev-1'
        INVALIDATE EDGE 'e1' AT '2026-03-01T00:00:00+00:00'
 
-   The parser only builds the plan, and the executor refuses a mutation. See
-   :func:`parse`.
+   The parser only builds the plan. The executor refuses a mutation, and the
+   store's ``execute_mindql`` dispatches it to the store's own public method,
+   after checking the plan again. See :func:`parse`.
 
 The WHERE clause also accepts opt-in **temporal predicates** that filter rows
 by their valid-time interval (the ``valid_from`` / ``valid_until`` columns on
@@ -126,11 +127,12 @@ class MindQLCommand(StrEnum):
 
     ``FIND``, ``COUNT``, ``SELECT`` and ``EXTENSION`` read. ``CREATE``,
     ``UPDATE``, ``DELETE`` and ``INVALIDATE`` are mutations: each names one
-    thought, edge or action by id. The parser produces them, and
-    :class:`~engrava.mindql.executor.MindQLExecutor` refuses them: the executor
-    only reads, and a mutation is never turned into SQL. A caller that exposes
-    MindQL over a wire and wants reads only must still check
-    ``query.command`` before executing.
+    thought, edge or action by id. The parser produces them, and the store's
+    ``execute_mindql`` dispatches each to the store's own public method (not to
+    SQL), re-checking the plan first. :class:`~engrava.mindql.executor.MindQLExecutor`
+    stays read-only and refuses them. A caller that exposes MindQL over a wire
+    and wants reads only must still check ``query.command`` before executing,
+    and code that matches on this enum exhaustively must handle the four members.
     """
 
     FIND = "FIND"
@@ -144,8 +146,9 @@ class MindQLCommand(StrEnum):
 
 
 #: The four commands that change a thought, an edge or an action by id. The parser
-#: produces them and the executor refuses them. A tuple, so a membership test compares
-#: and never hashes a hand-built command.
+#: produces them and the executor refuses them: ``execute_mindql`` dispatches each to the
+#: store's own public method, after re-validating the plan. A tuple, so a membership test
+#: compares and never hashes a hand-built command.
 MUTATION_COMMANDS: tuple[MindQLCommand, ...] = (
     MindQLCommand.CREATE,
     MindQLCommand.UPDATE,
@@ -308,8 +311,8 @@ class MindQLAssignment:
 
     The parser hands over a plan in which the assignments of one ``SET`` never
     conflict: no path repeats, and no path is a prefix of another. The
-    parser decides no types and no field names; it leaves them to the code
-    that executes the mutation.
+    parser decides no types and no field names; ``execute_mindql`` re-validates
+    the plan and the record model decides whether a value fits.
 
     Attributes:
         path: The field, as its segments. ``("essence",)`` for a plain field.
@@ -523,11 +526,12 @@ def parse(
     an integer past the interpreter's digit limit, and nesting deeper than 64
     levels (checked before decoding). A path is a field name, or ``metadata``
     followed by dotted identifiers that name nested keys: ``metadata.a.b = 1``
-    means ``{"a": {"b": 1}}``, with at most 64 dotted segments, the depth cap of
-    a ``JSON`` value. A key that is not an identifier needs the ``JSON`` form.
+    means ``{"a": {"b": 1}}``, with at most 64 segments after ``metadata``, the
+    depth cap of a ``JSON`` value. A key that is not an identifier needs the ``JSON`` form.
     In one ``SET`` no path repeats and no path is a prefix of another,
     ``metadata`` and ``metadata.x`` included. The parser decides no field names
-    and no types; it leaves them to the code that executes the mutation.
+    and no types; ``execute_mindql`` re-validates the plan and the record model
+    decides the types.
 
     ``AT`` takes a quoted ISO-8601 instant, stored in the canonical UTC form.
     ``EXPECT REVISION`` is refused on ``CREATE``, which has no revision to

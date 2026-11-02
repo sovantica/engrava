@@ -59,7 +59,8 @@ command triggers the scan so an installed extension command can resolve.
 The built-in `query` command performs a second scan of
 `engrava.extensions`. It loads each discovered manifest and registers its
 `mindql_extensions` for that query. This query-time scan does not apply manifest
-schema migrations.
+schema migrations (a mutation under `--config` opens the configured store, which
+runs the migrations of the extensions that file lists: see [`query`](#query)).
 
 Both scans import and may execute code from installed packages. Failed entry
 points are skipped with a warning log. Put `--no-extensions` before the command,
@@ -104,7 +105,7 @@ act, and the two kinds of command are held to different rules:
 
 | Kind | Commands | On a schema below head | On a schema above head |
 |---|---|---|---|
-| Destructive | `gc`, `restore` | **Refuses**, exit `1`, names `engrava migrate` | **Refuses**, exit `1` |
+| Destructive | `gc`, `restore`, a `query` that is a mutation (`CREATE`, `UPDATE`, `DELETE`, `INVALIDATE`) | **Refuses**, exit `1`, names `engrava migrate` | **Refuses**, exit `1` |
 | Read | `info`, `verify`, `export`, `snapshot`, `recall` (with `--db` or the default path), a `query` that parses as `FIND`/`COUNT`/`SELECT` | Warns on stderr and runs anyway | **Refuses**, exit `1` |
 
 Under `--config`, `recall` refuses on a schema below head as well as above it,
@@ -126,8 +127,8 @@ Apart from `recall` under `--config`, a read command is allowed to attempt
 anyway, because refusing an ordinary read over a pending migration would be a worse failure than the one this replaces,
 but it is never silent about the gap. `query` classifies by the **parsed**
 command, not by the fact that you typed `query`: a registered extension
-command can write, so it is refused like a destructive one whenever the
-schema is behind.
+command can write, and a mutation does write, so each is refused like a
+destructive one whenever the schema is behind.
 
 `migrate` is not in either row: running the pending migrations (or refusing
 to, when the database is a populated pre-history schema `ensure_schema()`
@@ -149,9 +150,11 @@ $ echo $?
 
 A thought or edge whose stored `metadata_json` or `provenance` cannot be decoded (see
 [A damaged stored record](error-handling.md#a-damaged-stored-record)) stops the commands that read it. `recall`,
-`query` (over an invalid UTF-8 payload), `snapshot`, `export` and `gc` exit `1` with the error kind `corrupt_record`,
-naming the record (its kind, id and columns, never the stored text). `recall` carries the kind in its `--json` error
-object (`"error": "corrupt_record"`); the other commands print
+`query` (a read over an invalid UTF-8 payload, or a mutation whose domain call refuses a damaged record), `snapshot`,
+`export` and `gc` exit `1` with the error kind `corrupt_record`, naming the record (its kind, id and columns, never the
+stored text). A `query` mutation also exits this way when the revision read after a successful call meets a damaged
+record; the mutation has then already been applied, and no outcome row is printed. `recall` carries the kind in its
+`--json` error object (`"error": "corrupt_record"`); the other commands print
 `<command>: <database>: corrupt_record: <message>` on stderr. `snapshot` and `export` write no output file (an existing
 one stays byte-identical), `gc` deletes nothing and journals nothing, and `info` reads no payload and still succeeds.
 `restore` replaces a damaged row with the snapshot's, and `restore --clear` removes it. A provenance SQLite itself
@@ -160,13 +163,15 @@ and writes nothing (the recovery is on the page above).
 
 ## Unreadable or corrupt databases
 
-`info`, `verify`, `query`, `gc`, `migrate`, and `export` open the configured
-database before doing anything else, and so do `snapshot` and `restore` when
-no `--config` is also given. A file that exists but is not a valid SQLite
-database (truncated, corrupted, or a plain text file), a path that is a
-directory, or any other failure while opening it exits `1` with a message
-naming the configured path, never a stack trace and never a hang (a database
-worker that never answers is the one exception: see
+`info`, `verify`, `gc`, `migrate`, and `export` open the configured database
+before doing anything else, and so do `snapshot` and `restore` when no
+`--config` is also given. `query` first resolves its database as `remember` does
+(reading `--config` when no `--db` is given; a `--config` that cannot be read
+exits `1` without naming a database), then opens it. A file that exists but is
+not a valid SQLite database (truncated, corrupted, or a plain text file), a path
+that is a directory, or any other failure while opening it exits `1` with a
+message naming the configured path (for `query`, the database it resolved),
+never a stack trace and never a hang (a database worker that never answers is the one exception: see
 [If the worker never answers](deployment.md#if-the-worker-never-answers)):
 
 ```bash
@@ -260,17 +265,42 @@ engrava query "MQL"
 ```
 
 The `MQL` string is a positional argument. It accepts `FIND`, `COUNT`, `SELECT`,
-or registered extension commands:
+registered extension commands, and the four mutations `CREATE`, `UPDATE`, `DELETE`
+and `INVALIDATE`:
 
 ```bash
 engrava query "FIND thoughts WHERE lifecycle_status = 'ACTIVE'"
 engrava query "COUNT thoughts WHERE priority = 'P1'"
 engrava --format json query "SELECT thought_id, essence FROM thought LIMIT 5"
 engrava query "FIND thoughts WHERE valid_now"          # only currently-valid facts
+engrava query "UPDATE THOUGHT 't-100' SET priority = P1"   # prints the outcome row
 ```
 
 The bi-temporal `valid_now`, `valid_at`, `valid_within`, and `valid_between`
 predicates work here too: see [MindQL](mindql.md) for their full semantics.
+
+**Which database.** `query` resolves its database exactly as the
+[memory verbs](#store-resolution-remember--recall--link) do: a non-empty `--db`
+(or `ENGRAVA_DB`) first, then the `database.path` of `--config`, then
+`./engrava.db`. The existence check and the schema gate apply to that resolved
+database. So `engrava --config engrava.yaml query "FIND thoughts"` with no
+`--db` now reads the database `engrava.yaml` names, where it used to read
+`./engrava.db`; a `--config` that is missing or malformed is an error (exit `1`)
+whenever it is the one being read.
+
+**Mutations.** A mutation takes the destructive schema gate (a database below
+head is refused, naming `engrava migrate`), then writes through the resolved
+database and prints one outcome row (`command`, `entity`, `id`, `revision`) in
+the chosen `--format` (except when the revision read after the write meets a
+damaged record: see [A damaged stored record](#a-damaged-stored-record)). It is
+committed when the command exits. Under `--config`
+the statement runs through the store that file configures, built from the
+configuration read while resolving and opened at the database that was gated:
+the journal, hooks, hygiene policy and embedding provider apply, and opening the
+store runs the pending migrations of the extensions the file lists, as `remember`
+does. With `--db` (or `ENGRAVA_DB`) it runs through a bare store at that path.
+The statements, their refusals and the outcome row are described under
+[Mutations](mindql.md#mutations).
 
 ## Store resolution (`remember` / `recall` / `link`)
 
@@ -499,8 +529,9 @@ Searches for thoughts relevant to `QUERY` and prints ranked results. Calls
 the library `recall()` directly, so it behaves exactly like a direct library
 call against the same database or config: unlike a bare connection, which
 has no embedding provider and so no vector arm at all. This is not a
-substitute for [`query`](#query): `query` runs structural MindQL (`FIND` /
-`COUNT` / `SELECT`) with no ranking and no embedding provider of its own.
+substitute for [`query`](#query): `query` runs structural MindQL reads (`FIND` /
+`COUNT` / `SELECT`) with no ranking and no embedding provider; only a `query`
+mutation under `--config` runs through the configured store and its provider.
 
 | Option | Type | Default | Description |
 |---|---|---|---|

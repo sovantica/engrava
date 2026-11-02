@@ -165,19 +165,23 @@ _NOT_CONFIG_INVARIANT = "gc"
 class TestConfigNeverReachesTheBareBuiltins:
     """A ``--config`` -- even a broken one -- must be a no-op for ``info``/``verify``/``query``.
 
-    ``info`` / ``verify`` / ``query`` never call
+    ``info`` / ``verify`` never call
     :func:`engrava.cli.memory_commands._resolve_for_command`; only
     ``remember`` / ``recall`` / ``link`` go through the ``--config``-loading
     gate that validates a caller-named file unconditionally (see
-    ``resolve_store_target``'s docstring). The golden-replay matrix above
+    ``resolve_store_target``'s docstring). ``query`` resolves its target through
+    ``resolve_store_target`` as well, but every invocation here names ``--db``, which
+    that function answers before it reads ``--config``; without ``--db``, ``query``
+    reads the database the config names (``test_cli_query_mutations.py``). The
+    golden-replay matrix above
     proves these commands are unchanged by the *store-resolution refactor*,
     but its own invocation matrix never supplies ``--config`` at all -- so it
     says nothing about the config-loading gate specifically. A future change
-    that mistakenly wired one of these three into that same gate (routing its
+    that mistakenly wired ``info`` or ``verify`` into that same gate (routing its
     target through ``resolve_store_target`` instead of ``cfg.db_path``
     directly) would leave every one of the existing focused CLI tests green,
-    because none of them ever pass ``--config`` to one of these three
-    commands. This closes that gap directly: a ``--config`` that cannot even
+    because none of them ever pass ``--config`` to one of these commands.
+    This closes that gap directly: a ``--config`` that cannot even
     parse must still leave each command's behaviour on its ``--db`` target
     byte-identical to not having named ``--config`` at all.
 

@@ -47,6 +47,7 @@ from engrava.cli.snapshot_records import (
     TableRecord,
     parse_snapshot_record,
 )
+from engrava.cli.store_resolution import resolve_store_target
 from engrava.config import (
     EmbeddingConfig,
     EngravaConfig,
@@ -87,7 +88,9 @@ if TYPE_CHECKING:
 
     import aiosqlite
 
+    from engrava.cli.store_resolution import ResolvedStore
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
+    from engrava.mindql.parser import MindQLQuery
 
 logger = logging.getLogger(__name__)
 
@@ -523,7 +526,8 @@ def _run_command(coro: Any, *, command: str, db_path: Path | None) -> Any:  # no
     Every one of them (``info``, ``verify``, ``query``, ``snapshot``,
     ``restore``, ``gc``, ``migrate``, ``export``) ends by calling this once
     with its own async body -- the single choke point their failures funnel
-    through. A failure none of them checks for
+    through. ``query`` also resolves its database through it first, with no
+    database to name yet. A failure none of them checks for
     specifically -- a corrupt or truncated ``--db`` file surfacing as
     ``sqlite3.DatabaseError`` from :func:`_open_db`'s first ``PRAGMA``, a
     directory given as ``--db`` surfacing as ``OSError``, a close failure on
@@ -1123,34 +1127,99 @@ def verify(ctx: click.Context) -> None:
 # ------------------------------------------------------------------
 
 
+def _resolve_query_target(cfg: EngravaCLIConfig, *, db_explicit: bool) -> ResolvedStore:
+    """Resolve the one database a ``query`` invocation means, as the memory verbs do.
+
+    Args:
+        cfg: The resolved CLI config.
+        db_explicit: Whether ``--db`` (or ``ENGRAVA_DB``) was supplied.
+
+    Returns:
+        The target. For the config tier it carries the configuration parsed while
+        resolving, so a configured open never loads the file a second time.
+
+    """
+    try:
+        return resolve_store_target(cfg, db_explicit=db_explicit)
+    except ConfigError as exc:
+        click.echo(f"Error: {_terminal_exception_text(exc)}", err=True)
+        sys.exit(1)
+
+
+async def _execute_and_print(
+    store: SqliteEngravaCore,
+    parsed: MindQLQuery,
+    extensions: dict[str, MindQLExtension],
+    output_format: str,
+) -> None:
+    """Run a parsed query on *store* and print its rows.
+
+    Args:
+        store: The store to execute on.
+        parsed: The parsed query.
+        extensions: The registered MindQL extension commands.
+        output_format: ``json``, ``table`` or ``csv``.
+
+    """
+    from engrava.mindql.parser import MindQLParseError  # noqa: PLC0415
+
+    try:
+        result = await store.execute_mindql(parsed, extensions=extensions)
+    except MindQLParseError as exc:
+        click.echo(f"Query error: {_exception_text(exc)}", err=True)
+        sys.exit(1)
+    click.echo(_format_rows(result.rows, output_format, columns=result.columns))
+
+
 @cli.command()
 @click.argument("mql")
 @click.pass_context
 def query(ctx: click.Context, mql: str) -> None:
     """Execute a MindQL query and display results.
 
-    Accepts FIND, COUNT, SELECT, or registered extension commands.
+    Accepts FIND, COUNT, SELECT, registered extension commands, and the four
+    mutations CREATE, UPDATE, DELETE and INVALIDATE, each of which names one
+    thought, edge or action by id and prints one outcome row. The database is
+    resolved as ``remember`` and ``recall`` resolve theirs: a non-empty ``--db``
+    or ``ENGRAVA_DB`` first, then the ``database.path`` of ``--config``, then
+    ``./engrava.db``. A mutation needs a database at the current schema version
+    and, under ``--config``, runs through the store that file configures.
 
     Examples::
 
         engrava query "FIND thoughts WHERE lifecycle_status = 'ACTIVE'"
         engrava query "COUNT thoughts WHERE priority = 'P1'"
         engrava query "SELECT thought_id, essence FROM thought LIMIT 5"
+        engrava query "UPDATE THOUGHT 't1' SET priority = P1 EXPECT REVISION 'rv1.abc'"
     """
     cfg: EngravaCLIConfig = ctx.obj["config"]
+    db_explicit: bool = bool(ctx.obj.get("db_explicit", False))
+
+    async def _resolve() -> ResolvedStore:
+        return _resolve_query_target(cfg, db_explicit=db_explicit)
+
+    # Resolved first, so that a failure opening the database names the one this
+    # invocation means. A failure reading --config names no database.
+    resolved: ResolvedStore = _run_command(_resolve(), command="query", db_path=None)
 
     async def _query() -> None:
-        if not cfg.db_path.exists():
-            click.echo(f"Database not found: {cfg.db_path}")
+        target = resolved.db_path
+        if not target.exists():
+            click.echo(f"Database not found: {target}")
             sys.exit(1)
 
         from engrava.mindql.parser import (  # noqa: PLC0415
+            MUTATION_COMMANDS,
             MindQLCommand,
             MindQLParseError,
             parse,
         )
 
-        async with _opened_db(cfg) as conn:
+        target_cfg = cfg if target == cfg.db_path else replace(cfg, db_path=target)
+        # A mutation under --config opens the configured store, but only after the
+        # write gate has passed on the bare connection below.
+        configured: tuple[MindQLQuery, dict[str, MindQLExtension]] | None = None
+        async with _opened_db(target_cfg) as conn:
             try:
                 # Gather extension commands from loaded extensions
                 extensions = _load_mindql_extensions() if cfg.extensions_enabled else {}
@@ -1169,22 +1238,35 @@ def query(ctx: click.Context, mql: str) -> None:
                 # read-only accessor rather than the live connection (see
                 # ReadOnlyAccessor in engrava.mindql.executor): a stale schema
                 # can still be one a handler's assumptions about column shape
-                # do not hold against. Every classification also refuses a
+                # do not hold against. A mutation writes, so it takes the
+                # destructive gate too. Every classification also refuses a
                 # newer-than-head schema outright.
                 schema_version = await _read_schema_version(conn)
-                if parsed.command is MindQLCommand.EXTENSION:
+                is_mutation = parsed.command in MUTATION_COMMANDS
+                if parsed.command is MindQLCommand.EXTENSION or is_mutation:
                     _apply_destructive_schema_gate_for_version(schema_version, command="query")
                 else:
                     _apply_read_schema_gate_for_version(schema_version, command="query")
 
-                store = SqliteEngravaCore(conn)
-                result = await store.execute_mindql(parsed, extensions=extensions)
-                click.echo(_format_rows(result.rows, cfg.output_format, columns=result.columns))
+                if is_mutation and resolved.config is not None:
+                    configured = (parsed, extensions)
+                else:
+                    await _execute_and_print(
+                        SqliteEngravaCore(conn), parsed, extensions, cfg.output_format
+                    )
             except MindQLParseError as exc:
                 click.echo(f"Query error: {_exception_text(exc)}", err=True)
                 sys.exit(1)
 
-    _run_command(_query(), command="query", db_path=cfg.db_path)
+        if configured is not None:
+            from engrava.infrastructure.opener import open_store  # noqa: PLC0415
+
+            # The configuration parsed at resolution, pinned to the path that was gated:
+            # the file is not read again, so it cannot name another database.
+            async with open_store(target, config=resolved.config) as store:
+                await _execute_and_print(store, *configured, cfg.output_format)
+
+    _run_command(_query(), command="query", db_path=resolved.db_path)
 
 
 # ------------------------------------------------------------------

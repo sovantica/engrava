@@ -33,7 +33,10 @@ Imports flow **downward only**:
   implementation of domain protocols.
 - **Extensions** (`src/engrava/extensions/`): optional capabilities
   (dreaming, hooks) that depend on domain + infrastructure.
-- **MindQL** (`src/engrava/mindql/`): read-only query language.
+- **MindQL** (`src/engrava/mindql/`): a query language. It reads through
+  the executor, which stays read-only, and writes through the core's own
+  domain methods: `execute_mindql` dispatches `CREATE`, `UPDATE`, `DELETE`
+  and `INVALIDATE` to them and never builds SQL for a write.
 - **Embeddings** (`src/engrava/embeddings/`): pluggable embedding
   providers.
 - **CLI** (`src/engrava/cli/`): Click-based command-line interface.

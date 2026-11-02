@@ -183,6 +183,18 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         ExemptionReason.MINDQL_QUERY,
     ),
     (
+        "docs/mindql.md",
+        "",
+        "INVALIDATE <entity> '<id>' AT",
+        ExemptionReason.USAGE_GRAMMAR_PLACEHOLDER,
+    ),
+    (
+        "docs/mindql.md",
+        "",
+        "CREATE THOUGHT 't-100' SET thought_type",
+        ExemptionReason.MINDQL_QUERY,
+    ),
+    (
         "docs/search.md",
         "",
         "ordered by edge.weight DESC (deterministic)",
