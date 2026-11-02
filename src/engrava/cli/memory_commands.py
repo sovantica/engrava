@@ -57,7 +57,9 @@ from engrava import (
 from engrava.cli.exception_reporting import (
     _describe_exception,
     _describe_for_log,
+    _exception_text,
     _frame_only_stack,
+    _terminal_exception_text,
 )
 from engrava.cli.main import (
     _apply_destructive_schema_gate_for_version,
@@ -270,7 +272,7 @@ def _refuse_invalid_metadata(metadata: dict[str, str], *, command: str, as_json:
         _fail(
             as_json=as_json,
             kind="invalid_metadata",
-            message=f"{command}: --meta is invalid: {exc}",
+            message=f"{command}: --meta is invalid: {_exception_text(exc)}",
             code=2,
         )
     try:
@@ -279,7 +281,7 @@ def _refuse_invalid_metadata(metadata: dict[str, str], *, command: str, as_json:
         _fail(
             as_json=as_json,
             kind="invalid_metadata",
-            message=f"{command}: --meta scope is invalid: {exc}",
+            message=f"{command}: --meta scope is invalid: {_exception_text(exc)}",
             code=2,
         )
 
@@ -327,7 +329,10 @@ def _exit_on_corrupt_record(
     """Report a stored record a command could not read under its own error kind, and exit.
 
     The message is the error's fixed text (kind, id, columns): never a description
-    built from the exception, never the stored text.
+    built from the exception, never the stored text. An error whose own text raises is
+    reported with a fixed placeholder
+    (:func:`~engrava.cli.exception_reporting._terminal_exception_text`): nothing is left
+    above this function to catch it.
 
     Args:
         exc: The error.
@@ -338,13 +343,14 @@ def _exit_on_corrupt_record(
     """
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
+    text = _terminal_exception_text(exc)
     _emit_and_exit(
         as_json=as_json,
         kind=_CORRUPT_RECORD_KIND,
         message=(
-            f"{command}: {database.path}: {exc}"
+            f"{command}: {database.path}: {text}"
             if database.path is not None
-            else f"{command}: {exc}"
+            else f"{command}: {text}"
         ),
         code=_UNEXPECTED_ERROR_EXIT_CODE,
     )

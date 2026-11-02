@@ -78,6 +78,7 @@ _BOUNDARY = "the CLI boundary: an earlier handler reports it under its own kind 
 #: engrava does not own, or which earlier handler deals with the corrupt record.
 ALLOWED: dict[tuple[str, str], Allowed] = {
     ("engrava/cli/main.py", "_run_command"): Allowed(_BOUNDARY, typed=True),
+    ("engrava/cli/main.py", "cli"): Allowed(_BOUNDARY, typed=True),
     ("engrava/cli/memory_commands.py", "_error_boundary"): Allowed(_BOUNDARY, typed=True),
     ("engrava/infrastructure/sqlite/engrava_core.py", "SqliteEngravaCore.__aexit__"): Allowed(
         "the body's exception wins; an earlier handler logs the close's corrupt record by its "

@@ -165,7 +165,9 @@ database before doing anything else, and so do `snapshot` and `restore` when
 no `--config` is also given. A file that exists but is not a valid SQLite
 database (truncated, corrupted, or a plain text file), a path that is a
 directory, or any other failure while opening it exits `1` with a message
-naming the configured path, never a stack trace and never a hang:
+naming the configured path, never a stack trace and never a hang (a database
+worker that never answers is the one exception: see
+[If the worker never answers](deployment.md#if-the-worker-never-answers)):
 
 ```bash
 $ engrava --db corrupt.sqlite info
@@ -185,10 +187,12 @@ deliberately-not-a-full-traceback shape the `remember` / `recall` / `link`
 given to either, the CLI loads it in its own group callback, before either
 command's body (and this boundary) ever runs. A `--config` value the
 loader itself rejects (missing, unparseable YAML, or the wrong shape)
-still exits `1` with a clean `Error: ...` message from that same callback;
-a `--config` path that cannot even be opened (a directory, a
-permission error, content that is not valid UTF-8) is not caught there and
-can exit `1` with a raw traceback instead of a message naming the path.
+still exits `1` with a clean `Error: ...` message from that same callback.
+A `--config` path that cannot even be opened or read (a directory, a
+permission error, content that is not valid UTF-8) also exits `1` with a
+one-line message from that callback, in the shape above but naming the
+subcommand and the `--config` path, for example
+`snapshot: engrava.yaml: unexpected IsADirectoryError: [Errno 21] Is a directory: 'engrava.yaml'`.
 
 The `--service` branch of `snapshot` / `restore` resolves a different,
 per-service path through service resolution (see above) instead: an

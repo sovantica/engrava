@@ -1306,6 +1306,20 @@ provider raises itself still propagate unchanged. A provider that returns an inv
 **What you see.** Catch `CycleProviderError` where you caught the provider's exception, and read its `__cause__` for
 the original. See [Error Handling](error-handling.md).
 
+**Fix: the command line's failure path reports instead of printing a traceback.**
+
+**Who is affected.** Scripts that read the CLI's stderr or its log output, and anyone previewing `engrava gc --expired
+--dry-run` under `ttl.strategy: archive`.
+
+**What changed.** `snapshot` and `restore` given a `--config` that cannot be opened or read (a directory, a file that
+is not UTF-8) exit `1` with one line naming the subcommand and the path, where they printed a raw traceback. An
+extension that fails to load is logged as one warning with a description and a plain file, line and function stack,
+not a full traceback. Under `ttl.strategy: archive`, `gc --expired --dry-run` with expired rows to archive no longer
+prints a "Would delete" line for archived thoughts, because the real run skips that step. Messages for ordinary
+errors read as before.
+
+**What you see.** See [CLI](cli.md) and [Data lifecycle](data-lifecycle.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

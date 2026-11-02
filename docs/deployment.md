@@ -236,6 +236,18 @@ matters for your deployment, treat a `ConnectionQuarantinedError` from
 ordinary shutdown path): that is a choice about how you exit, not a fix to
 either delay.
 
+The command-line tool is the exception to those bounds. Its own connections do
+not bound their close: `_opened_db`, which `info`, `verify`, `query`, `gc`,
+`migrate`, `export` and single-database `snapshot` and `restore` use, with or
+without `--config`; and `_read_only_connection`, which the memory verbs'
+schema check uses before the configured store opens. A worker that never
+answers keeps such a command from exiting, because aiosqlite's worker is a
+non-daemon thread: a bound in the CLI could not end the command, since the
+event loop's shutdown and the interpreter's exit both wait for that thread.
+Ctrl-C may not end it either, because the interrupt can stay blocked in
+cleanup or in the interpreter's shutdown; the process may have to be
+terminated from outside.
+
 ## Serving a database read-only
 
 A component that only reads a database another application writes (a dashboard,

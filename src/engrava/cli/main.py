@@ -37,7 +37,9 @@ from engrava.cli.config import EngravaCLIConfig
 from engrava.cli.exception_reporting import (
     _describe_exception,
     _describe_for_log,
+    _exception_text,
     _frame_only_stack,
+    _terminal_exception_text,
 )
 from engrava.cli.snapshot_records import (
     CoreTable,
@@ -561,7 +563,9 @@ def _report_corrupt_record(
     """Report a stored record a command could not read under its own error kind, and exit.
 
     The text is the error's fixed message (kind, id, columns), never a description built
-    from the exception.
+    from the exception. An error whose own text raises is reported with a fixed placeholder
+    (:func:`~engrava.cli.exception_reporting._terminal_exception_text`): nothing is left
+    above this function to catch it.
 
     Args:
         exc: The error.
@@ -572,7 +576,7 @@ def _report_corrupt_record(
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
     prefix = command if db_path is None else f"{command}: {db_path}"
-    click.echo(f"{prefix}: {_CORRUPT_RECORD_KIND}: {exc}", err=True)
+    click.echo(f"{prefix}: {_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}", err=True)
     sys.exit(1)
 
 
@@ -728,8 +732,14 @@ def _load_mindql_extensions() -> dict[str, MindQLExtension]:
             # Loading an entry point runs extension code; a damaged stored record it meets
             # is not a failure to load. The command's own boundary reports it.
             raise
-        except Exception:
-            logger.warning("Failed to load extension %s", ep.name, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- an extension may fail in any way; skip it
+            logger.warning(
+                "Failed to load extension %s: %s; stack (file:line in function, not a full "
+                "exception-chain rendering):\n%s",
+                ep.name,
+                _describe_for_log(exc),
+                _frame_only_stack(exc),
+            )
 
     return registry
 
@@ -761,8 +771,14 @@ def _discover_extension_commands() -> list[click.Command]:
         except CorruptRecordError:
             # As for the MindQL extensions above.
             raise
-        except Exception:
-            logger.warning("Failed to load CLI extension %s", ep.name, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- an extension may fail in any way; skip it
+            logger.warning(
+                "Failed to load CLI extension %s: %s; stack (file:line in function, not a full "
+                "exception-chain rendering):\n%s",
+                ep.name,
+                _describe_for_log(exc),
+                _frame_only_stack(exc),
+            )
 
     return commands
 
@@ -809,7 +825,7 @@ class _ExtensionAwareGroup(click.Group):
             # Discovery runs before any command, so no command boundary is there to report
             # a record an extension's entry point could not read: report it here, under
             # the same kind and exit code.
-            msg = f"{_CORRUPT_RECORD_KIND}: {exc}"
+            msg = f"{_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}"
             raise click.ClickException(msg) from None
         for command in discovered:
             command_name = command.name
@@ -1007,13 +1023,29 @@ def cli(
     services_cfg = None
     default_embeddings = None
     full_config = None
-    if ctx.invoked_subcommand in _SERVICES_CONFIG_COMMANDS and cfg.config_path is not None:
+    subcommand = ctx.invoked_subcommand
+    if subcommand in _SERVICES_CONFIG_COMMANDS and cfg.config_path is not None:
         from engrava.config import load_config  # noqa: PLC0415
 
         try:
             ms_config = load_config(cfg.config_path)
         except ConfigError as exc:
-            click.echo(f"Error: {exc}", err=True)
+            click.echo(f"Error: {_terminal_exception_text(exc)}", err=True)
+            sys.exit(1)
+        except CorruptRecordError as exc:
+            # No command boundary is above this callback: report a damaged record under
+            # its own kind and exit code, as every other boundary does.
+            _report_corrupt_record(exc, command=subcommand, db_path=cfg.config_path)
+        except Exception as exc:  # noqa: BLE001 -- deliberate: this load's one catch-all boundary
+            # A directory or a file that is not UTF-8 raises ``OSError`` or
+            # ``UnicodeDecodeError`` here, before any command body runs, so no
+            # command's own boundary is there to report it: say which command and
+            # which path, as ``_run_command`` does for the others.
+            try:
+                description = _describe_exception(exc)
+            except CorruptRecordError as corrupt:
+                _report_corrupt_record(corrupt, command=subcommand, db_path=cfg.config_path)
+            click.echo(f"{subcommand}: {cfg.config_path}: unexpected {description}", err=True)
             sys.exit(1)
         services_cfg = ms_config.services
         default_embeddings = ms_config.embeddings
@@ -1190,7 +1222,7 @@ def query(ctx: click.Context, mql: str) -> None:
                 try:
                     parsed = parse(mql, known_extensions=known_names)
                 except MindQLParseError as exc:
-                    click.echo(f"Parse error: {exc}", err=True)
+                    click.echo(f"Parse error: {_exception_text(exc)}", err=True)
                     sys.exit(1)
 
                 # The schema-version gate classifies the *parsed* command, not
@@ -1212,7 +1244,7 @@ def query(ctx: click.Context, mql: str) -> None:
                 result = await store.execute_mindql(parsed, extensions=extensions)
                 click.echo(_format_rows(result.rows, cfg.output_format, columns=result.columns))
             except MindQLParseError as exc:
-                click.echo(f"Query error: {exc}", err=True)
+                click.echo(f"Query error: {_exception_text(exc)}", err=True)
                 sys.exit(1)
 
     _run_command(_query(), command="query", db_path=cfg.db_path)
@@ -1507,7 +1539,7 @@ async def _read_restore_epoch(conn: Any) -> int:  # noqa: ANN401
     try:
         return await read_restore_epoch(conn)
     except MalformedRestoreEpochError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(_exception_text(exc)) from exc
 
 
 _SELECT_ALL_CORE_TABLE_SQL: dict[CoreTable, str] = {
@@ -2538,7 +2570,10 @@ async def _assert_embedding_row_structurally_valid(record: TableRecord) -> tuple
             created_at=created_at,
         )
     except ValidationError as exc:
-        msg = f"Snapshot line {record.line_number} has an invalid embedding record: {exc}"
+        msg = (
+            f"Snapshot line {record.line_number} has an invalid embedding record: "
+            f"{_exception_text(exc)}"
+        )
         raise click.ClickException(msg) from exc
     return embedding.model_name, embedding.dimension
 
@@ -3573,7 +3608,7 @@ def _require_valid_cli_service_name(service_name: str) -> None:
     try:
         _validate_service_name(service_name)
     except ConfigError as exc:
-        msg = f"Invalid --service value: {exc}"
+        msg = f"Invalid --service value: {_exception_text(exc)}"
         raise click.ClickException(msg) from exc
 
 
@@ -3629,7 +3664,7 @@ async def _restore_service_snapshot(
         except ConfigError as exc:
             msg = (
                 f"Cannot initialize service {effective_service!r} from the configured "
-                f"embedding provider: {exc}"
+                f"embedding provider: {_exception_text(exc)}"
             )
             raise click.ClickException(msg) from exc
         emb_provider = None
@@ -3688,7 +3723,7 @@ async def _restore_single_db(
         try:
             emb_provider = resolve_embedding_provider(default_embeddings)
         except ConfigError as exc:
-            msg = f"Cannot initialize the configured embedding provider: {exc}"
+            msg = f"Cannot initialize the configured embedding provider: {_exception_text(exc)}"
             raise click.ClickException(msg) from exc
         if emb_provider is None:
             msg = (
@@ -3951,7 +3986,10 @@ async def _gc_expired(
     after which the stale vector is indistinguishable from a live one.
 
     Returns True when the caller should skip the subsequent archived-GC
-    (i.e. archive strategy was used and thoughts were moved).
+    (i.e. archive strategy was used and thoughts were moved). A dry run
+    answers as the real run would, from the count it reports, so its
+    preview does not print a "Would delete" line for archived thoughts the
+    real run leaves alone.
 
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
@@ -4003,7 +4041,9 @@ async def _gc_expired(
         click.echo(f"Would {ttl_cfg.strategy} {exp_count} expired thoughts.")
         if pinned_count:
             click.echo(f"Would keep {pinned_count} pinned thoughts with an expired TTL.")
-        return False
+        # The same answer the real run gives: under ``archive`` with rows to move, the
+        # archived GC is skipped, so its preview must not promise a delete.
+        return ttl_cfg.strategy == CleanupStrategy.ARCHIVE and exp_count > 0
 
     purge_vectors = False
     if ttl_cfg.strategy == CleanupStrategy.DELETE:
@@ -4489,7 +4529,7 @@ def migrate(ctx: click.Context) -> None:
                 await store.ensure_schema()
                 await conn.commit()
             except SchemaVersionError as exc:
-                click.echo(str(exc), err=True)
+                click.echo(_exception_text(exc), err=True)
                 sys.exit(1)
         click.echo(f"Schema up to date: {cfg.db_path}")
 

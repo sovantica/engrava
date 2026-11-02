@@ -36,8 +36,14 @@ from __future__ import annotations
 
 import traceback
 
-from engrava.config_validation import own_str
+from engrava.config_validation import own_int, own_str
 from engrava.domain.exceptions import CorruptRecordError
+
+#: Stands in for a stack-frame field that could not be normalized to plain text.
+_UNAVAILABLE = "<unavailable>"
+
+#: Stands in for the text of an exception whose ``__str__`` raised.
+_STR_RAISED = "<str() raised>"
 
 
 def _describe_exception(exc: BaseException) -> str:
@@ -133,8 +139,9 @@ def _describe_exception(exc: BaseException) -> str:
 
     **Deliberate limit.** This function converts every ordinary
     ``Exception`` raised while obtaining or normalizing either half, but
-    re-raises ``KeyboardInterrupt`` and ``SystemExit`` rather than
-    converting them -- see above for why a safe *read* is not the same as
+    re-raises a directly raised ``KeyboardInterrupt`` or ``SystemExit``
+    rather than converting it (one wrapped in an exception group is
+    converted) -- see above for why a safe *read* is not the same as
     a bounded one. :func:`~engrava.cli.memory_commands._error_boundary`
     itself catches only ``Exception``: a ``SystemExit`` or
     ``KeyboardInterrupt`` raised directly by a command's own body also
@@ -155,9 +162,11 @@ def _describe_exception(exc: BaseException) -> str:
 
     Raises:
         KeyboardInterrupt: If obtaining or normalizing either half raises
-            one instead of returning normally.
+            one directly instead of returning normally. One wrapped in an
+            exception group is converted like any other failure.
         SystemExit: If obtaining or normalizing either half raises one
-            instead of returning normally.
+            directly instead of returning normally. One wrapped in an
+            exception group is converted like any other failure.
         CorruptRecordError: If obtaining or normalizing either half raises
             one: an exception whose ``__str__`` reads a damaged stored record
             is that record's failure, not an unprintable exception. The
@@ -179,8 +188,73 @@ def _describe_exception(exc: BaseException) -> str:
     except CorruptRecordError:
         raise
     except BaseException:  # noqa: BLE001 -- deliberate; converts everything else; see above
-        text = "<str() raised>"
+        text = _STR_RAISED
     return f"{type_name}: {text}"
+
+
+def _exception_text(exc: BaseException) -> str:
+    """Return ``str(exc)`` as exact text, for an exception rendered into a CLI message.
+
+    An f-string replacement field calls ``format(exc)``, and ``str(exc)`` calls
+    the exception's own ``__str__``: either can be code the exception's author
+    wrote, and either can raise. Every message the CLI builds from a whole
+    exception takes its text from here instead. The text is normalized with
+    :func:`~engrava.config_validation.own_str`, so a ``str`` subclass the
+    ``__str__`` returned cannot run its own methods later, and an exception
+    whose ``__str__`` raises yields a fixed placeholder. The text of an
+    ordinary exception is exactly what ``f"{exc}"`` gave.
+
+    A direct ``KeyboardInterrupt`` or ``SystemExit`` raised while reading the
+    text is not converted, and neither is a ``CorruptRecordError``: both are
+    re-raised, exactly as :func:`_describe_exception` does. A reporter with no
+    handler above it uses :func:`_terminal_exception_text` instead.
+
+    Args:
+        exc: The exception whose text to read.
+
+    Returns:
+        The text of ``exc``, or the fixed placeholder when its ``__str__`` raised.
+
+    Raises:
+        KeyboardInterrupt: If reading the text raises one directly.
+        SystemExit: If reading the text raises one directly.
+        CorruptRecordError: If reading the text raises one: the damaged record is
+            the failure, not an unprintable exception.
+
+    """
+    try:
+        return own_str(str(exc))
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except CorruptRecordError:
+        raise
+    except BaseException:  # noqa: BLE001 -- deliberate; converts everything else, as above
+        return _STR_RAISED
+
+
+def _terminal_exception_text(exc: BaseException) -> str:
+    """Return :func:`_exception_text`, with a fixed placeholder for a corrupt-record failure.
+
+    For a reporter that runs after every error boundary, where nothing would catch
+    a ``CorruptRecordError`` that :func:`_exception_text` re-raises: that error
+    is replaced by the placeholder, with no second attempt to render it. A direct
+    ``KeyboardInterrupt`` or ``SystemExit`` still escapes.
+
+    Args:
+        exc: The exception whose text to read.
+
+    Returns:
+        The text of ``exc``, or the fixed placeholder when reading it raised.
+
+    Raises:
+        KeyboardInterrupt: If reading the text raises one directly.
+        SystemExit: If reading the text raises one directly.
+
+    """
+    try:
+        return _exception_text(exc)
+    except CorruptRecordError:
+        return _STR_RAISED
 
 
 def _describe_for_log(exc: BaseException) -> str:
@@ -191,6 +265,10 @@ def _describe_for_log(exc: BaseException) -> str:
     exception's own ``__str__`` raises must not replace it: the line carries that
     error's fixed text under the ``corrupt_record`` kind instead.
 
+    The fixed text is read with :func:`_terminal_exception_text`: a corrupt-record
+    error whose own ``__str__`` raises yields the placeholder, and a direct
+    ``KeyboardInterrupt`` or ``SystemExit`` it raises escapes.
+
     Args:
         exc: The exception to describe.
 
@@ -198,11 +276,15 @@ def _describe_for_log(exc: BaseException) -> str:
         The description :func:`_describe_exception` builds, or the corrupt-record
         kind and fixed text when describing ``exc`` met a damaged record.
 
+    Raises:
+        KeyboardInterrupt: If rendering the corrupt-record error raises one directly.
+        SystemExit: If rendering the corrupt-record error raises one directly.
+
     """
     try:
         return _describe_exception(exc)
     except CorruptRecordError as corrupt:
-        return f"corrupt_record: {corrupt}"
+        return f"corrupt_record: {_terminal_exception_text(corrupt)}"
 
 
 def _frame_only_stack(exc: BaseException) -> str:
@@ -220,8 +302,15 @@ def _frame_only_stack(exc: BaseException) -> str:
 
     Each frame contributes only its filename, line number and function
     name -- no source line, no local values, no chained exception, no
-    exception-group children -- so nothing this function does can invoke
-    exception-controlled formatting at all, let alone a second time.
+    exception-group children. The three fields are not trusted as they
+    come: ``code.replace()`` keeps a ``str`` subclass as ``co_filename`` or
+    ``co_name``, and interpolating one would run its ``__format__``. Each
+    field is normalized first, the two names with
+    :func:`~engrava.config_validation.own_str` and the line number with
+    :func:`~engrava.config_validation.own_int`, which read the underlying
+    value through the built-in type and run no method of the subclass. A
+    hostile subclass therefore renders as its own text. A field that cannot
+    be normalized at all renders as a fixed placeholder instead of raising.
 
     The traceback itself is obtained through the built-in descriptor,
     ``BaseException.__traceback__.__get__(exc)``, not the plain attribute
@@ -256,7 +345,35 @@ def _frame_only_stack(exc: BaseException) -> str:
     # `__getattribute__` -- see this function's docstring).
     tb = BaseException.__traceback__.__get__(exc)  # type: ignore[union-attr]
     frame_lines = [
-        f"  {frame.f_code.co_filename}:{lineno} in {frame.f_code.co_name}"
+        _frame_line(frame.f_code.co_filename, lineno, frame.f_code.co_name)
         for frame, lineno in traceback.walk_tb(tb)
     ]
     return "\n".join(frame_lines) if frame_lines else "  <no frames>"
+
+
+def _frame_line(filename: str, lineno: int, function: str) -> str:
+    """Render one stack frame as ``"  file:line in function"`` from normalized fields.
+
+    Args:
+        filename: The frame's ``co_filename``, which may be a ``str`` subclass.
+        lineno: The frame's line number.
+        function: The frame's ``co_name``, which may be a ``str`` subclass.
+
+    Returns:
+        The line, with a fixed placeholder for any field that could not be
+        normalized to an exact built-in value.
+
+    """
+    try:
+        safe_filename = own_str(filename)
+    except TypeError:
+        safe_filename = _UNAVAILABLE
+    try:
+        safe_lineno = str(own_int(lineno))
+    except TypeError:
+        safe_lineno = _UNAVAILABLE
+    try:
+        safe_function = own_str(function)
+    except TypeError:
+        safe_function = _UNAVAILABLE
+    return f"  {safe_filename}:{safe_lineno} in {safe_function}"

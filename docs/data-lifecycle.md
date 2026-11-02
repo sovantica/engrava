@@ -172,12 +172,13 @@ engrava gc --expired --dry-run  # preview only, changes nothing
 engrava gc                      # delete ARCHIVED thoughts + their edges/embeddings/actions
 ```
 
-**`--dry-run` does not mirror the real run's stop condition under
+**`--dry-run` follows the real run's stop condition under
 `ttl.strategy: archive`.** A real `gc --expired` run stops after archiving
-when it archived at least one row (below), but `--dry-run` always also
-previews the archived-collection step when pre-existing `ARCHIVED` rows
-exist, even on a preview where expired rows would have been archived and
-the corresponding real run would have stopped there.
+when it archived at least one row (below), and `--dry-run` stops at the same
+point: it prints the "Would archive" line and no "Would delete" line for
+archived rows. When there is nothing to archive (no expired rows, or only
+pinned ones), both go on to the archived-collection step, and the preview
+prints it.
 
 - **With `ttl.strategy: delete`:** the expired rows are deleted outright, and the
   same pass then garbage-collects any pre-existing `ARCHIVED` thoughts.
