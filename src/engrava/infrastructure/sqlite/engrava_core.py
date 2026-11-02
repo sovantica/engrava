@@ -2297,7 +2297,10 @@ class SqliteEngravaCore:
 
         1. ``current_cycle is not None`` → use it as passed (unchanged).
         2. else, a ``cycle_provider`` is configured → pull and **validate** its
-           value (:func:`_validate_provider_cycle`).
+           value (:func:`_validate_provider_cycle`). An ``Exception`` the pull
+           raises becomes a ``CycleProviderError`` chained to it, except a
+           ``CycleProviderError`` or a ``CorruptRecordError``, which propagates
+           unchanged.
         3. else ``None`` — today's behaviour (recency signal off; no
            age-gating). No invented default.
 
@@ -2311,14 +2314,37 @@ class SqliteEngravaCore:
 
         Raises:
             CycleProviderError: When a configured provider returns an invalid
-                value (not an ``int``, a ``bool``, or negative).
+                value (not an ``int``, a ``bool``, or negative) or its
+                ``current_cycle()`` raises an ``Exception`` (the original is the
+                ``__cause__``). A ``CycleProviderError`` or a
+                ``CorruptRecordError`` the provider raises propagates unchanged.
 
         """
         if current_cycle is not None:
             return current_cycle
-        if self._cycle_provider is None:
+        provider = self._cycle_provider
+        if provider is None:
             return None
-        return _validate_provider_cycle(self._cycle_provider.current_cycle())
+        try:
+            value = provider.current_cycle()
+        except CycleProviderError:
+            # Already the typed error; wrapping it again would bury its message.
+            raise
+        except CorruptRecordError:
+            # A provider may read the store; a damaged record stays named, from every path.
+            raise
+        except Exception as exc:
+            # A third party's exception never leaves the store unlabelled. The
+            # message names the provider's type only: the original's text stays
+            # reachable through ``__cause__``. A ``BaseException`` that is not an
+            # ``Exception`` (a cancellation, ``KeyboardInterrupt``) is not caught.
+            # The name is read through ``type``'s own descriptor, so a metaclass
+            # cannot run code (or raise) on the way to it, and re-owned as an
+            # exact ``str``, so a ``str`` subclass cannot run its own formatting.
+            type_name = own_str(type.__dict__["__name__"].__get__(type(provider)))
+            msg = f"{type_name}.current_cycle() raised instead of returning a cycle"
+            raise CycleProviderError(msg) from exc
+        return _validate_provider_cycle(value)
 
     def _require_current_cycle(self, current_cycle: int | None, *, operation: str) -> int:
         """Resolve a cycle for a path that cannot run without one.
@@ -2340,7 +2366,9 @@ class SqliteEngravaCore:
             ValueError: When no cycle is available (no explicit argument and no
                 configured provider).
             CycleProviderError: When a configured provider returns an invalid
-                value.
+                value or its ``current_cycle()`` raises an ``Exception`` (the
+                original is the ``__cause__``). A ``CycleProviderError`` or a
+                ``CorruptRecordError`` the provider raises propagates unchanged.
 
         """
         resolved = self._resolve_current_cycle(current_cycle)
@@ -13838,7 +13866,10 @@ class SqliteEngravaCore:
             ValueError: When a pass is due but no cycle is available — neither an
                 explicit ``current_cycle`` nor a configured ``cycle_provider``.
             CycleProviderError: When a configured provider returns an invalid
-                value (not an ``int``, a ``bool``, or negative).
+                value (not an ``int``, a ``bool``, or negative) or its
+                ``current_cycle()`` raises an ``Exception`` (the original is the
+                ``__cause__``). A ``CycleProviderError`` or a
+                ``CorruptRecordError`` the provider raises propagates unchanged.
             WriteLockTimeoutError: On a real (not dry-run) run, when its first
                 step, flushing the access buffer, cannot take the store's write
                 lock within ``write_lock_acquire_timeout_seconds``. Nothing was
@@ -14030,7 +14061,10 @@ class SqliteEngravaCore:
             ValueError: When no cycle is available — neither an explicit
                 ``current_cycle`` nor a configured ``cycle_provider``.
             CycleProviderError: When a configured provider returns an invalid
-                value (not an ``int``, a ``bool``, or negative).
+                value (not an ``int``, a ``bool``, or negative) or its
+                ``current_cycle()`` raises an ``Exception`` (the original is the
+                ``__cause__``). A ``CycleProviderError`` or a
+                ``CorruptRecordError`` the provider raises propagates unchanged.
 
         """
         if self._dreaming_extension is None:

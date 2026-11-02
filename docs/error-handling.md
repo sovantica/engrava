@@ -70,7 +70,19 @@ These failures require a changed request, not backoff:
 - `InvalidFilterError` and `InvalidFilterPathError` reject an invalid compiled
   metadata or visibility filter before query execution.
 - `RecencyModeConflictError`, `InvalidRecencyArgumentError`, and
-  `CycleProviderError` identify an invalid recency request or provider result.
+  `CycleProviderError` identify an invalid recency request, or a cycle provider
+  that returned an invalid value or raised.
+- An exception raised by a configured cycle provider's `current_cycle()` is
+  `CycleProviderError`, raised from the original, which stays available as
+  `__cause__`. The message names the provider's type, not the original's text.
+  This covers `search_hybrid()`, `recall()`, `run_hygiene()` and `consolidate()`
+  whenever they pull the cycle from the provider; an explicit `current_cycle`
+  argument never calls it. A cancellation, `KeyboardInterrupt` and `SystemExit`
+  propagate unchanged, and so do a `CycleProviderError` or a
+  `CorruptRecordError` the provider raises itself. The ordinary argument guards (an inverted valid-time interval, an
+  unknown `visibility` value, an unknown field name) stay `ValueError`. The
+  specialised validation errors keep their documented types. An embedding
+  provider keeps its own contract.
 - `EmbeddingModelMismatchError`, `EmbeddingQueryPrefixMismatchError`, and
   `VectorDimensionMismatchError` protect the corpus from incompatible vectors.
   Restore the matching model/prefix/dimension or deliberately re-embed the

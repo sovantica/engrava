@@ -1271,6 +1271,20 @@ keep the old behaviour.
 window no longer holds the write lock, and the window's later writes work as before. See
 [Concurrency](concurrency.md#the-caller-held-token).
 
+**Behaviour change: a cycle provider that raises now surfaces as `CycleProviderError`.**
+
+**Who is affected.** Code that configures a `cycle_provider` whose `current_cycle()` can raise, and that catches the
+provider's own exception type around `search_hybrid()`, `recall()`, `run_hygiene()` or `consolidate()`.
+
+**What changed.** The provider's exception used to propagate from those calls as itself. It now arrives as
+`CycleProviderError`, raised from the original; the message names the provider's type and leaves out the original's
+text. A cancellation, `KeyboardInterrupt`, `SystemExit`, and a `CycleProviderError` or `CorruptRecordError` the
+provider raises itself still propagate unchanged. A provider that returns an invalid value was already refused with
+`CycleProviderError`. An explicit `current_cycle` argument never calls the provider.
+
+**What you see.** Catch `CycleProviderError` where you caught the provider's exception, and read its `__cause__` for
+the original. See [Error Handling](error-handling.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

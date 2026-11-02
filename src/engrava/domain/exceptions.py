@@ -1093,7 +1093,7 @@ source thought not found: 't-404'
 
 
 class CycleProviderError(EngravaError):
-    """Raised when a configured cycle provider returns an invalid value.
+    """Raised when a configured cycle provider returns an invalid value or raises.
 
     A ``runtime_checkable``
     :class:`~engrava.domain.protocols.cycle_provider.CycleProvider` protocol
@@ -1106,13 +1106,22 @@ class CycleProviderError(EngravaError):
     violation surfaced as this typed error, rather than a bare ``TypeError`` /
     ``ValueError`` leaking out of downstream recency arithmetic.
 
+    A provider whose ``current_cycle()`` *raises* is surfaced the same way: the
+    store raises this error from the original exception, which stays reachable
+    as ``__cause__``. The message names the provider's type and leaves out the
+    original's text. A ``BaseException`` that is not an ``Exception`` (a
+    cancellation, ``KeyboardInterrupt``, ``SystemExit``) propagates unchanged,
+    and so do a ``CycleProviderError`` or a ``CorruptRecordError`` the provider
+    raises itself (a provider may read the store).
+
     Engrava can only enforce value *validity* here — a provider's *purity*
     (that its value is not wall-clock-derived and does not conflate the
     operation-count / cognitive-cycle / wall-time axes) is the configuring
     consumer's contract, not something the core can check.
 
     Args:
-        reason: Human-readable description of why the pulled value is invalid.
+        reason: Human-readable description of why the pulled value is invalid, or
+            of the provider call that raised.
 
     Examples:
         >>> str(CycleProviderError("expected int, got str"))

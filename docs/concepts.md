@@ -283,7 +283,9 @@ Resolution is deliberately simple, and an explicit argument always wins:
    silently falls through to the provider.
 2. Otherwise, if a provider is configured, its value is pulled **and validated**:
    it must be a real, non-negative `int` (a `bool` is rejected). An invalid
-   value raises `CycleProviderError`.
+   value raises `CycleProviderError`, and so does a provider whose
+   `current_cycle()` raises an `Exception` (the original is the `__cause__`);
+   a `CycleProviderError` or `CorruptRecordError` it raises propagates as itself.
 3. Otherwise the cycle stays `None`. `search_hybrid` then applies no cycle
    (recency off, no age-gating). `consolidate()` and `run_hygiene()` are the
    exception: their age-gating needs a cycle, so once a real pass is about to run
