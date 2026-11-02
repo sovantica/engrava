@@ -16,9 +16,24 @@ own store has its private before-image read
 (``_get_thought_row`` for ``delete_thought``, ``_get_edge_row`` for
 ``delete_edge``) wrapped so that the first call for the target row sets a
 ``read_done`` event, the instant that specific read actually returns. The
-holder takes the lock, makes its edit, signals ``holding``, then waits
-(bounded to ``_READ_DONE_TIMEOUT_SECONDS``) on ``read_done`` before
-committing regardless of whether it arrived -- and records which happened.
+holder takes the lock, makes its edit and signals ``holding``. It then waits,
+bounded to ``_ABOUT_TO_CALL_TIMEOUT_SECONDS``, for the contender's
+``about_to_call``, and only then starts its own bounded wait
+(``_READ_DONE_TIMEOUT_SECONDS``) on ``read_done``. It commits once that wait
+ends, whether ``read_done`` arrived or not, and records which happened.
+
+**The holder's bound starts when the contender is about to call.** A spawned
+contender takes an unpredictable time to start (an interpreter, the import of
+``engrava``, a connection), and a loaded host stretches it. A holder that
+started its bound at ``holding`` could commit before the contender ever called,
+and the contender's elapsed time, measured from its own ``t0``, would then fall
+short of the bound for a reason that has nothing to do with the code under
+test. The contender sets ``t0`` before it sets ``about_to_call``, and its delete
+cannot finish before the holder commits, so its elapsed time is at least
+``_READ_DONE_TIMEOUT_SECONDS`` whatever the host does. If the holder's wait for
+``about_to_call`` times out, it sets ``rendezvous_failed`` and commits, and the
+test fails on that event instead of trusting a result the rendezvous never
+guaranteed.
 
 The contender's ``BEGIN IMMEDIATE`` cannot succeed until the holder's own
 commit releases the write lock, and that same read cannot run until
@@ -29,6 +44,13 @@ bounded wait always elapses in full, the before-image the contender then
 captures is the holder's own edit, and the holder's own recorded "did it
 arrive" answer is always ``False`` -- and the fact of that ``False`` is
 itself part of what the test below pins, not an incidental side effect.
+
+**The read's order is also asserted directly.** ``read_done_arrived`` only
+catches an early read that happens during the holder's wait; a contender that
+is descheduled past that wait would let a read before ``BEGIN IMMEDIATE`` go
+unseen. So the hook also records, when the first matching read starts, whether
+the contender's connection is inside a transaction, and the test asserts it
+is. A read moved before ``BEGIN IMMEDIATE`` fails on every schedule.
 
 This module races real ``multiprocessing.Process`` workers against one
 on-disk database file, reusing ``tests/test_two_process_write_busy_wait.py``'s
@@ -76,7 +98,8 @@ _CONTENDER_BUSY_TIMEOUT_MS = 5000
 #: two shapes cannot be confused.
 _MIN_WAIT_SECONDS = _READ_DONE_TIMEOUT_SECONDS * 0.5
 
-#: Bound on waiting for the contender's "about to call" signal.
+#: Bound on waiting for the contender's "about to call" signal, used by the
+#: holder (before its own ``read_done`` bound starts) and by the parent.
 _ABOUT_TO_CALL_TIMEOUT_SECONDS = 15.0
 
 #: Bound on every ``Process.join`` / ``Queue.get`` below that is not itself
@@ -125,6 +148,12 @@ class _ContenderResult(TypedDict):
     which every assertion below treats as a hard failure regardless.
     """
 
+    first_read_in_transaction: bool | None
+    """Whether the connection was inside a transaction when the first matching read started.
+
+    ``None`` when no matching read started, which the test treats as a failure.
+    """
+
     engrava_file: str | None
     """This process's own ``engrava.__file__``, or ``None`` if never reached."""
 
@@ -165,9 +194,12 @@ def _holder(  # noqa: PLR0917 - multiprocessing.Process passes `args` positional
     path: str,
     op: str,
     holding: multiprocessing.synchronize.Event,
+    about_to_call: multiprocessing.synchronize.Event,
     read_done: multiprocessing.synchronize.Event,
     read_done_arrived: multiprocessing.sharedctypes.Synchronized[int],
+    rendezvous_failed: multiprocessing.synchronize.Event,
     read_done_timeout_seconds: float,
+    about_to_call_timeout_seconds: float,
 ) -> None:
     """Take the write lock with a real edit to the contended row, and hold it.
 
@@ -179,26 +211,41 @@ def _holder(  # noqa: PLR0917 - multiprocessing.Process passes `args` positional
     actually observe whether it happened before or after this hold.
 
     Signals ``holding`` once the write lock and the edit are both in place,
-    then waits (bounded by ``read_done_timeout_seconds``) for ``read_done``
-    -- set by the contender's own hooked read, not by a fixed sleep -- and
-    commits once that wait ends, whether ``read_done`` arrived or not. See
-    the module docstring for why this bound always elapses in full: the
+    then waits (bounded by ``about_to_call_timeout_seconds``) for
+    ``about_to_call``, and only then starts its bounded wait (by
+    ``read_done_timeout_seconds``) for ``read_done`` -- set by the
+    contender's own hooked read, not by a fixed sleep. It commits once that
+    wait ends, whether ``read_done`` arrived or not. The lock is taken well
+    before the contender has spawned, imported and connected, so a bound
+    that started at ``holding`` could end before the contender calls. See
+    the module docstring for why the second bound always elapses in full: the
     contender's read this signal guards cannot run before this very commit
     releases the write lock it is waiting on, so there is nothing racy about
     always using the whole budget.
+
+    If the wait for ``about_to_call`` times out, this sets
+    ``rendezvous_failed`` and commits at once, without the second wait: the
+    parent fails the test on that event, so a result the rendezvous never
+    guaranteed is not trusted. The parent's own wait for ``about_to_call``
+    starts later than this one, so equal bounds do not make this timeout
+    impossible.
 
     Args:
         path: Path to the shared SQLite database file.
         op: Which operation the contender will run; selects which row and
             column this holder edits.
         holding: Set once the write lock is held and the edit has been made.
+        about_to_call: Waited on (bounded) before the ``read_done`` bound
+            starts; set by the contender just before its guarded call.
         read_done: Waited on (bounded) before committing; set by the
             contender's own hooked read -- see :func:`_hook_first_read`.
         read_done_arrived: Written ``1`` or ``0`` once the bounded wait on
             ``read_done`` ends, recording which of the two it was -- read by
             the test itself. It records only whether the holder observed
             ``read_done`` before its bounded wait ended (see the module docstring).
+        rendezvous_failed: Set when the wait for ``about_to_call`` times out.
         read_done_timeout_seconds: Bound on waiting for ``read_done``.
+        about_to_call_timeout_seconds: Bound on waiting for ``about_to_call``.
 
     """
     conn = sqlite3.connect(path, isolation_level=None)
@@ -218,8 +265,11 @@ def _holder(  # noqa: PLR0917 - multiprocessing.Process passes `args` positional
         msg = f"unknown op: {op}"
         raise AssertionError(msg)
     holding.set()
-    arrived = read_done.wait(read_done_timeout_seconds)
-    read_done_arrived.value = 1 if arrived else 0
+    if about_to_call.wait(about_to_call_timeout_seconds):
+        arrived = read_done.wait(read_done_timeout_seconds)
+        read_done_arrived.value = 1 if arrived else 0
+    else:
+        rendezvous_failed.set()
     conn.execute("COMMIT")
     conn.close()
 
@@ -256,6 +306,7 @@ def _contender_worker(  # noqa: PLR0917 - multiprocessing.Process passes `args` 
         t0 = info.get("t0")
         elapsed = time.monotonic() - t0 if isinstance(t0, float) else None
         engrava_file = info.get("engrava_file")
+        first_read_in_transaction = info.get("first_read_in_transaction")
         result_queue.put(
             {
                 "kind": "error",
@@ -263,6 +314,11 @@ def _contender_worker(  # noqa: PLR0917 - multiprocessing.Process passes `args` 
                 "error": f"{type(exc).__module__}.{type(exc).__name__}: {exc}",
                 "elapsed": elapsed,
                 "engrava_file": engrava_file if isinstance(engrava_file, str) else None,
+                "first_read_in_transaction": (
+                    first_read_in_transaction
+                    if isinstance(first_read_in_transaction, bool)
+                    else None
+                ),
             }
         )
     else:
@@ -270,7 +326,10 @@ def _contender_worker(  # noqa: PLR0917 - multiprocessing.Process passes `args` 
 
 
 def _hook_first_read(
-    store: SqliteEngravaCore, op: str, read_done: multiprocessing.synchronize.Event
+    store: SqliteEngravaCore,
+    op: str,
+    read_done: multiprocessing.synchronize.Event,
+    info: dict[str, object],
 ) -> None:
     """Patch the store's own before-image read to signal ``read_done`` once it returns.
 
@@ -283,12 +342,18 @@ def _hook_first_read(
     reflects a read that genuinely executed on the connection, not merely
     one that was about to.
 
+    When that first matching read *starts*, the connection's own
+    ``in_transaction`` is recorded in ``info``: ``True`` only if the read
+    follows the method's ``BEGIN IMMEDIATE``. That records the read's order
+    directly, whatever the timing of the two processes.
+
     Args:
         store: The contender's own store, patched in place before its
             guarded call runs.
         op: ``"delete_thought"`` or ``"delete_edge"`` -- selects which
             private read method and target row id this hooks.
         read_done: Set on the first call whose id matches the target row.
+        info: Receives ``first_read_in_transaction`` on that first call.
 
     Raises:
         AssertionError: If ``op`` is neither of the two supported values.
@@ -298,8 +363,11 @@ def _hook_first_read(
         original_thought = store._get_thought_row
 
         async def _hooked_thought_row(thought_id: str) -> aiosqlite.Row | None:
+            first = thought_id == _DELETE_THOUGHT_ID and not read_done.is_set()
+            if first:
+                info["first_read_in_transaction"] = bool(store._db.in_transaction)
             row = await original_thought(thought_id)
-            if thought_id == _DELETE_THOUGHT_ID and not read_done.is_set():
+            if first:
                 read_done.set()
             return row
 
@@ -308,8 +376,11 @@ def _hook_first_read(
         original_edge = store._get_edge_row
 
         async def _hooked_edge_row(edge_id: str) -> aiosqlite.Row | None:
+            first = edge_id == _DELETE_EDGE_ID and not read_done.is_set()
+            if first:
+                info["first_read_in_transaction"] = bool(store._db.in_transaction)
             row = await original_edge(edge_id)
-            if edge_id == _DELETE_EDGE_ID and not read_done.is_set():
+            if first:
                 read_done.set()
             return row
 
@@ -339,8 +410,9 @@ async def _contender_async(  # noqa: PLR0917 - mirrors _contender_worker's own p
         busy_timeout_ms: The value to set for ``PRAGMA busy_timeout``.
         about_to_call: Set immediately before the guarded call.
         read_done: Passed to :func:`_hook_first_read` for this store.
-        info: Mutable carrier for ``engrava_file`` and ``t0``, read by the
-            caller regardless of whether this coroutine raises.
+        info: Mutable carrier for ``engrava_file``, ``t0`` and
+            ``first_read_in_transaction``, read by the caller regardless of
+            whether this coroutine raises.
 
     Returns:
         A :class:`_ContenderResult` with ``kind="ok"``.
@@ -359,7 +431,7 @@ async def _contender_async(  # noqa: PLR0917 - mirrors _contender_worker's own p
     await conn.execute("PRAGMA foreign_keys=ON")
     await conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     store = SqliteEngravaCore(conn, journal_enabled=True)
-    _hook_first_read(store, op, read_done)
+    _hook_first_read(store, op, read_done, info)
 
     info["t0"] = time.monotonic()
     about_to_call.set()
@@ -382,12 +454,16 @@ async def _contender_async(  # noqa: PLR0917 - mirrors _contender_worker's own p
 
     t0 = info["t0"]
     assert isinstance(t0, float)
+    first_read_in_transaction = info.get("first_read_in_transaction")
     return {
         "kind": "ok",
         "op": op,
         "error": None,
         "elapsed": time.monotonic() - t0,
         "engrava_file": engrava.__file__,
+        "first_read_in_transaction": (
+            first_read_in_transaction if isinstance(first_read_in_transaction, bool) else None
+        ),
     }
 
 
@@ -474,15 +550,19 @@ def _run_holder_and_contender(db_path: str, op: str) -> tuple[_ContenderResult, 
     about_to_call = ctx.Event()
     read_done = ctx.Event()
     read_done_arrived = ctx.Value("b", 0)
+    rendezvous_failed = ctx.Event()
     holder = ctx.Process(
         target=_holder,
         args=(
             db_path,
             op,
             holding,
+            about_to_call,
             read_done,
             read_done_arrived,
+            rendezvous_failed,
             _READ_DONE_TIMEOUT_SECONDS,
+            _ABOUT_TO_CALL_TIMEOUT_SECONDS,
         ),
     )
     holder.start()
@@ -508,6 +588,11 @@ def _run_holder_and_contender(db_path: str, op: str) -> tuple[_ContenderResult, 
     finally:
         _reap(holder, _JOIN_TIMEOUT_SECONDS)
     assert holder.exitcode == 0, f"holder process exited with {holder.exitcode}"
+    assert not rendezvous_failed.is_set(), (
+        "holder's own bounded wait for about_to_call timed out -- the lock may "
+        "already have been released before the contender made its call, so this "
+        "run's timing proves nothing"
+    )
 
     assert result["engrava_file"] == _PARENT_ENGRAVA_FILE, (
         f"contender imported engrava from {result['engrava_file']!r}, "
@@ -523,13 +608,14 @@ def test_delete_journals_the_row_the_holder_left_not_a_stale_snapshot(
     """A concurrent delete's journaled before-image is the row actually deleted.
 
     The holder changes the row's ``essence`` (edge: ``decay_multiplier``),
-    signals that it holds the lock, then waits (bounded by
-    ``_READ_DONE_TIMEOUT_SECONDS``) for the contender's own before-image read
-    to fire ``read_done`` -- hooked directly onto ``_get_thought_row`` /
-    ``_get_edge_row``, see :func:`_hook_first_read` -- before committing
-    regardless of whether it arrived. The contender deletes the same row.
+    signals that it holds the lock, waits for the contender's ``about_to_call``,
+    then waits (bounded by ``_READ_DONE_TIMEOUT_SECONDS``) for the contender's
+    own before-image read to fire ``read_done`` -- hooked directly onto
+    ``_get_thought_row`` / ``_get_edge_row``, see :func:`_hook_first_read` --
+    before committing regardless of whether it arrived. The contender deletes
+    the same row.
 
-    **This pins two things, not one.** First, the durable delete and its
+    **This pins three things, not one.** First, the durable delete and its
     journaled before-image: the before-image is read only once the
     contender's own ``BEGIN IMMEDIATE`` has waited out the holder, so it
     carries the holder's edit, not the seed value. Second -- and this is what
@@ -538,7 +624,10 @@ def test_delete_journals_the_row_the_holder_left_not_a_stale_snapshot(
     committing. Structurally it cannot: the read that sets ``read_done`` is
     downstream of the very commit the holder is waiting to make, so
     ``read_done_arrived`` is always ``False``. A ``True`` there would mean the
-    before-image read ran while the holder still held the lock.
+    before-image read ran while the holder still held the lock. Third, the
+    read's order itself: the connection is inside a transaction when the
+    first matching read starts, so a read moved before ``BEGIN IMMEDIATE`` is
+    caught even when the contender is too late for the holder's wait to see it.
     """
     result, read_done_arrived = _run_holder_and_contender(db_path, op)
 
@@ -548,6 +637,12 @@ def test_delete_journals_the_row_the_holder_left_not_a_stale_snapshot(
         "the holder's own bounded wait saw read_done arrive before it committed -- "
         "the contender's before-image read ran while the holder still held the "
         "lock; that read must wait for the write lock"
+    )
+
+    assert result["first_read_in_transaction"] is True, (
+        f"the before-image read started outside a transaction "
+        f"(first_read_in_transaction={result['first_read_in_transaction']!r}) -- it must "
+        "follow the BEGIN IMMEDIATE that waits out the write lock"
     )
 
     elapsed = result["elapsed"]

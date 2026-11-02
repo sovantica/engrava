@@ -19,7 +19,6 @@ equality / sort indexes are actually chosen by the query planner.
 from __future__ import annotations
 
 import random
-import statistics
 import tempfile
 import time
 import uuid
@@ -1960,38 +1959,68 @@ async def expired_store(
     )
 
 
-async def _median_milliseconds(
-    db: aiosqlite.Connection, sql: str, params: tuple[object, ...]
-) -> float:
-    """The median of five runs of ``sql``, after one run that warms the page cache."""
+#: How many times each plan is measured, once per round, alternating which goes first.
+_TIMING_ROUNDS = 9
+
+
+async def _read_to_the_end(db: aiosqlite.Connection, sql: str, params: tuple[object, ...]) -> None:
+    """Run ``sql`` and fetch every row."""
     cursor = await db.execute(sql, params)
     await cursor.fetchall()
-    times: list[float] = []
-    for _ in range(5):
-        started = time.perf_counter()
-        cursor = await db.execute(sql, params)
-        await cursor.fetchall()
-        times.append((time.perf_counter() - started) * 1000)
-    return statistics.median(times)
+
+
+async def _cpu_milliseconds(
+    db: aiosqlite.Connection, sql: str, params: tuple[object, ...]
+) -> float:
+    """The CPU time one run of ``sql`` takes, in milliseconds.
+
+    ``time.process_time`` counts this process's CPU time, the worker thread aiosqlite runs
+    each query on included. A process that waits for a CPU accrues none, so time the host
+    spends running something else is not in it.
+    """
+    started = time.process_time()
+    await _read_to_the_end(db, sql, params)
+    return (time.process_time() - started) * 1000
+
+
+async def _best_cpu_milliseconds(
+    db: aiosqlite.Connection, new_sql: str, old_sql: str, params: tuple[object, ...]
+) -> tuple[float, float]:
+    """The least CPU time of ``new_sql`` and of ``old_sql``, in milliseconds.
+
+    One run of each warms the page cache. Then each round measures both statements, and the
+    order swaps every round, so a drift in speed falls on both. CPU time still moves a
+    little (shared cores and caches, the event loop, tracing under coverage, garbage
+    collection), and the least of the rounds is the one that moved least.
+    """
+    await _read_to_the_end(db, new_sql, params)
+    await _read_to_the_end(db, old_sql, params)
+    new_times: list[float] = []
+    old_times: list[float] = []
+    for round_number in range(_TIMING_ROUNDS):
+        measured = [(new_sql, new_times), (old_sql, old_times)]
+        if round_number % 2:
+            measured.reverse()
+        for sql, times in measured:
+            times.append(await _cpu_milliseconds(db, sql, params))
+    return min(new_times), min(old_times)
 
 
 async def _against_the_old_plan(
     store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, call: Awaitable[object], hint: str
 ) -> tuple[list[aiosqlite.Row], float, float]:
-    """The plan of the statement ``call`` runs, its time, and the time of the plan 0.7.2 chose.
+    """The plan of the statement ``call`` runs, and its CPU time and the old plan's, in ms.
 
     The old plan is the same statement forced onto the index 0.7.2 would have read
     (``hint`` is ``INDEXED BY idx_thought_type`` or ``NOT INDEXED``), in the same database.
+    Each time is the least of several alternating runs, see :func:`_best_cpu_milliseconds`.
     """
     sql, params = await _statement_run_by(store, monkeypatch, call)
     plan = await _explain(store._db, sql, params)
     old_sql = sql.replace("FROM thought", f"FROM thought {hint}", 1)
     assert old_sql != sql
-    return (
-        plan,
-        await _median_milliseconds(store._db, sql, params),
-        await _median_milliseconds(store._db, old_sql, params),
-    )
+    new, old = await _best_cpu_milliseconds(store._db, sql, old_sql, params)
+    return plan, new, old
 
 
 @pytest.mark.parametrize(
@@ -2057,7 +2086,7 @@ async def test_a_selective_status_is_rejected_on_the_index_not_in_the_table(
     plan, new, old = await _against_the_old_plan(archived_store, monkeypatch, call, hint)
 
     assert index in _indexes_used(plan), plan
-    assert new <= old * ratio, f"{new:.2f} ms against {old:.2f} ms for the old plan"
+    assert new <= old * ratio, f"{new:.2f} ms against {old:.2f} ms of CPU time for the old plan"
 
 
 @pytest.mark.parametrize(
@@ -2094,7 +2123,7 @@ async def test_an_expired_row_is_rejected_on_the_index_not_in_the_table(
     plan, new, old = await _against_the_old_plan(expired_store, monkeypatch, call, hint)
 
     assert index in _indexes_used(plan), plan
-    assert new <= old, f"{new:.2f} ms against {old:.2f} ms for the old plan"
+    assert new <= old, f"{new:.2f} ms against {old:.2f} ms of CPU time for the old plan"
 
 
 @pytest.mark.parametrize("lifecycle_status", [None, "ARCHIVED"])
@@ -2114,4 +2143,4 @@ async def test_a_type_filtered_count_is_no_slower_than_the_old_plan(
     )
 
     assert _reads_a_type_index_without_table_lookups_in_id_order(plan), plan
-    assert new <= old * 1.25, f"{new:.2f} ms against {old:.2f} ms for the old plan"
+    assert new <= old * 1.25, f"{new:.2f} ms against {old:.2f} ms of CPU time for the old plan"
