@@ -5,15 +5,21 @@ Python and names no phantom API, but compilation is a *floor*, not proof that
 an example works. This module raises that floor to a hard guarantee: **every**
 documentation block must be accounted for as exactly one of
 
-* **(E) executed** — a self-contained script or a composable page-run that is
-  actually run against the installed package by
+* **(E) executed**: a self-contained script, a composable page-run or a fragment
+  that assumes a plain store, run against the installed package by
   ``test_docs_examples_execute.py`` (its allowlists ``EXECUTABLE_BLOCKS`` /
-  ``SYNC_EXECUTABLE_BLOCKS`` / ``CONCATENATED_PAGES`` are the source of truth
-  here);
+  ``SYNC_EXECUTABLE_BLOCKS`` / ``CONCATENATED_PAGES`` / ``FIXTURE_EXECUTED_BLOCKS``
+  are the source of truth here), or a block promoted to its own row in
+  ``_promoted_rows.py`` and run in a subprocess by
+  ``test_docs_examples_promoted.py``: that row binds the block by content digest,
+  invokes what the block defines and asserts what its text claims (or is labelled
+  construction-only);
 * **(B) behaviour-asserted** — a fragment (it assumes an existing
   ``store``/``conn``) whose behavioural claim is MIRRORED and asserted by a
-  Layer-3 test in ``test_docs_examples_behavior.py``; it is listed in
-  ``BEHAVIOUR_BLOCKS`` below; or
+  Layer-3 test in ``test_docs_examples_behavior.py``, or a block that states an
+  interface, which ``test_docs_examples_conformance.py`` compares with the shipped
+  one by member name, kind and signature; it is listed in ``BEHAVIOUR_BLOCKS``
+  below; or
 * **(C) compile-only** — a block that is not executed or behaviour-asserted, for
   reasons that differ in kind. Some genuinely cannot run standalone (a partial
   ``...`` snippet missing imports a sibling block on the same page supplies, a
@@ -55,6 +61,7 @@ from tests.docs._md_blocks import (
     all_python_blocks,
     extract_python_blocks,
 )
+from tests.docs._promoted_rows import PROMOTED_BLOCKS
 from tests.docs.test_docs_examples_execute import (
     CONCATENATED_PAGES,
     EXECUTABLE_BLOCKS,
@@ -64,12 +71,13 @@ from tests.docs.test_docs_examples_execute import (
 
 # (E) is derived from the execute layer's allowlists — see EXECUTABLE_BLOCKS,
 # SYNC_EXECUTABLE_BLOCKS, CONCATENATED_PAGES, and FIXTURE_EXECUTED_BLOCKS in
-# test_docs_examples_execute.py.
+# test_docs_examples_execute.py -- and from PROMOTED_BLOCKS in _promoted_rows.py.
 # Do not duplicate them.
 
 # (B) Fragments whose behavioural claim is mirrored + asserted in
-# test_docs_examples_behavior.py. Each pins a specific 0.5.0-era (or core) API
-# claim: return shape, count, or value against the shipped code.
+# test_docs_examples_behavior.py, and the interface blocks compared with the shipped
+# interface in test_docs_examples_conformance.py. Each pins a specific 0.5.0-era (or
+# core) API claim: return shape, count, or value against the shipped code.
 BEHAVIOUR_BLOCKS: tuple[tuple[str, str], ...] = (
     # api-reference.md
     ("docs/api-reference.md", "Short summary (1-200 chars)"),  # create_thought -> record
@@ -89,6 +97,11 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str], ...] = (
     ("docs/api-reference.md", "store.execute_mindql"),  # execute_mindql
     ("docs/api-reference.md", "an aiosqlite.Connection, not a store"),  # MindQLExecutor find/count
     ("docs/api-reference.md", "query.command)     # MindQLCommand.FIND"),  # parse() fields
+    # The three interface blocks below are compared with the shipped interface by member
+    # name, kind and signature in test_docs_examples_conformance.py.
+    ("docs/api-reference.md", "class EmbeddingProviderProtocol(Protocol)"),  # embedding provider
+    ("docs/api-reference.md", "class DerivedRecordProducerProtocol(Protocol)"),  # derive_records
+    ("docs/api-reference.md", "async def search_hybrid("),  # search_hybrid signature
     # audit-trail.md
     ("docs/audit-trail.md", "Tampering or corruption detected at sequence"),  # verify_journal
     ("docs/audit-trail.md", "assert [e.mutation_type for e in entries]"),  # entries + verify
@@ -146,36 +159,6 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str], ...] = (
 # that test asserts the same API on a runnable mirror.
 COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     (
-        "README.md",
-        'from_config("engrava.yaml") as store:',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "README.md",
-        "class MyHooks(DefaultEngravaHooks):",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "class-definition-only hooks impl; conformance asserted in the hooks test",
-    ),
-    (
-        "README.md",
-        "EngravaManager(data_dir=Path(",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk data_dir and an unimported Path; illustrative multi-store",
-    ),
-    (
-        "docs/api-reference.md",
-        "schema already applied by from_config",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "illustrative setup with a `...` placeholder and from_config wiring",
-    ),
-    (
-        "docs/api-reference.md",
-        'open_read_only("memory.db")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; the openers are run in tests/test_public_opener.py",
-    ),
-    (
         "docs/api-reference.md",
         "from_thought_id=src_id",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
@@ -197,25 +180,17 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
         "docs/api-reference.md",
         "Raises ReadOnlyViolationError",
         CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
-        "needs a store wrapped in ReadOnlyEngrava; a plain store does not raise here",
-    ),
-    (
-        "docs/api-reference.md",
-        "await mgr.list_services()",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk data_dir; illustrative manager list/delete usage",
+        (
+            "wraps the store in ReadOnlyEngrava, the wrapper whose refusal is the point; its "
+            "last line raises ReadOnlyViolationError by design, so a run that must exit "
+            "cleanly cannot hold it"
+        ),
     ),
     (
         "docs/api-reference.md",
         '"turn_index": 5',
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "ThoughtRecord/ThoughtType/Priority/LifecycleStatus unimported in this block",
-    ),
-    (
-        "docs/api-reference.md",
-        "class EmbeddingProviderProtocol(Protocol)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "Protocol-definition only",
     ),
     (
         "docs/upgrade.md",
@@ -225,18 +200,6 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "method fragment; a conformant provider's search path is asserted in "
             "test_embedding_providers.TestProviderMissingRequiredMember"
         ),
-    ),
-    (
-        "docs/api-reference.md",
-        "class DerivedRecordProducerProtocol(Protocol)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "Protocol-definition only",
-    ),
-    (
-        "docs/api-reference.md",
-        "async def search_hybrid(",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "bare search_hybrid signature (`...`); result shape asserted in the behaviour test",
     ),
     (
         "docs/error-handling.md",
@@ -257,28 +220,10 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
         "helper-function def taking two thought records and an edge; illustrative batching",
     ),
     (
-        "docs/error-handling.md",
-        "async def replace_and_reconcile",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "helper-function def assuming a store; from_config reconnection illustrative",
-    ),
-    (
         "docs/extension-hooks.md",
         "-> Sequence[DerivedRecord]: ...",
         CompileOnlyReason.DEFINITION_ONLY,
         "bare derive_records signature fragment; conformance asserted in the seam tests",
-    ),
-    (
-        "docs/extension-hooks.md",
-        'hooks_class="engrava.extensions.structural_split.StructuralSplitProducer",',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; derived-records wiring illustrative",
-    ),
-    (
-        "docs/extension-hooks.md",
-        "class SentenceSplitter(DefaultEngravaHooks):",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "class-definition-only producer; the shipped StructuralSplitProducer is behaviour-tested",
     ),
     (
         "docs/extension-hooks.md",
@@ -288,27 +233,9 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/audit-trail.md",
-        "journaling is active",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "docs/audit-trail.md",
-        'open_store("engrava.db", config=config)',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; journal wiring illustrative",
-    ),
-    (
-        "docs/audit-trail.md",
         'target_id="thought-001"',
         CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
         "needs a journal_enabled=True store; get_entries asserted in the journal test",
-    ),
-    (
-        "docs/audit-trail.md",
-        "JournalIntegrityError as exc",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "`...` placeholder; needs a corrupted on-disk journal; illustrative handling",
     ),
     (
         "docs/concurrency.md",
@@ -321,60 +248,12 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/concurrency.md",
-        "PRAGMA busy_timeout",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; illustrative connection tuning",
-    ),
-    (
-        "docs/concurrency.md",
-        'get_store("tenant_a")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml and per-service db files; illustrative",
-    ),
-    (
-        "docs/concurrency.md",
         "write_lock_acquire_timeout_seconds=900",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         (
             "fragment assuming a store, connection, and a caller-defined slow "
             "embedding provider; illustrative constructor tuning, not runnable as-is"
         ),
-    ),
-    (
-        "docs/configuration.md",
-        'get_thought("abc")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative load_config wiring",
-    ),
-    (
-        "docs/configuration.md",
-        "resolve_embedding_provider(config.embeddings)",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative provider resolution",
-    ),
-    (
-        "docs/configuration.md",
-        'get_store("main")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative manager wiring",
-    ),
-    (
-        "docs/deployment.md",
-        "Hold this store for the lifetime",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml and an undefined run_app; illustrative skeleton",
-    ),
-    (
-        "docs/deployment.md",
-        "connection closed here",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "contains a `...` placeholder; illustrative lifecycle/close",
-    ),
-    (
-        "docs/deployment.md",
-        "the caller owns and closes the connection",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database and contains `...`; illustrative lifecycle",
     ),
     (
         "docs/extension-hooks.md",
@@ -396,12 +275,6 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/extensions.md",
-        "on_store / on_retrieve now run during CRUD",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database; invocation asserted via hooks/STATS tests",
-    ),
-    (
-        "docs/extensions.md",
         'executor = MindQLExecutor(conn, extensions={"STATS": STATS_COMMAND})',
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         (
@@ -411,33 +284,12 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     ),
     (
         "docs/extensions.md",
-        "mindql_extensions=[],",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "references on-disk migration files and MyHooks; illustrative manifest",
-    ),
-    (
-        "docs/extensions.md",
-        "package_root override (test fixtures)",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "references on-disk migration files; illustrative manifest path options",
-    ),
-    (
-        "docs/extensions.md",
         "are now applied",
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database with on-disk migrations; illustrative",
-    ),
-    (
-        "docs/extensions.md",
-        "class ExtendedStore(SqliteEngravaCore)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "subclass-definition-only (overrides a private method); illustrative",
-    ),
-    (
-        "docs/guides/agent-memory.md",
-        'open_store("agent-memory.db"',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database and undefined my_embed_fn; illustrative",
+        (
+            "migration files named by a package-relative path, which resolve only against an "
+            "importable package that contains hooks_class; a class defined in a script has none"
+        ),
     ),
     (
         "docs/guides/agent-memory.md",
@@ -472,80 +324,17 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     (
         "docs/guides/agent-memory.md",
         "inside the loop, after advancing the cycle:",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "undefined cycle/store; run_consolidation asserted in the dreaming tests",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        'SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")\n# auto_embed lives',
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "loads a real ST model (offline in CI) and opens a real db; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "provider wired from config, auto_embed honoured",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "async def strict_ingest",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
+        CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION,
         (
-            "helper-function def taking a generic `provider: object`; no live "
-            "provider required, but the block never supplies or invokes one"
-        ),
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "async def batch_ingest",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        (
-            "helper-function def taking a generic `provider: object` (embed_batch); "
-            "no live provider required, but the block never supplies or invokes one"
+            "a plain store and a cycle number are all it assumes; run_consolidation is "
+            "asserted in the dreaming tests"
         ),
     ),
     (
         "docs/guides/embeddings.md",
         "result = await store.backfill_embeddings(",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "assumes a store with a configured provider; asserted in test_embedding_backfill",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "batch_size=32,",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "constructs a provider that loads a real model; illustrative config",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "point at any compatible API",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an OpenAI-compatible endpoint + key/network; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "base_retry_delay_s=0.5,",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an OpenAI-compatible endpoint; illustrative retry config",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "default Ollama address",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires a running Ollama server; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "HuggingFaceProvider(",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an HF token + network; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "the length your callback returns",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "undefined my_embed_fn; CallbackProvider asserted in the quickstart search test",
+        CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
+        "needs a store built with an embedding provider; asserted in test_embedding_backfill",
     ),
     (
         "docs/guides/embeddings.md",
@@ -560,34 +349,21 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
         "assumes a real provider + store; search_similar asserted in the quickstart test",
     ),
     (
-        "docs/guides/migrating-from-other-memory.md",
-        'get_store("u1")  # u1.db',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml + per-user db files; illustrative",
-    ),
-    (
         "docs/known-limitations.md",
         "result.backends_used  # preferred",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "single-line assertion fragment; backends_used asserted in the hybrid tests",
     ),
     (
-        "docs/memory-hygiene.md",
-        'from_config("engrava.yaml") as store:\n        result = await store.run_hygiene',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; run_hygiene asserted in the hygiene test",
-    ),
-    (
         "docs/observability.md",
         "engrava_search_p99_ms",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires optional prometheus_client and a file-backed store; illustrative export",
-    ),
-    (
-        "docs/performance.md",
-        "the vector backend",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml + vector backend; illustrative",
+        CompileOnlyReason.REQUIRES_OPTIONAL_DEPENDENCY,
+        (
+            "imports prometheus_client, an optional extra that is not in the test "
+            "environment; a run against a stand-in for the package checks the calls the "
+            "collector makes to the store, not the library's contract, so it is not "
+            "counted as execution"
+        ),
     ),
     (
         "docs/performance.md",
@@ -625,8 +401,11 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
     (
         "docs/recipes/index.md",
         "consolidation: promoted {result.promoted_count}",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "assumes a store/cycle; run_consolidation asserted in the dreaming tests",
+        CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION,
+        (
+            "a plain store and a cycle number are all it assumes; run_consolidation is "
+            "asserted in the dreaming tests"
+        ),
     ),
     (
         "docs/recipes/index.md",
@@ -663,18 +442,6 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
         "search_reflections_only",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding with reflections present; illustrative",
-    ),
-    (
-        "docs/mindql.md",
-        "json_extract(metadata_json",
-        CompileOnlyReason.NO_ASSERTABLE_CLAIM,
-        "constructs a MindQLQuery but never runs it; illustrative json_extract predicate",
-    ),
-    (
-        "docs/troubleshooting.md",
-        "row_factory = aiosqlite.Row  # required",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database; illustrative connection setup",
     ),
 )
 
@@ -727,6 +494,7 @@ def _executable_locations_list() -> list[str]:
         locations.extend(block.location for block in blocks[start : end + 1])
     for rel, anchor, _invoke in FIXTURE_EXECUTED_BLOCKS:
         locations.append(_unique_block(rel, anchor).location)
+    locations.extend(_unique_block(row.path, row.anchor).location for row in PROMOTED_BLOCKS)
     return locations
 
 
@@ -775,14 +543,15 @@ def _duplicate_locations(locations: list[str]) -> list[str]:
 # shrinking, or newly used) must fail the test below, not merely change a number in a
 # captured ``-s`` report nobody reads.
 _EXPECTED_COMPILE_ONLY_REASON_TALLY: dict[str, int] = {
-    CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION.value: 0,
-    CompileOnlyReason.DEFINITION_ONLY.value: 10,
+    CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION.value: 2,
+    CompileOnlyReason.DEFINITION_ONLY.value: 4,
     CompileOnlyReason.HARNESS_SHAPE_MISMATCH.value: 0,
-    CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 1,
-    CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 8,
-    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 28,
-    CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 2,
-    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 36,
+    CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 0,
+    CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 1,
+    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 1,
+    CompileOnlyReason.REQUIRES_OPTIONAL_DEPENDENCY.value: 1,
+    CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 3,
+    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 30,
 }
 
 

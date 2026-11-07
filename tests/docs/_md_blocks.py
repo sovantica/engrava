@@ -904,14 +904,20 @@ class CompileOnlyReason(Enum):
     REQUIRES_ON_DISK_ARTIFACT = "requires-on-disk-artifact"
 
     #: The block needs a live external system a test cannot cheaply fake: real model
-    #: weights (``SentenceTransformerProvider``), a real network endpoint and API key
-    #: (``OpenAICompatibleProvider``, ``HuggingFaceProvider``), or a running local
-    #: service (``OllamaProvider``). An optional Python dependency that merely is not
-    #: guaranteed installed (e.g. ``prometheus_client``) is not a live external system
-    #: by itself -- no service, endpoint, credential, or network is involved, only a
-    #: package that may be absent. A current entry citing this reason for that alone
-    #: is a known open question, not a member of what this reason actually names.
+    #: weights (a ``SentenceTransformerProvider`` that encodes a text), a real network
+    #: endpoint and API key (``OpenAICompatibleProvider``, ``HuggingFaceProvider``
+    #: making a request), or a running local service (``OllamaProvider`` making a
+    #: request). Constructing one of those providers needs none of them -- the
+    #: constructors are lazy and make no request -- so a block that only constructs one
+    #: is not this reason. A package that merely may be absent is
+    #: ``REQUIRES_OPTIONAL_DEPENDENCY``.
     REQUIRES_LIVE_EXTERNAL_SERVICE = "requires-live-external-service"
+
+    #: The block imports a Python package that is an optional extra and is not part of
+    #: the test environment (for example ``prometheus_client``). No service, endpoint,
+    #: credential or network is involved, only a package that may be absent: the block
+    #: would run wherever the package is installed.
+    REQUIRES_OPTIONAL_DEPENDENCY = "requires-optional-dependency"
 
     #: The block would run cleanly exactly as written -- no undefined collaborator, no
     #: disk, no network -- but asserts or prints nothing, so there is no claim for a

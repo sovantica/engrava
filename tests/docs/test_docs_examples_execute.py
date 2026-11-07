@@ -5,7 +5,11 @@ cannot catch an example that calls an API which does not exist or behaves
 differently from what the prose claims (e.g. reading ``result.is_valid`` when
 the real attribute is ``result.valid``). This module closes that gap for the
 highest-value examples by actually *running* them against the installed
-``engrava`` and asserting a clean exit. It offers four execution shapes:
+``engrava`` and asserting a clean exit. It offers four execution shapes, and a fifth
+lives beside it: ``test_docs_examples_promoted.py`` runs each block of
+``PROMOTED_BLOCKS`` in its own subprocess, in a fresh working directory, under an
+outer deadline, with its own prelude, files, environment and invocations, and pins
+the row to the block's content digest (see ``_promoted_blocks.py``).
 
 **Self-contained blocks.** Some documentation code blocks are complete, runnable
 scripts (they import what they use and drive themselves via ``asyncio.run``).
@@ -51,17 +55,18 @@ literal arguments **registered per entry** in ``FIXTURE_EXECUTED_BLOCKS`` below
 — never guessed from a parameter's name at run time.
 
 Fragment blocks that are neither self-contained, part of an opted-in
-concatenated run, nor registered in ``FIXTURE_EXECUTED_BLOCKS`` (they need a
-specially-configured store, an on-disk artifact, a live external service, or an
-undefined domain value) are out of scope here; they are covered by the compile
-+ phantom-API guards in ``test_docs_examples_compile.py`` and by the behaviour
-tests in ``test_docs_examples_behavior.py``.
+concatenated run, registered in ``FIXTURE_EXECUTED_BLOCKS``, nor promoted to a row of
+``PROMOTED_BLOCKS`` (they need a specially-configured store, a live external service,
+an optional dependency, or an undefined domain value) are out of scope here; they are
+covered by the compile + phantom-API guards in ``test_docs_examples_compile.py`` and by
+the behaviour tests in ``test_docs_examples_behavior.py``.
 
 Opting a page in
 -----------------
 All four execution shapes are **allowlist-driven**: a block runs only when it
 has an explicit entry in ``EXECUTABLE_BLOCKS``, ``SYNC_EXECUTABLE_BLOCKS``,
-``CONCATENATED_PAGES``, or ``FIXTURE_EXECUTED_BLOCKS`` below. The opt-in
+``CONCATENATED_PAGES``, or ``FIXTURE_EXECUTED_BLOCKS`` below (and a promoted block
+only when it has a row in ``PROMOTED_BLOCKS``). The opt-in
 lives entirely in this test module — there is no special fence syntax or
 marker in the Markdown — so the public docs (and the engrava.ai mirror) need
 no magic annotations to be executed: published Markdown stays clean of any
@@ -835,7 +840,7 @@ async def _invoke_assemble_unit(ns: dict[str, object], store: SqliteEngravaCore)
 # (markdown path, anchor substring, invoke). ``invoke`` is ``None`` when the block
 # already does everything it claims once a store exists; otherwise it is a
 # registered callback (above) that calls the block's own helper with literal
-# arguments. This is the source of truth these 37 promoted blocks live in;
+# arguments. This is the source of truth these promoted blocks live in;
 # ``test_docs_examples_coverage.py`` folds their locations into the executed side.
 FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     (
@@ -1000,7 +1005,7 @@ async def test_fixture_executed_doc_block_runs(
 ) -> None:
     """A fragment that only assumes a store/connection runs against a fresh fixture.
 
-    Promotes the 37 ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks out of
+    Promotes the ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks listed above out of
     the compile-only tier: each executes against exactly the
     plain store ``docs/quickstart.md``'s "Create a Store" section builds, and each
     helper it defines is invoked with literal arguments registered in
