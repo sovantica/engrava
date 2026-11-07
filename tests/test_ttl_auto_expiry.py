@@ -571,17 +571,15 @@ class TestCleanupArchiveWroteAnythingDiscrimination:
         finally:
             await db.close()
 
-    async def test_journal_entry_for_a_vetoed_archive_is_durable(self, tmp_path: Path) -> None:
-        """A vetoed archive's own journal insert must not be discarded either.
+    async def test_no_journal_entry_for_a_vetoed_archive(self, tmp_path: Path) -> None:
+        """A vetoed archive is not journaled: history records only what happened.
 
-        ``wrote_anything`` is sampled after the journal append, not right
-        after the archive ``UPDATE``. A ``BEFORE UPDATE`` veto leaves the
-        per-UPDATE delta at zero, but ``JournalWriter.append`` still inserts a
-        real ``UPDATE_THOUGHT`` row regardless of whether the archive itself
-        took effect, and that row must be committed rather than discarded by
-        the batch's closing rollback.
+        A ``BEFORE UPDATE`` veto leaves the thought as it was and the archive
+        ``UPDATE`` at zero rows, so no ``UPDATE_THOUGHT`` entry is appended for
+        it (the hygiene archive stage never appended one either). With nothing
+        written, the batch commits nothing and leaves no transaction open.
         """
-        db, db_path = await self._open(tmp_path, "archive-veto-journal-durable.sqlite")
+        db, db_path = await self._open(tmp_path, "archive-veto-no-journal.sqlite")
         try:
             store = SqliteEngravaCore(db, journal_enabled=True)
             past = _past_ts()
@@ -603,16 +601,16 @@ class TestCleanupArchiveWroteAnythingDiscrimination:
             assert fetched.lifecycle_status == LifecycleStatus.CREATED, (
                 "the veto must leave the thought unarchived"
             )
+            assert db.in_transaction is False
 
             other = await aiosqlite.connect(str(db_path))
             try:
                 cursor = await other.execute("SELECT COUNT(*) FROM journal_entry")
                 row = await cursor.fetchone()
                 assert row is not None
-                assert row[0] == journal_rows_before + 1, (
-                    "the UPDATE_THOUGHT journal entry for this candidate must "
-                    "be committed even though the archive UPDATE itself "
-                    "matched zero rows"
+                assert row[0] == journal_rows_before, (
+                    "no UPDATE_THOUGHT journal entry may be written for an "
+                    "archive the trigger vetoed"
                 )
             finally:
                 await other.close()
@@ -1032,18 +1030,15 @@ class TestIntegration:
         created = await store.create_thought(t, expires_after_seconds=1)
         assert created.expires_at is not None
 
-        # Not yet expired: use now = 0.5s from now.
-        now_plus_half = (
-            datetime.datetime.now(datetime.UTC) + datetime.timedelta(milliseconds=500)
-        ).isoformat()
-        result = await store.cleanup_expired(now=now_plus_half)
+        # Both instants come from the stored expiry, so a slow host cannot move
+        # the first one past it.
+        expires_at = datetime.datetime.fromisoformat(created.expires_at)
+        before_expiry = (expires_at - datetime.timedelta(milliseconds=500)).isoformat()
+        result = await store.cleanup_expired(now=before_expiry)
         assert result.expired_count == 0
 
-        # Expired: use now = 2s from now.
-        now_plus_two = (
-            datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=2)
-        ).isoformat()
-        result = await store.cleanup_expired(now=now_plus_two)
+        after_expiry = (expires_at + datetime.timedelta(seconds=1)).isoformat()
+        result = await store.cleanup_expired(now=after_expiry)
         assert result.expired_count == 1
 
         fetched = await store.get_thought("t-session")

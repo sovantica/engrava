@@ -97,6 +97,10 @@ captured according to the configured TTL strategy:
   carries the before/after).
 - **delete** strategy -> a `DELETE_THOUGHT` entry (`after: null`).
 
+An archive that a `BEFORE UPDATE` trigger vetoed (`RAISE(IGNORE)`) did not happen, and neither
+path journals it: neither `cleanup_expired()` nor Memory Hygiene's archive stage appends an
+`UPDATE_THOUGHT` entry for a row whose update changed nothing. The row keeps its previous lifecycle status.
+
 (The separate `engrava gc` CLI command, which physically purges already-archived
 rows, now also appends its own `DELETE_THOUGHT` entry per row it deletes (in
 the same transaction as the delete) when `--config` names an `engrava.yaml`

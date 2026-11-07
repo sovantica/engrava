@@ -47,6 +47,7 @@ from engrava.extensions.dreaming_keyphrases import (
 if TYPE_CHECKING:
     from engrava.config import DreamingConfig
     from engrava.domain.models.thought import ThoughtRecord
+    from engrava.extensions.dreaming_keyphrases import KeyphraseCorpusIndex
 
 __all__ = (
     "MemberExcerpt",
@@ -408,6 +409,7 @@ def build_reflection_content_v2(
     cluster_phrase_df: dict[str, int] | None = None,
     total_clusters: int | None = None,
     now: datetime.datetime | None = None,
+    corpus_index: KeyphraseCorpusIndex | None = None,
 ) -> ReflectionContentV2:
     """Build a v2 REFLECTION content dict from a cluster.
 
@@ -451,6 +453,10 @@ def build_reflection_content_v2(
         now: UTC timestamp stamped into ``created_at``.  Defaults to
             ``datetime.now(UTC)``; tests should always pass a fixed
             value to keep assertions stable.
+        corpus_index: Optional run-local
+            :class:`~engrava.extensions.dreaming_keyphrases.KeyphraseCorpusIndex`
+            the dreaming run shares across its clusters so each text is
+            tokenised once.  The content is the same with or without it.
 
     Returns:
         A :class:`ReflectionContentV2` payload ready to ``json.dumps`` and
@@ -464,11 +470,12 @@ def build_reflection_content_v2(
     member_ids = sorted(member.thought_id for member in cluster)
     member_contents = [member.content for member in cluster]
 
-    keywords = extract_simple_keywords(member_contents, top_n=10)
+    keywords = extract_simple_keywords(member_contents, top_n=10, corpus_index=corpus_index)
     raw_keyphrases = top_keyphrases_tfidf(
         cluster,
         corpus=effective_corpus,
         top_n=config.top_keyphrases_count,
+        corpus_index=corpus_index,
     )
     keyphrases = _apply_boilerplate_filter(
         raw_keyphrases,

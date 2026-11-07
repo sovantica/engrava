@@ -328,14 +328,23 @@ class LifecycleService:
                             else None
                         )
                         changes_before = self._core._db.total_changes
-                        await self._core._db.execute(
+                        archive_cursor = await self._core._db.execute(
                             "UPDATE thought SET lifecycle_status = ?, expires_at = NULL, "
                             "archived_at_cycle = NULL, archived_at = NULL, "
                             "revision = revision + 1 "
                             "WHERE thought_id = ?",
                             (LifecycleStatus.ARCHIVED.value, tid),
                         )
-                        if self._core._journal is not None and before_row is not None:
+                        # Only a row the UPDATE changed is journaled, as the hygiene
+                        # archive stage does: a ``BEFORE UPDATE`` trigger that vetoes
+                        # the archive with ``RAISE(IGNORE)`` leaves the row as it was
+                        # and the row count at 0, and history must not record an
+                        # archive that did not happen.
+                        if (
+                            archive_cursor.rowcount > 0
+                            and self._core._journal is not None
+                            and before_row is not None
+                        ):
                             before = self._core._row_to_thought(before_row)
                             after = before._evolve_unchecked(  # archival variant
                                 lifecycle_status=LifecycleStatus.ARCHIVED,
@@ -354,15 +363,15 @@ class LifecycleService:
                         # Sampled last, after the journal append -- not right
                         # after the UPDATE. Not unconditionally ``True`` either:
                         # a ``BEFORE UPDATE`` trigger can veto the archive with
-                        # ``RAISE(IGNORE)``, which leaves its own rowcount (and
-                        # any naive "the UPDATE ran" assumption) saying a write
-                        # happened when the row was left untouched -- and a
-                        # comparison taken right there would also miss that the
-                        # journal append below it is a real row insert of its
-                        # own, on a genuinely vetoed archive, that a comparison
-                        # taken before it can never see. Reading `total_changes`
-                        # only now, after everything this iteration could have
-                        # written, is what closes both gaps at once.
+                        # ``RAISE(IGNORE)``, which leaves the row untouched and
+                        # makes any naive "the UPDATE ran" assumption wrong -- yet
+                        # the changes the trigger made before it vetoed (an audit
+                        # row, say) are not rolled back, are real writes of this
+                        # iteration, and must be committed; and a comparison taken
+                        # right after the UPDATE would miss the journal append that
+                        # follows an archived row. Reading `total_changes` only
+                        # now, after everything this iteration could have written,
+                        # closes both gaps at once.
                         wrote_anything = (
                             self._core._db.total_changes > changes_before
                         ) or wrote_anything
@@ -721,12 +730,18 @@ class LifecycleService:
         tracking is suppressed for hygiene's own reads by the caller when
         appropriate).
 
+        A write between two pages can move a row onto a page already read, so
+        the same thought can arrive twice; only its first occurrence is kept
+        (as the orphan sweep's ``seen`` set does), so a thought is evaluated
+        and counted once per pass.
+
         Returns:
             The candidate thoughts (ACTIVE then CREATED), each pool fully
-            enumerated.
+            enumerated, each thought once.
 
         """
         candidates: list[ThoughtRecord] = []
+        seen: set[str] = set()
         for lifecycle in (LifecycleStatus.ACTIVE, LifecycleStatus.CREATED):
             offset = 0
             while True:
@@ -735,7 +750,10 @@ class LifecycleService:
                     limit=_ORPHAN_SWEEP_PAGE_SIZE,
                     offset=offset,
                 )
-                candidates.extend(page)
+                for thought in page:
+                    if thought.thought_id not in seen:
+                        seen.add(thought.thought_id)
+                        candidates.append(thought)
                 if len(page) < _ORPHAN_SWEEP_PAGE_SIZE:
                     break
                 offset += _ORPHAN_SWEEP_PAGE_SIZE
@@ -1340,7 +1358,10 @@ class LifecycleService:
             policy: The active hygiene policy (for the protection check).
 
         Returns:
-            ``True`` if this candidate should be retired now.
+            ``True`` if this candidate should be retired now. ``False`` for a
+            REFLECTION that is no longer ``ACTIVE`` when it is re-read (another
+            writer archived it, or moved it to ``CREATED`` or ``DONE``, after
+            Phase 1 collected it): there is nothing left to retire.
 
         """
         sources = await self._core._consolidated_member_scope_states(reflection_id)
@@ -1380,8 +1401,13 @@ class LifecycleService:
                 # caller-created REFLECTION too.
                 return False
 
-        # Re-fetched row (not the Phase 1 listing) so a pin or priority raise
-        # that landed after Phase 1 is still honoured at the moment this
-        # candidate is actually acted on -- the same re-check discipline the
-        # hygiene archive/GC stages apply at their own write time.
-        return not _hygiene_protected(thought, policy)
+        # Re-fetched row (not the Phase 1 listing) so a change that landed after
+        # Phase 1 is still honoured at the moment this candidate is actually
+        # acted on -- the same re-check discipline the hygiene archive/GC stages
+        # apply at their own write time. A REFLECTION another writer archived or
+        # moved off ACTIVE is skipped (retiring it would be an invalid
+        # transition and would abort the sweep), and so is a pin or priority
+        # raise.
+        return thought.lifecycle_status is LifecycleStatus.ACTIVE and not _hygiene_protected(
+            thought, policy
+        )

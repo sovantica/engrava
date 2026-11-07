@@ -1459,6 +1459,37 @@ two backends still score similarity differently (float32 against float64); see
 [Known limitations](known-limitations.md#sqlite-vec-pre-v1-status) and
 [Performance](performance.md#where-the-cost-is).
 
+**Fix: a vetoed TTL archive is no longer journaled, hygiene evaluates each candidate once, and the orphan sweep skips a
+reflection another writer changed. New: a warning when dreaming's clustering edge read is full.**
+
+**Who is affected.** Anyone who audits the journal for `UPDATE_THOUGHT` entries after `cleanup_expired()` on the
+`archive` strategy with a `BEFORE UPDATE` trigger on `thought` that vetoes with `RAISE(IGNORE)`; anyone who writes to a
+store while `run_hygiene()` or a dreaming run scans it; anyone who reads the logs of a store with 5,000 or more dream
+edges in one scope partition. On a store with no veto, no concurrent writer and fewer than 5,000 such edges, every
+result, row and journal entry is what it was.
+
+**What changed.**
+
+- `cleanup_expired()` on the `archive` strategy appends an `UPDATE_THOUGHT` entry only for a row its update changed.
+  A row a trigger vetoed used to get one although it kept its lifecycle status; Memory Hygiene's archive stage never
+  did. A test
+  or tool that expected that entry must stop expecting it. `expired_count` still counts the expired candidates, vetoed
+  rows included, under both strategies, and a write the trigger made before it vetoed is still committed.
+- `run_hygiene()` evaluates each candidate once. A write between two pages of the candidate scan could hand the same
+  thought over twice and count it twice in `candidates_evaluated` and in the signal weights. A row a concurrent write
+  moves out of the pages still to be read can still be missed by that pass, as before; a later pass over a stable store
+  sees it.
+- The orphan-reflection sweep, inside `run_hygiene()` and in a dreaming run, skips a reflection that another writer
+  archived, or moved to `CREATED` or `DONE`, between the sweep collecting it and re-reading it before the retirement.
+  It used to raise `InvalidTransitionError` (`ARCHIVED -> ARCHIVED`). The sweep's count leaves a skipped reflection
+  out. A write that lands after that re-read can still make the retirement raise, as before.
+- Dreaming's clustering logs one `WARNING` per scope partition and run when its edge read returns exactly its limit of
+  5,000 edges: older edges may have been left out of clustering. Which clusters form, and so which reflections, does not
+  change.
+
+**What you see.** No `UPDATE_THOUGHT` entry for a vetoed TTL archive, no `InvalidTransitionError` for a reflection
+another writer moved out of `ACTIVE` before the sweep re-read it, and, on a store at the edge limit, a `WARNING` from the `engrava.extensions.dreaming` logger.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

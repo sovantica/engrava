@@ -31,8 +31,10 @@ class CleanupResult:
     """Result of a ``cleanup_expired()`` operation.
 
     Attributes:
-        expired_count: Number of thoughts processed (archived or deleted,
-            per ``strategy_applied``). A pinned thought past its TTL is never
+        expired_count: Number of expired thoughts processed (archived or deleted,
+            per ``strategy_applied``). It counts expired candidates, not rows
+            changed, under both strategies: a row a trigger vetoed is counted
+            although it is left as it was. A pinned thought past its TTL is never
             counted here — it is counted in ``pinned_kept_count`` instead.
         strategy_applied: The cleanup strategy that was used.
         timestamp: ISO-8601 UTC timestamp when cleanup was performed.

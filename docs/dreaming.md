@@ -678,6 +678,10 @@ it could). Two algorithms are available via `DreamingGates.cluster_algorithm`:
 - Operates over the ASSOCIATED dream-edge graph built in phase 2: the edges whose two
   endpoints are in the partition, read before the 5,000-edge limit of that read, so
   another scope's edges cannot crowd the partition's out of it.
+- That read returns at most 5,000 edges per partition, newest first. When it returns exactly
+  5,000, older edges of the partition may have been left out of clustering, and one `WARNING`
+  per partition and run (logger `engrava.extensions.dreaming`) names the partition and the
+  limit. The clusters, and so the reflections, are the same with or without the warning.
 - Deterministic via seeded PRNG (`seed=42` by default).
 - O(E * iterations), no external dependencies.
 - Works when the graph is dense enough to form communities.

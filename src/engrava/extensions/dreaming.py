@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
     from engrava.domain.models.embedding import EmbeddingRecord
     from engrava.domain.models.thought import ThoughtRecord
+    from engrava.extensions.dreaming_keyphrases import KeyphraseCorpusIndex
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,12 @@ logger = logging.getLogger(__name__)
 # constant so tests can monkey-patch it to exercise the chunked path on
 # small synthetic inputs.
 _VECTORIZED_CLUSTERING_CHUNK_SIZE = 10_000
+
+# Most edges one partition's clustering reads: the ``list_edges`` limit the LPA
+# path passes, which equals the store protocol's default. A read that returns
+# exactly this many cannot tell this many matching edges from more, so it is
+# reported (see ``_build_clusters``).
+_CLUSTER_EDGE_READ_LIMIT = 5000
 
 
 @dataclass
@@ -340,6 +347,10 @@ class DreamingExtension:
         current_cycle: int,
     ) -> ConsolidationResult:
         """Body of :meth:`run_consolidation`; see its docstring."""
+        from engrava.extensions.dreaming_keyphrases import (  # noqa: PLC0415 -- local import keeps the top-of-file import surface stable
+            KeyphraseCorpusIndex,
+        )
+
         partitions, skipped_partitions, default_only = await self._discover_partitions(store)
         if skipped_partitions:
             logger.info(
@@ -355,6 +366,11 @@ class DreamingExtension:
         store_total = await store.count_thoughts()
         store_p1_count = await store.count_thoughts(priority="P1")
 
+        # What the run learns about its texts (tokens, per-corpus document
+        # frequencies) is kept here, shared by every partition's reflections and
+        # dropped with the run: nothing on the extension holds it.
+        corpus_index = KeyphraseCorpusIndex()
+
         runs: list[_PartitionRun] = []
         for key in partitions:
             candidates = await store.list_thoughts(
@@ -365,7 +381,12 @@ class DreamingExtension:
             if candidates:
                 runs.append(
                     await self._consolidate_partition(
-                        store, key, candidates, current_cycle, default_only=default_only
+                        store,
+                        key,
+                        candidates,
+                        current_cycle,
+                        default_only=default_only,
+                        corpus_index=corpus_index,
                     )
                 )
         outcomes = [_outcome_of(run) for run in runs]
@@ -374,7 +395,12 @@ class DreamingExtension:
             # scope, which is the answer a store with no candidates always gave.
             runs.append(
                 await self._consolidate_partition(
-                    store, DEFAULT_SCOPE_KEY, [], current_cycle, default_only=default_only
+                    store,
+                    DEFAULT_SCOPE_KEY,
+                    [],
+                    current_cycle,
+                    default_only=default_only,
+                    corpus_index=corpus_index,
                 )
             )
 
@@ -494,6 +520,7 @@ class DreamingExtension:
         current_cycle: int,
         *,
         default_only: bool,
+        corpus_index: KeyphraseCorpusIndex | None = None,
     ) -> _PartitionRun:
         """Consolidate one scope partition: promote, link, cluster and reflect.
 
@@ -511,6 +538,8 @@ class DreamingExtension:
             candidates: The partition's ACTIVE candidates, newest update first.
             current_cycle: Current cognitive cycle number.
             default_only: Whether the store holds only the default scope.
+            corpus_index: The run's keyphrase index, shared by its partitions;
+                ``None`` gives the partition's reflections an index of their own.
 
         Returns:
             What the partition produced.
@@ -598,6 +627,7 @@ class DreamingExtension:
                     current_cycle=current_cycle,
                     candidate_corpus=[t.content for t in candidates],
                     partition=key,
+                    corpus_index=corpus_index,
                 )
 
         return _PartitionRun(
@@ -1073,6 +1103,11 @@ class DreamingExtension:
         edge across scopes bridges nothing and a thought of another scope cannot
         join two components of this one.
 
+        The LPA edge read returns at most ``_CLUSTER_EDGE_READ_LIMIT`` edges,
+        newest first. When it returns exactly that many, older edges of the
+        partition may be missing from the graph, and one WARNING per call
+        names the partition and the limit. The clusters are the same either way.
+
         Args:
             store: The store instance to read edges and embeddings from.
             current_cycle: Current cognitive cycle (reserved for
@@ -1103,7 +1138,16 @@ class DreamingExtension:
                 edge_type=EdgeType.ASSOCIATED,
                 source=KnowledgeSource.DREAMING,
                 endpoint_filters=partition.selector(),
+                limit=_CLUSTER_EDGE_READ_LIMIT,
             )
+            if len(all_edges) >= _CLUSTER_EDGE_READ_LIMIT:
+                logger.warning(
+                    "Dreaming clustering: the edge read of %s returned its limit of %d edges at "
+                    "cycle %d; older edges may have been left out of clustering",
+                    _scope_label(partition),
+                    _CLUSTER_EDGE_READ_LIMIT,
+                    current_cycle,
+                )
 
             adjacency: dict[str, set[str]] = {}
             for edge in all_edges:
@@ -1412,6 +1456,7 @@ class DreamingExtension:
         override_valid_from: str | None = None,
         override_valid_until: str | None = None,
         partition: ScopeKey = DEFAULT_SCOPE_KEY,
+        corpus_index: KeyphraseCorpusIndex | None = None,
     ) -> int:
         """Create REFLECTION thoughts from clustered thought sets of one scope partition.
 
@@ -1472,6 +1517,10 @@ class DreamingExtension:
             partition: The scope partition the clusters belong to. Its filter
                 scopes the idempotence lookup; its name is the reflections'
                 scope.
+            corpus_index: The run's keyphrase index, so a text the run has
+                already tokenised, and a corpus it has already counted, are
+                not done again. ``None`` (a direct call) uses an index that
+                lives for this call only. The reflections are the same either way.
 
         Returns:
             Number of new REFLECTION thoughts persisted.
@@ -1545,10 +1594,13 @@ class DreamingExtension:
         # frequency signal is more robust when computed over every
         # cluster the run considered, not just the survivors.
         from engrava.extensions.dreaming_keyphrases import (  # noqa: PLC0415 -- local import keeps the top-of-file import surface stable
+            KeyphraseCorpusIndex,
             compute_cluster_phrase_frequency,
             top_keyphrases_tfidf,
         )
 
+        if corpus_index is None:
+            corpus_index = KeyphraseCorpusIndex()
         prepass_corpus: list[str] = []
         prepass_cluster_thoughts: list[list[ThoughtRecord]] = []
         for cluster in clusters:
@@ -1575,6 +1627,7 @@ class DreamingExtension:
                 members,
                 corpus=prepass_corpus,
                 top_n=self._config.top_keyphrases_count,
+                corpus_index=corpus_index,
             )
             if members
             else []
@@ -1836,6 +1889,7 @@ class DreamingExtension:
                     corpus=candidate_corpus,
                     cluster_phrase_df=cluster_phrase_df,
                     total_clusters=total_clusters,
+                    corpus_index=corpus_index,
                 )
                 # Post-build gate — runs once the cross-cluster TF-IDF
                 # boilerplate filter has had its say on ``top_keyphrases``,

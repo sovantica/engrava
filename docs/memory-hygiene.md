@@ -265,6 +265,12 @@ for what `engrava migrate` cleans up on a database that already holds dangling
   more candidates qualify than the cap allows, the archive stage keeps the
   lowest-scoring, then oldest, then lowest-id thoughts; the GC stage keeps the
   oldest-archived, then lowest-id thoughts.
+- **A concurrent write can make a pass miss a row, and a row is evaluated once per pass.**
+  Candidate collection reads one page after another and holds no snapshot, so a write by
+  another task between two pages, like a thought's expiry crossing mid-scan, can change which
+  rows the remaining pages hold. A pass can then miss a row that a later pass over a stable
+  store sees. A row the move puts on two pages is evaluated once: the pass keeps its first
+  occurrence, so `candidates_evaluated` and the signal weights count it once.
 - **Fail-safe on a blank slate.** A brand-new store archives nothing, but not
   because "no signal is active": with the default weights, `recency` and
   `staleness` are active on presence alone (see above), so that condition is

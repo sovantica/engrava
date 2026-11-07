@@ -14,6 +14,9 @@ builder in :mod:`engrava.extensions.dreaming_reflection_content`:
   semantic surface than single tokens for downstream readers (LLM
   judges, semantic search, agent retrieval).
 
+Both take an optional :class:`KeyphraseCorpusIndex`, the memo one dreaming
+run shares so that each text is tokenised once; the results do not depend on it.
+
 Both functions are intentionally LLM-free per the cognitive-boundary
 guard test at ``tests/test_tier_boundary_guard.py`` — they rely only on
 ``numpy``, ``re``, and ``math`` from the standard library.  The
@@ -37,10 +40,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from engrava.domain.models.thought import ThoughtRecord
 
 __all__ = (
     "SENTENCE_STARTER_BLOCKLIST",
+    "KeyphraseCorpusIndex",
     "compute_cluster_phrase_frequency",
     "extract_simple_keywords",
     "is_boilerplate_phrase",
@@ -401,7 +407,12 @@ def _tokenize(text: str) -> list[str]:
     ]
 
 
-def extract_simple_keywords(texts: list[str], *, top_n: int = 10) -> list[str]:
+def extract_simple_keywords(
+    texts: list[str],
+    *,
+    top_n: int = 10,
+    corpus_index: KeyphraseCorpusIndex | None = None,
+) -> list[str]:
     """Extract the top-N tokens by frequency over *texts* (legacy v1 producer).
 
     Migrated verbatim from the former ``_extract_keywords`` helper in
@@ -420,6 +431,9 @@ def extract_simple_keywords(texts: list[str], *, top_n: int = 10) -> list[str]:
         texts: List of raw content strings (one per cluster member).
         top_n: Maximum number of keywords to return.  Defaults to
             ``10`` to match the legacy callsite contract.
+        corpus_index: Optional run-local index that remembers each text's
+            tokens, so a text shared with other calls of the run is
+            tokenised once.  The result is the same with or without it.
 
     Returns:
         List of keywords sorted by frequency descending and trimmed
@@ -428,20 +442,93 @@ def extract_simple_keywords(texts: list[str], *, top_n: int = 10) -> list[str]:
         deterministic for a given input.
 
     """
+    index = corpus_index if corpus_index is not None else KeyphraseCorpusIndex()
     freq: dict[str, int] = {}
     for text in texts:
-        for token in _tokenize(_strip_role_markers(text)):
+        for token in index.tokens(text):
             freq[token] = freq.get(token, 0) + 1
 
     sorted_words = sorted(freq, key=lambda w: freq[w], reverse=True)
     return sorted_words[:top_n]
 
 
-def _build_ngrams(tokens: list[str], *, n: int) -> list[str]:
+def _build_ngrams(tokens: Sequence[str], *, n: int) -> list[str]:
     """Return all *n*-token contiguous n-grams from *tokens*."""
     if len(tokens) < n:
         return []
     return [" ".join(tokens[i : i + n]) for i in range(len(tokens) - n + 1)]
+
+
+class KeyphraseCorpusIndex:
+    """What one dreaming run remembers so that it tokenises each text once.
+
+    A run scores every cluster against two corpora (the pre-pass corpus and
+    the candidate corpus) and reads each member three times, so the same text
+    is tokenised again and again, and each corpus's document frequencies are
+    counted again for every cluster.  The index holds, for the life of one
+    run, the tokens of every distinct text (after role markers are stripped)
+    and, per distinct corpus, how many of its documents contain each 2-3 word
+    phrase.  Passing it to :func:`top_keyphrases_tfidf` and
+    :func:`extract_simple_keywords` changes how often they tokenise, never what
+    they return.
+
+    The index is a plain object the run creates and drops; nothing keeps it
+    alive, and no state survives it.  Create one per run and do not share it
+    between runs.  It identifies a corpus by its documents, not by the list
+    object, so a list changed in place is a different corpus to it.
+
+    Not thread-safe; one run uses it from one task.
+    """
+
+    def __init__(self) -> None:
+        self._tokens: dict[str, tuple[str, ...]] = {}
+        self._document_frequencies: dict[tuple[str, ...], dict[str, int]] = {}
+
+    def tokens(self, text: str) -> tuple[str, ...]:
+        """Return the tokens of *text* once its role markers are stripped.
+
+        Args:
+            text: Raw content string.
+
+        Returns:
+            What ``_tokenize`` returns for the stripped text, computed on the
+            first request for that stripped text and remembered after.
+
+        """
+        stripped = _strip_role_markers(text)
+        tokens = self._tokens.get(stripped)
+        if tokens is None:
+            tokens = tuple(_tokenize(stripped))
+            self._tokens[stripped] = tokens
+        return tokens
+
+    def document_frequency(self, corpus: Sequence[str]) -> Mapping[str, int]:
+        """Count, for each 2-3 word phrase, the corpus documents that contain it.
+
+        Every document counts, a repeated one each time it appears, exactly as
+        if each were scanned separately.  The counts are built on the first
+        request for a corpus and reused for every later request for the same
+        documents in the same order.
+
+        Args:
+            corpus: Content strings, one per document.
+
+        Returns:
+            Phrase -> number of documents containing it; a phrase no document
+            contains is absent.  Callers must not change it.
+
+        """
+        key = tuple(corpus)
+        counts = self._document_frequencies.get(key)
+        if counts is None:
+            counts = {}
+            for document in corpus:
+                tokens = self.tokens(document)
+                phrases = {*_build_ngrams(tokens, n=2), *_build_ngrams(tokens, n=3)}
+                for phrase in phrases:
+                    counts[phrase] = counts.get(phrase, 0) + 1
+            self._document_frequencies[key] = counts
+        return counts
 
 
 def top_keyphrases_tfidf(
@@ -449,6 +536,7 @@ def top_keyphrases_tfidf(
     *,
     corpus: list[str],
     top_n: int = 3,
+    corpus_index: KeyphraseCorpusIndex | None = None,
 ) -> list[dict[str, float | str]]:
     """Score 2-3 word n-grams via TF-IDF and return the top-N with their scores.
 
@@ -476,6 +564,10 @@ def top_keyphrases_tfidf(
             smoothing.
         top_n: Maximum number of keyphrases to return.  Defaults to
             ``3`` to match ``DreamingConfig.top_keyphrases_count``.
+        corpus_index: Optional run-local :class:`KeyphraseCorpusIndex`.
+            With it, a text the run has already seen is not tokenised
+            again and a corpus the run has already counted is not counted
+            again.  The result is the same with or without it.
 
     Returns:
         List of ``{"phrase": str, "score": float}`` dictionaries
@@ -488,8 +580,9 @@ def top_keyphrases_tfidf(
     # extractor does not produce ``"user user"`` / ``"assistant
     # assistant"`` artifacts from the synthetic ``[USER] User: ...``
     # prefixes the benchmark adapter inserts.
-    cluster_tokens_per_member: list[list[str]] = [
-        _tokenize(_strip_role_markers(member.content)) for member in cluster
+    index = corpus_index if corpus_index is not None else KeyphraseCorpusIndex()
+    cluster_tokens_per_member: list[tuple[str, ...]] = [
+        index.tokens(member.content) for member in cluster
     ]
     cluster_phrases: list[str] = []
     for tokens in cluster_tokens_per_member:
@@ -507,27 +600,17 @@ def top_keyphrases_tfidf(
     unique_phrases = sorted(tf_counts.keys())  # deterministic order
 
     # --- Document frequency over the corpus ---------------------------
-    # Pre-tokenise the corpus once and reuse for every candidate phrase.
-    # Role markers are stripped from corpus documents too, so IDF
+    # The index tokenises each corpus document once and counts, per phrase,
+    # the documents that contain it (every document, a repeated one each
+    # time).  Role markers are stripped from corpus documents too, so IDF
     # computed across the corpus does not see the synthetic role-marker
     # n-grams either.
-    corpus_token_lists: list[list[str]] = [_tokenize(_strip_role_markers(doc)) for doc in corpus]
-    corpus_phrase_sets: list[set[str]] = []
-    for tokens in corpus_token_lists:
-        bigrams = set(_build_ngrams(tokens, n=2))
-        trigrams = set(_build_ngrams(tokens, n=3))
-        corpus_phrase_sets.append(bigrams | trigrams)
-
-    n_docs = len(corpus_phrase_sets)
-    df_counts: dict[str, int] = dict.fromkeys(unique_phrases, 0)
-    for doc_phrases in corpus_phrase_sets:
-        for phrase in unique_phrases:
-            if phrase in doc_phrases:
-                df_counts[phrase] += 1
+    n_docs = len(corpus)
+    df_counts = index.document_frequency(corpus)
 
     # --- TF-IDF score (with +1 smoothing on both numerator + denominator) ---
     tf_array = np.array([tf_counts[p] for p in unique_phrases], dtype=np.float64)
-    df_array = np.array([df_counts[p] for p in unique_phrases], dtype=np.float64)
+    df_array = np.array([df_counts.get(p, 0) for p in unique_phrases], dtype=np.float64)
     idf_array = np.log((1.0 + n_docs) / (1.0 + df_array))
     score_array = tf_array * idf_array
 
