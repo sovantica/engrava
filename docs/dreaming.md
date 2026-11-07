@@ -91,7 +91,10 @@ every scope name is another. The run takes the default scope first, then the sco
 names in name order. A store that uses only the default scope is one partition and
 consolidates as it always did. Its neighbour search for dream edges keeps the path it
 always used, a `vec0` index included; once a second scope exists, every partition's
-search carries the scope filter, which scans every vector exactly.
+search carries the scope filter, which scans every vector exactly. On a `vec0` store
+the unfiltered search is answered by the same exact scan when expired, archived or
+retired rows fill its window, so a promoted thought whose nearest rows are mostly such
+rows can gain edges it used to lack.
 
 Every stage reads only its partition's thoughts, so a thought of one scope takes no
 slot in, and adds no statistic to, another scope's pass:

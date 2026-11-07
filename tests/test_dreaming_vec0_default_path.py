@@ -1,11 +1,13 @@
 """A store that holds only the default scope keeps its dream-edge neighbour search.
 
 A scope filter on ``search_similar`` forces the exhaustive scan, so on a store with a
-``vec0`` index it changes which neighbours a promoted thought finds: ``vec0`` fetches a
-bounded multiple of ``top_k`` and drops the expired rows afterwards, the exact scan
-never sees them. Dreaming therefore passes the filter only once the store holds a second
-scope. With one default scope nothing needs excluding, and the search is the one it
-always was; the case below is a promoted thought whose nearest rows are all expired.
+``vec0`` index it changes how a promoted thought finds its neighbours: ``vec0`` fetches a
+bounded multiple of ``top_k`` and drops the expired rows afterwards, and when expired rows
+fill that window the search is answered by the exact scan instead, which never sees them.
+Dreaming therefore passes the filter only once the store holds a second scope. With one
+default scope nothing needs excluding, and the search is the ``vec0`` one; the case below
+is a promoted thought whose nearest rows are all expired, and it links to the live row
+behind them, as it does once a second scope exists.
 """
 
 from __future__ import annotations
@@ -123,17 +125,17 @@ async def _links(store: SqliteEngravaCore) -> set[frozenset[str]]:
 
 
 class TestDefaultOnlyStoreKeepsItsNeighbourPath:
-    async def test_expired_nearest_rows_still_hide_the_target_as_before(
+    async def test_expired_nearest_rows_do_not_hide_the_target(
         self, store: SqliteEngravaCore
     ) -> None:
-        """The vec0 fetch is spent on the expired rows, so ``q`` finds no neighbour: 0 edges."""
+        """The vec0 window is spent on the expired rows, so the exact scan finds ``target``."""
         await _crowd(store)
 
         result = await _extension().run_consolidation(store, current_cycle=10)
 
         assert result.promoted_ids == ["q"]
-        assert result.edges_created == 0
-        assert await _links(store) == set()
+        assert result.edges_created == 1
+        assert await _links(store) == {frozenset({"q", "target"})}
 
     async def test_an_archived_thought_of_another_scope_does_not_end_it(
         self, store: SqliteEngravaCore
@@ -144,7 +146,8 @@ class TestDefaultOnlyStoreKeepsItsNeighbourPath:
 
         result = await _extension().run_consolidation(store, current_cycle=10)
 
-        assert result.edges_created == 0
+        assert result.edges_created == 1
+        assert await _links(store) == {frozenset({"q", "target"})}
 
 
 class TestOnceASecondScopeExistsEveryPartitionIsFiltered:

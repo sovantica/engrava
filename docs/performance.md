@@ -32,6 +32,20 @@ runs that query first over the full indexed set, over-fetching a bounded
 multiple of `top_k` to compensate, then filters to live, eligible rows
 afterward and trims back to `top_k`.
 
+The `vec0` fetch is one widened pull, not two multiplied. It is the larger of
+two numbers: the pool the query asked for (already widened by
+`collapse_pool_factor` when `search_hybrid()` collapses) and the pool before
+that widening times `vec0_overfetch_factor`, the second capped at an internal
+500 rows. It is never below `top_k`, so a request for more than the cap
+fetches `top_k` rows. When expired, archived or retired rows nearest the query
+fill that window and fewer than `top_k` live rows remain, the `vec0` answer is
+discarded and the exact NumPy scan answers instead: the result is what the
+NumPy backend returns, at the cost of one scan of the eligible embeddings. A
+window the index exhausted, or whose farthest row the `threshold` rejected, is
+complete and is used as it is. A fetch above the 4096 rows sqlite-vec accepts
+goes to the NumPy scan as well. See
+[Known limitations](known-limitations.md#sqlite-vec-pre-v1-status).
+
 ## The brute-force ceiling (and how to pass it)
 
 Without the `vec` extra, vector search is a **brute-force cosine scan done

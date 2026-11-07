@@ -312,17 +312,25 @@ _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS = 604800
 #: timestamp is missing or malformed (legacy / imported data) is treated as
 #: maximally old and scores this — never a crash and never a host-clock read.
 _MIN_RECENCY_SCORE = 0.0
-#: Absolute upper bound on how many neighbours the sqlite-vec (vec0) arm may
-#: over-fetch before the live-row post-filter runs. The vec0 backend can only
-#: filter expired/retired rows *after* its ``LIMIT``, so it over-fetches
-#: ``top_k * vec0_overfetch_factor`` to give the filter a deeper pool to survive
-#: from. This cap keeps that fetch bounded: without it, when ``search_hybrid``
-#: has already widened ``vector_top_k`` via ``collapse_pool_factor``, the effect
-#: would compound into ``top_k * collapse_factor * overfetch_factor`` — an
-#: unbounded product. The cap turns the combined widening into a bounded maximum
-#: rather than a multiplicative blow-up. 500 comfortably exceeds realistic
-#: ``top_k`` values while capping worst-case scan/join work per query.
+#: Absolute upper bound on the over-fetch of the sqlite-vec (vec0) arm: how many
+#: neighbours it may pull *beyond* the pool the caller asked for, before the
+#: live-row post-filter runs. The vec0 backend can only filter expired/retired
+#: rows *after* its ``LIMIT``, so it over-fetches the pool by
+#: ``vec0_overfetch_factor`` to give the filter a deeper window to survive from.
+#: ``search_hybrid`` may also have widened the pool by ``collapse_pool_factor``;
+#: those are two ways to widen one pull, so the pull is the larger of the two
+#: (see ``search_similar``), never their product. The cap bounds the over-fetch
+#: term only: a caller that asks for more than the cap still gets that many
+#: neighbours fetched, never fewer. 500 comfortably exceeds realistic ``top_k``
+#: values while capping the extra scan/join work of an over-fetch.
 _VEC0_OVERFETCH_CAP = 500
+#: The largest ``k`` the sqlite-vec ``vec0`` virtual table accepts in a nearest-
+#: neighbour query. A larger ``k`` fails in sqlite-vec ("k value in knn query too
+#: large"), so a pull above it is answered by the exact NumPy arm instead. The
+#: limit is 4096 in every release this package accepts (``sqlite-vec>=0.1.0``):
+#: the same constant is in the source of v0.1.0, v0.1.1 and v0.1.9, and the
+#: v0.1.0 and v0.1.9 builds reject 4097 and accept 4096.
+_VEC0_K_LIMIT = 4096
 #: Maximum host parameters bound into a single ``... IN (?, ?, …)`` statement.
 #: SQLite's historical compile-time default for ``SQLITE_MAX_VARIABLE_NUMBER``
 #: is 999; batched ``IN`` fetches chunk their id lists to this size so a large
@@ -434,6 +442,7 @@ class RetrievalEngine:
         include_archived: bool = False,
         filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _pool_before_collapse: int | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_similar`; see its docstring."""
         require_non_negative_bound("top_k", top_k)
@@ -482,42 +491,43 @@ class RetrievalEngine:
             # the trim keeps the highest-similarity *live* rows. The deeper live
             # pool feeds the hybrid-fusion vector arm more completely; for
             # stores containing expired/retired rows this can shift the fused
-            # order.
+            # order. A window that was full and still leaves fewer than ``top_k``
+            # live rows is not trusted: the exact NumPy arm answers (below).
             overfetch_factor = (
                 self._core._search_config.vec0_overfetch_factor
                 if self._core._search_config is not None
                 else 4
             )
-            effective_fetch = min(top_k * overfetch_factor, _VEC0_OVERFETCH_CAP)
-            results = await self._core._vector_backend.search(
-                self._core._db,
-                query_vector,
-                effective_fetch,
-                threshold,
-            )
-            if results is None:
-                # The index is not current (a write that did not mirror it, or a table
-                # that is gone): the exact search answers, from the embedding table.
-                results = await self._search_similar_numpy(
+            # One widened pull, not two multiplied: ``top_k`` already carries any
+            # collapse widening, and the over-fetch widens the pool as it was
+            # before that, so the pull is the larger of the two and never below
+            # ``top_k``.
+            pool = top_k if _pool_before_collapse is None else _pool_before_collapse
+            effective_fetch = max(top_k, min(pool * overfetch_factor, _VEC0_OVERFETCH_CAP))
+            if effective_fetch <= _VEC0_K_LIMIT:
+                window = await self._core._vector_backend.search(
+                    self._core._db,
                     query_vector,
-                    top_k,
+                    effective_fetch,
                     threshold,
-                    include_archived=include_archived,
-                    _filter_clause=_filter_clause,
                 )
-                await self._core._metrics.record_search_latency(
-                    (_time.perf_counter() - _t_start) * 1000
-                )
-                return results
-            filtered = await self._filter_expired_results(
-                results,
-                include_archived=include_archived,
-            )
-            filtered = _sort_scored_descending(filtered)[:top_k]
-            await self._core._metrics.record_search_latency(
-                (_time.perf_counter() - _t_start) * 1000
-            )
-            return filtered
+                if window is not None:
+                    filtered = await self._filter_expired_results(
+                        window,
+                        include_archived=include_archived,
+                    )
+                    filtered = _sort_scored_descending(filtered)[:top_k]
+                    if len(filtered) >= top_k or window.exhausted:
+                        await self._core._metrics.record_search_latency(
+                            (_time.perf_counter() - _t_start) * 1000
+                        )
+                        return filtered
+            # The exact search answers, from the embedding table, and the sqlite-vec
+            # answer is discarded: the index is not current (a write that did not
+            # mirror it, or a table that is gone), the pull is above the ``k``
+            # sqlite-vec accepts, or the window was full and its live rows are fewer
+            # than ``top_k``. A window the index exhausted, or whose farthest row the
+            # threshold rejected, is complete as it is, even when short.
         results = await self._search_similar_numpy(
             query_vector,
             top_k,
@@ -631,7 +641,10 @@ class RetrievalEngine:
             include_archived=include_archived,
         )
 
-        cursor = await self._core._db.execute(
+        # One worker operation runs the statement and fetches every row
+        # (``execute_fetchall``), so a write by another task on this connection
+        # cannot land between the two and leave a result that mixes both states.
+        fetched = await self._core._db.execute_fetchall(
             "SELECT e.owner_id, e.dimension, e.vector_blob "  # noqa: S608
             "FROM embedding e "
             "JOIN thought t ON e.owner_id = t.thought_id "
@@ -648,7 +661,7 @@ class RetrievalEngine:
             f"{filter_sql}",
             (datetime.datetime.now(datetime.UTC).isoformat(), *filter_params),
         )
-        rows = list(await cursor.fetchall())
+        rows = list(fetched)
         if not rows:
             return []
 
@@ -2022,8 +2035,12 @@ class RetrievalEngine:
             ]
             if len(_ref_in_final) > _max_ref_slots:
                 _excess = len(_ref_in_final) - _max_ref_slots
+                # Lowest score first; among equal scores the worst-placed first
+                # (the largest position in ``final``), so the best-placed
+                # reflections of a tie straddling the cap are the ones kept.
                 _to_evict = {
-                    tid for _, tid, _ in sorted(_ref_in_final, key=lambda x: x[2])[:_excess]
+                    tid
+                    for _, tid, _ in sorted(_ref_in_final, key=lambda x: (x[2], -x[0]))[:_excess]
                 }
                 _off_list_obs = [(tid, s) for tid, s in ranked[top_k:] if tid not in reflection_ids]
                 if len(_off_list_obs) < _excess:
@@ -2236,12 +2253,14 @@ class RetrievalEngine:
             if self._core._search_config is not None
             else 4
         )
+        pool_before_collapse: int | None = None
         if collapse_key is not None:
             collapse_paths = _normalize_collapse_key(collapse_key)
             # Bounded candidate-pool widening: when collapsing, fragments of
             # few units can dominate the per-arm budgets, so widen each arm by
             # a small, config-backed factor to give backfill a deeper distinct
             # -unit pool. Bounded (small int) — never unbounded over-fetch.
+            pool_before_collapse = vector_top_k
             fts_top_k = fts_top_k * collapse_pool_factor
             vector_top_k = vector_top_k * collapse_pool_factor
 
@@ -2452,6 +2471,7 @@ class RetrievalEngine:
                     top_k=vector_top_k,
                     include_archived=include_archived,
                     _filter_clause=filter_clause_t,
+                    _pool_before_collapse=pool_before_collapse,
                 )
                 backends_used.add("vector")
         finally:

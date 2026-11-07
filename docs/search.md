@@ -868,7 +868,9 @@ Caps how much of the final top-K window `REFLECTION` thoughts may occupy. After
 all signals are applied, if reflections hold more than `top_k *
 reflection_topk_cap` slots, the lowest-scoring excess reflections are evicted
 and the freed slots are backfilled with the highest-scoring off-list
-non-reflection candidates. Set it to `1.0` to disable the cap.
+non-reflection candidates. Among reflections with equal scores the
+worst-placed is evicted first, so the best-placed of a tie survive. Set it to
+`1.0` to disable the cap.
 
 A cap above `0.0` always leaves at least one slot, so the best-matching
 reflection is kept at a small `top_k` (at `top_k` 1, 2 and 3 the default cap of

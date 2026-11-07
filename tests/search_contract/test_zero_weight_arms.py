@@ -290,6 +290,7 @@ class TestVectorWeightGate:
                 *,
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
+                _pool_before_collapse: int | None = None,
             ) -> list[tuple[str, float]]:
                 sim_calls.append(1)
                 return await original_sim(
@@ -298,6 +299,7 @@ class TestVectorWeightGate:
                     threshold,
                     include_archived=include_archived,
                     _filter_clause=_filter_clause,
+                    _pool_before_collapse=_pool_before_collapse,
                 )
 
             monkeypatch.setattr(store, "search_similar", _spy_sim)
@@ -347,6 +349,7 @@ class TestVectorWeightGate:
                 *,
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
+                _pool_before_collapse: int | None = None,
             ) -> list[tuple[str, float]]:
                 sim_calls.append(1)
                 return await original_sim(
@@ -355,6 +358,7 @@ class TestVectorWeightGate:
                     threshold,
                     include_archived=include_archived,
                     _filter_clause=_filter_clause,
+                    _pool_before_collapse=_pool_before_collapse,
                 )
 
             monkeypatch.setattr(store, "search_similar", _spy_sim)

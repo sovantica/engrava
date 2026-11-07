@@ -1263,8 +1263,10 @@ class SearchConfig:
             excess REFLECTIONs are evicted and replaced by the highest-
             scoring off-list non-REFLECTION candidates. A cap above ``0.0``
             always leaves at least one slot, so the best-matching REFLECTION
-            survives a small ``top_k``; ``0.0`` leaves none. Set to ``1.0``
-            to disable the cap. Defaults to ``0.3``.
+            survives a small ``top_k``; ``0.0`` leaves none. Among
+            REFLECTIONs with equal scores the worst-placed is evicted first, so
+            the best-placed of a tie that straddles the cap survive. Set to
+            ``1.0`` to disable the cap. Defaults to ``0.3``.
         collapse_pool_factor: Bounded multiplier applied to each arm's
             candidate budget (``fts_top_k`` / ``vector_top_k``) **only when**
             a ``collapse_key`` is passed to ``search_hybrid()`` / ``recall()``.
@@ -1275,18 +1277,23 @@ class SearchConfig:
             small, bounded factor gives collapse a deeper pool to backfill
             distinct units from — never an unbounded over-fetch. Has no effect
             on the ``collapse_key=None`` path. Must be ``>= 1``. Defaults
-            to ``4``.
+            to ``4``. On the sqlite-vec backend this widening and
+            ``vec0_overfetch_factor`` are two widenings of one pull: the pull
+            is the larger of the two, never their product.
         vec0_overfetch_factor: Bounded multiplier applied to ``top_k`` when the
             sqlite-vec (``vec0``) vector backend serves ``search_similar()``.
             ``vec0`` applies its ``k``/``LIMIT`` before expired thoughts and
             retired REFLECTIONs can be filtered out, so fetching exactly
             ``top_k`` would under-fill whenever nearby neighbours are non-live.
-            The arm over-fetches ``top_k * vec0_overfetch_factor`` (capped by an
-            absolute internal bound), applies the live-row filter, then trims to
-            ``top_k`` — giving the filter a deeper pool to survive from. This is
-            best-effort: an extreme store where nearly all nearest neighbours are
-            non-live can still under-fill. No effect on the numpy backend, which
-            filters eligibility before top-k. Must be ``>= 1``. Defaults to ``4``.
+            The arm fetches a window of the larger of ``top_k`` and the pool
+            before any collapse widening times this factor (the second capped
+            by an absolute internal bound), applies the live-row filter, then
+            trims to ``top_k``, giving the filter a deeper window to survive
+            from. When that window was full and fewer than ``top_k`` live rows
+            remain, the exact NumPy arm answers instead, at the cost of one
+            scan; a window larger than the ``k`` sqlite-vec accepts is answered
+            the same way. No effect on the numpy backend, which filters
+            eligibility before top-k. Must be ``>= 1``. Defaults to ``4``.
 
     Examples:
         >>> cfg = SearchConfig()

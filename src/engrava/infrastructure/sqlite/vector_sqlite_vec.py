@@ -124,6 +124,32 @@ class _MirrorWindow:
     mirrored: int = 0
 
 
+class RankedWindow(list[tuple[str, float]]):
+    """The ranked hits of one sqlite-vec statement and whether its window was exhausted.
+
+    A list in every respect: it holds the ``(thought_id, similarity)`` pairs of
+    :meth:`SqliteVecSearchBackend.search`, best first, and equals the plain list of the same
+    pairs. What it adds is a fact the pairs cannot show, because ranking has already dropped
+    the hits that have no live owner and those the threshold rejects.
+
+    Attributes:
+        exhausted: ``True`` when no nearest neighbour outside the statement's window can pass
+            the threshold: the statement returned fewer rows than it was asked for, so the
+            index holds nothing more, or the threshold rejected the window's farthest row, so
+            it rejects every row beyond it. ``False`` when the window was full, and a row
+            beyond it may still have been a hit.
+
+    """
+
+    __slots__ = ("exhausted",)
+
+    exhausted: bool
+
+    def __init__(self, hits: Iterable[tuple[str, float]], *, exhausted: bool) -> None:
+        super().__init__(hits)
+        self.exhausted = exhausted
+
+
 class SqliteVecSearchBackend:
     """KNN vector search backend backed by a ``vec0`` virtual table.
 
@@ -442,7 +468,7 @@ class SqliteVecSearchBackend:
         query_vector: list[float],
         top_k: int = 10,
         threshold: float = 0.0,
-    ) -> list[tuple[str, float]] | None:
+    ) -> RankedWindow | None:
         """k-nearest-neighbour search via the sqlite-vec ``vec0`` virtual table.
 
         The ``vec0`` table uses cosine distance (``1 - cosine_similarity``).
@@ -478,32 +504,40 @@ class SqliteVecSearchBackend:
         one of the three, on its own, still lets a stale vector already in
         the index be returned.
 
+        **The window.** The statement asks the index for the ``top_k`` nearest rows, its
+        *window*. Ranking drops the hits that have no live owner and those the threshold
+        rejects, so the length of the ranked list does not say whether the window was full.
+        The returned :class:`RankedWindow` says it, from the statement's own rows before
+        ranking (see its ``exhausted`` attribute).
+
         Args:
             db: Active database connection with sqlite-vec loaded.
             query_vector: Query embedding vector.
-            top_k: Maximum number of results.
+            top_k: The size of the window: how many nearest rows the statement asks for.
             threshold: Exclusive lower bound on the similarity (after
                 conversion): a candidate is kept only when its similarity is
                 strictly greater than ``threshold``.
 
         Returns:
-            List of ``(thought_id, similarity_score)`` sorted descending, or
-            ``None`` when a tracked backend finds the index not current.
+            The ``(thought_id, similarity_score)`` pairs sorted descending, with the
+            window's ``exhausted`` flag, or ``None`` when a tracked backend finds the index
+            not current.
 
         Raises:
             sqlite3.OperationalError: When the statement fails for any reason but
                 a missing index table on a tracked backend, a query vector of the
-                wrong width included.
+                wrong width included. A ``top_k`` above the ``k`` sqlite-vec accepts
+                is such a failure.
 
         """
         if top_k <= 0:
-            return []
+            return RankedWindow([], exhausted=True)
         vec_json = "[" + ",".join(str(f) for f in query_vector) + "]"
         if not self._tracked:
             # No currency check and no counters: the statement reads the index and the
             # tables that own its rowids, and nothing else.
             rows = await db.execute_fetchall(_UNTRACKED_SEARCH_SQL, (vec_json, top_k))
-            return self._rank(((row[0], row[1]) for row in rows), threshold)
+            return self._ranked_window([(row[0], row[1]) for row in rows], top_k, threshold)
         try:
             rows = await db.execute_fetchall(
                 _SEARCH_SQL,
@@ -520,7 +554,35 @@ class SqliteVecSearchBackend:
             (_decimal_or_none(first[0]), _decimal_or_none(first[1]))
         ):
             return None
-        return self._rank(((row[2], row[3]) for row in rows), threshold)
+        return self._ranked_window([(row[2], row[3]) for row in rows], top_k, threshold)
+
+    @classmethod
+    def _ranked_window(
+        cls, hits: list[tuple[str | None, float | None]], asked: int, threshold: float
+    ) -> RankedWindow:
+        """Rank the rows of one statement and say whether its window was exhausted.
+
+        The window is exhausted when the statement returned fewer rows than *asked*, or when
+        *threshold* rejects the farthest row (the last one: the statement orders by distance,
+        nulls first). Both are read from the rows as the statement returned them, before
+        ranking drops any. A statement that finds no neighbour of a tracked backend still
+        returns one row, the counters', so with ``asked == 1`` an empty window reads as full:
+        the caller then asks the exact search, which gives the same answer.
+
+        Args:
+            hits: ``(thought_id, distance)`` of every row the statement returned, in its order.
+            asked: The ``k`` the statement was given.
+            threshold: Exclusive lower bound on the similarity.
+
+        Returns:
+            The ranked pairs and whether the window was exhausted.
+
+        """
+        farthest = hits[-1][1] if hits else None
+        exhausted = len(hits) < asked or (
+            farthest is not None and not (1.0 - float(farthest) > threshold)
+        )
+        return RankedWindow(cls._rank(hits, threshold), exhausted=exhausted)
 
     @staticmethod
     def _rank(

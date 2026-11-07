@@ -309,8 +309,8 @@ whole section is optional.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `collapse_pool_factor` | `int` | `4` | Bounded multiplier applied to each arm's candidate budget **only when** a `collapse_key` is passed to `search_hybrid()` / `recall()`. Gives de-fragmentation backfill a deeper distinct-unit pool. Must be `>= 1`. No effect on the `collapse_key=None` path. |
-| `vec0_overfetch_factor` | `int` | `4` | Bounded multiplier applied to `top_k` when the sqlite-vec (`vec0`) backend serves `search_similar()`. `vec0` applies its `LIMIT` before expired/retired rows are filtered, so the arm over-fetches then trims to `top_k`. Must be `>= 1`. No effect on the numpy backend. |
+| `collapse_pool_factor` | `int` | `4` | Bounded multiplier applied to each arm's candidate budget **only when** a `collapse_key` is passed to `search_hybrid()` / `recall()`. Gives de-fragmentation backfill a deeper distinct-unit pool. Must be `>= 1`. No effect on the `collapse_key=None` path. On the sqlite-vec backend this widening and `vec0_overfetch_factor` are two widenings of one fetch: the fetch is the larger of the two, not their product. |
+| `vec0_overfetch_factor` | `int` | `4` | Bounded multiplier applied to `top_k` when the sqlite-vec (`vec0`) backend serves `search_similar()`. `vec0` applies its `LIMIT` before expired/retired rows are filtered, so the arm over-fetches then trims to `top_k`. The fetch is never below `top_k`, and when it was full and fewer than `top_k` live rows remain, the exact NumPy scan answers instead (see [Performance](performance.md)). Must be `>= 1`. No effect on the numpy backend. |
 
 Weights are redistributed proportionally when a signal is unavailable
 (e.g. no `current_cycle` means recency is skipped). Set any of the five weights to

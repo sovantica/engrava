@@ -210,7 +210,7 @@
     },
     "search_similar": {
       "kind": "coroutine function",
-      "signature": "(self, query_vector: 'list[float]', top_k: 'int' = 10, threshold: 'float' = 0.0, *, include_archived: 'bool' = False, filters: 'MetadataFilter | None' = None, _filter_clause: 'tuple[str, list[object]] | None' = None) -> 'list[tuple[str, float]]'"
+      "signature": "(self, query_vector: 'list[float]', top_k: 'int' = 10, threshold: 'float' = 0.0, *, include_archived: 'bool' = False, filters: 'MetadataFilter | None' = None, _filter_clause: 'tuple[str, list[object]] | None' = None, _pool_before_collapse: 'int | None' = None) -> 'list[tuple[str, float]]'"
     },
     "store_embedding": {
       "kind": "coroutine function",

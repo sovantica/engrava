@@ -1092,7 +1092,8 @@ documents of another scope can still reorder an in-scope keyword result; see
 **Who is affected.** Stores that hold more than one scope: thoughts whose `metadata["scope"]` differ, a REFLECTION
 in a scope, or a legacy `scope` value outside the grammar. A store whose ACTIVE, CREATED and DONE thoughts all sit
 in the default scope consolidates as before: the same promotions, edges, clusters and reflections, and the same
-neighbour search for dream edges (a configured `vec0` index still serves it). It reports the same result plus the
+neighbour search for dream edges (a configured `vec0` index still serves it; the one difference is below, in the
+item on the sqlite-vec fetch). It reports the same result plus the
 new `partitions` field. The one difference is the P1 budget, which is now the default scope's own size, so
 ARCHIVED thoughts of a named scope no longer count toward it.
 
@@ -1406,6 +1407,39 @@ call and no transaction of its own. The result is one outcome row: `command`, `e
   through the store that file configures; opening it runs the pending migrations of the extensions the file lists.
 
 **What you see.** A statement that used to be a parse error now runs and prints its outcome row. See [CLI](cli.md#query).
+
+**Behaviour change: the sqlite-vec arm fetches one widened pool and fills it, and the reflection cap keeps the best of
+a tie.**
+
+**Who is affected.** Stores that use `vector_backend: sqlite-vec`, for the first three changes below. The last one
+applies on both backends.
+
+**What changed.**
+- A collapsed `search_hybrid()` or `recall()` query used to fetch the product of the two widenings, capped at 500 rows,
+  so the defaults fetched 500. It now fetches one pool, the larger of the two widenings: 200 at the defaults. A fetch
+  smaller than before can change, on any store, which rows survive a distance tie at the edge of the window: of
+  600 rows at one distance, the collapsed query used to pick from the 500 it fetched and now picks from the 200.
+- A request for more than 500 rows used to fetch 500 whatever it asked for. It now fetches what it asks for, so
+  `search_similar(top_k=600)` returns 600 rows on a store that holds them, as the NumPy backend does. A fetch above the
+  4096 rows sqlite-vec accepts goes to the exact NumPy scan.
+- When expired, archived or retired rows nearest the query filled the fetched window, the query returned fewer than
+  `top_k` rows, or none. It now answers with the exact NumPy scan and returns what the NumPy backend returns, at the
+  cost of one scan of the eligible embeddings; it can repeat, because archived rows keep their vectors in the index
+  under the `archive` TTL strategy. A window the index exhausted, or whose farthest row the `threshold` rejected, is
+  used as it is. A dreaming run on a sqlite-vec store can gain edges it lacked, for a promoted thought whose nearest
+  rows are mostly such rows: it forms the edges the NumPy backend forms.
+- `reflection_topk_cap` used to evict the best-placed reflection of a score tie first. It now evicts the worst-placed
+  first and keeps the best-placed: the freshest on the query-less path, the first by thought id where cosine ties.
+  The number evicted, the backfill and the order of the survivors do not change, and neither do results whose scores
+  differ.
+
+**What you see.** A collapsed sqlite-vec query's default window shrinks from 500 rows to 200; a full window that
+leaves fewer live rows than requested costs one exact scan more (a window the index or the threshold cut short does
+not). Results change only where a
+fetch window was short of live rows, above 500 rows, at a distance tie on its edge, or in a reflection score tie. The
+two backends still score similarity differently (float32 against float64); see
+[Known limitations](known-limitations.md#sqlite-vec-pre-v1-status) and
+[Performance](performance.md#where-the-cost-is).
 
 ### 0.7.1 -> 0.7.2
 

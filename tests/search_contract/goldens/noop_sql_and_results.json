@@ -2475,7 +2475,7 @@
       "'embedding_generation'",
       "'vector_index_generation'",
       "'[1.0,0.0,0.0,0.0]'",
-      "500"
+      "200"
      ]
     ],
     [
@@ -3507,11 +3507,11 @@
   "execute: SELECT thought_id, thought_type, lifecycle_status, updated_cycle, updated_at, created_at FROM thought WHERE (expires_at IS NULL OR expires_at > ?) AND lifecycle_status != 'ARCHIVED' AND (thought_type != ? OR lifecycle_status = ?) ORDER BY COALESCE(updated_at, created_at) DESC LIMIT ?",
   "execute: SELECT thought_id, updated_cycle FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?)",
   "execute: SELECT COUNT(*) FROM thought",
-  "execute: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' ",
+  "execute_fetchall: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' ",
   "execute: SELECT thought_id, priority FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?, ?)",
   "execute: SELECT thought_id, thought_type FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?, ?)",
   "execute: SELECT thought_id FROM thought WHERE thought_type = 'REFLECTION' AND thought_id IN (?, ?, ?, ?, ?, ?, ?, ?)",
-  "execute: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' AND (t.thought_type = ?) AND (CASE WHEN json_valid(t.metadata_json) THEN ((CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END = ?) AND (CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END IN (SELECT value FROM json_each(?)) OR CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END = ?)) ELSE 0 END) ",
+  "execute_fetchall: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' AND (t.thought_type = ?) AND (CASE WHEN json_valid(t.metadata_json) THEN ((CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END = ?) AND (CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END IN (SELECT value FROM json_each(?)) OR CASE WHEN typeof(t.metadata_json) = 'text' AND t.metadata_json NOT GLOB '*\\u0000*' THEN json_extract(t.metadata_json, ?) ELSE (SELECT value FROM json_each(t.metadata_json) WHERE key = ? LIMIT 1) END = ?)) ELSE 0 END) ",
   "execute: SELECT thought_id, updated_cycle FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?, ?)",
   "execute: SELECT thought_id, updated_cycle FROM thought WHERE thought_id IN (?, ?, ?)",
   "execute: SELECT thought_id, CASE WHEN typeof(k0) = 'text' THEN CAST(k0 AS BLOB) ELSE k0 END FROM (SELECT thought_id, CASE WHEN json_valid(metadata_json) THEN CASE WHEN typeof(metadata_json) = 'text' AND metadata_json NOT GLOB '*\\u0000*' THEN json_extract(metadata_json, ?) ELSE (SELECT value FROM json_each(metadata_json) WHERE key = ? LIMIT 1) END ELSE NULL END AS k0 FROM thought WHERE thought_id IN (?, ?, ?, ?, ?, ?, ?, ?))",
@@ -3521,7 +3521,7 @@
   "execute: SELECT value FROM _metadata WHERE key = 'embedding_model_name'",
   "execute: SELECT value FROM _metadata WHERE key = ?",
   "execute: SELECT t.thought_id, -bm25(thought_fts) AS score FROM thought_fts JOIN thought t ON t.rowid = thought_fts.rowid WHERE thought_fts MATCH ? AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' AND t.thought_type = ? ORDER BY score DESC, t.thought_id ASC LIMIT ?",
-  "execute: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' AND t.thought_type = ? ",
+  "execute_fetchall: SELECT e.owner_id, e.dimension, e.vector_blob FROM embedding e JOIN thought t ON e.owner_id = t.thought_id WHERE e.owner_type = 'THOUGHT' AND (t.expires_at IS NULL OR t.expires_at > ?) AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE') AND t.lifecycle_status != 'ARCHIVED' AND t.thought_type = ? ",
   "execute: SELECT thought_id, priority FROM thought WHERE thought_id IN (?, ?, ?, ?, ?)",
   "execute: SELECT thought_id, thought_type FROM thought WHERE thought_id IN (?, ?, ?, ?, ?)",
   "execute: SELECT thought_id FROM thought WHERE thought_type = 'REFLECTION' AND thought_id IN (?, ?, ?, ?, ?)"

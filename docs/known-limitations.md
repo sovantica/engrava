@@ -156,6 +156,29 @@ between the two backends depend on your data and hardware; measure your own
 p95 latency and see
 [Performance](performance.md#the-brute-force-ceiling-and-how-to-pass-it).
 
+**A fetch window the live rows do not fill.** `vec0` applies its `k` before
+expired, archived and retired rows are filtered out, so such rows nearest a query
+can fill the whole fetch window. When that happens and fewer than `top_k` live
+rows remain, engrava discards the `vec0` answer and runs the exact NumPy scan
+instead, so the query returns what the NumPy backend returns. The price is one
+scan of the eligible embeddings for that query. It can repeat: the `archive` TTL
+strategy, and any other archiving (memory hygiene forgetting included), leaves an
+archived row's vector in the `vec0` index, where it keeps taking a slot of the
+window; under the `delete` strategy the vector goes with the row. A window the
+index exhausted, or whose farthest row the `threshold` rejected, is used as it
+is, and an ordinary query costs one `vec0` statement and no scan.
+
+**The two backends still score similarity differently.** `vec0` computes cosine
+distance in float32 and the NumPy backend in float64, and the fallback above does
+not change that:
+
+- A row within float32 rounding of the `threshold` can be kept by one backend and
+  not by the other.
+- Overflow or underflow in `vec0`'s intermediate arithmetic, also on finite,
+  nonzero vectors (components near `1e20` or `1e-30`, say), gives a null or wrong
+  distance, and its ranking drops or mis-scores the row where NumPy scores it.
+- A zero vector gets no distance from `vec0`, while NumPy scores it `0.0`.
+
 ## FTS5 Availability
 
 FTS5 is included in the standard SQLite build since version 3.9.0 (2015).

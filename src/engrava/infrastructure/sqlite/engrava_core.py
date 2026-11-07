@@ -13721,6 +13721,7 @@ class SqliteEngravaCore:
         include_archived: bool = False,
         filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _pool_before_collapse: int | None = None,
     ) -> list[tuple[str, float]]:
         """Cosine similarity search — delegates to sqlite-vec if available.
 
@@ -13731,20 +13732,30 @@ class SqliteEngravaCore:
 
         Result completeness (sqlite-vec arm): vec0 applies its ``k``/``LIMIT``
         before expired thoughts and retired REFLECTIONs can be filtered out
-        (that filter is a post-``MATCH`` join). To avoid returning fewer than
-        ``top_k`` live rows, the vec0 arm over-fetches a **bounded** multiple
-        of ``top_k`` (``search.vec0_overfetch_factor``, capped by
-        ``_VEC0_OVERFETCH_CAP``), applies the live-row filter, then trims to
-        ``top_k``. This is **best-effort, not a guarantee** — under-fill can
-        still occur in two cases: (1) a store where almost all of the nearest
-        ``vec0_overfetch_factor * top_k`` neighbours are expired/retired; and
-        (2) when ``top_k * vec0_overfetch_factor`` exceeds ``_VEC0_OVERFETCH_CAP``
-        (a large ``top_k``), the fetch is limited to the cap, so even a
-        moderate expiry rate among the nearest ``_VEC0_OVERFETCH_CAP`` neighbours
-        can leave fewer than ``top_k`` live rows. An exact filter-before-k for
-        vec0 is a separately-gated future change. The numpy arm already filters
-        eligibility inside the SQL ``WHERE`` before top-k and so does not need
-        this.
+        (that filter is a post-``MATCH`` join). The vec0 arm therefore fetches
+        a window of the nearest rows, the larger of ``top_k`` and the over-fetch
+        of the pool before any collapse widening (``search.vec0_overfetch_factor``
+        times that pool, capped by ``_VEC0_OVERFETCH_CAP``), so a request above the
+        cap fetches ``top_k`` rows and never fewer. It applies the live-row filter,
+        then trims to ``top_k``. When that window was full and fewer than ``top_k``
+        live rows remain, the vec0 answer is discarded and the exact numpy arm
+        answers, with the same ``top_k``, ``threshold`` and ``include_archived``;
+        that costs one scan of the eligible embeddings. A window the index
+        exhausted (it held fewer rows than were asked for), or whose farthest row
+        the ``threshold`` rejected, is complete as it is, even when short. A
+        window above the ``k`` sqlite-vec accepts (4096) goes to the numpy arm
+        without a vec0 statement. The numpy arm filters eligibility inside the SQL
+        ``WHERE`` before top-k, so it needs none of this.
+
+        The two arms keep the differences they already had, because the check
+        that a window was exhausted uses sqlite-vec's own similarity. sqlite-vec
+        computes cosine distance in float32 and numpy in float64, so a row within
+        float32 rounding of ``threshold`` can be kept by one arm and not the other.
+        Overflow or underflow in sqlite-vec's intermediate arithmetic, also on
+        finite, nonzero vectors (components near ``1e20`` or ``1e-30``, say), gives
+        a null or wrong distance, and its ranking drops or mis-scores the row where
+        numpy scores it. A zero vector gets no distance from sqlite-vec, while numpy
+        scores it ``0.0``.
 
         Args:
             query_vector: Query embedding vector.
@@ -13784,6 +13795,12 @@ class SqliteEngravaCore:
                 on a *declared*, typed metadata column; this table declares
                 none.) Supplied by :meth:`search_hybrid`; not part of the
                 public contract.
+            _pool_before_collapse: Internal. The pool the caller asked for
+                before it widened that pool for a collapse, so that the
+                ``vec0`` over-fetch widens the pool once and does not multiply
+                a pool that is already widened. ``None`` (the default) means
+                ``top_k`` was not widened. Supplied by :meth:`search_hybrid`;
+                not part of the public contract.
 
         Returns:
             List of ``(thought_id, similarity_score)`` sorted descending
@@ -13810,6 +13827,7 @@ class SqliteEngravaCore:
             include_archived=include_archived,
             filters=filters,
             _filter_clause=_filter_clause,
+            _pool_before_collapse=_pool_before_collapse,
         )
 
     async def search_fts(
