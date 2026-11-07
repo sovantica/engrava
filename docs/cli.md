@@ -735,6 +735,21 @@ names the missing configuration. An explicit `--service` without a config-backed
 provider fails for the same reason. Use `--skip-embeddings` to import text
 without vectors, or restore normally to retain the snapshot vectors.
 
+**Closing the provider.** `restore --re-embed` closes the embedding provider it
+resolved when the command ends, whether the restore succeeded, failed or was
+interrupted, and waits for that close for at most 30 seconds (the store's default
+`close_timeout_seconds`); with `--service` the store that owns the provider does
+the same. A close that raises is logged and does not change the outcome of the
+restore, except for a `KeyboardInterrupt` or `SystemExit`, which propagates. A
+close that is still running at the bound is **cancelled** when the command ends,
+because the command's event loop ends there. The cancellation can leave its HTTP
+client open, and the exit of the process then releases the connection; a close that
+ends with the cancellation, or with another ordinary failure, is logged, while a
+`KeyboardInterrupt` or `SystemExit` it raises then propagates unlogged. A
+provider whose `aclose()` does not respond to cancellation delays that exit. See
+[Deployment: Graceful shutdown](deployment.md#graceful-shutdown) for how a store
+in a long-lived process treats a close that outlasts its bound.
+
 ```bash
 engrava --db fresh.db restore -i backup.jsonl
 engrava --db fresh.db restore -i backup.jsonl --clear --skip-embeddings

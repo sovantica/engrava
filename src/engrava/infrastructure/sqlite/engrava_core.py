@@ -151,9 +151,14 @@ from engrava.infrastructure.sqlite.contention import (
     is_busy_error,
 )
 from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_failed_open,
+    _close_provider,
+    _ProviderClose,
+    _Recovery,
+)
+from engrava.infrastructure.sqlite.core._cleanup import (
     _close_quietly as _close_quietly,  # noqa: PLC0414
 )
-from engrava.infrastructure.sqlite.core._cleanup import _Recovery
 from engrava.infrastructure.sqlite.core._cleanup import (
     _run_cleanup_step_quietly as _run_cleanup_step_quietly,  # noqa: PLC0414
 )
@@ -1431,8 +1436,10 @@ _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS = 600.0
 #: independently, to the access-buffer flush it runs before the physical
 #: close, and again to the cancelled flush's wait for its queued statement --
 #: so one call can wait up to *three times* this figure (90s at the default)
-#: when the worker never answers at all, not this figure as a ceiling on the
-#: whole call. See :meth:`SqliteEngravaCore.close` for why the flush needs
+#: when the worker never answers at all, and up to *four times* (120s) for a
+#: store that owns its embedding provider, whose close is awaited for one more
+#: bound, not this figure as a ceiling on the whole call. See
+#: :meth:`SqliteEngravaCore.close` for why the flush needs
 #: its own bound rather than sharing one with the close. The same value also
 #: bounds each write unit's recovery from a cancellation or a failure (see
 #: :meth:`SqliteEngravaCore._new_recovery`).
@@ -1683,6 +1690,9 @@ class SqliteEngravaCore:
         db: An open aiosqlite connection (WAL mode, FK enabled).
         hooks: Optional extension hooks; defaults to ``DefaultEngravaHooks``.
         embedding_provider: Optional async embedding provider for auto-embed.
+            It stays the caller's: :meth:`close` never closes a provider passed
+            here, so the caller closes it (``await provider.aclose()`` on the
+            remote providers) when it is done with it.
         auto_embed: Whether to auto-embed on ``create_thought``/``update_thought``.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
@@ -1907,6 +1917,9 @@ class SqliteEngravaCore:
         self._vector_arm_degradation_count: int = 0
         self._vector_backend: SqliteVecSearchBackend | None = None
         self._owns_connection: bool = False
+        # True only for a provider engrava resolved from configuration. One handed in by
+        # the caller stays the caller's, whoever else holds it, so close() leaves it open.
+        self._owns_embedding_provider: bool = False
         self._embedding_provider: EmbeddingProviderProtocol | None = embedding_provider
         self._auto_embed: bool = auto_embed and embedding_provider is not None
         self._require_embedding: bool = require_embedding
@@ -2422,7 +2435,10 @@ class SqliteEngravaCore:
             embedding_provider: A pre-built provider to use verbatim instead
                 of resolving one from *embeddings* — the seam a caller-supplied
                 provider object goes through. ``None`` resolves one from
-                *embeddings* exactly as ``from_config`` always has.
+                *embeddings* exactly as ``from_config`` always has. A provider
+                passed in stays the caller's and is never closed by the store; one
+                resolved here is the store's, closed by :meth:`close`, and by
+                this builder when the open fails after it was resolved.
             cycle_provider: Forwarded verbatim to the constructor — see its
                 own docstring.
             write_lock_acquire_timeout_seconds: Forwarded verbatim to the
@@ -2463,6 +2479,9 @@ class SqliteEngravaCore:
         else:
             # An absolute name, so no SQLite build reads a ``file:`` prefix as a URI.
             db = await connect(read_write_target(db_path))
+        # The provider this open resolved from configuration, which a failed open closes. A
+        # provider the caller passed in is never recorded here: it is not engrava's to close.
+        resolved_provider: EmbeddingProviderProtocol | None = None
         try:
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
@@ -2486,11 +2505,11 @@ class SqliteEngravaCore:
 
             from engrava.config import resolve_embedding_provider  # noqa: PLC0415
 
-            emb_provider = (
-                embedding_provider
-                if embedding_provider is not None
-                else resolve_embedding_provider(embeddings)
-            )
+            emb_provider = embedding_provider
+            if emb_provider is None:
+                emb_provider = resolve_embedding_provider(embeddings)
+                # Recorded the moment it exists, so every failure below closes it.
+                resolved_provider = emb_provider
             auto_embed = embeddings.auto_embed if embeddings else False
             require_embedding = embeddings.require_embedding if embeddings else False
 
@@ -2544,6 +2563,7 @@ class SqliteEngravaCore:
                 close_timeout_seconds=close_timeout_seconds,
             )
             store._owns_connection = True
+            store._owns_embedding_provider = resolved_provider is not None
 
             # The composition root owns concrete optional implementations; the
             # SQLite facade retains only the inward consolidator contract. Keep
@@ -2619,8 +2639,11 @@ class SqliteEngravaCore:
             # thread just as an uncaught error during open would. Routed
             # through ``_close_quietly`` rather than a direct
             # ``await db.close()`` so a failure in the close itself cannot
-            # replace this exception -- see that function's docstring.
-            await _close_quietly(db)
+            # replace this exception -- see that function's docstring. The provider
+            # this open resolved is closed after the connection, by the one bounded
+            # rule ``close()`` uses; a failure of that close does not replace this
+            # exception either.
+            await _close_failed_open(db, resolved_provider, timeout_seconds=close_timeout_seconds)
             raise
 
         return store
@@ -2948,7 +2971,27 @@ class SqliteEngravaCore:
         in the flush, up to the full bound again while the cancelled flush
         waits for its queued statement, then up to the full bound again
         stuck in the close -- not :attr:`_close_timeout_seconds` itself as a
-        per-call ceiling.
+        per-call ceiling. For a store that owns its embedding provider (see
+        below) a provider close that never finishes adds one more bound, so
+        the call can take up to four times that value (120s at the default).
+
+        **Closes the embedding provider the store built, and only that one.**
+        A provider resolved from configuration (``from_config``, ``open_store``
+        and ``open_read_only`` with a ``config``, ``EngravaManager``) is closed
+        after the physical close, also when that close failed or quarantined
+        the store. A provider the caller passed in is never closed here: it is
+        the caller's, and a manager factory may hand one object to several
+        services. The close is the provider's ``aclose()``, run as a task of its
+        own and awaited for at most :attr:`_close_timeout_seconds`. A
+        cancellation of this call, once or repeatedly, neither cancels it nor
+        shortens the wait; it is raised when the wait ends, after the cleanup it
+        interrupted. A task still running at the bound is not cancelled: it is
+        kept until it finishes and an ordinary failure of it is logged once, by its
+        description; a ``KeyboardInterrupt`` or ``SystemExit`` raised that late is not
+        logged, it is re-raised from the task's completion callback, which hands it to
+        the event loop. An ordinary failure of ``aclose()`` within the bound is logged
+        and does not change the outcome of this call; a ``KeyboardInterrupt`` or
+        ``SystemExit`` raised within the bound propagates.
 
         The physical close is bounded the same way: both branches drain
         the task under :attr:`_close_timeout_seconds` (default
@@ -3003,8 +3046,9 @@ class SqliteEngravaCore:
                 this point on regardless of whether the worker eventually
                 does answer.
             CorruptRecordError: When the access-buffer flush (an overridable
-                method) read a damaged stored record. The close itself still
-                ran; a cancellation, if one was pending, outranks it.
+                method), or the close of an owned embedding provider, read a
+                damaged stored record. The close itself still ran; a
+                cancellation, if one was pending, outranks it.
 
         """
         # A cancellation during the flush must not skip the close below --
@@ -3019,44 +3063,100 @@ class SqliteEngravaCore:
         # The flush is an overridable method, so it can read a damaged record. That is
         # a store-integrity error: the close below still runs, then it is raised.
         pending_corrupt_record: CorruptRecordError | None = None
-        if self._access_tracking_enabled:
-            try:
-                # Bounded on the same budget as the physical close below --
-                # this also awaits the worker directly (via ``_write_lock``
-                # + ``self._db.executemany``), so an unresponsive worker
-                # would otherwise hang here before the close-task bound is
-                # ever reached, defeating it for every store with access
-                # tracking on. A timeout is just another flush failure to
-                # this call: caught by the same ``except Exception`` below,
-                # exactly as "a flush failure never blocks the close"
-                # already promises, since the buffered counts are
-                # documented best-effort telemetry a lost flush self-heals
-                # from -- there is nothing here worth preserving in the
-                # background the way the physical close is preserved.
-                await asyncio.wait_for(
-                    self.flush_access_buffer(), timeout=self._close_timeout_seconds
+        database_phase_done = False
+        interrupted = False
+        try:
+            if self._access_tracking_enabled:
+                try:
+                    # Bounded on the same budget as the physical close below --
+                    # this also awaits the worker directly (via ``_write_lock``
+                    # + ``self._db.executemany``), so an unresponsive worker
+                    # would otherwise hang here before the close-task bound is
+                    # ever reached, defeating it for every store with access
+                    # tracking on. A timeout is just another flush failure to
+                    # this call: caught by the same ``except Exception`` below,
+                    # exactly as "a flush failure never blocks the close"
+                    # already promises, since the buffered counts are
+                    # documented best-effort telemetry a lost flush self-heals
+                    # from -- there is nothing here worth preserving in the
+                    # background the way the physical close is preserved.
+                    await asyncio.wait_for(
+                        self.flush_access_buffer(), timeout=self._close_timeout_seconds
+                    )
+                except asyncio.CancelledError as exc:
+                    pending_cancellation = exc
+                except CorruptRecordError as error:
+                    pending_corrupt_record = error
+                except Exception:  # noqa: BLE001
+                    logger.debug("access-buffer flush on close failed; counts are best-effort")
+            if self._owns_connection:
+                task, is_new_task = self._resolve_close_task()
+                cancel_error = await self._drain_shielded(
+                    task, timeout_seconds=self._close_timeout_seconds
                 )
-            except asyncio.CancelledError as exc:
-                pending_cancellation = exc
-            except CorruptRecordError as error:
-                pending_corrupt_record = error
-            except Exception:  # noqa: BLE001
-                logger.debug("access-buffer flush on close failed; counts are best-effort")
-        if self._owns_connection:
-            task, is_new_task = self._resolve_close_task()
-            cancel_error = await self._drain_shielded(
-                task, timeout_seconds=self._close_timeout_seconds
+                pending_cancellation = await self._finish_close_wait(
+                    task,
+                    is_new_task=is_new_task,
+                    cancel_error=cancel_error,
+                    pending_cancellation=pending_cancellation,
+                )
+            database_phase_done = True
+        except (KeyboardInterrupt, SystemExit):
+            # An interrupt outranks everything cleanup finds: it propagates as it is,
+            # and the provider close below runs first.
+            interrupted = True
+            raise
+        finally:
+            # After the physical close, also when it failed or quarantined, and also when
+            # the flush before it was interrupted: an owned provider is closed whatever
+            # became of the connection.
+            provider_close = await self._close_owned_provider(
+                database_failed=not database_phase_done, interrupted=interrupted
             )
-            pending_cancellation = await self._finish_close_wait(
-                task,
-                is_new_task=is_new_task,
-                cancel_error=cancel_error,
-                pending_cancellation=pending_cancellation,
-            )
+        pending_cancellation, pending_corrupt_record = await provider_close.join(
+            pending_cancellation, pending_corrupt_record
+        )
         if pending_cancellation is not None:
             raise pending_cancellation
         if pending_corrupt_record is not None:
             raise pending_corrupt_record
+
+    async def _close_owned_provider(
+        self, *, database_failed: bool, interrupted: bool = False
+    ) -> _ProviderClose:
+        """Close the embedding provider this store resolved from configuration, if it did.
+
+        A provider the caller passed in is never closed here. The close is bounded by
+        :attr:`_close_timeout_seconds` and shielded from the caller's cancellation, by the
+        rule in :func:`~engrava.infrastructure.sqlite.core._cleanup._close_provider`, which
+        the failed open and the CLI's ``restore`` use too.
+
+        Args:
+            database_failed: Whether the database phase of :meth:`close` ended in an
+                exception that is propagating. Then a damaged record the provider close met
+                is logged, not returned, and a cancellation that arrived while it was
+                awaited, or while that record was logged, is raised, since it outranks any
+                error cleanup finds.
+            interrupted: Whether that exception is a ``KeyboardInterrupt`` or a
+                ``SystemExit``. It outranks a cancellation, so none is raised over it.
+
+        Returns:
+            What the close left for :meth:`close` to act on.
+
+        Raises:
+            asyncio.CancelledError: Per *database_failed*.
+
+        """
+        if not self._owns_embedding_provider:
+            return _ProviderClose()
+        outcome = await _close_provider(
+            self._embedding_provider, timeout_seconds=self._close_timeout_seconds
+        )
+        if database_failed:
+            cancellation = await outcome.log_corrupt_record()
+            if cancellation is not None and not interrupted:
+                raise cancellation
+        return outcome
 
     def _resolve_close_task(self) -> tuple[asyncio.Task[None], bool]:
         """Return the physical-close task for this call to drain.

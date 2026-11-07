@@ -37,6 +37,7 @@ from engrava.domain.exceptions import CorruptRecordError
 from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.contention import ContentionBudget
+from engrava.infrastructure.sqlite.core._cleanup import _close_failed_open
 from engrava.infrastructure.sqlite.engrava_core import (
     _CLOSE_TIMEOUT_SECONDS,
     _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
@@ -134,7 +135,11 @@ class EngravaManager:
             precedence over the resolved embedding configuration when it
             returns a provider; returning ``None`` falls back to the
             resolved embedding configuration, the same on both the
-            ``base_config`` path and the plain per-service path.
+            ``base_config`` path and the plain per-service path. A provider the
+            factory returns stays the caller's: no store closes it, and one
+            object may be returned for several services. A provider resolved
+            from configuration belongs to its service's store, which closes it
+            when the service is closed, deleted or its creation fails.
 
     """
 
@@ -755,6 +760,9 @@ class EngravaManager:
         # meet ``SQLITE_BUSY``.
         budget = ContentionBudget() if migrate else None
         db = await connect(read_write_target(db_path))
+        # The provider this call resolves from configuration, which a failed open closes. A
+        # provider the factory returns is the caller's and is never recorded here.
+        resolved_provider: EmbeddingProviderProtocol | None = None
         try:
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
@@ -783,6 +791,7 @@ class EngravaManager:
             )
             if emb_provider is None:
                 emb_provider = resolve_embedding_provider(emb_config)
+                resolved_provider = emb_provider
             auto_embed = emb_config.auto_embed if emb_config else False
 
             # Checked before the first step that writes to the file (the WAL
@@ -804,6 +813,7 @@ class EngravaManager:
                 search_config=self._default_search,
             )
             store._owns_connection = True  # noqa: SLF001
+            store._owns_embedding_provider = resolved_provider is not None  # noqa: SLF001
             if migrate:
                 store._open_budget = budget  # noqa: SLF001
                 await store.ensure_schema()
@@ -822,8 +832,10 @@ class EngravaManager:
             # worker thread just as an uncaught ``DatabaseError`` would.
             # Routed through ``_close_quietly`` rather than a direct
             # ``await db.close()`` so a failure in the close itself cannot
-            # replace this exception -- see that function's docstring.
-            await _close_quietly(db)
+            # replace this exception -- see that function's docstring. The provider
+            # resolved above is closed after the connection, by the one bounded rule
+            # ``SqliteEngravaCore.close`` uses.
+            await _close_failed_open(db, resolved_provider, timeout_seconds=_CLOSE_TIMEOUT_SECONDS)
             raise
 
         logger.info("Initialized service %r: %s", service_name, db_path)

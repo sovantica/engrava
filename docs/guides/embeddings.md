@@ -198,13 +198,15 @@ batch's already-inserted rows; see the [API reference](../api-reference.md))
 and, when `auto_embed` is on, embeds them all in **one** batch provider call (using
 the role-aware `embed_document_batch` when the provider exposes it, else
 `embed_batch`). Whether that call saves round trips depends on the provider:
-`OllamaProvider` sends the whole batch in one request per attempt (it does not
-retry), `OpenAICompatibleProvider` sends it in as few requests as the API's
-limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
+`OllamaProvider` sends the whole batch in one request and retries it when it
+fails transiently, `OpenAICompatibleProvider` sends it in as few requests as the
+API's limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
 and retries a request that fails transiently, and
 `SentenceTransformerProvider` encodes it in a single model call, but
 `HuggingFaceProvider` and `CallbackProvider` implement the batch as a loop that
-still calls the underlying API or callback once per text. A custom provider
+still calls the underlying API or callback once per text, in order. Cancelling
+the awaiting task stops either loop after the request or callback already in
+flight; nothing is sent after it. A custom provider
 can implement a genuine batch. The stored vectors are identical to embedding
 each thought individually. `get_or_create` and
 `upsert_by_hash` are content-hash convenience writes over the same
@@ -250,6 +252,23 @@ async def batch_ingest(provider: object, texts: list[str]) -> None:
 Every provider implements the same async interface (`await provider.embed(text)`
 returns a `list[float]`), so they're interchangeable. Pick by where you want the
 model to run.
+
+**Who closes a provider.** A store closes the provider it built from `embeddings:`
+configuration, and only that one. A provider you construct and pass in is yours to
+close: the three remote providers (`OpenAICompatibleProvider`, `OllamaProvider`
+and `HuggingFaceProvider`) have an idempotent `await provider.aclose()` that closes
+the HTTP client they built; the provider can be used again afterwards, because
+the next call builds a new client. See
+[Deployment: Graceful shutdown](../deployment.md#graceful-shutdown).
+
+**Timeouts are phase timeouts.** The `timeout` argument of the remote providers is
+an `httpx` timeout that applies to each phase of a request on its own (connect,
+read, write and pool), and the read timeout restarts with every chunk received.
+It is not a deadline for a whole call, so a response that keeps trickling in is not
+cut off by it. The defaults are `60.0` seconds for `OpenAICompatibleProvider` and
+`120.0` for `OllamaProvider`, the values they have always used, and `120.0` for
+`HuggingFaceProvider`, which had no timeout before; `None` waits without a bound.
+These are Python arguments, not `engrava.yaml` keys, like `max_attempts`.
 
 ### `SentenceTransformerProvider`: local model (no API, no network)
 
@@ -318,9 +337,10 @@ ingest. Non-transient statuses (`400`, `401`, `403`, `404`) surface immediately
 with no retry, and a transient failure that persists across every attempt is still
 raised (the call never loops forever). Two keyword-only knobs tune it:
 `max_attempts` (default `3`) and `base_retry_delay_s` (default `1.0`); the defaults
-leave the success path at a single request, so existing callers see no change. This
-applies to `OpenAICompatibleProvider` only: `OllamaProvider` and
-`HuggingFaceProvider` do not retry.
+leave the success path at a single request, so existing callers see no change.
+`OllamaProvider` retries in exactly the same way and takes the same two knobs;
+`HuggingFaceProvider` does not retry. A transport failure that persists across every
+attempt is raised as a `RuntimeError` chained to the `httpx` exception.
 
 ```python
 provider = OpenAICompatibleProvider(
@@ -361,6 +381,16 @@ provider = OllamaProvider(
 )
 ```
 
+**Automatic retry and timeout.** `OllamaProvider` retries a request that fails
+transiently exactly as `OpenAICompatibleProvider` does: the same transport errors,
+the same HTTP statuses, the same linear backoff, with `max_attempts` (default `3`)
+and `base_retry_delay_s` (default `1.0`). A server that is down therefore fails
+after the two delays, about 3 seconds, instead of at once, and a transport
+failure that persists across every attempt is a `RuntimeError` chained to the
+`httpx` exception rather than the `httpx` exception itself. The `timeout` argument
+(default `120.0` seconds) is a phase timeout, as described under
+[Providers](#providers).
+
 ### `HuggingFaceProvider`: HuggingFace Inference API
 
 Calls the HuggingFace Inference API. Requires the `embeddings-hf` extra (pulls
@@ -381,6 +411,15 @@ provider = HuggingFaceProvider(
 ```
 
 `api_key` defaults to the `HF_TOKEN` environment variable when omitted.
+
+The inference request has a `120.0` second phase timeout (`timeout=`; `None` for no
+bound), as described under [Providers](#providers); a request that times out raises
+`huggingface_hub`'s `InferenceTimeoutError`. This provider does not retry. For a
+model named by id, `huggingface_hub` first looks the model up through its own
+process-wide HTTP session, which has no timeout and is shared with other code in
+the process; Engrava does not reconfigure it, so that lookup is not bounded by
+`timeout`. Pass an endpoint URL as `model_name` to skip the lookup. See
+[Known limitations](../known-limitations.md#huggingface-model-lookup-has-no-timeout).
 
 ### `CallbackProvider`: bring your own embedding function
 

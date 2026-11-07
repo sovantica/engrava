@@ -242,9 +242,11 @@ status (`408`, `409`, `425`, `429`, `500`, `502`, `503`, `504`). Two outcomes:
   blip. Check your `api_key`, `base_url`, and `model_name`.
 
 **Fix.** Tune the retry budget on the provider (`max_attempts`, default `3`;
-`base_retry_delay_s`, default `1.0`), or address the underlying cause above. Only
-`OpenAICompatibleProvider` retries: `OllamaProvider` / `HuggingFaceProvider` do
-not. See the [Embeddings guide](guides/embeddings.md#openaicompatibleprovider-openai-or-any-openai-compatible-api).
+`base_retry_delay_s`, default `1.0`), or address the underlying cause above.
+`OllamaProvider` retries in exactly the same way and takes the same two knobs;
+`HuggingFaceProvider` does not retry, and its inference request has a `120.0`
+second phase timeout by default (`timeout=`: each phase of the request is bounded,
+not its whole duration, so a response that keeps trickling in is not cut off). See the [Embeddings guide](guides/embeddings.md#openaicompatibleprovider-openai-or-any-openai-compatible-api).
 
 ## `EmbeddingModelMismatchError` when opening an existing database
 

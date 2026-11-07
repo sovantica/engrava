@@ -22,9 +22,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import enum
+import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.core._logging import CORE_LOGGER_NAME
 
@@ -438,3 +440,299 @@ async def _run_cleanup_step_quietly(
     except asyncio.CancelledError as cancelled:
         return cancelled
     return None
+
+
+async def _wait_shielded(
+    task: asyncio.Task[Any], *, timeout_seconds: float
+) -> asyncio.CancelledError | None:
+    """Wait for *task* for at most *timeout_seconds*, through any cancellation of the caller.
+
+    The wait is a single :func:`asyncio.wait` waiter, awaited under :func:`asyncio.shield` and
+    reused across every cancellation of the caller's await: the deadline is set once, and a
+    repeated cancellation neither restarts it nor shortens it. A cancellation is returned, not
+    raised, so the caller can finish its own cleanup first. Nothing here cancels *task*: the
+    caller tells a finished task from one still running at the bound by ``task.done()``.
+
+    This is the wait ``SqliteEngravaCore._drain_shielded`` makes for the physical close, without
+    its handler over the waiter's result: ``asyncio.wait`` raises nothing but a cancellation of
+    its own task, which the shield keeps from the waiter.
+
+    Args:
+        task: The already-scheduled task to wait for.
+        timeout_seconds: The longest to wait for it.
+
+    Returns:
+        The last ``CancelledError`` raised into the caller's await, or ``None``.
+
+    """
+    waiter = asyncio.ensure_future(asyncio.wait({task}, timeout=timeout_seconds))
+    cancelled: asyncio.CancelledError | None = None
+    while not waiter.done():
+        try:
+            await asyncio.shield(waiter)
+        except asyncio.CancelledError as cancel_exc:
+            cancelled = cancel_exc
+    if not waiter.cancelled():
+        # Retrieved, so the waiter is never reported as an unretrieved exception.
+        waiter.exception()
+    return cancelled
+
+
+async def _deliver_cancellation(
+    cancellation: asyncio.CancelledError | None,
+) -> asyncio.CancelledError | None:
+    """Give a cancellation requested while the caller ran synchronously a place to land.
+
+    See ``_close_quietly``: a ``cancel()`` that arrives while a coroutine runs synchronously, for
+    example inside a log call, is delivered only at its next suspension point. A caller that then
+    re-raises an error of its own would end without one, and the request would be dropped.
+
+    Args:
+        cancellation: The cancellation the caller already holds, if any.
+
+    Returns:
+        The cancellation delivered at the suspension point, else *cancellation*.
+
+    """
+    try:
+        await asyncio.sleep(0)
+    except asyncio.CancelledError as cancelled:
+        return cancelled
+    return cancellation
+
+
+#: The provider closes that have started and not finished. The event loop holds only a weak
+#: reference to a task, so a close the caller stopped waiting for would otherwise be open to
+#: garbage collection while it still runs, and its outcome would never be seen. Each task
+#: removes itself when it finishes.
+_RUNNING_PROVIDER_CLOSES: set[asyncio.Task[tuple[object, BaseException | None]]] = set()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _ProviderClose:
+    """What one bounded provider close left for its caller to act on.
+
+    Attributes:
+        cancellation: The last ``CancelledError`` the caller's own await received while it
+            waited, or ``None``. The close does not raise it: the caller finishes its own
+            cleanup first, then raises it.
+        corrupt_record: The ``CorruptRecordError`` the provider's ``aclose()`` raised, or
+            ``None``. A provider is user code that may read the store, so this error is
+            handed to the caller rather than logged away; only the caller knows whether
+            another exception is already propagating.
+
+    """
+
+    cancellation: asyncio.CancelledError | None = None
+    corrupt_record: CorruptRecordError | None = None
+
+    async def log_corrupt_record(
+        self, log_failure: Callable[[BaseException], None] | None = None
+    ) -> asyncio.CancelledError | None:
+        """Log the damaged-record error by its fixed text, when there is one.
+
+        For a caller whose own outcome must not be replaced by it. A cancellation requested
+        while the line is logged is delivered at a suspension point and returned.
+
+        Args:
+            log_failure: Called with the error instead of the default warning.
+
+        Returns:
+            The cancellation of the caller, if one arrived, else ``None``.
+
+        """
+        if self.corrupt_record is None:
+            return self.cancellation
+        _provider_close_reporter(log_failure)(self.corrupt_record)
+        return await _deliver_cancellation(self.cancellation)
+
+    async def join(
+        self,
+        cancellation: asyncio.CancelledError | None,
+        corrupt_record: CorruptRecordError | None,
+    ) -> tuple[asyncio.CancelledError | None, CorruptRecordError | None]:
+        """Combine this outcome with what the caller already holds back to raise.
+
+        What the caller held first stays: the caller raises one cancellation and one
+        damaged-record error, and a second damaged record is logged by its fixed text.
+
+        Args:
+            cancellation: The cancellation the caller already defers, if any.
+            corrupt_record: The damaged-record error the caller already defers, if any.
+
+        Returns:
+            The cancellation and the damaged-record error the caller raises, in that order.
+
+        """
+        own_cancellation = self.cancellation
+        if corrupt_record is not None:
+            own_cancellation = await self.log_corrupt_record()
+        return (
+            cancellation if cancellation is not None else own_cancellation,
+            corrupt_record if corrupt_record is not None else self.corrupt_record,
+        )
+
+
+def _provider_close_reporter(
+    log_failure: Callable[[BaseException], None] | None,
+) -> Callable[[BaseException], None]:
+    """Return what logs a failed provider close: *log_failure*, or the core logger's warning."""
+    if log_failure is not None:
+        return log_failure
+    return functools.partial(_log_step_failure, "closing the embedding provider")
+
+
+def _provider_close_failure(
+    task: asyncio.Task[tuple[object, BaseException | None]],
+) -> BaseException | None:
+    """Return what a finished provider-close task raised, or ``None`` when it did not fail."""
+    if task.cancelled():
+        # Cancelled before it ran: nothing was closed.
+        return asyncio.CancelledError()
+    _value, failure = task.result()
+    return failure
+
+
+def _observe_late_provider_close(
+    task: asyncio.Task[tuple[object, BaseException | None]],
+    *,
+    report: Callable[[BaseException], None],
+) -> None:
+    """Done-callback for a provider close the caller stopped waiting for: log its failure once.
+
+    A ``KeyboardInterrupt`` or ``SystemExit`` the close raised is re-raised, which hands it to
+    the event loop as any interrupt raised by a callback is; every other failure, a damaged
+    stored record included, is logged by its description.
+
+    Args:
+        task: The finished close task.
+        report: Logs one failure.
+
+    """
+    failure = _provider_close_failure(task)
+    if failure is None:
+        return
+    if not isinstance(failure, Exception | asyncio.CancelledError):
+        raise failure
+    report(failure)
+
+
+async def _close_provider(
+    provider: object | None,
+    *,
+    timeout_seconds: float,
+    log_failure: Callable[[BaseException], None] | None = None,
+) -> _ProviderClose:
+    """Close *provider* if it has an ``aclose()``, waiting at most *timeout_seconds* for it.
+
+    The one rule for closing an embedding provider that engrava built, shared by
+    ``SqliteEngravaCore.close()``, a failed open and the CLI's ``restore``. ``aclose()`` is an
+    optional capability (a plain ``getattr``): a provider without it, or ``None``, is a no-op.
+
+    ``aclose()`` runs as a task of its own, and the wait is :func:`_wait_shielded`, so a
+    cancellation of the caller, once or repeatedly, neither cancels it nor shortens the wait;
+    it is returned for the caller to raise when its own cleanup is done. A task still running
+    at the bound is not cancelled by this call: it stays in :data:`_RUNNING_PROVIDER_CLOSES` until
+    it finishes (a caller that ends its event loop right after, as the one-shot ``restore``
+    command does, has it cancelled by the runner), and its outcome is then observed by a
+    done-callback, a failure logged once; a ``KeyboardInterrupt`` or ``SystemExit`` raised
+    that late is not logged, the callback re-raises it, which hands it to the event loop.
+    Within the bound, an ordinary ``Exception`` from ``aclose()`` is logged and changes
+    nothing for the caller; a ``CorruptRecordError`` is returned; a ``KeyboardInterrupt`` or
+    ``SystemExit`` propagates.
+
+    Args:
+        provider: The provider to close, or ``None``.
+        timeout_seconds: The longest this call waits for ``aclose()``.
+        log_failure: Called with a failure to log instead of the default warning under the
+            core logger, for a caller whose records go to its own logger (the CLI's).
+
+    Returns:
+        The cancellation that arrived during the wait and the damaged-record error, if any.
+
+    Raises:
+        KeyboardInterrupt: If ``aclose()`` raised one.
+        SystemExit: If ``aclose()`` raised one.
+
+    """
+    aclose = getattr(provider, "aclose", None)
+    if not callable(aclose):
+        return _ProviderClose()
+    report = _provider_close_reporter(log_failure)
+    task = asyncio.ensure_future(_run_to_outcome(aclose))
+    _RUNNING_PROVIDER_CLOSES.add(task)
+    task.add_done_callback(_RUNNING_PROVIDER_CLOSES.discard)
+    cancellation = await _wait_shielded(task, timeout_seconds=timeout_seconds)
+    if not task.done():
+        task.add_done_callback(functools.partial(_observe_late_provider_close, report=report))
+        return _ProviderClose(cancellation=cancellation)
+    failure = _provider_close_failure(task)
+    if failure is None:
+        return _ProviderClose(cancellation=cancellation)
+    if isinstance(failure, CorruptRecordError):
+        return _ProviderClose(cancellation=cancellation, corrupt_record=failure)
+    if not isinstance(failure, Exception | asyncio.CancelledError):
+        raise failure
+    report(failure)
+    return _ProviderClose(cancellation=await _deliver_cancellation(cancellation))
+
+
+async def _close_provider_quietly(
+    provider: object | None,
+    *,
+    timeout_seconds: float,
+    log_failure: Callable[[BaseException], None] | None = None,
+) -> asyncio.CancelledError | None:
+    """Close *provider* by :func:`_close_provider`, for a caller whose own outcome must stand.
+
+    A damaged-record error from ``aclose()`` is logged by its fixed text instead of returned,
+    so what the provider close does does not replace what the caller is already propagating,
+    with one exception: a ``KeyboardInterrupt`` or ``SystemExit`` that ``aclose()`` raises
+    before the bound propagates from here and replaces it.
+
+    Args:
+        provider: The provider to close, or ``None``.
+        timeout_seconds: The longest this call waits for ``aclose()``.
+        log_failure: See :func:`_close_provider`.
+
+    Returns:
+        The cancellation that arrived during the wait, or ``None``.
+
+    """
+    outcome = await _close_provider(
+        provider, timeout_seconds=timeout_seconds, log_failure=log_failure
+    )
+    return await outcome.log_corrupt_record(log_failure)
+
+
+async def _close_failed_open(
+    db: aiosqlite.Connection,
+    provider: object | None,
+    *,
+    timeout_seconds: float,
+) -> None:
+    """Close what an open that failed holds: the connection, then the provider it resolved.
+
+    Called from the handler of the failure, which then re-raises it: neither close replaces
+    that exception, except that a ``KeyboardInterrupt`` or ``SystemExit`` raised by the
+    provider close before the bound propagates in its place. The provider is closed also when
+    closing the connection raised a cancellation. A cancellation that arrives while the
+    provider close is awaited is raised here, after the close ran, and outranks the failure
+    being handled.
+
+    Args:
+        db: The connection the failed open made.
+        provider: The provider the open resolved from configuration, or ``None``.
+        timeout_seconds: The longest the provider close is awaited.
+
+    Raises:
+        asyncio.CancelledError: A cancellation of the caller, delivered while either close
+            was awaited.
+
+    """
+    try:
+        await _close_quietly(db)
+    finally:
+        cancellation = await _close_provider_quietly(provider, timeout_seconds=timeout_seconds)
+    if cancellation is not None:
+        raise cancellation

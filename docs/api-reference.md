@@ -43,7 +43,10 @@ same open `SqliteEngravaCore.from_config()` does.
   embedding provider. For a configuration file, pass
   `config=load_config("engrava.yaml")`.
 - `embedding_provider`: a pre-built provider used instead of one resolved from
-  `config.embeddings`.
+  `config.embeddings`. A provider passed in stays the caller's: the store never
+  closes it, so close it yourself (`await provider.aclose()` on the remote
+  providers). A provider resolved from `config.embeddings` belongs to the store,
+  which closes it when the block ends and when the open fails.
 - `cycle_provider`, `write_lock_acquire_timeout_seconds` and
   `close_timeout_seconds`: forwarded to the store; the timeouts default to the
   constructor's own values.
@@ -97,6 +100,8 @@ locking, not a content write.
   NumPy, and the open logs one line saying why. NumPy costs memory and latency on a
   large store (see
   [Deployment: Serving a database read-only](deployment.md#serving-a-database-read-only)).
+- `embedding_provider`: as for `open_store`; a provider passed in stays the
+  caller's, and one resolved from `config.embeddings` is closed with the store.
 - On exit the store closes with the same rules as `open_store`.
 
 ### `SqliteEngravaCore`
@@ -130,7 +135,7 @@ async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
 |-----------|------|---------|-------------|
 | `db` | `aiosqlite.Connection` | none | An already-open aiosqlite connection (set `row_factory = aiosqlite.Row`) |
 | `hooks` | `EngravaHooksProtocol \| None` | `None` | Extension hooks (defaults to `DefaultEngravaHooks`) |
-| `embedding_provider` | `EmbeddingProviderProtocol \| None` | `None` | Provider used when `auto_embed=True` |
+| `embedding_provider` | `EmbeddingProviderProtocol \| None` | `None` | Provider used when `auto_embed=True`. It stays the caller's: `close()` never closes it |
 | `auto_embed` | `bool` | `False` | Auto-embed thoughts on create/update |
 | `require_embedding` | `bool` | `False` | When `True`, a failure of the provider's embed call raises `EmbeddingGenerationError` instead of only logging a `WARNING` and re-raising the provider error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). Two independent questions decide the outcome for the thought row. If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: the outermost window's exit decides, so a caller that catches the failure and exits that window cleanly still commits every row inserted so far, single item or batch alike, while an uncaught failure rolls it back (see `bulk_store` below). If the call does own the outermost transaction, the path decides: `create_thought`/`update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` instead wraps its whole batch's inserts and trailing embed call in one transaction, so a failure there rolls the whole batch back regardless, and none of it is persisted (batch auto-embed is one provider call made after every row is inserted, not a per-row step, so nothing is aborted partway). What is left behind is path-specific and only meaningful for whatever actually committed: `create_thought` leaves no embedding row at all; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale against the new content, and the row is still findable by vector search against that outdated vector; if the row had no embedding before, it still has none, and remains unfindable by vector search; if the update instead rolled back (only possible when this call is nested inside a caller's own window and the caller lets the failure escape it), the durable state reverts to whatever existed when that outermost window opened, not merely to what this call itself started from: an earlier write to the same thought inside the same window is undone right along with it; if the thought was created inside that same window, it no longer exists at all afterward; if it already existed before the window opened, it reverts to that pre-window state, and the retained embedding matches it only if it already did: an earlier update on the same thought, before this window ever opened, whose own re-embed failed can already have left that pre-window state stale, and this rollback neither detects nor repairs that. No effect unless `auto_embed=True`. |
 | `search_config` | `SearchConfig \| None` | `None` | Default hybrid-search weights, recency half-lives, graph expansion, reflection handling, and bounded candidate-pool settings |
@@ -1445,9 +1450,9 @@ YAML examples.
 |---|---|
 | `CallbackProvider` | Adapt caller-supplied embedding callbacks to `EmbeddingProviderProtocol` |
 | `SentenceTransformerProvider` | Local sentence-transformers provider |
-| `HuggingFaceProvider` | Hugging Face inference/provider adapter |
-| `OllamaProvider` | Ollama embedding provider |
-| `OpenAICompatibleProvider` | Provider for OpenAI-compatible embedding endpoints; `embed_batch` splits a long batch into requests within `max_inputs_per_request` (default 2048) and `max_tokens_per_request` (default 300000) |
+| `HuggingFaceProvider` | Hugging Face inference/provider adapter; `timeout` (default 120 seconds, a phase timeout), no retry, one request per text in a batch, `await aclose()` |
+| `OllamaProvider` | Ollama embedding provider; `timeout` (default 120 seconds, a phase timeout), retries transient failures like `OpenAICompatibleProvider` (`max_attempts`, `base_retry_delay_s`), `await aclose()` |
+| `OpenAICompatibleProvider` | Provider for OpenAI-compatible embedding endpoints; `timeout` (default 60 seconds, a phase timeout), retries transient failures (`max_attempts`, `base_retry_delay_s`), `await aclose()`; `embed_batch` splits a long batch into requests within `max_inputs_per_request` (default 2048) and `max_tokens_per_request` (default 300000) |
 | `RoleAwareEmbeddingProvider` | Optional protocol for distinct query/document embedding paths |
 | `SqliteVecSearchBackend` | sqlite-vec `vec0` backend used by configured stores |
 

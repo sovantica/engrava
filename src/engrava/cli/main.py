@@ -60,6 +60,9 @@ from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.hooks import MindQLExtension
 from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
 from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_provider_quietly,
+)
+from engrava.infrastructure.sqlite.core._cleanup import (
     _close_quietly as _close_connection_quietly,
 )
 from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
@@ -69,6 +72,7 @@ from engrava.infrastructure.sqlite.core.restore_epoch import (
     read_restore_epoch,
 )
 from engrava.infrastructure.sqlite.engrava_core import (
+    _CLOSE_TIMEOUT_SECONDS,
     _EDGE_METADATA_ADAPTER,
     _THOUGHT_METADATA_ADAPTER,
     CORE_SCHEMA_HEAD_VERSION,
@@ -198,6 +202,47 @@ async def _close_quietly(conn: Any) -> None:  # noqa: ANN401
 
     """
     await _close_connection_quietly(conn, log_failure=_log_close_failure)
+
+
+def _log_provider_close_failure(close_exc: BaseException) -> None:
+    """Log a failed provider close as a description and a frame-only stack, under the CLI logger."""
+    logger.warning(
+        "Error closing the embedding provider during cleanup: %s; stack (file:line "
+        "in function, not a full exception-chain rendering):\n%s",
+        _describe_for_log(close_exc),
+        _frame_only_stack(close_exc),
+    )
+
+
+async def _close_provider_for_restore(provider: EmbeddingProviderProtocol | None) -> None:
+    """Close the embedding provider a ``restore`` resolved for itself, whatever became of it.
+
+    The CLI has no store to close it, so it applies the same bounded, shielded rule the store
+    does (:func:`~engrava.infrastructure.sqlite.core._cleanup._close_provider`), with the store's
+    default bound, and logs under this module's logger. An ordinary failure of the close is
+    logged, not raised, and does not replace the restore's own outcome; so is a damaged-record
+    error. A ``KeyboardInterrupt`` or ``SystemExit`` that the close raises before the bound
+    propagates and does replace that outcome. A cancellation that arrived while it was awaited
+    is raised once the close has run.
+
+    The command is one-shot, so a close still running at the bound is not kept alive: when the
+    command returns, ``asyncio.run()`` ends the event loop and cancels it. The cancellation can
+    leave its client open, and the exit of the process then releases the connection; a close
+    that ends with the cancellation, or with another ordinary failure, is logged, while a
+    ``KeyboardInterrupt`` or ``SystemExit`` it raises then propagates unlogged. A provider
+    whose ``aclose()`` does not respond to cancellation delays that exit.
+
+    Args:
+        provider: The provider the command resolved, or ``None`` when it resolved none.
+
+    """
+    cancelled = await _close_provider_quietly(
+        provider,
+        timeout_seconds=_CLOSE_TIMEOUT_SECONDS,
+        log_failure=_log_provider_close_failure,
+    )
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
@@ -3752,41 +3797,46 @@ async def _restore_single_db(
             )
             raise click.ClickException(msg)
 
-    # restore is destructive, and no CLI command migrates a database
-    # implicitly. Checked *before* connecting opens (and therefore creates)
-    # the file, so a target that does not exist yet is unambiguously a fresh
-    # restore rather than "behind" — there is nothing to be behind.
-    pre_existing = cfg.db_path.exists()
+    # The provider above is the CLI's own: no store holds it, so this call closes it, on
+    # success, on failure and on interrupt, after the connection.
+    try:
+        # restore is destructive, and no CLI command migrates a database
+        # implicitly. Checked *before* connecting opens (and therefore creates)
+        # the file, so a target that does not exist yet is unambiguously a fresh
+        # restore rather than "behind" -- there is nothing to be behind.
+        pre_existing = cfg.db_path.exists()
 
-    # _opened_db closes the connection on any exit from this block — a
-    # corrupt existing target, a schema-gate refusal, or a failure inside
-    # ensure_schema() while bootstrapping a fresh one — because opening the
-    # connection and entering the protected block are the same step. Neither
-    # the constructor below nor ensure_schema() can leak by sitting in front
-    # of a try that starts later.
-    async with _opened_db(cfg) as conn:
-        store = SqliteEngravaCore(conn)
-        if pre_existing:
-            await _apply_destructive_schema_gate(conn, command="restore")
-            # Schema confirmed at head above; ensure_schema() here would be a
-            # no-op, so it is skipped entirely rather than called for its side
-            # effect of none — no command migrates implicitly.
-        else:
-            await store.ensure_schema()
+        # _opened_db closes the connection on any exit from this block -- a
+        # corrupt existing target, a schema-gate refusal, or a failure inside
+        # ensure_schema() while bootstrapping a fresh one -- because opening the
+        # connection and entering the protected block are the same step. Neither
+        # the constructor below nor ensure_schema() can leak by sitting in front
+        # of a try that starts later.
+        async with _opened_db(cfg) as conn:
+            store = SqliteEngravaCore(conn)
+            if pre_existing:
+                await _apply_destructive_schema_gate(conn, command="restore")
+                # Schema confirmed at head above; ensure_schema() here would be a
+                # no-op, so it is skipped entirely rather than called for its side
+                # effect of none -- no command migrates implicitly.
+            else:
+                await store.ensure_schema()
 
-        result = await _import_records_to_db(
-            conn,
-            Path(input_path),
-            clear=clear,
-            clear_identity=clear_identity,
-            skip_embeddings=skip_embeddings,
-            re_embed=re_embed,
-            embedding_provider=emb_provider,
-            orphan_journal_entries=orphan_journal_entries,
-        )
-        click.echo(f"Restored {result.total_records} records from {input_path}")
-        if clear:
-            click.echo(f"Discarded {result.journal_entries_cleared} journal entries")
+            result = await _import_records_to_db(
+                conn,
+                Path(input_path),
+                clear=clear,
+                clear_identity=clear_identity,
+                skip_embeddings=skip_embeddings,
+                re_embed=re_embed,
+                embedding_provider=emb_provider,
+                orphan_journal_entries=orphan_journal_entries,
+            )
+            click.echo(f"Restored {result.total_records} records from {input_path}")
+            if clear:
+                click.echo(f"Discarded {result.journal_entries_cleared} journal entries")
+    finally:
+        await _close_provider_for_restore(emb_provider)
 
 
 @cli.command()

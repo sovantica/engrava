@@ -102,7 +102,11 @@ async def open_store(
             ``database.path`` gives: the default search weights, WAL, no
             provider.
         embedding_provider: A pre-built embedding provider used instead of one
-            resolved from ``config.embeddings``.
+            resolved from ``config.embeddings``. A provider passed in stays the
+            caller's: the store never closes it, so the caller closes it
+            (``await provider.aclose()`` on the remote providers). A provider
+            resolved from ``config.embeddings`` belongs to the store, which closes
+            it when the block ends and when the open fails.
         cycle_provider: Optional runtime-only cognitive-cycle source,
             forwarded to the store.
         write_lock_acquire_timeout_seconds: Forwarded to the store.
@@ -251,7 +255,10 @@ async def open_read_only(
             configuration file). It needs no ``database_path``, and one it
             carries is ignored. ``None`` means every setting at its default.
         embedding_provider: A pre-built embedding provider used to embed a query
-            text, instead of one resolved from ``config.embeddings``.
+            text, instead of one resolved from ``config.embeddings``. A provider
+            passed in stays the caller's: the store never closes it. A provider
+            resolved from ``config.embeddings`` belongs to the store, which
+            closes it when the block ends and when the open fails.
         cycle_provider: Optional runtime-only cognitive-cycle source, forwarded
             to the store.
         close_timeout_seconds: Forwarded to the store.

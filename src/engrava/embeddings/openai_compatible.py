@@ -8,33 +8,24 @@ Related:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from typing import Any
 
 from engrava.config_validation import require_positive_int
 from engrava.domain.exceptions import EmbeddingDimensionUnknownError
+from engrava.embeddings._retry import (
+    DEFAULT_BASE_RETRY_DELAY_S,
+    DEFAULT_MAX_ATTEMPTS,
+    post_with_retry,
+)
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
-#: Number of attempts (initial try + retries) for a transient failure.
-#: The default of 3 leaves the success path at a single request while
-#: absorbing a couple of consecutive transient blips.
-_DEFAULT_MAX_ATTEMPTS = 3
-
-#: Base delay (seconds) for the linear backoff between retries.
-_DEFAULT_BASE_RETRY_DELAY_S = 1.0
-
-#: HTTP status codes treated as transient and therefore retryable:
-#: request timeout, conflict, too-early, rate limit, and the standard
-#: 5xx server / gateway errors. Any other non-2xx status is surfaced
-#: immediately without a retry.
-_RETRYABLE_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
-
-_HTTP_OK = 200
+#: The httpx phase timeout (seconds) of the client the provider builds.
+_DEFAULT_TIMEOUT_S = 60.0
 
 #: The most inputs OpenAI accepts in one embeddings request.
 _DEFAULT_MAX_INPUTS_PER_REQUEST = 2048
@@ -75,6 +66,11 @@ class OpenAICompatibleProvider:
             for English text. A single text above the cap is sent alone, and
             the endpoint's own error surfaces. Keyword-only; at least ``1``;
             defaults to ``300000``, the OpenAI limit.
+        timeout: The ``httpx`` timeout, in seconds, of the client this provider
+            builds. Keyword-only; defaults to ``60.0``. It is a *phase*
+            timeout (connect, read, write and pool each; the read timeout
+            restarts with every chunk received), not a deadline for a whole
+            call. ``None`` waits without a bound.
 
     Raises:
         ConfigError: If ``max_inputs_per_request`` or ``max_tokens_per_request``
@@ -98,16 +94,18 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         dimension: int | None = None,
         *,
-        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
-        base_retry_delay_s: float = _DEFAULT_BASE_RETRY_DELAY_S,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        base_retry_delay_s: float = DEFAULT_BASE_RETRY_DELAY_S,
         max_inputs_per_request: int = _DEFAULT_MAX_INPUTS_PER_REQUEST,
         max_tokens_per_request: int = _DEFAULT_MAX_TOKENS_PER_REQUEST,
+        timeout: float | None = _DEFAULT_TIMEOUT_S,
     ) -> None:
         self._model_name = model_name
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self._dimension: int | None = dimension
         self._client: Any = None
+        self._timeout = timeout
         self._max_attempts = max(1, max_attempts)
         self._base_retry_delay_s = max(0.0, base_retry_delay_s)
         self._max_inputs_per_request = require_positive_int(
@@ -145,9 +143,20 @@ class OpenAICompatibleProvider:
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
             },
-            timeout=60.0,
+            timeout=self._timeout,
         )
         return self._client
+
+    async def aclose(self) -> None:
+        """Close the HTTP client this provider built, if it built one.
+
+        Idempotent, and a no-op for a provider that never made a request. The
+        provider stays usable: the next call builds a new client.
+
+        """
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
 
     @property
     def dimension(self) -> int:
@@ -257,15 +266,18 @@ class OpenAICompatibleProvider:
         """Send a batch embedding request to the API.
 
         The request is retried with linear backoff when the
-        endpoint reports a transient failure — a transport-level timeout
+        endpoint reports a transient failure -- a transport-level timeout
         or network error, or a transient HTTP status (see
-        :data:`_RETRYABLE_STATUS_CODES`). Non-transient HTTP errors (for
+        :data:`~engrava.embeddings._retry.RETRYABLE_STATUS_CODES`).
+        Non-transient HTTP errors (for
         example ``400``/``401``/``404``) are surfaced immediately without
         a retry, and a transient failure that persists across every
         attempt is re-raised so the call still fails rather than looping
         forever. The number of attempts and the backoff base are
         configured on the provider (``max_attempts`` /
-        ``base_retry_delay_s``).
+        ``base_retry_delay_s``). The loop is shared with
+        :class:`~engrava.embeddings.ollama.OllamaProvider`
+        (:func:`~engrava.embeddings._retry.post_with_retry`).
 
         Args:
             texts: Input texts.
@@ -278,60 +290,21 @@ class OpenAICompatibleProvider:
                 failure that persists across every attempt.
 
         """
-        import httpx  # noqa: PLC0415
-
         client = self._get_client()
         payload: dict[str, Any] = {
             "model": self._model_name,
             "input": texts,
         }
 
-        for attempt in range(1, self._max_attempts + 1):
-            try:
-                response = await client.post("/embeddings", json=payload)
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                # Transport-level transient error (read timeout, connection
-                # reset, …). The exception text carries the request target,
-                # never the request headers, so no credential is exposed.
-                if attempt >= self._max_attempts:
-                    msg = (
-                        f"OpenAI embeddings API request failed after "
-                        f"{attempt} attempt(s): {type(exc).__name__}"
-                    )
-                    raise RuntimeError(msg) from exc
-                await self._sleep_before_retry(attempt)
-                continue
-
-            if response.status_code == _HTTP_OK:
-                return self._parse_response(response)
-
-            if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_attempts:
-                await self._sleep_before_retry(attempt)
-                continue
-
-            # Non-retryable status, or the final attempt of a retryable one:
-            # surface the error. The message carries the status code and the
-            # response body only — never the request's authorization header.
-            msg = f"OpenAI embeddings API error {response.status_code}: {response.text}"
-            raise RuntimeError(msg)
-
-        # Unreachable: the loop either returns or raises on every path. Present
-        # so the function provably never falls through without a value.
-        msg = "OpenAI embeddings API request exhausted all attempts"  # pragma: no cover
-        raise RuntimeError(msg)  # pragma: no cover
-
-    async def _sleep_before_retry(self, attempt: int) -> None:
-        """Sleep with linear backoff before the next retry attempt.
-
-        Args:
-            attempt: The 1-based number of the attempt that just failed.
-                The delay scales linearly with this value
-                (``base_retry_delay_s * attempt``).
-
-        """
-        delay = self._base_retry_delay_s * attempt
-        if delay > 0:
-            await asyncio.sleep(delay)
+        response = await post_with_retry(
+            client,
+            "/embeddings",
+            payload,
+            max_attempts=self._max_attempts,
+            base_retry_delay_s=self._base_retry_delay_s,
+            label="OpenAI embeddings",
+        )
+        return self._parse_response(response)
 
     def _parse_response(self, response: Any) -> list[list[float]]:  # noqa: ANN401
         """Parse a successful embeddings response into ordered vectors.

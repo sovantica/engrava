@@ -23,13 +23,19 @@ from engrava.domain.exceptions import EmbeddingDimensionUnknownError
 
 logger = logging.getLogger(__name__)
 
+#: The ``InferenceClient`` phase timeout (seconds), the same as the Ollama provider's.
+#: Hosted inference may load a cold model before it answers, which a shorter one would cut.
+_DEFAULT_TIMEOUT_S = 120.0
+
 
 class HuggingFaceProvider:
     """Embedding provider using the HuggingFace Inference API.
 
     Uses ``huggingface_hub.InferenceClient`` for feature-extraction.
     The client is synchronous, so calls are wrapped via
-    ``asyncio.to_thread()``.
+    ``asyncio.to_thread()``. A batch makes one such call per text, awaited in
+    order, so cancelling the awaiting task stops the batch after the request
+    already in flight. This provider does not retry.
 
     Args:
         model_name: HuggingFace model identifier.
@@ -43,6 +49,16 @@ class HuggingFaceProvider:
         document_prefix: Optional instruction prefix prepended to a stored
             document before encoding (e.g. ``"passage: "``). Keyword-only.
             Empty by default, with the same passthrough guarantee.
+        timeout: The ``InferenceClient`` timeout, in seconds, of the inference
+            request. Keyword-only; defaults to ``120.0``. It is an ``httpx``
+            *phase* timeout (connect, read, write and pool each; the read timeout
+            restarts with every chunk received), not a deadline for a whole call;
+            a request that times out raises ``huggingface_hub``'s
+            ``InferenceTimeoutError``. ``None`` waits without a bound. For a
+            model named by id, huggingface_hub first looks the model up through
+            its own process-wide HTTP session, which has no timeout and is shared
+            with other code in the process; this argument does not reach that
+            lookup. Pass an endpoint URL as ``model_name`` to skip it.
 
     Examples:
         >>> provider = HuggingFaceProvider(dimension=384)
@@ -59,12 +75,14 @@ class HuggingFaceProvider:
         *,
         query_prefix: str = "",
         document_prefix: str = "",
+        timeout: float | None = _DEFAULT_TIMEOUT_S,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key or os.environ.get("HF_TOKEN", "")
         self._dimension: int | None = dimension
         self._query_prefix = query_prefix
         self._document_prefix = document_prefix
+        self._timeout = timeout
         self._client: Any = None
 
     def _get_client(self) -> Any:  # noqa: ANN401
@@ -89,8 +107,23 @@ class HuggingFaceProvider:
             )
             raise ImportError(msg) from exc
 
-        self._client = InferenceClient(token=self._api_key)
+        self._client = InferenceClient(token=self._api_key, timeout=self._timeout)
         return self._client
+
+    async def aclose(self) -> None:
+        """Release the inference client this provider built, if it built one.
+
+        Idempotent, and a no-op for a provider that never made a request. The
+        client's own ``close()`` is called where the installed huggingface_hub
+        has one; the hub shares one HTTP session per process, so there is no
+        connection of this provider's own to close. The provider stays usable:
+        the next call builds a new client.
+
+        """
+        client, self._client = self._client, None
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
 
     @property
     def dimension(self) -> int:
@@ -153,18 +186,6 @@ class HuggingFaceProvider:
             self._dimension = len(vec)
         return vec
 
-    def _embed_batch_sync(self, texts: list[str]) -> list[list[float]]:
-        """Encode multiple texts synchronously.
-
-        Args:
-            texts: Input texts.
-
-        Returns:
-            List of embedding vectors.
-
-        """
-        return [self._embed_sync(t) for t in texts]
-
     async def embed(self, text: str) -> list[float]:
         """Encode a single text via the HuggingFace Inference API.
 
@@ -180,14 +201,19 @@ class HuggingFaceProvider:
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Encode multiple texts via the HuggingFace Inference API.
 
+        Makes one request per text, in order, each awaited on its own worker-thread
+        hop. A cancellation of the awaiting task is therefore seen between two
+        texts: the request already in flight finishes, and none is sent after it.
+        The first failure raises its own exception, and no later text is sent.
+
         Args:
             texts: List of input texts to embed.
 
         Returns:
-            List of embedding vectors.
+            List of embedding vectors, in the order of ``texts``.
 
         """
-        return await asyncio.to_thread(self._embed_batch_sync, texts)
+        return [await self.embed(text) for text in texts]
 
     async def embed_query(self, text: str) -> list[float]:
         """Encode a search query, applying the query-role prefix.

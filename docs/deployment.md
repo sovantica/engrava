@@ -178,6 +178,35 @@ only closes a connection it **owns**:
   `try`/`except`/`else` shape above whenever a close failure must never hide
   the original one.
 
+A store also closes the **embedding provider it built**. A provider that engrava
+resolved from `config.embeddings` (through `from_config`, `open_store` or
+`open_read_only` with a `config`, or an `EngravaManager`) belongs to the store:
+`close()` awaits its `aclose()` after the connection is closed, also when that
+close failed or quarantined the store, and the same happens when an open fails
+after the provider was resolved. The remote providers close the HTTP client they
+built and stay usable, since the next call builds a new one. A provider you pass
+in (to the constructor, to `open_store(embedding_provider=...)`, or from a
+manager's `embedding_provider_factory`, which may return one object for several
+services) is yours: the store never closes it, so call `await provider.aclose()`
+yourself when you are done with it. The provider close is bounded by
+`close_timeout_seconds` and shielded from your cancellation: a provider close that
+raises is logged and changes nothing for the caller, a failed open still raises
+its original error, and one that is still running at the bound is not cancelled,
+only no longer awaited. It is kept until it finishes, and an ordinary failure it
+raises then (late, after the bound) is logged once. (The one-shot `restore
+--re-embed` command is the exception: its event loop ends when it returns, which
+cancels a close still running, see [CLI: restore](cli.md#restore).) A cancellation that reaches
+`close()` meanwhile does not cut the wait short; it is raised once the wait ends.
+There are exceptions to "logged and changes nothing". A `KeyboardInterrupt` or
+`SystemExit` that the provider close raises before the bound propagates, from
+`close()`, from a failed open and from `restore`, and it replaces the outcome that
+call had. A `CorruptRecordError` (a damaged stored record it met) raised before the
+bound propagates from `close()` when the rest of `close()` succeeded; with another
+error already propagating, in a failed open, or in `restore`, it is logged by its
+fixed text instead. A `KeyboardInterrupt` or `SystemExit` raised late is not logged
+and nobody is left to receive it: it is re-raised from the completion callback of the
+close, which hands it to the event loop, as any interrupt raised by a callback is.
+
 Wire whichever applies into your framework's shutdown hook (e.g. FastAPI
 `lifespan`, a signal handler) so an interrupted process still closes cleanly.
 
@@ -217,12 +246,15 @@ consequence if either one expires:**
 
 A worker that never answers at all can therefore make one `close()` call on
 an owned connection wait up to *three times* `close_timeout_seconds` (90
-seconds at the default) before returning: up to the full bound stuck in the
+seconds at the default), and up to *four times* (120 seconds) for a store that
+owns an embedding provider, whose close is awaited for one more bound and can
+itself never finish, before returning: up to the full bound stuck in the
 flush, up to the full bound again while the cancelled flush waits for its
 queued statement (which quarantines the store if the worker is still silent),
 then up to the full bound again stuck in the physical close. With access
 tracking off there is no flush, and the wait is up to the one bound of the
-physical close. Either way, a caller closing a store whose worker has
+physical close, or up to two bounds when the store owns an embedding provider (the
+physical close, then the provider close). Either way, a caller closing a store whose worker has
 stopped responding still gets control back instead of hanging forever, just
 not within a single `close_timeout_seconds` window.
 

@@ -363,8 +363,13 @@ Provider behavior is deliberately provider-specific:
   `base_retry_delay_s * attempt_number` before each next attempt (default waits:
   1 second, then 2 seconds). Other non-success statuses, such as `400`, `401`,
   `403`, and `404`, fail immediately.
-- `OllamaProvider` and `HuggingFaceProvider` do not add an Engrava retry loop.
-  Their dependency/provider exceptions propagate.
+- `OllamaProvider` retries in exactly the same way, with the same `max_attempts` and
+  `base_retry_delay_s` knobs. A transport failure that persists across every attempt
+  is raised as a `RuntimeError` chained to the `httpx` exception, for both providers.
+- `HuggingFaceProvider` does not add an Engrava retry loop. Its inference request has a
+  `120.0` second phase timeout by default (`timeout=`); a request that times out
+  raises `huggingface_hub`'s `InferenceTimeoutError`, and its dependency/provider
+  exceptions propagate.
 - Local, callback, and third-party providers define their own failure behavior.
 
 Once provider attempts are exhausted, auto-embedding on the thought a caller

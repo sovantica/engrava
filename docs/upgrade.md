@@ -1490,6 +1490,42 @@ result, row and journal entry is what it was.
 **What you see.** No `UPDATE_THOUGHT` entry for a vetoed TTL archive, no `InvalidTransitionError` for a reflection
 another writer moved out of `ACTIVE` before the sweep re-read it, and, on a store at the edge limit, a `WARNING` from the `engrava.extensions.dreaming` logger.
 
+**Behaviour change: a store closes the embedding provider it built, the three remote providers time out and
+Ollama retries.**
+
+**Who is affected.** Code that opens a store with an `embeddings:` section (`from_config`, `open_store` or
+`open_read_only` with a `config`, `EngravaManager`) and keeps using the provider after the store closed; code that
+passes a provider; code that uses `OllamaProvider`, `OpenAICompatibleProvider` or `HuggingFaceProvider` directly; code
+that catches the exception an Ollama call raises.
+
+**What changed.**
+
+- `OllamaProvider`, `OpenAICompatibleProvider` and `HuggingFaceProvider` have an idempotent `await provider.aclose()`
+  that closes the HTTP client the provider built. The provider can be used again afterwards: the next call builds a
+  new client. A store closes the provider it resolved from configuration when it closes, when an open fails after the
+  provider was resolved, and in `engrava restore --re-embed`; the wait is bounded by `close_timeout_seconds` and
+  shielded from your cancellation, so a `close()` of a store that owns a provider can take up to four times
+  `close_timeout_seconds` (120 seconds at the default) where it took three. A provider you pass in is never closed by
+  a store: close it yourself.
+- `OllamaProvider` retries a transient failure exactly as `OpenAICompatibleProvider` does (`max_attempts`, default
+  `3`, and `base_retry_delay_s`, default `1.0`, are new keyword arguments), through one shared loop. A server that is
+  down now fails after the two delays, about 3 seconds, instead of at once. A transport failure that persists across
+  every attempt is now a `RuntimeError` chained to the `httpx` exception, where the `httpx` exception itself used to
+  propagate: code that caught `httpx.TimeoutException` or `httpx.ConnectError` around an Ollama call should catch
+  `RuntimeError` and read `__cause__`, and `backfill_embeddings()` records `RuntimeError` for such a failure.
+- The three remote providers take a keyword-only `timeout`: `60.0` seconds for `OpenAICompatibleProvider` and `120.0`
+  for `OllamaProvider`, the values they used, and `120.0` for `HuggingFaceProvider`, which had none, so a request that
+  stalled in one phase without a bound now raises `huggingface_hub`'s `InferenceTimeoutError` once that phase has run
+  for the default. It is a phase timeout (connect, read, write and pool each), not a deadline for a whole call;
+  `timeout=None` keeps the unbounded wait. For a model named by id, `huggingface_hub` looks the model up through its own session, which this does not
+  bound; pass an endpoint URL as `model_name` to skip it.
+- `HuggingFaceProvider.embed_batch` makes its requests one await at a time, so cancelling the awaiting task stops the
+  batch after the request in flight, where it used to send every remaining request.
+
+**What you see.** Nothing, for a store you close and a provider you pass. A provider taken from a store before it
+closed has had its client closed, and builds a new one on its next call. See
+[Deployment: Graceful shutdown](deployment.md#graceful-shutdown) and the [embeddings guide](guides/embeddings.md#providers).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.
