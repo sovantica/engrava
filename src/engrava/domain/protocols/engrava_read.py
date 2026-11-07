@@ -158,6 +158,24 @@ class EngravaReadProtocol(Protocol):
         """
         ...
 
+    async def get_thoughts(self, thought_ids: Sequence[str]) -> list[ThoughtRecord | None]:
+        """Retrieve many thoughts by their IDs in one call.
+
+        One entry per input id, in input order: the record :meth:`get_thought`
+        returns for that id, or None where the thought is not found (retrieval
+        hooks, access buffering and the absence of any filter included). Every
+        row is read before any hook runs, so a failure while reading stages no
+        access, and a hook's writes are not seen by later positions.
+
+        Args:
+            thought_ids: The ids to retrieve. A single ``str`` is refused.
+
+        Returns:
+            The records, aligned with ``thought_ids``.
+
+        """
+        ...
+
     async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
         """Retrieve a thought together with a token for the version read.
 

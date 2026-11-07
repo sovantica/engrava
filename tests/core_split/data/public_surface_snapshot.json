@@ -132,6 +132,10 @@
       "kind": "coroutine function",
       "signature": "(self, thought_id: 'str') -> 'Versioned[ThoughtRecord] | None'"
     },
+    "get_thoughts": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_ids: 'Sequence[str]') -> 'list[ThoughtRecord | None]'"
+    },
     "invalidate_edge": {
       "kind": "coroutine function",
       "signature": "(self, edge_id: 'str', valid_until: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'EdgeRecord'"

@@ -493,6 +493,22 @@ class ReadOnlyEngrava(EngravaReadProtocol):
         async with self._reading():
             return await self._inner.get_thought(thought_id)
 
+    async def get_thoughts(self, thought_ids: Sequence[str]) -> list[ThoughtRecord | None]:
+        """Retrieve many thoughts by their IDs in one call.
+
+        Delegated like :meth:`get_thought`, inside the wrapped store's
+        ``suppress_access_tracking`` block, so the read stages no access write.
+
+        Args:
+            thought_ids: The ids to retrieve, in the order the result should have.
+
+        Returns:
+            One entry per id, in input order: the record, or None if not found.
+
+        """
+        async with self._reading():
+            return await self._inner.get_thoughts(thought_ids)
+
     async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
         """Retrieve a thought together with a token for the version read.
 

@@ -517,6 +517,24 @@ declares the keyword on `update_edge()` and `update_action()`. A subclass that o
 `update_action()` should accept `expected_revision` and pass it on. See
 [the caller-held token](concurrency.md#the-caller-held-token).
 
+**New: `get_thoughts()` reads many thoughts by id in one call.**
+
+**Who is affected.** Existing callers need no change. Code that implements `EngravaReadProtocol` itself must add
+`get_thoughts` to keep satisfying the protocol, and a subclass of the store that overrides `get_thought()` has one thing
+to check.
+
+**What changed.** `get_thoughts(thought_ids)` on `SqliteEngravaCore` and `ReadOnlyEngrava` returns one entry per input
+id, in input order, with `None` where a thought is not found. It reads every chunk of ids first, then maps the rows,
+then stages the accesses once, then runs the `on_retrieve` hooks, so it differs from a loop of `get_thought()` calls in
+the ways [Reading many thoughts by id](api-reference.md#reading-many-thoughts-by-id) lists. A `str`, `bytes` or
+non-`str` element raises `TypeError`. The README example and the API reference use it; the other examples still loop
+`get_thought()`, which stays correct.
+
+**What to do.** To use it: replace a loop that fetches the ids a search returned with one call, and pair the result
+with the hits by position. `EngravaReadProtocol` now declares `get_thoughts()`, so a custom read store needs it to keep
+passing `isinstance(store, EngravaReadProtocol)`. A subclass that overrides `get_thought()` (an access check, an audit
+line) is not consulted by `get_thoughts()`, as with `get_thought_versioned()`: override `get_thoughts()` too.
+
 **New: a delete can be made conditional on the caller's token.** `delete_thought()` and `delete_edge()` take the same
 keyword-only `expected_revision`, with a token from `get_thought_versioned()` or `get_edge_versioned()`. The delete
 raises `StaleDataError` if the row is gone, changed since the read, or was replaced by an `engrava restore` (an absent

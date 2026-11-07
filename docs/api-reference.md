@@ -177,6 +177,7 @@ keyword arguments and does **not** return a UUID string.
 | `await upsert_by_hash(thought, *, expires_after_seconds=None, expected_revision=None)` | `ThoughtRecord` | Update-on-match upsert: on a hash hit, overwrites the stored row's mutable fields (`essence`, `priority`, `metadata`, `visibility`, `lifecycle_status`, `source`, `confidence`, `source_type`, `thought_type`) from `thought` and returns it (**no** confirmation bump, distinct from `deduplicate=True`, which returns the stored record unchanged); on a miss, inserts. `content` is never rewritten (it is the hash key). A hit leaves `expires_at` unchanged: `expires_after_seconds` applies only to an inserted row, and an invalid value raises `ValueError` on a hit as on a miss. With `expected_revision` (a token from `get_thought_versioned`) only the exploratory probe runs and the call never inserts: no row with this content raises `StaleDataError` (without running `prepare_thought_for_insert`), a matched row other than the one the token names raises `InvalidRevisionTokenError`, and a matched row that changed since the read, or a restore since then, raises `StaleDataError`, a no-op upsert included (see [the caller-held token](concurrency.md#the-caller-held-token)). |
 | `await bulk_store(thoughts, *, deduplicate=False)` | `list[ThoughtRecord]` | Transactional batch insert: the whole list commits **once**. Called on its own, any row error rolls the whole batch back and nothing is persisted. Nested inside the caller's own `suspend_auto_commit()` window, a row error still aborts the batch's inserts, but only the outermost window's exit decides commit/rollback: if the caller catches the error and that outer window then exits cleanly, the batch's successful prefix commits along with the rest of the window's work. Order preserved. Under `auto_embed`, all thoughts are embedded in one batch provider call. If that call returns a different number of vectors than it was given texts, `bulk_store` raises `EmbeddingProviderContractError` naming both counts (`EmbeddingGenerationError` under `require_embedding=True`) before any vector is paired with a row; a returned vector the store refuses for its width (`VectorDimensionMismatchError`) is reported the same way, naming the first refused thought. The rows then follow the failure boundary above. `deduplicate` applies per row. |
 | `await get_thought(thought_id)` | `ThoughtRecord \| None` | Retrieve by ID; `None` if not found |
+| `await get_thoughts(thought_ids)` | `list[ThoughtRecord \| None]` | Retrieve many thoughts by ID in one call: one entry per input ID, in input order, `None` where a thought is not found, with the filters, hook and access behaviour of `get_thought`. It works in phases, so it differs from a loop in the ways [Reading many thoughts by id](#reading-many-thoughts-by-id) states. Raises `TypeError` for a `str`, `bytes` or non-`str` element |
 | `await get_thought_versioned(thought_id)` | `Versioned[ThoughtRecord] \| None` | Retrieve by ID together with a `RevisionToken` for the version read; `None` if not found. The record is what `get_thought` returns (the `on_retrieve` hook runs and an access is buffered, the same way); the token describes the stored row, so it is not changed by what a hook returns. Pass the token back as `expected_revision` to `update_thought`, `restore_thought`, `invalidate_thought`, `upsert_by_hash` or `supersede_thought` (which takes the predecessor's token; see [the caller-held token](concurrency.md#the-caller-held-token)). Raises `MalformedRestoreEpochError` if the thought exists and the database's stored restore epoch is not a non-negative integer |
 | `await update_thought(thought_id, *, expected_revision=None, **changes)` | `ThoughtRecord` | Partial update: writes only the fields named in `changes` (plus the `updated_at` stamp), so columns another writer changed meanwhile are preserved; returns the row read back after the write. Raises `EngineOwnedFieldError`, before anything is read or written, when `changes` names `confirmation_count`, `access_count`, `last_accessed_at` or `action_outcome_score` (engine-owned, refused whatever the value; use `confirm_thought()` for a confirmation). `updated_at` stays caller-settable. Raises `ValueError`, with nothing written or journaled, when `changes` names a field the stored record does not have (a typo such as `prioritty`); the accepted names are the fields of the record's own type, so a store subclass whose records carry extra fields keeps them. Raises `ThoughtNotFoundError` if the thought is missing when the call starts. Raises `StaleDataError` when the guarded write matches no row: any other guarded write bumped the row's `revision` in between (which rejects this update whatever field it touched), or deleted the row (see [Concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)). With `expected_revision` (a token from `get_thought_versioned`), the update is also refused with `StaleDataError` if the thought changed, or `engrava restore` ran, since that read. That check follows the argument checks and comes before every validation that depends on the stored row; a token that cannot belong to this call raises `InvalidRevisionTokenError` before anything is read (see [the caller-held token](concurrency.md#the-caller-held-token)) |
 | `await restore_thought(thought_id, *, current_cycle=None, expected_revision=None)` | `ThoughtRecord` | Un-archive: transition an `ARCHIVED` thought back to `ACTIVE`, clearing both hygiene markers (`archived_at_cycle` and `archived_at`). It does not restore `expires_at`: an expiry cleared during hygiene archival stays cleared after restore. The reversible counterpart to the memory-hygiene / TTL / manual archive paths, journaled as an `UPDATE_THOUGHT`. Raises `ThoughtNotFoundError` if missing, `InvalidTransitionError` if the thought is not currently `ARCHIVED`, `StaleDataError` if the guarded write matches no row: another guarded write bumped `revision` in between, or deleted the row (see `update_thought` for what that guard does and does not catch). With `expected_revision` the token is checked before the `ARCHIVED` check (see `update_thought`). This is the **canonical** un-archive path; a raw `update_thought(lifecycle_status=...)` back to `ACTIVE` does not manage those markers. |
@@ -224,6 +225,32 @@ with `metadata=` and/or `provenance=` for every damaged column (`metadata={}` an
 compared), `update_edge()` with `metadata=`, `delete_thought()` and `delete_edge()`. A repair that leaves a damaged
 column in place raises before it writes. A journal before-image of a repair has each damaged column empty and the delta
 lists them under `damaged_columns`. See [A damaged stored record](error-handling.md#a-damaged-stored-record).
+
+##### Reading many thoughts by id
+
+`get_thoughts(thought_ids)` is the batch form of `get_thought()`, for turning the ids a search returns into records. It
+returns one entry per input id, in input order, with `None` at a position whose id has no row; an id given twice is
+returned twice, each occurrence hydrated on its own before its hook runs. Pair the result with the ids by position, not
+by `thought_id`, because
+`on_retrieve` may return a record under another id. It applies no filter, like `get_thought()`: expired, archived,
+private and other-scope rows come back, so use `list_thoughts()` for a filtered listing. `thought_ids` must be a sequence
+of `str`: a `str` or `bytes` value, or an element that is not a `str`, raises `TypeError` naming the first offending
+position before anything is read, where `get_thought()` binds whatever it is given. It runs in phases, which is where it
+differs from a loop of `get_thought()` calls. First the distinct ids are read in chunks of 999, one `SELECT` per chunk,
+with no snapshot shared across chunks. Then every found position is mapped through `_row_to_thought`, in input order.
+Then one call hands every found occurrence, duplicates included, to the access buffer, so the batch carries one access
+timestamp. Last, `on_retrieve` runs once per found position, in input order, one at a time. So a record reflects its
+chunk's read, and a write that lands after that read (by a hook, by another task, or between chunks) is not seen. A
+damaged record (`CorruptRecordError`, naming the first one in input order) or an exception from an overriding mapper is
+raised before anything is staged and before any hook runs. A hook that raises leaves every found occurrence already
+submitted to the access buffer, which is the existing bounded, best-effort one (at most 10,000 distinct ids, oldest
+evicted first, with a warning): a batch with more distinct ids than it holds, or other buffer activity, can evict some of
+them before a hook runs or a flush happens. A mapper or hook whose output depends on what earlier hooks did, or on the
+time, sees a different order. When the rows do not change during the call, the mapper and the hooks are pure functions
+of their arguments, and every phase completes without an exception, the records, the hook call sequence and the per-id
+access counts (while the buffer evicts nothing) equal those of the loop. The method is declared on `EngravaReadProtocol`
+and works through `ReadOnlyEngrava` with access tracking suppressed. A subclass that overrides `get_thought()` (an access
+check, an audit line) is not consulted by `get_thoughts()`, as with `get_thought_versioned()`: override it too.
 
 ##### `create_thought` keyword-only options
 
@@ -639,7 +666,8 @@ are all accepted. `get_thought_versioned(thought_id)` is a read like
 `get_thought`: it works through the view with access tracking suppressed, and the
 token it returns is for a writable store, because the view rejects every write
 that could use it. `get_edge_versioned(edge_id)` and
-`get_action_versioned(action_id)` work through the view the same way. The setup
+`get_action_versioned(action_id)` work through the view the same way, as does
+`get_thoughts(thought_ids)`, the batch form of `get_thought`. The setup
 and ownership methods (`close`, `ensure_schema`, `from_config`,
 `verify_embedding_model`, `suspend_auto_commit` and `verify_journal`) are not
 part of the view at all.
@@ -1043,8 +1071,8 @@ per-result object with score breakdowns.
 
 ```python
 result = await store.search_hybrid("query text", top_k=5)
-for thought_id, score in result.results:
-    record = await store.get_thought(thought_id)
+records = await store.get_thoughts([thought_id for thought_id, _ in result.results])
+for (thought_id, score), record in zip(result.results, records, strict=True):
     ...
 ```
 
@@ -1174,7 +1202,8 @@ The non-mutating capability shared by the writable store and
 retrieval, `recall`, metrics, and `max_cycle`. Read-only retrieval suppresses
 the concrete SQLite store's optional access-frequency instrumentation.
 `ReadOnlyEngrava` declares and type-checks against this read-side protocol. It
-declares `get_thought_versioned`, `get_edge_versioned` and `get_action_versioned`;
+declares `get_thought_versioned`, `get_edge_versioned`, `get_action_versioned` and
+`get_thoughts`;
 because the protocol is `runtime_checkable`, a custom store written against it
 needs those methods to keep passing `isinstance(store, EngravaReadProtocol)`. Its
 compatibility write methods are blocked and raise `ReadOnlyViolationError`. The

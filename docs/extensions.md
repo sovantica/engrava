@@ -50,8 +50,8 @@ class MyHooks(EngravaHooksProtocol):
 > `on_store` fires as soon as a thought row is inserted: inside `bulk_store`
 > that is per item, before the batch's own commit, so it can fire for a row
 > that a later error in the same batch then rolls back. `on_retrieve` only
-> covers reads through `get_thought`, `get_thought_versioned` and
-> `list_thoughts`; `update_thought`,
+> covers reads through `get_thought`, `get_thought_versioned`,
+> `get_thoughts` and `list_thoughts`; `update_thought`,
 > `restore_thought`, `invalidate_thought`, and the read-back inside
 > `get_or_create` / `upsert_by_hash` do not call it. `score_function` and
 > `mindql_extension_registry()` are reserved and not called by core, and

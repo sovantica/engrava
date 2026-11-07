@@ -441,6 +441,8 @@ constructed `SqliteEngravaCore` leaves it off unless
 When enabled, these caller-facing paths implicitly record accesses:
 
 - a successful `get_thought()` records the returned thought once;
+- `get_thoughts()` records each thought it returns once per returned occurrence (an id given twice counts twice, a
+  missing id counts nothing);
 - `search_hybrid()` records each final result, including its query-less fallback;
 - `recall()` delegates to `search_hybrid()` and has the same behavior; and
 - `search_reflections_only()` records each returned reflection.

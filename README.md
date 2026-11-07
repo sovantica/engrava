@@ -90,8 +90,9 @@ async def main() -> None:
         await store.remember("SQLite needs no server")
 
         result = await store.recall("what language is good for agents?")
-        for thought_id, score in result.results:
-            thought = await store.get_thought(thought_id)
+        # One call turns the ids into records, in the same order.
+        thoughts = await store.get_thoughts([thought_id for thought_id, _ in result.results])
+        for (_, score), thought in zip(result.results, thoughts, strict=True):
             if thought is not None:
                 print(f"{thought.essence}  (score: {score:.3f})")
 

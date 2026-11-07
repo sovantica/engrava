@@ -61,6 +61,7 @@ if TYPE_CHECKING:
 _SUPPRESSED_READS: tuple[str, ...] = (
     "get_thought",
     "get_thought_versioned",
+    "get_thoughts",
     "search_hybrid",
     "search_fts",
     "search_similar",
@@ -111,6 +112,7 @@ def _edge(edge_id: str, from_id: str, to_id: str) -> EdgeRecord:
 _INVOKERS: dict[str, Callable[[SqliteEngravaCore], Awaitable[object]]] = {
     "get_thought": lambda store: store.get_thought("t-1"),
     "get_thought_versioned": lambda store: store.get_thought_versioned("t-1"),
+    "get_thoughts": lambda store: store.get_thoughts(["t-1", "t-2", "t-1"]),
     "search_hybrid": lambda store: store.search_hybrid(
         "searchable", query_vector=[1.0, 0.0, 0.0], top_k=5
     ),
@@ -193,8 +195,8 @@ async def test_read_under_suppression_buffers_no_access(
     assert await tracking_store.flush_access_buffer() == 0
 
 
-#: One entry per ``_buffer_accesses`` call site in ``engrava_core.py`` -- seven:
-#: the six at the base plus ``get_thought_versioned``'s own (see
+#: One entry per ``_buffer_accesses`` call site in ``engrava_core.py`` -- eight:
+#: the six at the base plus ``get_thought_versioned``'s and ``get_thoughts``'s own (see
 #: ``test_buffer_accesses_call_site_count_matches_cases``
 #: below, which keeps this count honest against the source itself). A named
 #: read with more than one call site needs one entry per branch here, not one
@@ -206,6 +208,7 @@ async def test_read_under_suppression_buffers_no_access(
 _CALL_SITE_INVOKERS: dict[str, Callable[[SqliteEngravaCore], Awaitable[object]]] = {
     "get_thought": lambda store: store.get_thought("t-1"),
     "get_thought_versioned": lambda store: store.get_thought_versioned("t-1"),
+    "get_thoughts": lambda store: store.get_thoughts(["t-1", "t-2", "t-1"]),
     "search_hybrid/ranked": lambda store: store.search_hybrid(
         "searchable", query_vector=[1.0, 0.0, 0.0], top_k=5
     ),

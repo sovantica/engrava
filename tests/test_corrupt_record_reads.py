@@ -80,6 +80,7 @@ def _assert_named(
 _THOUGHT_READS: dict[str, Callable[[SqliteEngravaCore], Awaitable[object]]] = {
     "get_thought": lambda s: s.get_thought("damaged"),
     "get_thought_versioned": lambda s: s.get_thought_versioned("damaged"),
+    "get_thoughts": lambda s: s.get_thoughts(["z-3", "damaged", "z-1"]),
     "list_thoughts": lambda s: s.list_thoughts(limit=50),
     "list_thoughts_filtered": lambda s: s.list_thoughts(thought_type="NOTE", limit=50),
     "list_thoughts_page_two": lambda s: s.list_thoughts(limit=2, offset=2),

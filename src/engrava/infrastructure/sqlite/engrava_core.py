@@ -9513,6 +9513,124 @@ class SqliteEngravaCore:
         self._buffer_accesses([thought_id])
         return await self._hooks.on_retrieve(thought)
 
+    async def get_thoughts(self, thought_ids: Sequence[str]) -> list[ThoughtRecord | None]:
+        """Retrieve many thoughts by their IDs in one call, keeping the input's order.
+
+        The batch form of :meth:`get_thought`, for turning the ids a search
+        returns into records. The result has the input's length and order: the
+        position of an id that has no row holds ``None``, and an id given twice
+        is returned twice, each occurrence hydrated on its own before its hook
+        runs. Pair it with the
+        ids by position, not by ``thought_id``, because ``on_retrieve`` may
+        return a record under another id.
+
+        Like :meth:`get_thought` it applies no filter: expired, archived,
+        private and other-scope rows come back. Use :meth:`list_thoughts` for a
+        filtered listing. It buffers accesses (unless access tracking is off or
+        suppressed), runs the ``on_retrieve`` hook, builds each record through
+        ``_row_to_thought``, and refuses a damaged record with
+        :class:`~engrava.domain.exceptions.CorruptRecordError`.
+
+        It works in phases, which is where it differs from a loop of
+        :meth:`get_thought` calls:
+
+        1. **Read.** The distinct ids are read in chunks, one ``SELECT`` per
+           chunk of at most 999 ids. No snapshot is shared across chunks.
+        2. **Map.** Every found position goes through ``_row_to_thought``, in
+           input order.
+        3. **Stage.** One call hands every found occurrence, duplicates
+           included, to the access buffer, so the whole batch carries one access
+           timestamp.
+        4. **Hooks.** ``on_retrieve`` runs once per found position, in input
+           order, one at a time. The position holds the hook's return value.
+
+        So, compared with the loop:
+
+        * a record reflects its chunk's read: a write that lands after that
+          read (by a hook, by another task, or between chunks) is not seen;
+        * a failure while reading or mapping (a damaged record, an exception
+          from an overriding ``_row_to_thought``) is raised before anything is
+          staged and before any hook runs;
+        * every found occurrence is submitted to the access buffer before the
+          first hook runs, so a hook that raises leaves them all submitted. The
+          buffer is the existing bounded, best-effort one (at most 10,000
+          distinct ids, oldest evicted first, with a warning): a batch with more
+          distinct ids than it holds, or other buffer activity, can evict some
+          of them before a hook runs or a flush happens;
+        * a mapper or hook whose output depends on what earlier hooks did, or on
+          the time, sees a different order;
+        * a ``thought_ids`` element that is not a ``str`` is refused, where
+          :meth:`get_thought` binds any value.
+
+        When the rows do not change during the call, ``_row_to_thought`` and the
+        hooks are pure functions of their arguments (no side effects, and no
+        reads of anything the phases change, the access buffer included), and
+        every phase completes without an exception, the records and the hook
+        call sequence equal those of the loop, and so do the per-id access
+        counts while the buffer evicts nothing.
+
+        Args:
+            thought_ids: The ids to read, in the order the result should have.
+                A ``str`` or ``bytes`` value is refused, as it would read as a
+                sequence of characters.
+
+        Returns:
+            One entry per input id, in input order: the record, or ``None``
+            where the thought is not found.
+
+        Raises:
+            ConnectionQuarantinedError: When the connection has been
+                quarantined, also for an empty ``thought_ids``.
+            TypeError: If ``thought_ids`` is a ``str`` or ``bytes``, or an
+                element is not a ``str``. The message names the first offending
+                position. Nothing is read.
+            CorruptRecordError: If a stored ``metadata_json`` or ``provenance``
+                cannot become the record (a damaged file). The error names the
+                first damaged thought in input order and the column, never the
+                stored text; no access is staged and no hook runs.
+
+        """
+        self._ensure_connection_usable()
+        if isinstance(thought_ids, str | bytes):
+            msg = (
+                f"thought_ids must be a sequence of str, not a single {type(thought_ids).__name__}"
+            )
+            raise TypeError(msg)
+        ids = list(thought_ids)
+        for position, thought_id in enumerate(ids):
+            if not isinstance(thought_id, str):
+                msg = f"thought_ids[{position}] must be a str, got {type(thought_id).__name__}"
+                raise TypeError(msg)
+        if not ids:
+            return []
+        distinct = list(dict.fromkeys(ids))
+        columns = await self._candidate_select_list()
+        rows: dict[str, aiosqlite.Row] = {}
+        for start in range(0, len(distinct), _SQLITE_MAX_VARS):
+            chunk = distinct[start : start + _SQLITE_MAX_VARS]
+            placeholders = ", ".join("?" for _ in chunk)
+            for row in await self._fetch_thought_rows(
+                f"SELECT {columns} FROM thought WHERE thought_id IN ({placeholders})",  # noqa: S608 -- columns come from the schema; the ids are bound
+                chunk,
+            ):
+                rows[str(row["thought_id"])] = row
+        # Map every found position in input order before anything is staged: a
+        # record that cannot be read stages no access and runs no hook.
+        mapped: list[ThoughtRecord | None] = []
+        for thought_id in ids:
+            found = rows.get(thought_id)
+            mapped.append(None if found is None else self._row_to_thought(found))
+        self._buffer_accesses(
+            [
+                thought_id
+                for thought_id, record in zip(ids, mapped, strict=True)
+                if record is not None
+            ]
+        )
+        return [
+            None if record is None else await self._hooks.on_retrieve(record) for record in mapped
+        ]
+
     async def get_thought_versioned(self, thought_id: str) -> Versioned[ThoughtRecord] | None:
         """Retrieve a thought together with a token for the version read.
 
