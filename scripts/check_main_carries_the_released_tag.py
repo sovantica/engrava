@@ -75,8 +75,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # apply to this whole pattern, and to any future one added to this module,
 # so a later author adding e.g. ``\s`` to a new pattern here would silently
 # inherit ASCII-only matching without a local reason to expect it.
-_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]*)"
-TAG_RE = re.compile(rf"^v({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})$")
+#
+# The rest of the rule is the one the other release scripts that parse a
+# version use (tests/test_version_parsers_agree.py runs one table of inputs
+# through all four): each component is at most 18 digits, so int() never meets
+# a number past Python's string-conversion limit, and the pattern ends in '\Z'
+# and is used with fullmatch(), because '$' also matches before a trailing
+# newline.
+_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]{0,17})"
+TAG_RE = re.compile(rf"^v({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\Z")
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -188,7 +195,7 @@ def parse_tag_version(tag: str) -> tuple[int, int, int] | None:
     ``v13.0.0``. ``str.strip()`` removes that same Unicode whitespace, so
     stripping here would make the two indistinguishable.
     """
-    match = TAG_RE.match(tag)
+    match = TAG_RE.fullmatch(tag)
     if match is None:
         return None
     return int(match.group(1)), int(match.group(2)), int(match.group(3))

@@ -111,6 +111,14 @@ this time.
 All binding measurements pass. These values come from the curated subsets, not
 from the frozen 50-question distribution below.
 
+The release smoke gate (`scripts/check_smoke_gate.py`) prints, for each binding
+measurement, the benchmark's own threshold and verdict next to the gate's
+committed floor and verdict, and the slack: how many more questions could go
+wrong before the gate's floor fails. A row with no slack left is marked `WARN`,
+and a warning never changes the exit code. Synthesis coverage carries it on
+every run: its 30 questions sit on the floor (24 of 30 is `0.800`), as in every
+release above.
+
 ### Frozen snapshot results
 
 | Scenario | OFF recall@5 | ON recall@5 | Delta | OFF substring | ON substring |

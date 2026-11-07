@@ -216,12 +216,12 @@ jobs:
       # because the case it is aimed at (F2: release-target.json declares a
       # version and this run published nothing) is one the `detect` step
       # above treats as a clean, green no-op. See
-      # scripts/check_release_target_was_published.py for the check and its
+      # scripts/check_release_target_tag_is_reachable.py for the check and its
       # documented boundary (it only proves the declared target's tag
       # exists somewhere in this checkout's history, this run or an earlier
       # one — not that this run was the one that produced it).
       - name: Fail if the declared release target's tag is not reachable from HEAD
-        run: python scripts/check_release_target_was_published.py
+        run: python scripts/check_release_target_tag_is_reachable.py
       # dist/ at this point is exactly what scripts/verify_release_artifacts.sh
       # built and gated inside semantic-release's `prepare` step, before the
       # tag and the GitHub Release above were created. The publish job

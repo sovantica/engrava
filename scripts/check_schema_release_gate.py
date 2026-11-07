@@ -79,7 +79,19 @@ SCHEMA_SQL_PATH = "src/engrava/infrastructure/sqlite/schema_core.sql"
 
 CONSTANT_RE = re.compile(r"(?m)^CORE_SCHEMA_HEAD_VERSION\s*=\s*(\d+)\s*$")
 PRAGMA_RE = re.compile(r"(?m)^\s*PRAGMA\s+user_version\s*=\s*(\d+)\s*;")
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# The version rule is spelled the same way in the four release scripts that
+# parse a version string (each keeps its own copy, and
+# tests/test_version_parsers_agree.py runs one table of inputs through all
+# four): the digits are spelled out, because '\d' also matches the digits of
+# other writing systems and int() accepts them; no leading zero; at most 18
+# digits per component, so int() never meets a number past Python's
+# string-conversion limit; '\Z' and fullmatch(), because '$' also matches
+# before a trailing newline; and no stripping, so a value that differs from a
+# version by whitespace is not one.
+_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]{0,17})"
+VERSION_RE = re.compile(
+    rf"^({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\Z"
+)
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -185,8 +197,8 @@ def read_sql_stamp(ref: str) -> int:
 
 
 def parse_version(version: str) -> tuple[int, int, int]:
-    """Parse a bare ``MAJOR.MINOR.PATCH`` string (no leading ``v``)."""
-    match = VERSION_RE.match(version.strip())
+    """Parse a bare ``MAJOR.MINOR.PATCH`` string (no leading ``v``, no surrounding whitespace)."""
+    match = VERSION_RE.fullmatch(version)
     if match is None:
         msg = f"{version!r} is not a MAJOR.MINOR.PATCH version"
         raise GateInputError(msg)

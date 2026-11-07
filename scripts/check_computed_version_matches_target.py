@@ -24,7 +24,7 @@ and publishes a GitHub Release after every ``prepare`` plugin has succeeded
 This script does not, and cannot, catch the sibling failure mode: no version
 computed at all, when every commit in the range types as no-release and
 semantic-release's ``prepare`` step never runs because there is no release to
-prepare. ``scripts/check_release_target_was_published.py`` is the gate that
+prepare. ``scripts/check_release_target_tag_is_reachable.py`` is the gate that
 runs for that one, from outside the plugin lifecycle entirely; what it does
 and does not establish is in that script's docstring.
 
@@ -110,7 +110,7 @@ class GateInputError(RuntimeError):
 def _assert_is_a_regular_declaration_file(path: Path) -> None:
     """Raise if ``path`` exists but is a symlink or another non-regular file.
 
-    Duplicated from ``check_release_target_was_published.py``'s guard of
+    Duplicated from ``check_release_target_tag_is_reachable.py``'s guard of
     the same name and for the same reason, rather than factored into a
     shared module: the two scripts already duplicate ``VERSION_RE`` and its
     surrounding reasoning outright (see this module's own comment above

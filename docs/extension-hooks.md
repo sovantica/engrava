@@ -182,7 +182,7 @@ class SentenceSplitter(DefaultEngravaHooks):
 `DerivedRecordProducerProtocol`, `DerivedRecord`, `DeriveContext`, and
 `DeriveGates` are public API under the `X.Y.x` stability guarantee (no breaking
 change within a patch series; breaking changes ship in a minor after a
-deprecation window).
+deprecation window before 1.0.0, and in a major from 1.0.0).
 
 ### 1A.5 Split modes (`StructuralSplitProducer`)
 

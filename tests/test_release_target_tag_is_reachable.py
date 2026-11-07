@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,9 +27,9 @@ from tests._shell_command import INTERPRETERS, script_argv
 from tests._workflow_yaml import load_workflow_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT_PATH = REPO_ROOT / "scripts" / "check_release_target_was_published.py"
+SCRIPT_PATH = REPO_ROOT / "scripts" / "check_release_target_tag_is_reachable.py"
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
-SCRIPT_RELATIVE = "scripts/check_release_target_was_published.py"
+SCRIPT_RELATIVE = "scripts/check_release_target_tag_is_reachable.py"
 RELEASE_TRIGGER = {"push": {"branches": ["dev"]}}
 WORKFLOW_KEYS = {"name", "on", "permissions", "concurrency", "jobs"}
 RELEASE_JOB_KEYS = {"name", "runs-on", "outputs", "steps"}
@@ -36,8 +37,10 @@ RELEASE_JOB_KEYS = {"name", "runs-on", "outputs", "steps"}
 
 @pytest.fixture
 def gate_module() -> object:
-    """Load ``scripts/check_release_target_was_published.py`` as a module for direct testing."""
-    spec = importlib.util.spec_from_file_location("check_release_target_was_published", SCRIPT_PATH)
+    """Load ``scripts/check_release_target_tag_is_reachable.py`` as a module for direct testing."""
+    spec = importlib.util.spec_from_file_location(
+        "check_release_target_tag_is_reachable", SCRIPT_PATH
+    )
     if spec is None or spec.loader is None:
         msg = f"could not load the release-target tag gate module from {SCRIPT_PATH}"
         raise RuntimeError(msg)
@@ -1071,3 +1074,140 @@ class TestReleaseWorkflowWiring:
         ]
 
         assert detecting_jobs == [job_name]
+
+
+# ---------------------------------------------------------------------------
+# No file names the script by the name it had before it was renamed
+# ---------------------------------------------------------------------------
+
+# The script used to be named for a check it does not make (it proves a tag is
+# reachable, not that a release was published). The name is built from two
+# pieces so that this file does not contain what it searches for.
+_OLD_NAME = "release_target_" + "was_published"
+
+# Directories that are never tracked (build output, caches, environments); the
+# repository's ignore file names the same ones. Nothing tracked sits under one.
+_UNTRACKED_DIRECTORIES = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "ENV",
+        "dist",
+        "build",
+        "htmlcov",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".idea",
+        ".vscode",
+    }
+)
+
+
+def _walk_files(root: Path) -> list[Path]:
+    """Return every regular file under ``root`` outside the untracked directories."""
+    files: list[Path] = []
+    for directory, subdirectories, filenames in os.walk(root):
+        subdirectories[:] = sorted(
+            name
+            for name in subdirectories
+            if name not in _UNTRACKED_DIRECTORIES and not name.endswith(".egg-info")
+        )
+        for filename in sorted(filenames):
+            path = Path(directory) / filename
+            if path.is_file() and not path.is_symlink():
+                files.append(path)
+    return files
+
+
+def _files_naming_the_old_script(root: Path) -> list[str]:
+    """Return the files under ``root`` whose name or content holds the old script name."""
+    needle = _OLD_NAME.encode("ascii")
+    return [
+        path.relative_to(root).as_posix()
+        for path in _walk_files(root)
+        if _OLD_NAME in path.name or needle in path.read_bytes()
+    ]
+
+
+def _write(root: Path, relative: str, text: str) -> None:
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+class TestNoFileNamesTheOldScript:
+    """The rename left no reference behind, in any file, the changelog included."""
+
+    def test_no_file_in_the_repository_names_the_old_script(self) -> None:
+        assert _files_naming_the_old_script(REPO_ROOT) == []
+
+    def test_the_old_script_and_its_test_are_gone_and_the_new_ones_exist(self) -> None:
+        old_script = REPO_ROOT / "scripts" / f"check_{_OLD_NAME}.py"
+        old_test = REPO_ROOT / "tests" / f"test_{_OLD_NAME}.py"
+        assert not old_script.exists()
+        assert not old_test.exists()
+        assert SCRIPT_PATH.is_file()
+
+    def test_the_scan_reaches_the_files_a_reference_could_hide_in(self) -> None:
+        scanned = {path.relative_to(REPO_ROOT).as_posix() for path in _walk_files(REPO_ROOT)}
+        assert {
+            ".github/workflows/release.yml",
+            "CHANGELOG.md",
+            "scripts/check_release_target_tag_is_reachable.py",
+            "tests/test_release_target_tag_is_reachable.py",
+        } <= scanned
+
+    @pytest.mark.parametrize(
+        ("relative", "text"),
+        [
+            (
+                ".github/workflows/release.yml",
+                f"        run: python scripts/check_{_OLD_NAME}.py\n",
+            ),
+            ("scripts/another_gate.py", f'"""Duplicated from check_{_OLD_NAME}.py."""\n'),
+            ("CHANGELOG.md", f"* **release:** rename check_{_OLD_NAME}.py\n"),
+            ("docs/note.md", f"The gate is `{_OLD_NAME}`.\n"),
+        ],
+    )
+    def test_a_reference_put_back_is_found(self, tmp_path: Path, relative: str, text: str) -> None:
+        _write(tmp_path, relative, text)
+        _write(tmp_path, "scripts/clean.py", "print('clean')\n")
+
+        assert _files_naming_the_old_script(tmp_path) == [relative]
+
+    def test_a_file_that_keeps_the_old_name_is_found(self, tmp_path: Path) -> None:
+        _write(tmp_path, f"scripts/check_{_OLD_NAME}.py", "print('renamed in content only')\n")
+
+        assert _files_naming_the_old_script(tmp_path) == [f"scripts/check_{_OLD_NAME}.py"]
+
+    def test_the_new_name_and_the_hyphenated_changelog_phrase_are_not_references(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        _write(tmp_path, ".github/workflows/release.yml", "run: python scripts/check_x.py\n")
+        _write(
+            tmp_path,
+            "CHANGELOG.md",
+            "* **release:** stop the was-published gate from passing on nothing\n",
+        )
+        _write(
+            tmp_path,
+            "scripts/check_release_target_tag_is_reachable.py",
+            "# check_release_target_tag_is_reachable.py\n",
+        )
+
+        assert _files_naming_the_old_script(tmp_path) == []
+
+    @pytest.mark.parametrize("directory", [".git", "node_modules", "__pycache__", "dist"])
+    def test_a_directory_that_is_never_tracked_is_not_searched(
+        self,
+        tmp_path: Path,
+        directory: str,
+    ) -> None:
+        _write(tmp_path, f"{directory}/inside.txt", f"check_{_OLD_NAME}.py\n")
+
+        assert _files_naming_the_old_script(tmp_path) == []

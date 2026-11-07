@@ -141,13 +141,19 @@ class _CliArgs:
 
 @dataclass(frozen=True)
 class _BindingResult:
-    """One acceptance-criterion measurement for the binding section."""
+    """One acceptance-criterion measurement for the binding section.
+
+    ``questions`` is the number of questions the value is measured over,
+    so a reader of the JSON can turn a rate back into whole questions.
+    It is ``None`` for a producer that does not report it.
+    """
 
     label: str
     value: float
     threshold: float
     passed: bool
     rule_text: str  # e.g. ">= 0.80" or "<= 0.05"
+    questions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -248,6 +254,11 @@ def _run_binding_acs(
     )
 
 
+def _question_count(dataset: tuple[SyntheticConversation, ...]) -> int:
+    """Return the number of questions the measurement runs over."""
+    return sum(len(conversation.questions) for conversation in dataset)
+
+
 def _run_ac9a_synthesis_coverage(
     *,
     provider: EmbeddingProviderProtocol,
@@ -272,6 +283,7 @@ def _run_ac9a_synthesis_coverage(
         threshold=_AC9A_FLOOR,
         passed=coverage >= _AC9A_FLOOR,
         rule_text=f">= {_AC9A_FLOOR:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -301,6 +313,7 @@ def _run_ac9b_direct_neutrality(
         threshold=_AC9B_CEILING,
         passed=delta <= _AC9B_CEILING,
         rule_text=f"<= {_AC9B_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -330,6 +343,7 @@ def _run_ac8_sanity_tolerance(
         threshold=_AC8_CEILING,
         passed=delta <= _AC8_CEILING,
         rule_text=f"<= {_AC8_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -360,6 +374,7 @@ def _run_ac8b_sanity_with_boost_one(
         threshold=_AC8_CEILING,
         passed=delta <= _AC8_CEILING,
         rule_text=f"<= {_AC8_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 

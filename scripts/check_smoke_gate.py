@@ -28,9 +28,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -81,6 +83,13 @@ LONGMEMEVAL_EVAL_MODE: Literal["substring", "cosine", "llm"] = "substring"
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_MISSING_EXTRA = 2
+
+# A measured rate is turned back into a whole number of questions by
+# rounding ``rate * questions``. Three of the four criteria are the
+# difference of two recalls, which carries floating-point error (30 against
+# 29 of 30 is ``0.033333333333333326``); a product this far from a whole
+# number is not a count, and its slack is reported as unknown.
+_COUNT_TOLERANCE = 1e-6
 
 
 # ---------------------------------------------------------------------
@@ -186,6 +195,54 @@ def evaluate_synthetic_floors(
             failures.append(failure)
 
     return not failures, failures
+
+
+def _question_count_at(value: float, questions: object) -> int | None:
+    """Return the whole number of questions ``value`` stands for, or ``None``.
+
+    ``value`` is a rate over ``questions`` questions. The result is
+    ``round(value * questions)`` when that product is within
+    :data:`_COUNT_TOLERANCE` of a whole number between zero and
+    ``questions``; anything else (no usable question count, a rate that is
+    not a count of that many questions) is ``None``.
+    """
+    if isinstance(questions, bool) or not isinstance(questions, int) or questions <= 0:
+        return None
+    if not math.isfinite(value):
+        return None
+    product = value * questions
+    count = round(product)
+    if abs(product - count) > _COUNT_TOLERANCE or not 0 <= count <= questions:
+        return None
+    return count
+
+
+def floor_slack(
+    comparator: str,
+    floor: float,
+    value: float,
+    questions: object,
+) -> int | None:
+    """Return how many more questions could go wrong before the floor fails.
+
+    The slack is computed in whole questions against the exact decimal
+    value of ``floor``: ``count - ceil(floor * questions)`` for a ``>=``
+    floor and ``floor(floor * questions) - count`` for a ``<=`` ceiling,
+    where ``count`` is the number of questions ``value`` stands for. A
+    result of ``0`` means the measurement sits on the floor; a negative
+    result means it is past it. The result is ``None`` when the slack
+    cannot be known: no usable question count, a rate that is not a whole
+    number of questions, a non-finite floor or an unsupported comparator.
+    """
+    count = _question_count_at(value, questions)
+    if count is None or not isinstance(questions, int) or not math.isfinite(floor):
+        return None
+    exact_floor = Fraction(str(floor))
+    if comparator == ">=":
+        return count - math.ceil(exact_floor * questions)
+    if comparator == "<=":
+        return math.floor(exact_floor * questions) - count
+    return None
 
 
 # ---------------------------------------------------------------------
@@ -294,6 +351,44 @@ def _format_floor_table() -> str:
     return "\n".join(rows)
 
 
+def _format_binding_row(entry: Mapping[str, object]) -> str:
+    """Return one table row: the value, both sources' verdicts and the slack.
+
+    ``runner`` is the benchmark's own threshold and verdict, as it wrote
+    them into the payload; ``gate`` is this script's committed floor in
+    :data:`SYNTHETIC_FLOORS` and the verdict it gives, which decides the
+    exit code. A row whose two sources disagree reads as a disagreement.
+    """
+    label = str(entry.get("label", "?"))
+    value = entry.get("value", "?")
+    value_str = f"{float(value):.3f}" if isinstance(value, (int, float)) else str(value)
+    runner_rule = str(entry.get("rule_text", "?"))
+    runner_verdict = "PASS" if entry.get("passed", False) else "FAIL"
+    rule = SYNTHETIC_FLOORS.get(label)
+    if rule is None:
+        gate_text = "gate none n/a"
+        slack: int | None = None
+    else:
+        gate_verdict = "PASS" if _check_one_floor(label, rule, entry) is None else "FAIL"
+        gate_text = f"gate {rule['comparator']} {float(rule['floor']):.2f} {gate_verdict}"
+        slack = (
+            floor_slack(
+                str(rule["comparator"]),
+                float(rule["floor"]),
+                float(value),
+                entry.get("questions"),
+            )
+            if isinstance(value, (int, float))
+            else None
+        )
+    slack_text = "unknown" if slack is None else f"{slack} (of {entry.get('questions')} questions)"
+    warning = "  WARN" if slack == 0 else ""
+    return (
+        f"  {label:<32}{value_str:>6}  runner {runner_rule} {runner_verdict}"
+        f"  {gate_text}  slack {slack_text}{warning}\n"
+    )
+
+
 def _print_synthetic_report(
     payload: Mapping[str, object],
     *,
@@ -301,19 +396,21 @@ def _print_synthetic_report(
     failures: Sequence[str],
 ) -> None:
     sys.stdout.write("Synthetic binding-AC measurements\n")
+    sys.stdout.write(
+        "  runner = the benchmark's own threshold and verdict; "
+        "gate = this script's committed floor and verdict\n",
+    )
+    sys.stdout.write(
+        "  slack = questions that can still go wrong before the gate's floor "
+        "fails; WARN = none left\n",
+    )
     sys.stdout.write("-" * 60 + "\n")
     binding_section = payload.get("binding")
     if isinstance(binding_section, list):
         for entry in binding_section:
             if not isinstance(entry, dict):
                 continue
-            label = str(entry.get("label", "?"))
-            value = entry.get("value", "?")
-            value_str = f"{float(value):.3f}" if isinstance(value, (int, float)) else str(value)
-            rule_text = str(entry.get("rule_text", "?"))
-            entry_passed = entry.get("passed", False)
-            verdict = "PASS" if entry_passed else "FAIL"
-            sys.stdout.write(f"  {label:<32}({rule_text}):  {value_str:>6}   {verdict}\n")
+            sys.stdout.write(_format_binding_row(entry))
     sys.stdout.write("-" * 60 + "\n")
     sys.stdout.write(f"Synthetic gate: {'PASS' if passed else 'FAIL'}\n")
     for failure in failures:
