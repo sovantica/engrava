@@ -65,6 +65,7 @@ from engrava.infrastructure.read_only_store import (
     _WRITES_BEYOND_THE_CORE_PROTOCOL,
 )
 from engrava.mindql.parser import parse
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -1194,12 +1195,21 @@ class TestReadOnlyEngravaAccessTracking:
         await _seed_readable_store(tracking_store)
         spy.hold_before_delegating = asyncio.Event()
 
-        through_view = asyncio.create_task(view.get_thought("t-1"))
-        await _await_calls(spy, 1)  # the view is now parked, still inside its block
-        directly = asyncio.create_task(spy.get_thought("t-2"))  # type: ignore[attr-defined]
-        await _await_calls(spy, 2)
-        spy.hold_before_delegating.set()
-        await asyncio.gather(through_view, directly)
+        hold = spy.hold_before_delegating
+
+        async def _read_directly_once_the_view_is_parked() -> object:
+            await _await_calls(spy, 1)  # the view is now parked, still inside its block
+            return await spy.get_thought("t-2")  # type: ignore[attr-defined]
+
+        async def _release_once_both_reads_are_parked() -> None:
+            await _await_calls(spy, 2)
+            hold.set()
+
+        await gather_structured(
+            view.get_thought("t-1"),
+            _read_directly_once_the_view_is_parked(),
+            _release_once_both_reads_are_parked(),
+        )
 
         assert spy.reached == [
             _Reached("get_thought", True),
@@ -1279,7 +1289,7 @@ class TestReadOnlyEngravaAccessTracking:
 
         # Run several overlapping view reads as distinct tasks so their internal
         # DB awaits interleave.
-        await asyncio.gather(*(ro.get_thought(f"t-{i}") for i in range(4)))
+        await gather_structured(*(ro.get_thought(f"t-{i}") for i in range(4)))
         assert await tracking_store.flush_access_buffer() == 0
 
     async def test_overlapping_direct_read_still_tracked(
@@ -1296,7 +1306,7 @@ class TestReadOnlyEngravaAccessTracking:
         await tracking_store.create_thought(_make_thought("t-2"))
         await tracking_store.flush_access_buffer()  # clean start
 
-        await asyncio.gather(ro.get_thought("t-1"), tracking_store.get_thought("t-2"))
+        await gather_structured(ro.get_thought("t-1"), tracking_store.get_thought("t-2"))
         # Only the direct read buffered; the view read stayed suppressed.
         assert await tracking_store.flush_access_buffer() == 1
 

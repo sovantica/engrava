@@ -138,7 +138,7 @@ async def test_a_call_cancelled_on_its_queued_release_leaves_nothing_and_keeps_t
     async with store_on_file(path) as (conn, store):
         await case.seed(store)
         before = durable_rows(path, case.table)
-        with parked(conn, starts(case.release), nth=_nth_release(case)) as watch:
+        async with parked(conn, starts(case.release), nth=_nth_release(case)) as watch:
             task = run_in_task(case.call(store))
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -189,7 +189,7 @@ async def test_inside_a_window_that_lets_the_cancellation_propagate_the_window_r
                     await store.delete_thought("t-1")
 
         release, nth = _WINDOW_RELEASES[operation]
-        with parked(conn, starts(release), nth=nth) as watch:
+        async with parked(conn, starts(release), nth=nth) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -227,7 +227,7 @@ async def test_inside_a_window_that_catches_the_cancellation_and_commits_the_wri
                     pass
 
         release, nth = _WINDOW_RELEASES[operation]
-        with parked(conn, starts(release), nth=nth) as watch:
+        async with parked(conn, starts(release), nth=nth) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)

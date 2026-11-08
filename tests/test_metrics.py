@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -24,6 +23,7 @@ from engrava import (
 from engrava.config import _parse_config
 from engrava.domain.models.metrics import EngravaMetrics
 from engrava.infrastructure.sqlite.engrava_core import _LatencyRingBuffer
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -221,7 +221,7 @@ class TestMetricsSnapshot:
 
         tasks = [metrics_store.search_hybrid("alpha", [1.0, 0.0, 0.0, 0.0]) for _ in range(10)]
         tasks.append(metrics_store.metrics())
-        results = await asyncio.gather(*tasks)
+        results = await gather_structured(*tasks)
 
         concurrent_snapshot = results[-1]
         assert isinstance(concurrent_snapshot, EngravaMetrics)

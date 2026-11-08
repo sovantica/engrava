@@ -29,10 +29,13 @@ from engrava.benchmarks.synthetic.generate import (
     generate_dataset,
 )
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    import aiosqlite
 
     from engrava.domain.protocols.embedding_provider import (
         EmbeddingProviderProtocol,
@@ -1023,6 +1026,65 @@ class TestMeasureSynthesisCoverageCleanupClose:
             "drops the close call entirely would also let the original "
             "ValueError escape untouched, so that alone is not enough"
         )
+
+    async def test_body_failure_survives_a_close_that_never_releases_anything(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        The spy in ``test_body_failure_survives_a_failing_cleanup_close`` above
+        performs the real close and only then raises, so the connection is
+        already released when the failure is reported. This spy raises first and
+        never touches the real close: the body's failure still propagates, and
+        the connection and its non-daemon worker are still alive afterwards. A
+        failed cleanup close is reported, not papered over by a forced release.
+        """
+        import engrava.benchmarks.synthetic.evaluate as evaluate_module
+
+        opened: list[aiosqlite.Connection] = []
+        real_connect = evaluate_module.aiosqlite.connect
+
+        def _spy_connect(*args: object, **kwargs: object) -> object:
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+            return conn
+
+        monkeypatch.setattr(evaluate_module.aiosqlite, "connect", _spy_connect)
+
+        async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
+            msg = "original body failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+
+        try:
+            with pytest.raises(ValueError, match="original body failure"):
+                await evaluate_module.measure_synthesis_coverage(
+                    [object()],  # never inspected -- ensure_schema raises first
+                    embedding_provider=object(),  # type: ignore[arg-type]
+                )
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            # The spy never lets the real close run, so the worker would
+            # otherwise outlive the test and block interpreter shutdown.
+            for conn in opened:
+                await stop_worker(conn)
 
 
 class TestRunEvaluationWrapper:

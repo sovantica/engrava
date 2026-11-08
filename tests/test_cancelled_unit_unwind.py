@@ -72,7 +72,7 @@ async def test_a_cancellation_that_settles_during_the_unwind_is_not_a_failure(
             raise RuntimeError(msg)
 
         store._read_back_thought = body_fails  # type: ignore[method-assign, assignment]
-        with parked(conn, match) as watch:
+        async with parked(conn, match) as watch:
             task = run_in_task(store.update_thought("t-1", content="changed"))
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)

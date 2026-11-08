@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import aiosqlite
 import pytest
 
-from engrava import EmbeddingProviderContractError
+from engrava import ConfigError, EmbeddingProviderContractError
 from engrava.cli.main import _import_records_to_db
-from engrava.config import ConfigError, EngravaConfig
+from engrava.config import EngravaConfig
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.infrastructure.service_manager import EngravaManager
@@ -338,7 +338,7 @@ class TestConfigEmbeddingDimension:
         assert cfg.embedding_dimension == 768
 
     def test_invalid_dimension_raises(self, tmp_path: Path) -> None:
-        from engrava.config import ConfigError, load_config
+        from engrava.config import load_config
 
         cfg_file = tmp_path / "engrava.yaml"
         cfg_file.write_text(
@@ -1036,6 +1036,7 @@ class TestVectorOwnershipIsTheThoughtNotTheEmbeddingRow(TestSqliteVecRealConnect
 
             assert isinstance(store._vector_backend, SqliteVecSearchBackend)
             results = await store._vector_backend.search(store._db, [0.9, 0.1, 0.0], top_k=5)
+            assert results is not None, "the vec0 search returned no window"
 
             ids = [r[0] for r in results]
             assert "t-orphaned" not in ids
@@ -1248,13 +1249,13 @@ class TestVec0OverfetchConfig:
         assert _parse_search({"vec0_overfetch_factor": 6}).vec0_overfetch_factor == 6
 
     def test_non_positive_factor_raises(self) -> None:
-        from engrava.config import ConfigError, _parse_search
+        from engrava.config import _parse_search
 
         with pytest.raises(ConfigError, match=r"vec0_overfetch_factor.*positive integer"):
             _parse_search({"vec0_overfetch_factor": 0})
 
     def test_non_int_factor_raises(self) -> None:
-        from engrava.config import ConfigError, _parse_search
+        from engrava.config import _parse_search
 
         with pytest.raises(ConfigError, match=r"vec0_overfetch_factor.*positive integer"):
             _parse_search({"vec0_overfetch_factor": "four"})

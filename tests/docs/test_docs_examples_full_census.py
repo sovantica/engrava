@@ -35,6 +35,8 @@ to the whole file.
 
 from __future__ import annotations
 
+import dataclasses
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -47,6 +49,8 @@ from tests.docs._md_blocks import (
     CodeBlock,
     ExemptionReason,
     all_blocks_by_exact_language,
+    block_digest,
+    exemption_digest_problems,
     extract_all_fenced_blocks,
     extract_exact_fenced_blocks,
     extract_python_blocks,
@@ -54,6 +58,7 @@ from tests.docs._md_blocks import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 from tests.docs.test_docs_config_examples import (
     _ALL_YAML_BLOCKS,
@@ -74,149 +79,210 @@ _KNOWN_FENCE_LANGUAGES = frozenset({"python", "bash", "yaml", "text", "sql", "js
 # these name a checkable engrava claim (a real command, flag, or config key),
 # so each is registered here with a reason instead of a checker.
 #
-# Entries are (markdown_path, exact_language, anchor_substring, reason). The
-# anchor must appear in exactly one block of that language within its file.
-BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
+# Entries are (markdown_path, exact_language, anchor_substring, reason, digest). The
+# anchor must appear in exactly one block of that language within its file. The
+# digest (``block_digest`` of the block's text) binds the row to the text it was
+# reviewed against: a block edited in place fails
+# ``test_bare_and_misc_registry_digests_match`` until its row is re-reviewed.
+BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
     (
         "README.md",
         "",
         "COUNT thoughts WHERE lifecycle_status = 'ACTIVE'",
         ExemptionReason.MINDQL_QUERY,
+        "adb1e1cf9734cbb0",
     ),
     (
         "docs/architecture.md",
         "",
         "Extensions / Embeddings / MindQL",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "55c11a652af341c6",
     ),
-    ("docs/architecture.md", "", "final_score = w", ExemptionReason.FORMULA_OR_PSEUDOCODE),
+    (
+        "docs/architecture.md",
+        "",
+        "final_score = w",
+        ExemptionReason.FORMULA_OR_PSEUDOCODE,
+        "800d94d872b7d409",
+    ),
     (
         "docs/architecture.md",
         "",
         "Dream: REFLECTION thoughts from clusters",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "65681a243b715503",
     ),
-    ("docs/cli.md", "", "mutually exclusive", ExemptionReason.DIAGRAM_OR_TRANSCRIPT),
+    (
+        "docs/cli.md",
+        "",
+        "mutually exclusive",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "883e8035f28c362b",
+    ),
     (
         "docs/concepts.md",
         "",
         "CONSOLIDATED_FROM  (created by dreaming)",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "77167e626ac24894",
     ),
-    ("docs/concurrency.md", "", "sequence contention", ExemptionReason.DIAGRAM_OR_TRANSCRIPT),
-    ("docs/dreaming.md", "", "confirmation_count grows", ExemptionReason.DIAGRAM_OR_TRANSCRIPT),
+    (
+        "docs/concurrency.md",
+        "",
+        "sequence contention",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "e3cb21885ff2c261",
+    ),
+    (
+        "docs/dreaming.md",
+        "",
+        "confirmation_count grows",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "7d0032e04348af7c",
+    ),
     (
         "docs/dreaming.md",
         "",
         "edge_weight_factor",
         ExemptionReason.FORMULA_OR_PSEUDOCODE,
+        "10d72fe6217e3bcf",
     ),
     (
         "docs/dreaming.md",
         "",
         "final_score[C] +=",
         ExemptionReason.FORMULA_OR_PSEUDOCODE,
+        "212cc547c85241f1",
     ),
-    ("docs/extensions.md", "", "002_add_tags.sql", ExemptionReason.DIAGRAM_OR_TRANSCRIPT),
+    (
+        "docs/extensions.md",
+        "",
+        "002_add_tags.sql",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "c9bcf540fa78db15",
+    ),
     (
         "docs/guides/agent-memory.md",
         "",
         "record the action taken",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "3f68500b9095f13d",
     ),
     (
         "docs/known-limitations.md",
         "",
         "sqlite3.OperationalError: not authorized",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "804fa08b782e267e",
     ),
     (
         "docs/memory-hygiene.md",
         "",
         "purging the vector index",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "53c89c2e3306d939",
     ),
     (
         "docs/memory-hygiene.md",
         "",
         "eviction_score = keep_score",
         ExemptionReason.FORMULA_OR_PSEUDOCODE,
+        "c9fcf4fec054a1db",
     ),
     (
         "docs/mindql.md",
         "",
         "[EXPLAIN] SELECT <raw read-only SQL>",
         ExemptionReason.USAGE_GRAMMAR_PLACEHOLDER,
+        "a2eccdb9ba670846",
     ),
     (
         "docs/mindql.md",
         "",
         "FIND edges WHERE edge_type = 'ASSOCIATED' LIMIT 5",
         ExemptionReason.MINDQL_QUERY,
+        "b8a76919f1d1fdbf",
     ),
     (
         "docs/mindql.md",
         "",
         "priority ASC, created_cycle DESC LIMIT 10",
         ExemptionReason.MINDQL_QUERY,
+        "260e3972b6398a5e",
     ),
-    ("docs/mindql.md", "", "LIMIT 20 OFFSET 40", ExemptionReason.MINDQL_QUERY),
-    ("docs/mindql.md", "", "created_cycle IN (1, 2, 3)", ExemptionReason.MINDQL_QUERY),
-    ("docs/mindql.md", "", "AND source = 'x'", ExemptionReason.MINDQL_QUERY),
-    ("docs/mindql.md", "", "COUNT edges", ExemptionReason.MINDQL_QUERY),
+    ("docs/mindql.md", "", "LIMIT 20 OFFSET 40", ExemptionReason.MINDQL_QUERY, "83ecca865a01c4cd"),
+    (
+        "docs/mindql.md",
+        "",
+        "created_cycle IN (1, 2, 3)",
+        ExemptionReason.MINDQL_QUERY,
+        "e80a710e157c6fbe",
+    ),
+    ("docs/mindql.md", "", "AND source = 'x'", ExemptionReason.MINDQL_QUERY, "42d564130107260d"),
+    ("docs/mindql.md", "", "COUNT edges", ExemptionReason.MINDQL_QUERY, "54549c8975269855"),
     (
         "docs/mindql.md",
         "",
         "SELECT thought_id, priority, essence FROM thought WHERE thought_type = 'BELIEF' LIMIT 20",
         ExemptionReason.MINDQL_QUERY,
+        "5b82d3ea94b4a06b",
     ),
     (
         "docs/mindql.md",
         "",
         "EXPLAIN SELECT thought_id FROM thought WHERE lifecycle_status = 'ACTIVE'",
         ExemptionReason.MINDQL_QUERY,
+        "ce4bac745fb260f3",
     ),
     (
         "docs/mindql.md",
         "",
         "valid_between '2026-01-01T00:00:00+00:00' '2026-12-31T00:00:00+00:00'",
         ExemptionReason.MINDQL_QUERY,
+        "d1b141871c6f7cac",
     ),
     (
         "docs/mindql.md",
         "",
         "INVALIDATE <entity> '<id>' AT",
         ExemptionReason.USAGE_GRAMMAR_PLACEHOLDER,
+        "647e12e0d0b4f3c2",
     ),
     (
         "docs/mindql.md",
         "",
         "CREATE THOUGHT 't-100' SET thought_type",
         ExemptionReason.MINDQL_QUERY,
+        "563012cf16533000",
     ),
     (
         "docs/search.md",
         "",
         "ordered by edge.weight DESC (deterministic)",
         ExemptionReason.FORMULA_OR_PSEUDOCODE,
+        "97262a12a8ea6d5a",
     ),
     (
         "docs/troubleshooting.md",
         "",
         "AttributeError: 'tuple' object has no attribute 'keys'",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "133ec83eb6a2ab4e",
     ),
     (
         "docs/troubleshooting.md",
         "",
         "ValueError: 'INSIGHT' is not a valid ThoughtType",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "560ca8ee6548808c",
     ),
     (
         "docs/troubleshooting.md",
         "",
         "referential integrity violation",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "5425dd16017cb21b",
     ),
     # `text` blocks -- diagrams and transcripts, same as the bare ones above.
     (
@@ -224,55 +290,70 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         "text",
         "ARCHIVED --restore_thought()--> ACTIVE",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "1a7002a2bdc750be",
     ),
     (
         "docs/data-lifecycle.md",
         "text",
         "ARCHIVED --restore_thought()--> ACTIVE",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "1a7002a2bdc750be",
     ),
     (
         "docs/cli.md",
         "text",
         "strand them in it",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "2a8e2b5318ed8fad",
     ),
     (
         "docs/data-lifecycle.md",
         "text",
         "strand them in it",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "2a8e2b5318ed8fad",
     ),
     (
         "docs/evidence-and-conflicts.md",
         "text",
         "existing claim --CONTESTED_BY--> challenging claim",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "7d222ba0be413824",
     ),
-    ("docs/tutorial.md", "text", "Stored 4 notes.", ExemptionReason.DIAGRAM_OR_TRANSCRIPT),
+    (
+        "docs/tutorial.md",
+        "text",
+        "Stored 4 notes.",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "145e00d798345969",
+    ),
     (
         "docs/upgrade.md",
         "text",
         "a private attribute such as '_dimension' does not",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "ae1fbcb9d778be50",
     ),
     (
         "docs/audit-trail.md",
         "text",
         "Restore refused: snapshot line 2 collides",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "756cfa1ea1bbfa00",
     ),
     (
         "docs/backup-and-recovery.md",
         "text",
         "Restore refused: snapshot line 2 collides",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "756cfa1ea1bbfa00",
     ),
     (
         "docs/upgrade.md",
         "text",
         "Restore refused: snapshot line 2 collides",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "756cfa1ea1bbfa00",
     ),
     # `sql` blocks -- raw SQL run directly against the SQLite file, not through
     # any engrava-owned surface.
@@ -281,24 +362,28 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         "sql",
         "VACUUM INTO 'copy.db'",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
+        "cd6fe83d833e30f8",
     ),
     (
         "docs/guides/migrating-from-other-memory.md",
         "sql",
         "json_extract(metadata_json",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
+        "4869234d6c6358c3",
     ),
     (
         "docs/upgrade.md",
         "sql",
         "json_each(metadata_json) WHERE key = 'scope'",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
+        "3670092f4498c8cd",
     ),
     (
         "docs/error-handling.md",
         "sql",
         "DROP INDEX idx_thought_prov_session",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
+        "bba490bb5eae2b84",
     ),
     # `json` block -- a sample hygiene decision transcript.
     (
@@ -306,6 +391,7 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         "json",
         '"mechanism": "hygiene"',
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "d307e49d875b2997",
     ),
     # `json` blocks -- sample `--json` output transcripts for the one-shot
     # memory verbs (remember / recall / link) and their shared error object.
@@ -314,24 +400,28 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason], ...] = (
         "json",
         '"error": "invalid_edge_type"',
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "bf6bce02c98a0407",
     ),
     (
         "docs/cli.md",
         "json",
         '"schema": "engrava.cli.remember.v1"',
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "c4302103e7538f61",
     ),
     (
         "docs/cli.md",
         "json",
         '"schema": "engrava.cli.recall.v1"',
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "4ca4c514bde68541",
     ),
     (
         "docs/cli.md",
         "json",
         '"schema": "engrava.cli.link.v1"',
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "71e8dbc2c3a3dd0a",
     ),
 )
 
@@ -350,7 +440,7 @@ def _unique_block(rel: str, language: str, anchor: str) -> CodeBlock:
 def _bare_and_misc_locations() -> dict[str, ExemptionReason]:
     return {
         _unique_block(rel, language, anchor).location: reason
-        for rel, language, anchor, reason in BARE_AND_MISC_BLOCKS
+        for rel, language, anchor, reason, _digest in BARE_AND_MISC_BLOCKS
     }
 
 
@@ -574,6 +664,107 @@ def test_bare_and_misc_registry_anchors_are_unique() -> None:
         "two BARE_AND_MISC_BLOCKS entries resolved to the same block location; "
         "each entry must name a distinct block."
     )
+
+
+def test_bare_and_misc_registry_digests_match() -> None:
+    """Every registered block still has the text its row was reviewed against.
+
+    The text is compared with its line endings normalised. An edited block is
+    named here with the digest to register if the edit was deliberate.
+    """
+    problems = exemption_digest_problems(
+        "BARE_AND_MISC_BLOCKS",
+        [
+            (_unique_block(rel, language, anchor), digest)
+            for rel, language, anchor, _reason, digest in BARE_AND_MISC_BLOCKS
+        ],
+    )
+    assert not problems, "registered bare and misc blocks were edited:\n" + "\n".join(problems)
+
+
+def _page_with_blocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+) -> str:
+    """Write a one-page documentation tree under ``tmp_path`` and point the extractors at it."""
+    monkeypatch.setattr(_md_blocks, "REPO_ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    (tmp_path / "page.md").write_text(text, encoding="utf-8")
+    return "page.md"
+
+
+_TWO_TEXT_BLOCKS = (
+    "```text\nshared words and first only\n```\n\n"
+    "```text\nshared words and second only\n```\n\n"
+    '```json\n{"shared": "words"}\n```\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("language", "anchor", "matches"),
+    [
+        ("text", "words nobody wrote", 0),
+        ("sql", "first only", 0),
+        ("text", "shared words", 2),
+    ],
+)
+def test_unique_block_fails_for_zero_or_several_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    anchor: str,
+    matches: int,
+) -> None:
+    """An anchor that matches no block, or more than one of its language, fails loudly."""
+    rel = _page_with_blocks(tmp_path, monkeypatch, _TWO_TEXT_BLOCKS)
+
+    with pytest.raises(pytest.fail.Exception, match=rf"matched {matches} '{language}'-language"):
+        _unique_block(rel, language, anchor)
+
+
+def test_unique_block_returns_the_single_match(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control: an anchor that matches exactly one block of its language returns it."""
+    rel = _page_with_blocks(tmp_path, monkeypatch, _TWO_TEXT_BLOCKS)
+
+    assert _unique_block(rel, "text", "second only").body == "shared words and second only"
+
+
+def _append_a_line(_anchor: str, body: str) -> str:
+    return body + "\nan extra line\n"
+
+
+def _replace_keeping_the_anchor(anchor: str, _body: str) -> str:
+    return f"{anchor}\nreplaced wholesale\n"
+
+
+@pytest.mark.parametrize("edit", [_append_a_line, _replace_keeping_the_anchor])
+def test_an_edited_registered_block_fails_the_digest_check(
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[str, str], str],
+) -> None:
+    """A block edited in place, anchor kept, is reported with the digest to register."""
+    rel, language, anchor, _reason, _digest = BARE_AND_MISC_BLOCKS[0]
+    original = _unique_block(rel, language, anchor)
+    edited = dataclasses.replace(original, body=edit(anchor, original.body))
+    real_extract = extract_exact_fenced_blocks
+
+    def _extract_with_the_edit(path: Path, wanted_language: str) -> list[CodeBlock]:
+        return [
+            edited if block.location == original.location else block
+            for block in real_extract(path, wanted_language)
+        ]
+
+    monkeypatch.setitem(globals(), "extract_exact_fenced_blocks", _extract_with_the_edit)
+
+    with pytest.raises(AssertionError, match=re.escape(original.location)) as caught:
+        test_bare_and_misc_registry_digests_match()
+    message = str(caught.value)
+    assert block_digest(edited.body) in message
+    assert "BARE_AND_MISC_BLOCKS" in message
 
 
 def test_every_fenced_block_is_classified_exactly_once() -> None:

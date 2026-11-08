@@ -10,7 +10,7 @@ in ``LifecycleService``, which reaches the helper as
 the call wrote something, and otherwise rolls back only a transaction the call
 itself opened and that is still open.
 
-Two things are pinned here:
+Three things are pinned here:
 
 * the helper's contract, on real SQLite connections: what it commits, what it
   rolls back, what it leaves alone, which connection it reads, and that every
@@ -19,7 +19,11 @@ Two things are pinned here:
   ``engrava_core.py`` (six sites) and ``core/lifecycle.py`` (the two moved
   ones) that rejects a partial extraction or a restored inline copy, and a set
   of synthetic sources that shows the checker accepts a reformatting and
-  rejects each of those.
+  rejects each of those;
+* two behaviours of SQLite itself that the "did this call write anything"
+  decisions rely on, so that a SQLite release that changes either fails here
+  instead of leaving the store tests that cover them passing for the wrong
+  reason.
 """
 
 from __future__ import annotations
@@ -930,3 +934,77 @@ class TestThePairingCheckerDiscriminates:
             "pass",
         )
         assert _functions_pairing_a_commit_with_a_conditional_rollback(source) == set()
+
+
+# ---------------------------------------------------------------------------
+# 5. The SQLite behaviour the "did this call write anything" decisions rely on
+# ---------------------------------------------------------------------------
+
+
+def test_rollback_to_does_not_decrement_total_changes() -> None:
+    """``ROLLBACK TO`` leaves ``total_changes`` raised by the rolled-back write.
+
+    The delete path that rolls back to its own savepoint when a trigger vetoes
+    the delete reports "wrote nothing" by setting a flag by hand, because the
+    connection's change counter still shows the rolled-back write. If SQLite
+    started to decrement the counter on ``ROLLBACK TO``, that flag would be
+    redundant and these tests would stop proving it is needed:
+    ``test_a_veto_with_a_fresh_token_returns_false_and_undoes_the_triggers_write`` and
+    ``test_an_unconditional_veto_inside_a_raw_caller_transaction_undoes_the_triggers_write``
+    in ``tests/test_conditional_delete_atomicity.py``, and
+    ``test_caller_transaction_and_audit_row_both_survive_untouched`` in
+    ``tests/test_hygiene_journal_append_atomicity.py``.
+    """
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE t (x)")
+        before = conn.total_changes
+        conn.execute("BEGIN")
+        conn.execute("SAVEPOINT s")
+        conn.execute("INSERT INTO t VALUES (1)")
+        conn.execute("ROLLBACK TO s")
+        assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+        assert conn.total_changes - before == 1, (
+            "total_changes no longer stays raised after ROLLBACK TO: the veto branch's "
+            "explicit 'wrote nothing' flag is no longer needed, and the tests named in "
+            "this docstring no longer prove it"
+        )
+        conn.execute("RELEASE s")
+        conn.execute("ROLLBACK")
+    finally:
+        conn.close()
+
+
+async def test_a_pending_full_text_write_is_counted_at_the_next_savepoint() -> None:
+    """A pending write to an indexed ``thought`` column is counted when the next savepoint opens.
+
+    The full-text index settles its share of ``total_changes`` for a pending
+    write only at the next ``SAVEPOINT``. ``update_edge`` therefore takes its
+    sample just inside its own savepoint, after the caller's pending write has
+    been counted. If SQLite counted that write at once, sampling before the
+    savepoint would be just as correct, and these tests would stop proving the
+    placement matters:
+    ``test_no_op_update_does_not_commit_the_callers_pending_edit`` and
+    ``test_a_journal_veto_that_writes_nothing_commits_nothing`` in
+    ``tests/test_partial_field_updates.py``.
+    """
+    conn = await aiosqlite.connect(":memory:")
+    try:
+        await SqliteEngravaCore(conn).ensure_schema()
+        before = conn.total_changes
+        await conn.execute("BEGIN")
+        await conn.execute(
+            "INSERT INTO thought (thought_id, thought_type, essence, content, priority) "
+            "VALUES ('t1', 'OBSERVATION', 'e', 'c', 'P2')"
+        )
+        after_write = conn.total_changes - before
+        await conn.execute("SAVEPOINT probe")
+        after_savepoint = conn.total_changes - before
+        assert after_savepoint > after_write, (
+            "a pending full-text write is no longer counted only at the next SAVEPOINT: "
+            "update_edge's in-savepoint sampling point is no longer exercised by the tests "
+            "named in this docstring"
+        )
+        await conn.execute("ROLLBACK")
+    finally:
+        await conn.close()

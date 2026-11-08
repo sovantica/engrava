@@ -62,6 +62,7 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _run_cleanup_step_quietly,
 )
 from tests._aiosqlite_worker import stop_worker, wait_for_worker_exit, worker_is_alive
+from tests._async_support import gather_structured
 
 
 def _entry_names(directory: Path) -> list[str]:
@@ -786,6 +787,61 @@ class TestEngravaManager:
             for conn in opened:
                 await stop_worker(conn)
 
+    async def test_create_store_failure_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        The spy in ``test_create_store_failure_survives_a_failing_cleanup_close``
+        above performs the real close and only then raises, so the connection is
+        already released when the failure is reported. This spy raises first and
+        never touches the real close: the original error still propagates, and
+        the connection and its non-daemon worker are still alive afterwards. A
+        failed cleanup close is reported, not papered over by a forced release.
+        """
+        opened: list[aiosqlite.Connection] = []
+        real_connect = service_manager_module.aiosqlite.connect
+
+        async def _spy_connect(*args: object, **kwargs: object) -> aiosqlite.Connection:
+            conn = await real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+            return conn
+
+        monkeypatch.setattr(service_manager_module.aiosqlite, "connect", _spy_connect)
+
+        async def _boom(self: SqliteEngravaCore, *args: object, **kwargs: object) -> None:
+            msg = "original ensure_schema failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _boom)
+
+        mgr = EngravaManager(data_dir=tmp_path / "services")
+        try:
+            with pytest.raises(ValueError, match="original ensure_schema failure"):
+                await mgr.get_store("doomed")
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            # The spy never lets the real close run, so the worker would
+            # otherwise outlive the test and block interpreter shutdown.
+            for conn in opened:
+                await stop_worker(conn)
+
     async def test_peek_schema_version_failure_survives_a_failing_cleanup_close(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -836,6 +892,60 @@ class TestEngravaManager:
             "drops the close call entirely would also let the original "
             "ValueError escape untouched, so that alone is not enough"
         )
+
+    async def test_peek_schema_version_failure_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        Mirrors ``test_create_store_failure_survives_a_close_that_never_releases_anything``
+        for ``peek_schema_version``: the read failure propagates and the
+        connection and its worker are still alive, because the failed close
+        was reported and nothing forced a release.
+        """
+        data_dir = tmp_path / "services"
+        async with EngravaManager(data_dir=data_dir) as mgr:
+            await mgr.get_store("peeked")  # creates the db file on disk
+
+        opened: list[aiosqlite.Connection] = []
+        real_connect = service_manager_module.aiosqlite.connect
+
+        async def _spy_connect(*args: object, **kwargs: object) -> aiosqlite.Connection:
+            conn = await real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+
+            async def _execute_blows_up(*args: object, **kwargs: object) -> None:
+                msg = "original pragma-read failure"
+                raise ValueError(msg)
+
+            conn.execute = _execute_blows_up
+            return conn
+
+        monkeypatch.setattr(service_manager_module.aiosqlite, "connect", _spy_connect)
+
+        try:
+            with pytest.raises(ValueError, match="original pragma-read failure"):
+                await EngravaManager(data_dir=data_dir).peek_schema_version("peeked")
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            for conn in opened:
+                await stop_worker(conn)
 
     async def test_peek_schema_version_close_failure_on_success_is_not_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1699,6 +1809,45 @@ class TestAexitPreservesBodyException:
             "ValueError escape untouched, so that alone is not enough"
         )
 
+    async def test_body_exception_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path
+    ) -> None:
+        """A close that fails before releasing anything must not replace the body's exception.
+
+        The close attempted by ``__aexit__`` here raises before the real close
+        runs. The body's exception still wins, and the connection and its
+        worker are still alive: a failed close is logged, not answered with a
+        forced release.
+        """
+        db_path = tmp_path / "aexit_never_releases.db"
+        conn = await aiosqlite.connect(str(db_path))
+        try:
+            conn.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(conn)
+            store._owns_connection = True
+            await store.ensure_schema()
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+
+            msg = "original body failure"
+            with pytest.raises(ValueError, match="original body failure"):
+                async with store:
+                    raise ValueError(msg)
+
+            assert conn._connection is not None, (
+                "the connection was released although the close spy never "
+                "touched the real close -- a failed close was papered over"
+            )
+            assert worker_is_alive(conn), (
+                "the worker thread stopped although the close spy raised before releasing anything"
+            )
+        finally:
+            await stop_worker(conn)
+
     async def test_close_failure_on_a_clean_exit_is_not_swallowed(self, tmp_path: Path) -> None:
         """When the body does not raise, a close failure is the only error there is.
 
@@ -2447,7 +2596,7 @@ class TestGetStoreConcurrency:
         data_dir = tmp_path / "concurrent"
         mgr = EngravaManager(data_dir=data_dir)
         try:
-            results = await asyncio.gather(
+            results = await gather_structured(
                 mgr.get_store("alpha"),
                 mgr.get_store("alpha"),
                 mgr.get_store("alpha"),

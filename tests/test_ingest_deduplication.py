@@ -26,6 +26,7 @@ from engrava import (
     ThoughtType,
     ThoughtVisibility,
 )
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -334,7 +335,7 @@ async def test_dedup_concurrent_safety(
         )
         for i in range(fan_out)
     ]
-    await asyncio.gather(*tasks)
+    await gather_structured(*tasks)
 
     rows = await _count(db, "SELECT COUNT(*) FROM thought")
     assert rows == 1

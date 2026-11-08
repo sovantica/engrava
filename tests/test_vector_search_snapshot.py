@@ -17,6 +17,7 @@ import aiosqlite
 import pytest
 
 from engrava.infrastructure.sqlite.vector_sqlite_vec import load_sqlite_vec
+from tests._async_support import gather_structured
 from tests._vector_index_support import (
     AXIS_X,
     AXIS_Y,
@@ -265,7 +266,7 @@ class TestTwoTasksOnOneConnection:
             assert store._vector_backend is not None
             backend = store._vector_backend
 
-            batches = await asyncio.gather(
+            batches = await gather_structured(
                 *(backend.search(store._db, AXIS_X, top_k=5) for _ in range(8)),
                 *(backend.search(store._db, AXIS_Z, top_k=5) for _ in range(8)),
             )

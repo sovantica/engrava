@@ -21,6 +21,8 @@ from unittest import mock
 import click
 import pytest
 
+from tests._async_support import gather_structured
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from typing import TextIO
@@ -1929,7 +1931,7 @@ async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, o
     setattr(export_conn, "execute", _tracking_execute)  # noqa: B010 -- see store patch above for why setattr, not a subclass
 
     try:
-        _, (_total, tmp_path, real_out) = await asyncio.gather(
+        _, (_total, tmp_path, real_out) = await gather_structured(
             _concurrent_writer_commit_after(populated_db, paused, resume),
             _export_db_to_jsonl(export_conn, out, db_path=populated_db),
         )
@@ -4891,7 +4893,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
     setattr(conn, "execute", _tracking_execute)  # noqa: B010 -- see snapshot's own patch above for why setattr, not a subclass
 
     try:
-        _, (thoughts, edges) = await asyncio.gather(
+        _, (thoughts, edges) = await gather_structured(
             _insert_t3_and_delete_e0_after(db_path, paused, resume),
             _read_thoughts_and_edges_in_one_transaction(conn, status_filter=None),
         )

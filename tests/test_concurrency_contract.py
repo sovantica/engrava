@@ -106,6 +106,7 @@ from engrava import (
     WriteLockTimeoutError,
 )
 from engrava.infrastructure.sqlite.engrava_core import _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS
+from tests._async_support import gather_structured
 from tests.test_derived_records_seam import ListProducer, _child, _source
 from tests.test_partial_field_updates import _interleave_once
 
@@ -673,7 +674,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         # reads[0] is A's own initial read (the original, pre-edit essence);
         # reads[1] is B's own initial read -- the one this test is about.
@@ -715,7 +716,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         assert a_result.updated_cycle == 5
         assert b_result.essence == "from B"
@@ -787,7 +788,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         assert a_result.essence == "from A"
         assert b_result.priority == Priority.P1
@@ -962,7 +963,7 @@ class TestInProcessCriticalSection:
                 _thought("t-other", content="unrelated content"),
             )
 
-        bulk_result, writer_result = await asyncio.gather(_bulk(), _unrelated_writer())
+        bulk_result, writer_result = await gather_structured(_bulk(), _unrelated_writer())
 
         assert bulk_result[0].thought_id == "t-bulk-1"
         assert writer_result.thought_id == "t-other"
@@ -1080,7 +1081,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        _, b_result = await asyncio.gather(_task_a(), _task_b())
+        _, b_result = await gather_structured(_task_a(), _task_b())
 
         assert b_result.thought_id == "t-b"
         # A's failed dedup insert contributed nothing; B's unrelated write is
@@ -1195,7 +1196,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await writer_task
 
-        _, writer_result = await asyncio.gather(_derive(), _unrelated_writer())
+        _, writer_result = await gather_structured(_derive(), _unrelated_writer())
 
         assert writer_result.thought_id == "t-other"
         # The failed derived child never landed (its insert was unwound); the
@@ -1292,7 +1293,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await writer_task
 
-        _, writer_result = await asyncio.gather(_derive(), _unrelated_writer())
+        _, writer_result = await gather_structured(_derive(), _unrelated_writer())
 
         assert writer_result.thought_id == "t-other"
         # The unwind actually completed -- not skipped by a timeout on a fresh

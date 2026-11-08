@@ -559,7 +559,7 @@ class TestDeleteThoughtChildrenAtomicity:
                     with contextlib.suppress(asyncio.CancelledError):
                         await store.delete_thought("t1")
 
-            with parked(db, starts("RELEASE delete_thought_children")) as watch:
+            async with parked(db, starts("RELEASE delete_thought_children")) as watch:
                 task = run_in_task(_delete_inside_the_callers_transaction())
                 await cancel_while_queued(task, watch)
                 assert await outcome_of(task) is None

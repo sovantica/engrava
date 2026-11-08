@@ -42,7 +42,7 @@ async def test_a_worker_that_does_not_answer_in_time_quarantines_the_store(
     deadline = 0.2
     path = tmp_path / "store.db"
     async with store_on_file(path, close_timeout_seconds=deadline) as (conn, store):
-        with parked(conn, starts("BEGIN")) as watch:
+        async with parked(conn, starts("BEGIN")) as watch:
             task = run_in_task(store.create_thought(thought("t-new")))
             await watch.wait_queued(task)
             started = time.monotonic()
@@ -65,7 +65,7 @@ async def test_a_second_cancel_while_the_statement_is_queued_does_not_end_the_wa
 ) -> None:
     path = tmp_path / "store.db"
     async with store_on_file(path, close_timeout_seconds=30.0) as (conn, store):
-        with parked(conn, starts("BEGIN")) as watch:
+        async with parked(conn, starts("BEGIN")) as watch:
             task = run_in_task(store.create_thought(thought("t-new")))
             finished_before_the_worker_answered = await cancel_while_queued(task, watch, cancels=2)
             outcome = await outcome_of(task)
@@ -86,7 +86,7 @@ async def test_the_whole_recovery_of_a_unit_shares_one_deadline(tmp_path: Path) 
     async with store_on_file(path, close_timeout_seconds=deadline) as (conn, store):
         loop = asyncio.get_running_loop()
         # The worker runs the held BEGIN once the gate opens, then blocks on a long read.
-        with parked(conn, starts("BEGIN"), then_hold=True) as watch:
+        async with parked(conn, starts("BEGIN"), then_hold=True) as watch:
             first = run_in_task(store.create_thought(thought("t-1")))
             await watch.wait_queued(first)
             # A second writer, queued on the store's write lock behind the first call.
@@ -128,7 +128,7 @@ async def test_an_unfinished_unwind_statement_lets_the_original_error_propagate(
             raise RuntimeError(msg)
 
         store._read_back_thought = fails  # type: ignore[method-assign, assignment]
-        with parked(conn, starts("ROLLBACK TO")) as watch:
+        async with parked(conn, starts("ROLLBACK TO")) as watch:
             task = run_in_task(store.update_thought("t-1", content="changed"))
             await watch.wait_queued(task)
             outcome = await outcome_of(task)
@@ -227,12 +227,14 @@ class TestTheControllerNeverWaitsForeverOnACallThatEndedEarly:
     """A call that fails before its statement is queued fails the test; it does not hang it."""
 
     async def test_the_wait_for_the_statement_ends_when_the_call_does(self, tmp_path: Path) -> None:
-        async with store_on_file(tmp_path / "store.db") as (conn, store):
-            with parked(conn, starts("BEGIN")) as watch:
-                # The thought does not exist, so the call raises before it issues a BEGIN.
-                task = run_in_task(store.update_thought("missing", content="changed"))
+        async with (
+            store_on_file(tmp_path / "store.db") as (conn, store),
+            parked(conn, starts("BEGIN")) as watch,
+        ):
+            # The thought does not exist, so the call raises before it issues a BEGIN.
+            task = run_in_task(store.update_thought("missing", content="changed"))
 
-                with pytest.raises(pytest.fail.Exception, match="ended before its statement"):
-                    await watch.wait_queued(task)
+            with pytest.raises(pytest.fail.Exception, match="ended before its statement"):
+                await watch.wait_queued(task)
 
-                assert isinstance(await outcome_of(task), ThoughtNotFoundError)
+            assert isinstance(await outcome_of(task), ThoughtNotFoundError)

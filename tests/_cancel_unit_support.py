@@ -180,27 +180,35 @@ class QueuedStatement:
         """Open the second gate, the long read queued after the held statement."""
         self._hold.set()
 
-    def close(self) -> None:
-        """Open both gates and put the connection's own ``_execute`` back."""
+    async def close(self) -> None:
+        """Open both gates, put the connection's own ``_execute`` back, and end the spy's tasks.
+
+        Every task the spy started is cancelled and awaited, so none outlives the block that
+        installed the spy. The worker still runs the jobs it was given; only the spy's wait for
+        them ends.
+        """
         self._gate.set()
         self._hold.set()
         self._conn._execute = self._real
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
 
 
-@contextlib.contextmanager
-def parked(
+@contextlib.asynccontextmanager
+async def parked(
     conn: aiosqlite.Connection,
     match: Callable[[str], bool],
     *,
     nth: int = 1,
     then_hold: bool = False,
-) -> Any:  # noqa: ANN401 -- a generator context manager yielding the watch
-    """Install a :class:`QueuedStatement` for the block and always open its gates after."""
+) -> AsyncIterator[QueuedStatement]:
+    """Install a :class:`QueuedStatement` for the block, then open its gates and end its tasks."""
     watch = QueuedStatement(conn, match, nth=nth, then_hold=then_hold)
     try:
         yield watch
     finally:
-        watch.close()
+        await watch.close()
 
 
 async def waited(event: asyncio.Event, seconds: float = GUARD_SECONDS) -> None:

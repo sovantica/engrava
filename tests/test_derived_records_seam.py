@@ -69,7 +69,7 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _essence_from_content,
     _is_unique_violation,
 )
-from tests._aiosqlite_worker import stop_worker, worker_is_alive
+from tests._aiosqlite_worker import settle_quarantined_connection, stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -329,18 +329,20 @@ async def _insert_and_dump(
 ) -> tuple[list[tuple[object, ...]], int, int, int]:
     """Insert one fixed source and return (thought rows, #thoughts, #edges, #journal)."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn, hooks=hooks, journal_enabled=True, derive_gates=gates)
-    await store.ensure_schema()
-    await store.create_thought(
-        _source(content="Para A.\n\nPara B.", created_at="2020-01-01T00:00:00+00:00"),
-    )
-    rows = await _thought_rows(conn)
-    thoughts = await _count(conn, "SELECT COUNT(*) FROM thought")
-    edges = await _count(conn, "SELECT COUNT(*) FROM edge")
-    journal = await _count(conn, "SELECT COUNT(*) FROM journal_entry")
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn, hooks=hooks, journal_enabled=True, derive_gates=gates)
+        await store.ensure_schema()
+        await store.create_thought(
+            _source(content="Para A.\n\nPara B.", created_at="2020-01-01T00:00:00+00:00"),
+        )
+        rows = await _thought_rows(conn)
+        thoughts = await _count(conn, "SELECT COUNT(*) FROM thought")
+        edges = await _count(conn, "SELECT COUNT(*) FROM edge")
+        journal = await _count(conn, "SELECT COUNT(*) FROM journal_entry")
+    finally:
+        await conn.close()
     return rows, thoughts, edges, journal
 
 
@@ -515,7 +517,7 @@ async def test_child_failure_raise_aborts_remaining(
         [_child("first good"), _child(collide_content), _child("third never")],
     )
     store = _make_store(db, producer, DeriveGates(enabled=True, on_error="raise"))
-    with pytest.raises(DerivedRecordError):
+    with pytest.raises(DerivedRecordError, match="collides with its source thought"):
         await store.create_thought(_source(colliding_source_id, content="Body."))
     # source + first good child committed; third child never reached.
     assert await store.get_thought(colliding_source_id) is not None
@@ -1550,6 +1552,29 @@ async def _reopen_and_verify_durable(
         await conn.close()
 
 
+async def _close_after_quarantine(
+    store: SqliteEngravaCore,
+    conn: aiosqlite.Connection,
+) -> None:
+    """Release a seam test's connection by joining quarantine's close, not racing it.
+
+    Quarantine hands the real connection's close to a detached task, so a test
+    that ends right after it can reach its own cleanup while that close is
+    still in flight. A second ``close()`` that overlaps the first never
+    returns on aiosqlite 0.22: the first close's stop ends the worker, and the
+    second one then queues its own stop to a thread that is gone. These tests
+    are about the derivation unwind, not about a caller closing after
+    quarantine, so a quarantined store has its own close awaited (bounded,
+    with the worker's exit). A store that was never quarantined, because the
+    test failed before that point, has its connection closed here.
+    """
+    if store._quarantine_close_task is not None:
+        await settle_quarantined_connection(store, conn)
+    else:
+        await conn.close()
+    assert conn._connection is None, "the connection was still open after the test's cleanup"
+
+
 def _patch_journal_to_fail(
     store: SqliteEngravaCore,
     monkeypatch: pytest.MonkeyPatch,
@@ -1770,27 +1795,31 @@ async def test_failed_unwind_aborts_derivation_raise_propagates(
     """
     db_path = tmp_path / "seam.db"
     store, conn = await _file_journaled_seam_store(db_path, "raise")
-    poison = _derived_thought_id(_SEGMENTS[1])  # the 2nd of three children
-    _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
-    _patch_unwind_to_fail(store, monkeypatch, "insert_derived_row", RuntimeError("rollback down"))
+    try:
+        poison = _derived_thought_id(_SEGMENTS[1])  # the 2nd of three children
+        _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
+        _patch_unwind_to_fail(
+            store, monkeypatch, "insert_derived_row", RuntimeError("rollback down")
+        )
 
-    with pytest.raises(RuntimeError, match="journal down"):
-        await store.create_thought(_source(content=_THREE_PARAS))
+        with pytest.raises(RuntimeError, match="journal down"):
+            await store.create_thought(_source(content=_THREE_PARAS))
 
-    # The store is quarantined; ``get_thought`` raises ``ConnectionQuarantinedError``.
-    assert store._connection_quarantined is True
-    with pytest.raises(ConnectionQuarantinedError):
-        await store.get_thought("src-1")
+        # The store is quarantined; ``get_thought`` raises ``ConnectionQuarantinedError``.
+        assert store._connection_quarantined is True
+        with pytest.raises(ConnectionQuarantinedError):
+            await store.get_thought("src-1")
 
-    # The source + earlier committed child stay durable on disk; the poison
-    # child's pending insert (discarded on close) and the never-processed third
-    # child are absent; the journal stays valid.
-    await _reopen_and_verify_durable(
-        db_path,
-        present=["src-1", _derived_thought_id(_SEGMENTS[0])],
-        absent=[poison, _derived_thought_id(_SEGMENTS[2])],
-    )
-    await conn.close()  # already closed by quarantine; double close is a no-op
+        # The source + earlier committed child stay durable on disk; the poison
+        # child's pending insert (discarded on close) and the never-processed third
+        # child are absent; the journal stays valid.
+        await _reopen_and_verify_durable(
+            db_path,
+            present=["src-1", _derived_thought_id(_SEGMENTS[0])],
+            absent=[poison, _derived_thought_id(_SEGMENTS[2])],
+        )
+    finally:
+        await _close_after_quarantine(store, conn)
 
 
 async def test_failed_unwind_aborts_derivation_log_propagates_after_logging(
@@ -1807,29 +1836,33 @@ async def test_failed_unwind_aborts_derivation_log_propagates_after_logging(
     """
     db_path = tmp_path / "seam.db"
     store, conn = await _file_journaled_seam_store(db_path, "log")
-    poison = _derived_thought_id(_SEGMENTS[1])  # the 2nd of three children
-    _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
-    _patch_unwind_to_fail(store, monkeypatch, "insert_derived_row", RuntimeError("rollback down"))
+    try:
+        poison = _derived_thought_id(_SEGMENTS[1])  # the 2nd of three children
+        _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
+        _patch_unwind_to_fail(
+            store, monkeypatch, "insert_derived_row", RuntimeError("rollback down")
+        )
 
-    with (
-        caplog.at_level(logging.ERROR, logger=core_module.__name__),
-        pytest.raises(RuntimeError, match="journal down"),
-    ):
-        await store.create_thought(_source(content=_THREE_PARAS))
-    assert any(record.levelno == logging.ERROR for record in caplog.records)
-    assert any("src-1" in record.getMessage() for record in caplog.records)
+        with (
+            caplog.at_level(logging.ERROR, logger=core_module.__name__),
+            pytest.raises(RuntimeError, match="journal down"),
+        ):
+            await store.create_thought(_source(content=_THREE_PARAS))
+        assert any(record.levelno == logging.ERROR for record in caplog.records)
+        assert any("src-1" in record.getMessage() for record in caplog.records)
 
-    # The store is quarantined; ``get_thought`` raises ``ConnectionQuarantinedError``.
-    assert store._connection_quarantined is True
-    with pytest.raises(ConnectionQuarantinedError):
-        await store.get_thought("src-1")
+        # The store is quarantined; ``get_thought`` raises ``ConnectionQuarantinedError``.
+        assert store._connection_quarantined is True
+        with pytest.raises(ConnectionQuarantinedError):
+            await store.get_thought("src-1")
 
-    await _reopen_and_verify_durable(
-        db_path,
-        present=["src-1", _derived_thought_id(_SEGMENTS[0])],
-        absent=[poison, _derived_thought_id(_SEGMENTS[2])],
-    )
-    await conn.close()
+        await _reopen_and_verify_durable(
+            db_path,
+            present=["src-1", _derived_thought_id(_SEGMENTS[0])],
+            absent=[poison, _derived_thought_id(_SEGMENTS[2])],
+        )
+    finally:
+        await _close_after_quarantine(store, conn)
 
 
 async def test_cancelled_child_with_failed_unwind_still_propagates_cancelled(
@@ -1845,44 +1878,50 @@ async def test_cancelled_child_with_failed_unwind_still_propagates_cancelled(
     """
     db_path = tmp_path / "seam.db"
     store, conn = await _file_journaled_seam_store(db_path, "log")
-    poison = _derived_thought_id(_SEGMENTS[1])
-    assert store._journal is not None
-    original_append = store._journal.append
+    try:
+        poison = _derived_thought_id(_SEGMENTS[1])
+        assert store._journal is not None
+        original_append = store._journal.append
 
-    async def _cancel_append(
-        mutation_type: str,
-        target_id: str | None,
-        delta: dict[str, object],
-    ) -> object:
-        # Raise at a genuinely-pending point: after the child's INSERT executed.
-        if mutation_type == "INSERT_THOUGHT" and target_id == poison:
-            raise asyncio.CancelledError
-        return await original_append(mutation_type=mutation_type, target_id=target_id, delta=delta)
+        async def _cancel_append(
+            mutation_type: str,
+            target_id: str | None,
+            delta: dict[str, object],
+        ) -> object:
+            # Raise at a genuinely-pending point: after the child's INSERT executed.
+            if mutation_type == "INSERT_THOUGHT" and target_id == poison:
+                raise asyncio.CancelledError
+            return await original_append(
+                mutation_type=mutation_type, target_id=target_id, delta=delta
+            )
 
-    monkeypatch.setattr(store._journal, "append", _cancel_append)
-    _patch_unwind_to_fail(store, monkeypatch, "insert_derived_row", RuntimeError("rollback down"))
-    attempted = _spy_on_insert_derived_row(store, monkeypatch)
+        monkeypatch.setattr(store._journal, "append", _cancel_append)
+        _patch_unwind_to_fail(
+            store, monkeypatch, "insert_derived_row", RuntimeError("rollback down")
+        )
+        attempted = _spy_on_insert_derived_row(store, monkeypatch)
 
-    with pytest.raises(asyncio.CancelledError):
-        await store.create_thought(_source(content=_THREE_PARAS))
+        with pytest.raises(asyncio.CancelledError):
+            await store.create_thought(_source(content=_THREE_PARAS))
 
-    assert store._connection_quarantined is True
-    with pytest.raises(ConnectionQuarantinedError):
-        await store.get_thought("src-1")
+        assert store._connection_quarantined is True
+        with pytest.raises(ConnectionQuarantinedError):
+            await store.get_thought("src-1")
 
-    # The never-processed third child was never even attempted -- a row's own
-    # absence would not by itself rule out a failed attempt at it.
-    assert _derived_thought_id(_SEGMENTS[2]) not in attempted
-    assert attempted == [_derived_thought_id(_SEGMENTS[0]), poison]
+        # The never-processed third child was never even attempted -- a row's own
+        # absence would not by itself rule out a failed attempt at it.
+        assert _derived_thought_id(_SEGMENTS[2]) not in attempted
+        assert attempted == [_derived_thought_id(_SEGMENTS[0]), poison]
 
-    # It is absent on disk too: a quarantined connection is non-continuable,
-    # so the dispatch must never reach it.
-    await _reopen_and_verify_durable(
-        db_path,
-        present=["src-1", _derived_thought_id(_SEGMENTS[0])],
-        absent=[poison, _derived_thought_id(_SEGMENTS[2])],
-    )
-    await conn.close()
+        # It is absent on disk too: a quarantined connection is non-continuable,
+        # so the dispatch must never reach it.
+        await _reopen_and_verify_durable(
+            db_path,
+            present=["src-1", _derived_thought_id(_SEGMENTS[0])],
+            absent=[poison, _derived_thought_id(_SEGMENTS[2])],
+        )
+    finally:
+        await _close_after_quarantine(store, conn)
 
 
 async def test_cancelled_unwind_itself_still_propagates_cancelled_and_quarantines(
@@ -1902,31 +1941,33 @@ async def test_cancelled_unwind_itself_still_propagates_cancelled_and_quarantine
     """
     db_path = tmp_path / "seam.db"
     store, conn = await _file_journaled_seam_store(db_path, "log")
-    poison = _derived_thought_id(_SEGMENTS[1])
-    _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
-    _patch_unwind_to_fail(store, monkeypatch, "insert_derived_row", asyncio.CancelledError())
-    attempted = _spy_on_insert_derived_row(store, monkeypatch)
+    try:
+        poison = _derived_thought_id(_SEGMENTS[1])
+        _patch_journal_to_fail(store, monkeypatch, mutation_type="INSERT_THOUGHT", target_id=poison)
+        _patch_unwind_to_fail(store, monkeypatch, "insert_derived_row", asyncio.CancelledError())
+        attempted = _spy_on_insert_derived_row(store, monkeypatch)
 
-    with pytest.raises(asyncio.CancelledError):
-        await store.create_thought(_source(content=_THREE_PARAS))
+        with pytest.raises(asyncio.CancelledError):
+            await store.create_thought(_source(content=_THREE_PARAS))
 
-    assert store._connection_quarantined is True
-    with pytest.raises(ConnectionQuarantinedError):
-        await store.get_thought("src-1")
-    with pytest.raises(ConnectionQuarantinedError):
-        await store.create_thought(_source("src-2", content="unrelated body"))
+        assert store._connection_quarantined is True
+        with pytest.raises(ConnectionQuarantinedError):
+            await store.get_thought("src-1")
+        with pytest.raises(ConnectionQuarantinedError):
+            await store.create_thought(_source("src-2", content="unrelated body"))
 
-    # The never-processed third child was never even attempted -- a row's own
-    # absence would not by itself rule out a failed attempt at it.
-    assert _derived_thought_id(_SEGMENTS[2]) not in attempted
-    assert attempted == [_derived_thought_id(_SEGMENTS[0]), poison]
+        # The never-processed third child was never even attempted -- a row's own
+        # absence would not by itself rule out a failed attempt at it.
+        assert _derived_thought_id(_SEGMENTS[2]) not in attempted
+        assert attempted == [_derived_thought_id(_SEGMENTS[0]), poison]
 
-    await _reopen_and_verify_durable(
-        db_path,
-        present=["src-1", _derived_thought_id(_SEGMENTS[0])],
-        absent=[poison, _derived_thought_id(_SEGMENTS[2])],
-    )
-    await conn.close()  # already closed by quarantine; double close is a no-op
+        await _reopen_and_verify_durable(
+            db_path,
+            present=["src-1", _derived_thought_id(_SEGMENTS[0])],
+            absent=[poison, _derived_thought_id(_SEGMENTS[2])],
+        )
+    finally:
+        await _close_after_quarantine(store, conn)
 
 
 async def test_quarantined_store_commit_backstop_refuses(
@@ -2301,6 +2342,68 @@ async def test_close_cancellation_during_flush_outranks_a_failing_close(
         await stop_worker(conn)
 
 
+async def test_close_cancellation_during_flush_outranks_a_close_that_never_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deferred cancellation must win over a close that fails before releasing anything.
+
+    The sibling above performs the real close and only then raises, so the
+    connection is already released when the failure is reported. This close
+    raises first and never touches the real one: the caller's cancellation
+    still propagates, and the connection and its non-daemon worker are still
+    alive afterwards, because a failed physical close is neither retried nor
+    answered with a forced release.
+    """
+    conn = await aiosqlite.connect(":memory:")
+    started_tasks: list[asyncio.Future[None] | asyncio.Future[bool]] = []
+    try:
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, access_tracking_enabled=True)
+        store._owns_connection = True
+        await store.ensure_schema()
+
+        started = asyncio.Event()
+
+        async def _flush_stalls_forever() -> int:
+            started.set()
+            await asyncio.sleep(10)  # cancelled long before this would return
+            return 0
+
+        monkeypatch.setattr(store, "flush_access_buffer", _flush_stalls_forever)
+
+        async def _close_raises_before_releasing_anything() -> None:
+            msg = "close blew up before releasing anything"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(conn, "close", _close_raises_before_releasing_anything)
+
+        task = asyncio.ensure_future(store.close())
+        flush_began: asyncio.Future[bool] = asyncio.ensure_future(started.wait())
+        started_tasks.extend([task, flush_began])
+        # The flush starts, or the close ends first; either way the wait is bounded.
+        await asyncio.wait(started_tasks, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        assert started.is_set(), "close() ended or stalled before the access-buffer flush began"
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert conn._connection is not None, (
+            "the connection was released although the close never touched "
+            "the real close -- a failed close was papered over"
+        )
+        assert worker_is_alive(conn), (
+            "the worker thread stopped although the close raised before releasing anything"
+        )
+    finally:
+        # The close above never lets the real close run, so the worker would
+        # otherwise outlive the test and block interpreter shutdown.
+        for pending in started_tasks:
+            pending.cancel()
+        await asyncio.gather(*started_tasks, return_exceptions=True)
+        await stop_worker(conn)
+
+
 async def test_close_after_quarantine_shares_the_close_task_and_returns_promptly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2412,7 +2515,7 @@ async def test_quarantine_during_an_in_flight_close_does_not_double_close(
 
 async def _wedge_the_worker_thread(
     conn: aiosqlite.Connection,
-) -> tuple[asyncio.Future, threading.Event]:
+) -> tuple[asyncio.Future[aiosqlite.Cursor], threading.Event]:
     """Genuinely block the aiosqlite worker thread, not merely slow it down.
 
     A monkeypatched ``async def`` "slow close" (used by the tests above)
@@ -2438,6 +2541,10 @@ async def _wedge_the_worker_thread(
         ``threading.Event`` the caller must ``.set()`` to unwedge the
         worker and let this test clean up after itself.
 
+    Raises:
+        TimeoutError: The wedge function was not entered within 5 s. The
+            wedge is released and its pending ``execute()`` drained first.
+
     """
     entered = threading.Event()
     release = threading.Event()
@@ -2452,9 +2559,20 @@ async def _wedge_the_worker_thread(
     # threading.Event.wait() is a blocking call -- polling .is_set() keeps
     # this coroutine, and the event loop it runs on, from blocking too. Not
     # an asyncio.Event: the signal crosses from the worker's real OS thread,
-    # which cannot set an asyncio primitive directly.
-    while not entered.is_set():  # noqa: ASYNC110
-        await asyncio.sleep(0.001)
+    # which cannot set an asyncio primitive directly. Bounded, so a wedge
+    # that never starts fails the test instead of hanging the suite.
+    try:
+        async with asyncio.timeout(5):
+            while not entered.is_set():  # noqa: ASYNC110
+                await asyncio.sleep(0.001)
+    except TimeoutError as exc:
+        # The caller never receives these two, so nothing else can release
+        # the worker or drain the pending execute() before the error leaves.
+        release.set()
+        wedge_future.cancel()
+        await asyncio.gather(wedge_future, return_exceptions=True)
+        msg = "the worker wedge never started: the user-defined function was not entered within 5 s"
+        raise TimeoutError(msg) from exc
     return wedge_future, release
 
 
@@ -2469,47 +2587,52 @@ async def test_close_bound_expires_on_a_genuinely_unresponsive_worker() -> None:
     returns would not actually prove anything about the unbounded case.
     """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
-    store._owns_connection = True
-    await store.ensure_schema()
-
-    wedge_future, release = await _wedge_the_worker_thread(conn)
     try:
-        started = time.monotonic()
-        with pytest.raises(ConnectionQuarantinedError):
-            await asyncio.wait_for(store.close(), timeout=5.0)
-        elapsed = time.monotonic() - started
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
+        store._owns_connection = True
+        await store.ensure_schema()
 
-        assert elapsed < 2.0, (
-            "close() must return within its own bound, not wait out the "
-            "unresponsive worker -- the outer wait_for(timeout=5.0) is only "
-            "a suite-safety net, not the property under test"
-        )
-        assert store._connection_quarantined is True
-        with pytest.raises(ConnectionQuarantinedError):
-            await store._db.commit()
+        wedge_future, release = await _wedge_the_worker_thread(conn)
+        try:
+            started = time.monotonic()
+            with pytest.raises(ConnectionQuarantinedError):
+                await asyncio.wait_for(store.close(), timeout=5.0)
+            elapsed = time.monotonic() - started
+
+            assert elapsed < 2.0, (
+                "close() must return within its own bound, not wait out the "
+                "unresponsive worker -- the outer wait_for(timeout=5.0) is only "
+                "a suite-safety net, not the property under test"
+            )
+            assert store._connection_quarantined is True
+            with pytest.raises(ConnectionQuarantinedError):
+                await store._db.commit()
+        finally:
+            # Release the wedged thread and drain everything queued behind it
+            # (the wedge call itself, and close()'s own stop request) so
+            # nothing outlives this test -- a genuinely stuck worker that is
+            # never released leaks a live, non-daemon thread for as long as the
+            # process runs.
+            release.set()
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(wedge_future, timeout=5.0)
+            close_task = store._quarantine_close_task
+            assert close_task is not None
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(close_task, timeout=5.0)
+            deadline = time.monotonic() + 5.0
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            assert not worker_is_alive(conn), (
+                "the aiosqlite worker thread survived past the test -- it is "
+                "not a daemon and would otherwise block interpreter shutdown "
+                "for the rest of the suite"
+            )
     finally:
-        # Release the wedged thread and drain everything queued behind it
-        # (the wedge call itself, and close()'s own stop request) so
-        # nothing outlives this test -- a genuinely stuck worker that is
-        # never released leaks a live, non-daemon thread for as long as the
-        # process runs.
-        release.set()
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(wedge_future, timeout=5.0)
-        close_task = store._quarantine_close_task
-        assert close_task is not None
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(close_task, timeout=5.0)
-        deadline = time.monotonic() + 5.0
-        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
-            await asyncio.sleep(0.01)
-        assert not worker_is_alive(conn), (
-            "the aiosqlite worker thread survived past the test -- it is "
-            "not a daemon and would otherwise block interpreter shutdown "
-            "for the rest of the suite"
-        )
+        # However the test ends, never leave the worker thread running: it is not a
+        # daemon and would block interpreter exit.
+        await stop_worker(conn)
 
 
 async def test_close_bound_expires_again_on_a_second_call_without_a_second_physical_close() -> None:
@@ -2524,45 +2647,52 @@ async def test_close_bound_expires_again_on_a_second_call_without_a_second_physi
     inheriting an unbounded wait on whatever the first call started.
     """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
-    store._owns_connection = True
-    await store.ensure_schema()
-
-    wedge_future, release = await _wedge_the_worker_thread(conn)
     try:
-        with pytest.raises(ConnectionQuarantinedError):
-            await asyncio.wait_for(store.close(), timeout=5.0)
-        first_close_task = store._quarantine_close_task
-        assert first_close_task is not None
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
+        store._owns_connection = True
+        await store.ensure_schema()
 
-        started = time.monotonic()
-        with pytest.raises(ConnectionQuarantinedError):
-            await asyncio.wait_for(store.close(), timeout=5.0)
-        elapsed = time.monotonic() - started
+        wedge_future, release = await _wedge_the_worker_thread(conn)
+        try:
+            with pytest.raises(ConnectionQuarantinedError):
+                await asyncio.wait_for(store.close(), timeout=5.0)
+            first_close_task = store._quarantine_close_task
+            assert first_close_task is not None
 
-        assert elapsed < 2.0, "the second close() must also be bounded, not inherit an open wait"
-        assert store._quarantine_close_task is first_close_task, (
-            "a second close() must piggyback on the same physical-close task "
-            "-- a different task here would mean a second, independent "
-            "close() was issued against the same underlying connection"
-        )
+            started = time.monotonic()
+            with pytest.raises(ConnectionQuarantinedError):
+                await asyncio.wait_for(store.close(), timeout=5.0)
+            elapsed = time.monotonic() - started
+
+            assert elapsed < 2.0, (
+                "the second close() must also be bounded, not inherit an open wait"
+            )
+            assert store._quarantine_close_task is first_close_task, (
+                "a second close() must piggyback on the same physical-close task "
+                "-- a different task here would mean a second, independent "
+                "close() was issued against the same underlying connection"
+            )
+        finally:
+            release.set()
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(wedge_future, timeout=5.0)
+            close_task = store._quarantine_close_task
+            assert close_task is not None
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(close_task, timeout=5.0)
+            deadline = time.monotonic() + 5.0
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            assert not worker_is_alive(conn), (
+                "the aiosqlite worker thread survived past the test -- it is "
+                "not a daemon and would otherwise block interpreter shutdown "
+                "for the rest of the suite"
+            )
     finally:
-        release.set()
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(wedge_future, timeout=5.0)
-        close_task = store._quarantine_close_task
-        assert close_task is not None
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(close_task, timeout=5.0)
-        deadline = time.monotonic() + 5.0
-        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
-            await asyncio.sleep(0.01)
-        assert not worker_is_alive(conn), (
-            "the aiosqlite worker thread survived past the test -- it is "
-            "not a daemon and would otherwise block interpreter shutdown "
-            "for the rest of the suite"
-        )
+        # However the test ends, never leave the worker thread running: it is not a
+        # daemon and would block interpreter exit.
+        await stop_worker(conn)
 
 
 async def test_close_cancelled_while_draining_a_wedged_worker_still_quarantines() -> None:
@@ -2579,48 +2709,53 @@ async def test_close_cancelled_while_draining_a_wedged_worker_still_quarantines(
     whether the store gets quarantined.
     """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
-    store._owns_connection = True
-    await store.ensure_schema()
-
-    wedge_future, release = await _wedge_the_worker_thread(conn)
     try:
-        close_task = asyncio.ensure_future(store.close())
-        await asyncio.sleep(0.01)  # let close() start draining the physical-close task
-        close_task.cancel()
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, close_timeout_seconds=0.2)
+        store._owns_connection = True
+        await store.ensure_schema()
 
-        started = time.monotonic()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(close_task, timeout=5.0)
-        elapsed = time.monotonic() - started
+        wedge_future, release = await _wedge_the_worker_thread(conn)
+        try:
+            close_task = asyncio.ensure_future(store.close())
+            await asyncio.sleep(0.01)  # let close() start draining the physical-close task
+            close_task.cancel()
 
-        assert elapsed < 2.0, (
-            "the cancelled close() must still return once its own bound "
-            "expires, not wait out the unresponsive worker indefinitely"
-        )
-        assert store._connection_quarantined is True, (
-            "an expired bound must quarantine the store even when this "
-            "call's own await was cancelled while draining the task"
-        )
-        with pytest.raises(ConnectionQuarantinedError):
-            await store._db.commit()
+            started = time.monotonic()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(close_task, timeout=5.0)
+            elapsed = time.monotonic() - started
+
+            assert elapsed < 2.0, (
+                "the cancelled close() must still return once its own bound "
+                "expires, not wait out the unresponsive worker indefinitely"
+            )
+            assert store._connection_quarantined is True, (
+                "an expired bound must quarantine the store even when this "
+                "call's own await was cancelled while draining the task"
+            )
+            with pytest.raises(ConnectionQuarantinedError):
+                await store._db.commit()
+        finally:
+            release.set()
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(wedge_future, timeout=5.0)
+            quarantine_close_task = store._quarantine_close_task
+            assert quarantine_close_task is not None
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(quarantine_close_task, timeout=5.0)
+            deadline = time.monotonic() + 5.0
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            assert not worker_is_alive(conn), (
+                "the aiosqlite worker thread survived past the test -- it is "
+                "not a daemon and would otherwise block interpreter shutdown "
+                "for the rest of the suite"
+            )
     finally:
-        release.set()
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(wedge_future, timeout=5.0)
-        close_task = store._quarantine_close_task
-        assert close_task is not None
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(close_task, timeout=5.0)
-        deadline = time.monotonic() + 5.0
-        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
-            await asyncio.sleep(0.01)
-        assert not worker_is_alive(conn), (
-            "the aiosqlite worker thread survived past the test -- it is "
-            "not a daemon and would otherwise block interpreter shutdown "
-            "for the rest of the suite"
-        )
+        # However the test ends, never leave the worker thread running: it is not a
+        # daemon and would block interpreter exit.
+        await stop_worker(conn)
 
 
 async def test_close_bound_covers_the_access_buffer_flush_too() -> None:
@@ -2641,48 +2776,53 @@ async def test_close_bound_covers_the_access_buffer_flush_too() -> None:
     empty buffer.
     """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, access_tracking_enabled=True, close_timeout_seconds=0.2)
-    store._owns_connection = True
-    await store.ensure_schema()
-    store._access_buffer.record("some-thought-id", now="2026-01-01T00:00:00+00:00")
-    assert len(store._access_buffer) == 1
-
-    wedge_future, release = await _wedge_the_worker_thread(conn)
     try:
-        started = time.monotonic()
-        with pytest.raises(ConnectionQuarantinedError):
-            # The outer wait_for is only a suite-safety net (per the sibling
-            # tests above) -- without the flush bound, this would need it to
-            # actually fire.
-            await asyncio.wait_for(store.close(), timeout=5.0)
-        elapsed = time.monotonic() - started
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, access_tracking_enabled=True, close_timeout_seconds=0.2)
+        store._owns_connection = True
+        await store.ensure_schema()
+        store._access_buffer.record("some-thought-id", now="2026-01-01T00:00:00+00:00")
+        assert len(store._access_buffer) == 1
 
-        # Worst case here is the flush's own bound plus the physical-close
-        # bound run back to back (~0.4s at this test's 0.2s setting) --
-        # comfortably under any margin that would indicate an unbounded
-        # wait slipped through.
-        assert elapsed < 2.0, (
-            "close() must not hang in the access-buffer flush before it "
-            "ever reaches the bounded physical close"
-        )
-        assert store._connection_quarantined is True
-    finally:
-        release.set()
-        with contextlib.suppress(BaseException):
-            await asyncio.wait_for(wedge_future, timeout=5.0)
-        close_task = store._quarantine_close_task
-        if close_task is not None:
+        wedge_future, release = await _wedge_the_worker_thread(conn)
+        try:
+            started = time.monotonic()
+            with pytest.raises(ConnectionQuarantinedError):
+                # The outer wait_for is only a suite-safety net (per the sibling
+                # tests above) -- without the flush bound, this would need it to
+                # actually fire.
+                await asyncio.wait_for(store.close(), timeout=5.0)
+            elapsed = time.monotonic() - started
+
+            # Worst case here is the flush's own bound plus the physical-close
+            # bound run back to back (~0.4s at this test's 0.2s setting) --
+            # comfortably under any margin that would indicate an unbounded
+            # wait slipped through.
+            assert elapsed < 2.0, (
+                "close() must not hang in the access-buffer flush before it "
+                "ever reaches the bounded physical close"
+            )
+            assert store._connection_quarantined is True
+        finally:
+            release.set()
             with contextlib.suppress(BaseException):
-                await asyncio.wait_for(close_task, timeout=5.0)
-        deadline = time.monotonic() + 5.0
-        while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
-            await asyncio.sleep(0.01)
-        assert not worker_is_alive(conn), (
-            "the aiosqlite worker thread survived past the test -- it is "
-            "not a daemon and would otherwise block interpreter shutdown "
-            "for the rest of the suite"
-        )
+                await asyncio.wait_for(wedge_future, timeout=5.0)
+            close_task = store._quarantine_close_task
+            if close_task is not None:
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait_for(close_task, timeout=5.0)
+            deadline = time.monotonic() + 5.0
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            assert not worker_is_alive(conn), (
+                "the aiosqlite worker thread survived past the test -- it is "
+                "not a daemon and would otherwise block interpreter shutdown "
+                "for the rest of the suite"
+            )
+    finally:
+        # However the test ends, never leave the worker thread running: it is not a
+        # daemon and would block interpreter exit.
+        await stop_worker(conn)
 
 
 async def test_cancelled_unwinds_own_closing_rollback_quarantines_and_propagates(
@@ -3046,30 +3186,34 @@ async def test_backfill_children_and_edges_match_on_store_from_scratch() -> None
 
     # Store A: automatic on-store derivation.
     conn_auto = await _fresh_conn()
-    auto_store = SqliteEngravaCore(
-        conn_auto,
-        hooks=StructuralSplitProducer(),
-        derive_gates=DeriveGates(enabled=True),
-    )
-    await auto_store.ensure_schema()
-    await auto_store.create_thought(_source(content=content))
-    auto = await _derived_identity_dump(conn_auto)
-    await conn_auto.close()
+    try:
+        auto_store = SqliteEngravaCore(
+            conn_auto,
+            hooks=StructuralSplitProducer(),
+            derive_gates=DeriveGates(enabled=True),
+        )
+        await auto_store.ensure_schema()
+        await auto_store.create_thought(_source(content=content))
+        auto = await _derived_identity_dump(conn_auto)
+    finally:
+        await conn_auto.close()
 
     # Store B: seam disabled at store time, then explicit backfill.
     conn_back = await _fresh_conn()
-    backfill_store = SqliteEngravaCore(
-        conn_back,
-        hooks=StructuralSplitProducer(),
-        derive_gates=DeriveGates(enabled=False),
-    )
-    await backfill_store.ensure_schema()
-    await backfill_store.create_thought(_source(content=content))
-    assert await _count(conn_back, "SELECT COUNT(*) FROM thought") == 1  # no on-store
-    result = await backfill_store.derive_existing("src-1")
-    assert result == DeriveResult(thought_id="src-1", created=2, reused=0, skipped=0)
-    backfilled = await _derived_identity_dump(conn_back)
-    await conn_back.close()
+    try:
+        backfill_store = SqliteEngravaCore(
+            conn_back,
+            hooks=StructuralSplitProducer(),
+            derive_gates=DeriveGates(enabled=False),
+        )
+        await backfill_store.ensure_schema()
+        await backfill_store.create_thought(_source(content=content))
+        assert await _count(conn_back, "SELECT COUNT(*) FROM thought") == 1  # no on-store
+        result = await backfill_store.derive_existing("src-1")
+        assert result == DeriveResult(thought_id="src-1", created=2, reused=0, skipped=0)
+        backfilled = await _derived_identity_dump(conn_back)
+    finally:
+        await conn_back.close()
 
     assert backfilled == auto
 
@@ -3311,28 +3455,30 @@ async def test_backfill_child_failure_is_isolated_and_journal_valid() -> None:
         [_child("first good"), _child(collide), _child("second good")],
     )
     conn = await _fresh_conn()
-    store = SqliteEngravaCore(
-        conn,
-        hooks=producer,
-        derive_gates=DeriveGates(enabled=False, on_error="log"),
-        journal_enabled=True,
-    )
-    await store.ensure_schema()
-    await store.create_thought(_source(colliding_source_id, content="Body."))
+    try:
+        store = SqliteEngravaCore(
+            conn,
+            hooks=producer,
+            derive_gates=DeriveGates(enabled=False, on_error="log"),
+            journal_enabled=True,
+        )
+        await store.ensure_schema()
+        await store.create_thought(_source(colliding_source_id, content="Body."))
 
-    result = await store.derive_existing(colliding_source_id)
-    assert result == DeriveResult(
-        thought_id=colliding_source_id,
-        created=2,
-        reused=0,
-        skipped=1,
-    )
-    # Source durable; the two good children committed; journal chain intact.
-    assert await store.get_thought(colliding_source_id) is not None
-    assert await _count(conn, "SELECT COUNT(*) FROM thought") == 3
-    integrity = await store.verify_journal()
-    assert integrity.valid
-    await conn.close()
+        result = await store.derive_existing(colliding_source_id)
+        assert result == DeriveResult(
+            thought_id=colliding_source_id,
+            created=2,
+            reused=0,
+            skipped=1,
+        )
+        # Source durable; the two good children committed; journal chain intact.
+        assert await store.get_thought(colliding_source_id) is not None
+        assert await _count(conn, "SELECT COUNT(*) FROM thought") == 3
+        integrity = await store.verify_journal()
+        assert integrity.valid
+    finally:
+        await conn.close()
 
 
 async def test_backfill_raise_in_suspend_window_rolls_back_caller_writes_source_survives() -> None:
@@ -3361,41 +3507,43 @@ async def test_backfill_raise_in_suspend_window_rolls_back_caller_writes_source_
         [_child("first good"), _child(collide), _child("second good")],
     )
     conn = await _fresh_conn()
-    store = SqliteEngravaCore(
-        conn,
-        hooks=producer,
-        derive_gates=DeriveGates(enabled=False, on_error="raise"),
-        journal_enabled=True,
-    )
-    await store.ensure_schema()
-    # The source commits durably BEFORE the window (enabled=False ⇒ no on-store
-    # derivation), so it is not part of the caller transaction opened below.
-    await store.create_thought(_source(colliding_source_id, content="Body."))
+    try:
+        store = SqliteEngravaCore(
+            conn,
+            hooks=producer,
+            derive_gates=DeriveGates(enabled=False, on_error="raise"),
+            journal_enabled=True,
+        )
+        await store.ensure_schema()
+        # The source commits durably BEFORE the window (enabled=False means no on-store
+        # derivation), so it is not part of the caller transaction opened below.
+        await store.create_thought(_source(colliding_source_id, content="Body."))
 
-    # One caller-held transaction: an unrelated write, then a backfill whose second
-    # child collides and (under raise) aborts — the error leaves the window, which
-    # rolls the whole transaction back.
-    async def _unrelated_write_then_failing_backfill() -> None:
-        async with store.suspend_auto_commit():
-            await store.create_thought(_source("unrelated-src", content="unrelated body"))
-            await store.derive_existing(colliding_source_id)
+        # One caller-held transaction: an unrelated write, then a backfill whose second
+        # child collides and (under raise) aborts; the error leaves the window, which
+        # rolls the whole transaction back.
+        async def _unrelated_write_then_failing_backfill() -> None:
+            async with store.suspend_auto_commit():
+                await store.create_thought(_source("unrelated-src", content="unrelated body"))
+                await store.derive_existing(colliding_source_id)
 
-    with pytest.raises(DerivedRecordError):
-        await _unrelated_write_then_failing_backfill()
+        with pytest.raises(DerivedRecordError, match="collides with its source thought"):
+            await _unrelated_write_then_failing_backfill()
 
-    # (a) the caller's unrelated write was rolled back with the failed derivation.
-    assert await store.get_thought("unrelated-src") is None
-    # (b) the source, committed before the window, is unaffected.
-    assert await store.get_thought(colliding_source_id) is not None
-    # (c) no orphan child rows or edges: only the source row survives, and the
-    # first child's row + its DERIVED_FROM edge (persisted but uncommitted in the
-    # window) were rolled back too.
-    assert await _count(conn, "SELECT COUNT(*) FROM thought") == 1
-    assert await _edge_rows(conn) == []
-    # (d) the journal hash-chain remains valid (no torn / half-written entry).
-    integrity = await store.verify_journal()
-    assert integrity.valid
-    await conn.close()
+        # (a) the caller's unrelated write was rolled back with the failed derivation.
+        assert await store.get_thought("unrelated-src") is None
+        # (b) the source, committed before the window, is unaffected.
+        assert await store.get_thought(colliding_source_id) is not None
+        # (c) no orphan child rows or edges: only the source row survives, and the
+        # first child's row + its DERIVED_FROM edge (persisted but uncommitted in the
+        # window) were rolled back too.
+        assert await _count(conn, "SELECT COUNT(*) FROM thought") == 1
+        assert await _edge_rows(conn) == []
+        # (d) the journal hash-chain remains valid (no torn / half-written entry).
+        integrity = await store.verify_journal()
+        assert integrity.valid
+    finally:
+        await conn.close()
 
 
 # --- Non-LLM demo + first-classness ----------------------------

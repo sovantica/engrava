@@ -16,7 +16,6 @@ accidentally rebuilding an in-memory cache per call) would trip them.
 
 from __future__ import annotations
 
-import asyncio
 import statistics
 import time
 from typing import TYPE_CHECKING
@@ -34,6 +33,7 @@ from engrava import (
     ThoughtVisibility,
 )
 from engrava.infrastructure.sqlite.engrava_core import _compute_content_hash
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -163,7 +163,7 @@ async def test_concurrent_dedup_completes_within_reasonable_time(
     content = "Concurrent perf observation reused across all tasks."
     fan_out = 200
     start = time.perf_counter()
-    await asyncio.gather(
+    await gather_structured(
         *[
             store.create_thought(
                 _make_thought(f"perf-conc-{i}", content=content),

@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 
 _DEFAULT_WAIT_SECONDS = 5.0
 
@@ -79,7 +79,9 @@ async def stop_worker(
     if not thread.is_alive():
         return
     if isinstance(conn, threading.Thread):
-        conn._stop_running()
+        # ``_stop_running`` exists only on aiosqlite's own ``Thread`` subclass (up to 0.21),
+        # which the ``isinstance`` check above cannot tell a type checker from a plain one.
+        cast("Any", conn)._stop_running()
     else:
         stopped = conn.stop()
         if stopped is not None:

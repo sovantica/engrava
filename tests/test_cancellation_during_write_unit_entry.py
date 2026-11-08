@@ -73,7 +73,7 @@ async def _cancel_while_queued(
 
     """
     conn = store._db
-    with parked(conn, starts(match_sql)) as watch:
+    async with parked(conn, starts(match_sql)) as watch:
         task = run_in_task(call())
         await cancel_while_queued(task, watch)
         outcome = await outcome_of(task)

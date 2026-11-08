@@ -41,6 +41,7 @@ from engrava import (
 )
 from engrava.config import ConfigError, _parse_journal
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -456,7 +457,7 @@ class TestJournalWriterRestart:
         w1 = JournalWriter(db)
         w2 = JournalWriter(db)
 
-        entries = await asyncio.gather(
+        entries = await gather_structured(
             w1.append("INSERT_THOUGHT", "t-001", {"before": None, "after": {}}),
             w2.append("INSERT_THOUGHT", "t-002", {"before": None, "after": {}}),
         )

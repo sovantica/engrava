@@ -452,6 +452,14 @@ _NESTING_CONSTRUCTS: tuple[tuple[str, str], ...] = (
         "try:\n    pass\nfinally:\n    from engrava import DoesNotExistAtAll\n",
     ),
     (
+        "except* handler body",
+        "try:\n    pass\nexcept* Exception:\n    from engrava import DoesNotExistAtAll\n",
+    ),
+    (
+        "try body under except*",
+        "try:\n    from engrava import DoesNotExistAtAll\nexcept* Exception:\n    pass\n",
+    ),
+    (
         "match case body",
         "match 1:\n    case _:\n        from engrava import DoesNotExistAtAll\n",
     ),
@@ -478,6 +486,53 @@ def test_walker_finds_a_dead_import_in_every_statement_body_construct(
 ) -> None:
     resolution = resolve_imports(_synthetic_block(body))
     assert resolution.has_dead_imports, f"a dead import nested inside a {label} was not found"
+
+
+# ``ast.Interactive`` is what ``ast.parse(..., mode="single")`` returns; the
+# table above is parsed in the default ``exec`` mode and never produces one, so
+# this statement is parsed separately.
+_INTERACTIVE_IMPORT = "from engrava import DoesNotExistAtAll\n"
+
+
+def _types_directly_holding_an_import(
+    source: str,
+    *,
+    mode: str = "exec",
+) -> set[type[ast.AST]]:
+    """Return the exact class of every node that has an import statement as a direct child."""
+    return {
+        type(node)
+        for node in ast.walk(ast.parse(source, mode=mode))
+        if any(
+            isinstance(child, (ast.Import, ast.ImportFrom)) for child in ast.iter_child_nodes(node)
+        )
+    }
+
+
+def test_statement_body_containers_are_the_types_that_hold_an_import() -> None:
+    """The reviewed container tuple equals what the nesting snippets actually show.
+
+    ``_STATEMENT_BODY_CONTAINERS`` is a hand-reviewed list that the walker never
+    consults, so a node type moved out of it, or added to it, changes nothing
+    the other tests can see. This derives the set from behaviour instead: it
+    parses every snippet in ``_NESTING_CONSTRUCTS`` (plus the ``mode="single"``
+    case, which yields ``ast.Interactive``) and records the class of the node
+    that directly holds the import. A container no snippet demonstrates, or a
+    holder missing from the tuple, fails here.
+    """
+    demonstrated: set[type[ast.AST]] = set()
+    for _label, body in _NESTING_CONSTRUCTS:
+        demonstrated |= _types_directly_holding_an_import(body)
+    demonstrated |= _types_directly_holding_an_import(_INTERACTIVE_IMPORT, mode="single")
+
+    reviewed = set(_STATEMENT_BODY_CONTAINERS)
+    held_but_not_listed = sorted(cls.__name__ for cls in demonstrated - reviewed)
+    listed_but_never_held = sorted(cls.__name__ for cls in reviewed - demonstrated)
+    assert demonstrated == reviewed, (
+        f"node types that hold an import but are not in _STATEMENT_BODY_CONTAINERS: "
+        f"{held_but_not_listed}; types listed there that no snippet shows holding one: "
+        f"{listed_but_never_held}"
+    )
 
 
 def _leaf_ast_node_types() -> list[type[ast.AST]]:

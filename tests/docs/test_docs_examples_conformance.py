@@ -242,8 +242,8 @@ def test_documented_interface_equals_the_shipped_one(row: ConformanceBlock) -> N
 
 def test_conformance_rows_are_the_behaviour_asserted_blocks() -> None:
     """The three conformance blocks are in ``BEHAVIOUR_BLOCKS`` and not in ``COMPILE_ONLY``."""
-    behaviour = {(rel, anchor) for rel, anchor in BEHAVIOUR_BLOCKS}
-    compile_only = {(rel, anchor) for rel, anchor, _reason, _note in COMPILE_ONLY}
+    behaviour = {(rel, anchor) for rel, anchor, _digest in BEHAVIOUR_BLOCKS}
+    compile_only = {(rel, anchor) for rel, anchor, _reason, _note, _digest in COMPILE_ONLY}
     for row in CONFORMANCE_BLOCKS:
         assert (row.path, row.anchor) in behaviour
         assert (row.path, row.anchor) not in compile_only

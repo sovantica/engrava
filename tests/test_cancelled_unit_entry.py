@@ -133,7 +133,7 @@ async def test_a_call_cancelled_on_its_queued_entry_leaves_nothing_open(
     async with store_on_file(path, **case.options) as (conn, store):
         await case.seed(store)
         before = durable_rows(path, case.table)
-        with parked(conn, case.match) as watch:
+        async with parked(conn, case.match) as watch:
             task = run_in_task(case.call(store))
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -192,7 +192,7 @@ async def test_a_deduplicating_call_cancelled_on_its_queued_entry_in_an_empty_wi
                 observed["in_transaction"] = conn.in_transaction
                 observed["lock_is_free"] = another_connection_can_take_the_write_lock(path)
 
-        with parked(conn, case.match) as watch:
+        async with parked(conn, case.match) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             released.set()
@@ -230,7 +230,7 @@ async def test_a_savepoint_queued_inside_a_callers_transaction_is_not_left_behin
                 except sqlite3.OperationalError as error:
                     observed["probe"] = str(error)
 
-        with parked(conn, starts("SAVEPOINT"), nth=2) as watch:
+        async with parked(conn, starts("SAVEPOINT"), nth=2) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             gate_open.set()

@@ -18,7 +18,6 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -30,6 +29,7 @@ from engrava.config import DreamingConfig, DreamingGates, EdgeCreationConfig
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -589,7 +589,7 @@ class TestPromoteConcurrentSafe:
         ext_a = DreamingExtension(config=cfg)
         ext_b = DreamingExtension(config=cfg)
 
-        result_a, result_b = await asyncio.gather(
+        result_a, result_b = await gather_structured(
             ext_a.run_consolidation(store, current_cycle=1),
             ext_b.run_consolidation(store, current_cycle=1),
         )

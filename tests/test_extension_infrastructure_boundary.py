@@ -71,6 +71,7 @@ from engrava.extensions import dreaming_signals as legacy_signals
 from engrava.infrastructure.sqlite import centroid as legacy_centroid
 
 if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
     from types import ModuleType
 
 
@@ -159,7 +160,11 @@ def test_legacy_and_top_level_imports_reexport_inward_objects() -> None:
     assert legacy_signals.DEFAULT_SIGNALS is inward_dreaming.DEFAULT_SIGNALS
     assert legacy_centroid.compute_centroid is inward_dreaming.compute_centroid
     assert legacy_centroid.CENTROID_MODEL_NAME == inward_dreaming.CENTROID_MODEL_NAME
-    assert dreaming_extension.ConsolidationResult is inward_dreaming.ConsolidationResult
+    # ``engrava.extensions.dreaming`` defines no ``__all__``, so a type checker does not
+    # see ``ConsolidationResult`` as one of its attributes; the runtime lookup is the
+    # identity the legacy path promises.
+    consolidation_result = "ConsolidationResult"
+    assert getattr(dreaming_extension, consolidation_result) is inward_dreaming.ConsolidationResult
     top_level_exports = (
         "ActionOutcomeSignal",
         "ConfidenceSignal",
@@ -338,8 +343,8 @@ def _extension_crossings(graph: dict[str, set[str]]) -> set[tuple[str, str]]:
 
 def _describe_boundary_drift(
     graph: dict[str, set[str]],
-    unexpected: set[tuple[str, str]],
-    stale: set[tuple[str, str]],
+    unexpected: AbstractSet[tuple[str, str]],
+    stale: AbstractSet[tuple[str, str]],
 ) -> str:
     lines = [
         f"new infrastructure -> extension edge: {source} -> {target}"
@@ -593,14 +598,15 @@ def test_vector_sqlite_vec_alias_is_the_same_module_object() -> None:
     assert old is new
     assert sys.modules[_OLD_VECTOR_MODULE_NAME] is sys.modules[_NEW_VECTOR_MODULE_NAME]
 
-    # The "from <old path> import <symbol>" form resolves to the same object
-    # a caller gets from the new path.
-    from engrava.extensions.vector_sqlite_vec import SqliteVecSearchBackend as OldBackend
+    # What a "from <old path> import <symbol>" statement reads resolves to the same
+    # object a caller gets from the new path. The old path is a runtime ``sys.modules``
+    # alias a type checker cannot see, so it is read by attribute.
     from engrava.infrastructure.sqlite.vector_sqlite_vec import (
         SqliteVecSearchBackend as NewBackend,
     )
 
-    assert OldBackend is NewBackend
+    symbol = "SqliteVecSearchBackend"
+    assert getattr(old, symbol) is NewBackend
 
 
 @pytest.mark.filterwarnings("ignore:engrava.extensions.vector_sqlite_vec is deprecated")

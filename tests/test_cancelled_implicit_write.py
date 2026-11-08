@@ -129,7 +129,7 @@ async def test_an_implicit_write_cancelled_on_its_queued_statement_leaves_nothin
     async with store_on_file(path, **case.options) as (conn, store):
         await case.seed(store)
         before = durable_rows(path, case.table)
-        with parked(conn, starts(case.match)) as watch:
+        async with parked(conn, starts(case.match)) as watch:
             task = run_in_task(case.call(store))
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -165,7 +165,7 @@ async def test_a_batch_cut_short_by_a_trigger_is_not_kept_in_part(tmp_path: Path
         finally:
             setup.close()
         before = durable_rows(path, _ACCESS)
-        with parked(conn, starts(_BATCH_UPDATE)) as watch:
+        async with parked(conn, starts(_BATCH_UPDATE)) as watch:
             task = run_in_task(store.flush_access_buffer())
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -198,7 +198,7 @@ async def test_inside_a_window_that_catches_the_cancellation_the_completed_write
                 with contextlib.suppress(asyncio.CancelledError):
                     await store.record_access("t-1")
 
-        with parked(conn, starts(_SINGLE_UPDATE)) as watch:
+        async with parked(conn, starts(_SINGLE_UPDATE)) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -225,7 +225,7 @@ async def test_inside_a_window_that_lets_the_cancellation_propagate_nothing_is_k
                 await store.create_thought(thought("w-1"))
                 await store.record_access("t-1")
 
-        with parked(conn, starts(_SINGLE_UPDATE)) as watch:
+        async with parked(conn, starts(_SINGLE_UPDATE)) as watch:
             task = run_in_task(window())
             await cancel_while_queued(task, watch)
             outcome = await outcome_of(task)
@@ -323,7 +323,7 @@ async def test_a_close_with_a_silent_worker_gives_the_cancelled_flush_one_more_b
     ):
         store._owns_connection = True
         await _seed_two_buffered(store)
-        with parked(conn, starts(_BATCH_UPDATE)) as watch:
+        async with parked(conn, starts(_BATCH_UPDATE)) as watch:
             closing = run_in_task(store.close())
             await watch.wait_queued(closing)
             started = time.monotonic()
