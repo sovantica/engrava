@@ -774,9 +774,10 @@ it); a `close()` whose bound expired raises `ConnectionQuarantinedError` itself.
 newly-admitted public operation raises `ConnectionQuarantinedError`. This
 includes a writer already queued on the failed window's lock: it cannot commit
 that window's abandoned writes. Retirement does not wait for physical close,
-which may fail or remain pending; a concurrent owned `close()` shares that same
-physical-close task under its existing bound. A separately retained caller-owned
-raw connection is outside the core admission guarantee.
+which may fail or remain pending; a concurrent `close()`, on an owned store or on
+one built with the manual constructor, shares that same physical-close task under
+its existing bound. A separately retained caller-owned raw connection is outside
+the core admission guarantee.
 
 Close the old store, open a new one, and inspect durable state before deciding
 what to repeat:
@@ -805,6 +806,17 @@ Do not retry against the quarantined instance, including through its journal.
 Quarantine detaches the real connection and schedules its best-effort close even
 when the store was built with the manual constructor. Any external reference to
 that same connection must still be treated as revoked and discarded.
+
+On a store built with the manual constructor, `close()` closes nothing itself, but
+it waits for the close quarantine started, for at most `close_timeout_seconds`
+(the same wait an owned store's `close()` makes), and raises
+`ConnectionQuarantinedError` when that wait expires. Close your own reference to
+the connection only once `close()` has finished its wait: on aiosqlite 0.22 two
+overlapping closes of one connection never return, so after a
+`ConnectionQuarantinedError` from `close()` leave the connection to quarantine's
+close, and after a cancellation of it call `close()` again before closing the
+connection. See
+[Deployment](deployment.md#graceful-shutdown) for the shutdown shape.
 
 ## Idempotency and convergence
 

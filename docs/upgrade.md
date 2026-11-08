@@ -1559,6 +1559,29 @@ active REFLECTION centroids, so a later dreaming run can form different dream ed
 reads those edges, different or no new REFLECTIONs. A centroid already stored changes only when it is re-bound. A
 provider that returns unit-length vectors is unaffected.
 
+**Behaviour change: `close()` on a store built with the manual constructor waits for the close a quarantine started.**
+
+**Who is affected.** Code that builds `SqliteEngravaCore(conn)` over its own connection and calls `store.close()`,
+or leaves `async with store:`, after the store was quarantined. Nobody else: a store that never quarantined, and a
+store that owns its connection (`from_config`, `open_store`, `EngravaManager`), close as before.
+
+**What changed.** Quarantine closes the connection of a manual-constructor store too, even though it is yours.
+`close()` used to return at once with that close still running. It now waits for it, for at most
+`close_timeout_seconds` (30 seconds by default), as `close()` on an owned store does, and raises
+`ConnectionQuarantinedError` when the wait expires. A failure of that close is not raised by this call. On aiosqlite
+0.22 a close of the connection that you issue while quarantine's close is running never returns, so the order is
+now: close the store, then close the connection once `store.close()` has finished its wait. After a
+`ConnectionQuarantinedError` from `store.close()` leave the connection to quarantine's close, and after a
+cancellation of it call `store.close()` again before closing the connection. Leaving `async with aiosqlite.connect(...)` closes the connection unconditionally, so the snippets in
+[Deployment: Graceful shutdown](deployment.md#graceful-shutdown), the [API reference](api-reference.md#sqliteengravacore)
+and the [extension guide](extensions.md#using-hooks) close the store first and the connection after it.
+
+**What you see.** A `close()` after a quarantine takes as long as the close of your connection takes, up to
+`close_timeout_seconds`, where it used to return at once, and it can raise `ConnectionQuarantinedError`. A shutdown
+that closes the connection without closing the store first, or after `store.close()` raised
+`ConnectionQuarantinedError`, or was cancelled and not called again, can still hang on aiosqlite 0.22; see
+[Known limitations](known-limitations.md#aiosqlite-proxy-architecture).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

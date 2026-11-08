@@ -2897,8 +2897,10 @@ class SqliteEngravaCore:
         failure never blocks the close, and neither does a cancellation
         arriving while the flush is in flight, nor does the flush's own
         bound expiring — see the bounded-wait paragraph below), then closes
-        the connection when this instance owns it. No-op on the connection
-        when it is caller-managed (i.e. created via the manual constructor).
+        the connection when this instance owns it. On a caller-managed
+        connection (i.e. created via the manual constructor) it closes
+        nothing itself: it only waits for a physical close that a quarantine
+        has already started, if there is one, as the next paragraphs say.
 
         **Coordinates with a concurrent or prior quarantine.**
         :meth:`_quarantine_connection` schedules its own physical close of
@@ -2913,6 +2915,17 @@ class SqliteEngravaCore:
         caller's future unresolved forever. Only one physical close is ever
         entered, whichever caller (this one, or quarantine) gets there
         first.
+
+        **A caller-managed store joins that close too.** Quarantine closes the
+        real connection even when the store was built on the caller's own
+        connection, and on aiosqlite 0.22 a ``close()`` of that connection by
+        the caller that overlaps quarantine's never returns. So on a
+        caller-managed store this call waits for the close quarantine started,
+        in the piggybacking branch below and under the same bound, and a
+        caller closes its own connection only after this call returned
+        normally. This call never starts a physical close of its own on such
+        a store, and a store with no quarantine close in flight is left as it
+        was: nothing is waited for and the connection stays open and usable.
 
         **Both branches drain the task under :meth:`_drain_shielded`,
         symmetrically** — the branch that creates the task is not exempt
@@ -3048,9 +3061,10 @@ class SqliteEngravaCore:
         Raises:
             ConnectionQuarantinedError: When this call's own wait for the
                 worker exceeds :attr:`_close_timeout_seconds` before a
-                cancellation of this call does. The store is unusable from
-                this point on regardless of whether the worker eventually
-                does answer.
+                cancellation of this call does. On a caller-managed store
+                that is the wait for the close a quarantine started. The
+                store is unusable from this point on regardless of whether
+                the worker eventually does answer.
             CorruptRecordError: When the access-buffer flush (an overridable
                 method), or the close of an owned embedding provider, read a
                 damaged stored record. The close itself still ran; a
@@ -3095,7 +3109,9 @@ class SqliteEngravaCore:
                     pending_corrupt_record = error
                 except Exception:  # noqa: BLE001
                     logger.debug("access-buffer flush on close failed; counts are best-effort")
-            if self._owns_connection:
+            # A caller-managed store joins only: it never starts a physical close of its
+            # own, so it enters this block only for a close a quarantine already started.
+            if self._owns_connection or self._quarantine_close_task is not None:
                 task, is_new_task = self._resolve_close_task()
                 cancel_error = await self._drain_shielded(
                     task, timeout_seconds=self._close_timeout_seconds

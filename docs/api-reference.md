@@ -120,13 +120,15 @@ Give each concurrent task its own store, or share one store.
 import aiosqlite
 from engrava import SqliteEngravaCore
 
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect(":memory:") as conn:
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
+# Abbreviated for brevity: see "Graceful shutdown" in deployment.md for the
+# full shape, which also handles a failure. Close the store, then the
+# connection, and only once store.close() has returned normally.
+conn = await aiosqlite.connect(":memory:")
+conn.row_factory = aiosqlite.Row
+store = SqliteEngravaCore(conn)
+await store.ensure_schema()
+await store.close()
+await conn.close()
 
 # Or, config-driven (opens and owns the connection):
 async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
@@ -636,7 +638,7 @@ result = await store.recall(
 | `await verify_embedding_model()` | `None` | Raise `EmbeddingModelMismatchError` if the stored model lock disagrees with the configured provider |
 | `async with store.suppress_access_tracking():` | context manager | Suppress implicit retrieval-access buffering inside the current async task; nestable and concurrency-safe, with no effect when access tracking is disabled. Used by internal maintenance and read-only views so their reads do not inflate the frequency signal. |
 | `async with store.suspend_auto_commit():` | context manager | Defer per-call commits so a block of writes commits once; an escaping error attempts rollback. A failed rollback quarantines this store before another writer can enter, preserving the body exception with the rollback error as cause; an interrupt or `CancelledError` the rollback raises itself takes precedence. Short of that, a cancellation of the caller during the rollback replaces an ordinary body error, never a `KeyboardInterrupt` or `SystemExit`. See [Transaction context behavior](error-handling.md#transaction-context-behavior). Holds a task-reentrant lock for its duration: a *different* task's write waits for the window to close rather than joining its transaction; the *same* task's own nested writes (and nested windows) proceed normally. See [Concurrency](concurrency.md#suspend_auto_commit-is-a-real-exclusive-window) |
-| `await close()` | `None` | Close the owned connection (only when the store opened it via `from_config`) |
+| `await close()` | `None` | Close the owned connection (only when the store opened it via `from_config`). On a store built with the manual constructor it closes nothing, except that after a quarantine it waits, for at most `close_timeout_seconds`, for the close the quarantine started of your connection, and raises `ConnectionQuarantinedError` if that wait expires. If `close()` raised `ConnectionQuarantinedError`, leave your own connection to quarantine's close; after a cancellation call `close()` again before closing it; otherwise close it after `close()` has returned or raised. See [Graceful shutdown](deployment.md#graceful-shutdown) |
 
 **Read-only health counters** (plain properties, not `await`, not in the metrics
 snapshot): `store.fts_match_failure_count` and `store.vector_arm_degradation_count`

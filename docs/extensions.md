@@ -71,15 +71,17 @@ import aiosqlite
 from engrava import SqliteEngravaCore
 
 hooks = MyHooks()
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect("my.db") as conn:
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, hooks=hooks)
-    await store.ensure_schema()
-    # on_store / on_retrieve now run during CRUD; decay_function runs only when
-    # this store executes an enabled Memory Hygiene pass.
+# Abbreviated for brevity: see "Graceful shutdown" in deployment.md for the
+# full shape, which also handles a failure. Close the store, then the
+# connection, and only once store.close() has returned normally.
+conn = await aiosqlite.connect("my.db")
+conn.row_factory = aiosqlite.Row
+store = SqliteEngravaCore(conn, hooks=hooks)
+await store.ensure_schema()
+# on_store / on_retrieve now run during CRUD; decay_function runs only when
+# this store executes an enabled Memory Hygiene pass.
+await store.close()
+await conn.close()
 ```
 
 ## Default Hooks
@@ -283,14 +285,16 @@ applied automatically during `ensure_schema()`:
 import aiosqlite
 from engrava import SqliteEngravaCore
 
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect("my.db") as db:
-    db.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(db, manifests=[manifest])
-    await store.ensure_schema()
-    # migrations/001_initial.sql and 002_add_tags.sql are now applied
+# Abbreviated for brevity: see "Graceful shutdown" in deployment.md for the
+# full shape, which also handles a failure. Close the store, then the
+# connection, and only once store.close() has returned normally.
+db = await aiosqlite.connect("my.db")
+db.row_factory = aiosqlite.Row
+store = SqliteEngravaCore(db, manifests=[manifest])
+await store.ensure_schema()
+# migrations/001_initial.sql and 002_add_tags.sql are now applied
+await store.close()
+await db.close()
 ```
 
 Or use the opt-in discovery helper to load all installed extensions into a

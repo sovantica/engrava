@@ -145,12 +145,63 @@ only closes a connection it **owns**:
   ```
 
 - **Manual `SqliteEngravaCore(conn)` (caller-managed connection).** The store does
-  **not** own your connection, so `store.close()` is a **no-op** here: *you* must
-  close the connection you created:
+  **not** own your connection, so `store.close()` never closes it: *you* close the
+  connection you created, after the store. On a store that has not quarantined,
+  `store.close()` flushes access tracking and returns. After a quarantine it also
+  waits, for at most `close_timeout_seconds`, for the close that quarantine
+  started of your connection (quarantine closes it even though it is yours, see
+  [Terminal connection quarantine](error-handling.md#terminal-connection-quarantine)),
+  and raises `ConnectionQuarantinedError` if that close has not finished by then.
+  That is why the order matters: on aiosqlite 0.22 a close of a connection issued
+  while another close of it is running never returns. When `store.close()`
+  returns, or raises any other `Exception` (a `CorruptRecordError` the flush met,
+  say), that wait has finished, and closing the connection is safe. When it raised
+  `ConnectionQuarantinedError`, quarantine's close may still be running, so leave
+  the connection to it. A cancellation does not say whether one is running, so the
+  helper calls `store.close()` once more: that call joins a close in flight, under
+  the same bound, and does nothing on a store with none. The connection is then
+  closed or left by the same rule, and the cancellation is raised either way. If
+  that retry is cancelled too, the cancellation propagates and the connection is
+  left open with its worker running: close it yourself afterwards, with the same
+  helper:
 
   ```python
+  import asyncio
+  import contextlib
+
   import aiosqlite
-  from engrava import SqliteEngravaCore
+  from engrava import ConnectionQuarantinedError, SqliteEngravaCore
+
+
+  async def close_store_then_connection(
+      store: SqliteEngravaCore, conn: aiosqlite.Connection
+  ) -> None:
+      try:
+          await store.close()
+      except ConnectionQuarantinedError:
+          # Quarantine's own close of conn is still running: leave conn to it.
+          raise
+      except Exception:
+          # close() has finished its wait, so conn is safe to close.
+          await conn.close()
+          raise
+      except asyncio.CancelledError:
+          # A cancellation does not say whether a quarantine's close is running.
+          # Another close() joins one that is, and does nothing on a store with
+          # none, so conn is closed or left by the same rule. The cancellation
+          # is what propagates, in every case.
+          close_conn = True
+          try:
+              await store.close()
+          except ConnectionQuarantinedError:
+              close_conn = False  # still running: leave conn to it
+          except Exception:  # noqa: BLE001 - the cancellation is what propagates
+              pass
+          if close_conn:
+              with contextlib.suppress(Exception):
+                  await conn.close()
+          raise
+      await conn.close()  # store.close() returned normally
 
 
   async def run_with_manual_connection() -> None:
@@ -158,26 +209,31 @@ only closes a connection it **owns**:
       conn.row_factory = aiosqlite.Row
       store = SqliteEngravaCore(conn)
       try:
-          ...
+          await store.ensure_schema()  # your work with the store goes here
       except BaseException:
-          # A failure above is what the caller needs to see; a close failure in
-          # this cleanup is secondary, so it is reported rather than allowed to
-          # replace it.
+          # A failure above is what the caller needs to see; a failure to close is
+          # secondary, so it is reported rather than allowed to replace it.
           try:
-              await conn.close()
+              await close_store_then_connection(store, conn)
           except Exception as exc:  # noqa: BLE001 - never replace the real error
-              print(f"warning: failed to close the database connection: {exc}")
+              print(f"warning: failed to close the store or its connection: {exc}")
           raise
       else:
-          await conn.close()  # the caller owns and closes the connection
+          await close_store_then_connection(store, conn)
   ```
 
-  A bare `async with aiosqlite.connect(...) as conn:` looks like a shortcut
-  for this, but `aiosqlite.Connection.__aexit__` is an unconditional `await
-  close()`: if the block above raised, a close failure there replaces the
-  real error instead of the caller ever seeing it. Use the explicit
-  `try`/`except`/`else` shape above whenever a close failure must never hide
-  the original one.
+  A `ConnectionQuarantinedError` propagates out of the helper without closing the
+  connection. A cancellation propagates after the retry above, and leaves the
+  connection open only when the retry expires or is cancelled itself.
+
+  A bare `async with aiosqlite.connect(...) as conn:` is not a substitute for
+  this shape. `aiosqlite.Connection.__aexit__` is an unconditional `await
+  close()`, so it closes the connection even after `store.close()` raised
+  `ConnectionQuarantinedError` or was cancelled, which can hang on aiosqlite 0.22
+  (see [known limitations](known-limitations.md#aiosqlite-proxy-architecture)),
+  and if the block raised, a close failure there replaces the real error instead
+  of the caller ever seeing it. `async with store:` nested inside it has the same
+  problem. Use the explicit shape above.
 
   A connection handed to the store must not be used by another task while a
   store call is in flight, because the store commits and rolls back on that
@@ -219,7 +275,9 @@ Wire whichever applies into your framework's shutdown hook (e.g. FastAPI
 
 `store.close()` waits for the background worker to finish whatever it was
 doing before it can close the connection: including flushing buffered
-access-tracking data first, when that feature is on. Those are two separate
+access-tracking data first, when that feature is on. (On a caller-managed
+connection it closes nothing itself, but it waits out the same flush, and the
+close a quarantine started when there is one.) Those are two separate
 waits, each bounded on its own by `close_timeout_seconds` (30 seconds by
 default; tune it on `from_config()` / the manual constructor) rather than
 open-ended (a flush cut short gets one more such bound to settle its queued
@@ -235,9 +293,10 @@ consequence if either one expires:**
   telemetry that self-heals from a lost flush) and quarantines nothing.
   If it does not, the flush quarantines the store with the reason
   `flush_access_buffer could not settle its UPDATE`, and `close()` goes on
-  to the physical close, which that quarantine has already started.
+  to wait for the physical close, which that quarantine has already started,
+  on a caller-managed connection too.
   Otherwise `close()` goes on to attempt the physical close afterwards on an
-  owned connection.
+  owned connection; a caller-managed store has none of its own to attempt.
 - **The physical-close wait's bound expiring** has a lasting consequence
   too, as the flush's recovery running out does: the store is left
   permanently unusable (every further operation on it raises
@@ -251,15 +310,19 @@ consequence if either one expires:**
 
 A worker that never answers at all can therefore make one `close()` call on
 an owned connection wait up to *three times* `close_timeout_seconds` (90
-seconds at the default), and up to *four times* (120 seconds) for a store that
-owns an embedding provider, whose close is awaited for one more bound and can
-itself never finish, before returning: up to the full bound stuck in the
-flush, up to the full bound again while the cancelled flush waits for its
-queued statement (which quarantines the store if the worker is still silent),
-then up to the full bound again stuck in the physical close. With access
+seconds at the default), and so can a call on a caller-managed connection whose
+flush quarantines the store. A store that owns an embedding provider can wait up
+to *four times* (120 seconds), because its close is awaited for one more bound
+and can itself never finish. The three waits are, in turn: up to the full bound
+stuck in the flush, up to the full bound again while the cancelled flush waits
+for its queued statement (which quarantines the store if the worker is still
+silent), then up to the full bound again stuck in the physical close, which on
+a caller-managed connection is the close that quarantine started. With access
 tracking off there is no flush, and the wait is up to the one bound of the
 physical close, or up to two bounds when the store owns an embedding provider (the
-physical close, then the provider close). Either way, a caller closing a store whose worker has
+physical close, then the provider close); a caller-managed store waits for a
+physical close only after a quarantine has started one, and it owns no provider.
+Either way, a caller closing a store whose worker has
 stopped responding still gets control back instead of hanging forever, just
 not within a single `close_timeout_seconds` window.
 

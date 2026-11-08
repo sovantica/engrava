@@ -150,6 +150,18 @@ This has implications:
   (see [Concurrency](concurrency.md)). Keep transactions short.
 - **WAL mode** is used by default for concurrent read access. Writes are
   serialized by SQLite's single-writer lock.
+- **Two overlapping closes of one connection never return on aiosqlite 0.22.**
+  The later close stays pending for good; aiosqlite 0.20 and 0.21 return from
+  both. A store built on your own connection (the manual constructor) can have a
+  close of it running that you did not start: quarantine closes that connection
+  too. `store.close()` waits for that close, so closing your connection after a
+  `store.close()` that returned normally is safe. You can still hang if you close
+  the connection without closing the store first, or after `store.close()` raised
+  `ConnectionQuarantinedError`, or was cancelled and not called again, because
+  quarantine's close may still be running. Leaving `async with
+  aiosqlite.connect(...)` is such a close. In those cases leave the connection to
+  quarantine's close, and after a cancellation call `store.close()` again first.
+  See [Graceful shutdown](deployment.md#graceful-shutdown).
 
 ## sqlite-vec Pre-v1 Status
 

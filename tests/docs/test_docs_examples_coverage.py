@@ -418,7 +418,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
             "migration files named by a package-relative path, which resolve only against an "
             "importable package that contains hooks_class; a class defined in a script has none"
         ),
-        "c7956421d181e291",
+        "52198cebefda1658",
     ),
     (
         "docs/guides/agent-memory.md",

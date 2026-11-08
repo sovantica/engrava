@@ -151,6 +151,34 @@ SqliteEngravaCore.__aexit__ = _aexit_then_record
 """
 
 
+#: Records, in ``events``, each ``SqliteEngravaCore.close`` and each
+#: ``aiosqlite.Connection.close`` a block makes, in order, so a row can check that a manual
+#: store is closed before its connection.
+_RECORD_CLOSE_ORDER = """
+import aiosqlite
+
+from engrava import SqliteEngravaCore
+
+events = []
+_store_close = SqliteEngravaCore.close
+_connection_close = aiosqlite.Connection.close
+
+
+async def _recording_store_close(self):
+    events.append("store.close")
+    return await _store_close(self)
+
+
+async def _recording_connection_close(self):
+    events.append("connection.close")
+    return await _connection_close(self)
+
+
+SqliteEngravaCore.close = _recording_store_close
+aiosqlite.Connection.close = _recording_connection_close
+"""
+
+
 def _exercise_before_close(target: str) -> str:
     """Return the prelude that runs ``exercise`` on the first ``target`` a block closes."""
     return f"from engrava import {target}\n" + _EXERCISE_BEFORE_CLOSE.replace("{target}", target)
@@ -396,23 +424,24 @@ assert sorted(p.name for p in Path("data").iterdir()) == ["agent-a.db", "agent-b
     PromotedBlock(
         path="docs/api-reference.md",
         anchor="schema already applied by from_config",
-        digest="f30045fd07f75be0",
+        digest="a422ecea460e93c8",
         shape=Shape.EXERCISED,
         covers=(
-            "builds a store over a caller-owned connection and a config-driven store; the "
-            "caller-owned connection and the owned one are both closed on exit, and from_config "
-            "applied the schema"
+            "builds a store over a caller-owned connection, closes the store and then that "
+            "connection, and builds a config-driven store; the caller-owned connection and the "
+            "owned one are both closed on exit, and from_config applied the schema"
         ),
-        prelude=_HELPERS,
+        prelude=_HELPERS + _RECORD_CLOSE_ORDER,
         checks="""
 import sqlite3
 
+assert events[:2] == ["store.close", "connection.close"], events
 try:
     await conn.execute("SELECT 1")
 except ValueError:
     pass
 else:
-    raise AssertionError("the caller-owned connection is still open after async with")
+    raise AssertionError("the caller-owned connection is still open after the block")
 await assert_closed(store)
 assert sqlite3.connect("engrava.db").execute("SELECT count(*) FROM thought").fetchone() == (0,)
 """,
@@ -844,14 +873,23 @@ await store.close()
     ),
     PromotedBlock(
         path="docs/deployment.md",
-        anchor="the caller owns and closes the connection",
-        digest="884dcd7a41a3cffe",
+        anchor="async def close_store_then_connection",
+        digest="331f0e67027eee41",
         shape=Shape.EXERCISED,
         covers=(
-            "calls run_with_manual_connection and checks it opened one connection and closed "
-            "it; the except branch cannot run because the try body is a placeholder"
+            "runs run_with_manual_connection on its success path and, with the try body made to "
+            "fail, on its except path: the store is closed and then the connection, once each; "
+            "when the store's close raises ConnectionQuarantinedError or is cancelled the "
+            "connection is not closed, on both paths; when it raises any other Exception the "
+            "connection is closed and the error still propagates (the body's own error from "
+            "the except path, with the close error reported); a failing connection close is "
+            "reported, not raised, on the except path; after a cancellation the store's close "
+            "is called once more, and the connection is closed or left by the same rule, the "
+            "cancellation propagating in every case, even when closing the connection fails"
         ),
-        prelude="""
+        prelude=_CAPTURE_PRINT
+        + _RECORD_CLOSE_ORDER
+        + """
 import aiosqlite
 
 opened = []
@@ -867,30 +905,192 @@ def recording_connect(*args, **kwargs):
 aiosqlite.connect = recording_connect
 """,
         checks="""
+import asyncio
 from pathlib import Path
 
-await run_with_manual_connection()
-assert len(opened) == 1
-try:
-    await opened[0].execute("SELECT 1")
-except ValueError:
-    pass
-else:
-    raise AssertionError("run_with_manual_connection left its connection open")
+from engrava import ConnectionQuarantinedError, CorruptRecordError, SqliteEngravaCore
+
+recorded_store_close = SqliteEngravaCore.close
+recorded_connection_close = aiosqlite.Connection.close
+recorded_ensure_schema = SqliteEngravaCore.ensure_schema
+
+
+async def is_closed(connection):
+    try:
+        await connection.execute("SELECT 1")
+    except ValueError:
+        return True
+    return False
+
+
+async def run_and_catch():
+    del events[:]
+    del printed[:]
+    try:
+        await run_with_manual_connection()
+    except BaseException as error:
+        return error
+    return None
+
+
+async def release(connection):
+    # What the block must leave alone is closed here, once, by the row.
+    await _connection_close(connection)
+
+
+damaged = CorruptRecordError("thought", "t-1", ("metadata_json",), ("ValidationError",))
+quarantined = ConnectionQuarantinedError("the physical close is still running")
+
+
+async def work_fails(self):
+    raise RuntimeError("the work failed")
+
+
+def close_that(*outcomes):
+    queue = list(outcomes)
+
+    async def patched(self):
+        outcome = queue.pop(0)
+        if outcome is None:
+            return await recorded_store_close(self)
+        raise outcome
+
+    return patched
+
+
+async def quarantined_close(self):
+    raise quarantined
+
+
+async def cancelled_close(self):
+    raise asyncio.CancelledError()
+
+
+async def damaged_close(self):
+    raise damaged
+
+
+async def failing_connection_close(self):
+    raise OSError("close failed")
+
+
+# Success path: the store is closed, then the connection, once each.
+assert await run_and_catch() is None
+assert events == ["store.close", "connection.close"], events
+assert len(opened) == 1 and await is_closed(opened[-1])
 assert Path("engrava.db").is_file()
+
+# Failure path: the same order, and the body's own error is the one that propagates.
+SqliteEngravaCore.ensure_schema = work_fails
+error = await run_and_catch()
+assert isinstance(error, RuntimeError) and str(error) == "the work failed", error
+assert events == ["store.close", "connection.close"], events
+assert await is_closed(opened[-1])
+assert printed == [], printed
+
+# The store's close raises ConnectionQuarantinedError: on the failure path the body's error
+# still propagates, with the close error reported; on the success path the typed error
+# propagates. Neither closes the connection, which is left to quarantine's own close.
+SqliteEngravaCore.close = quarantined_close
+error = await run_and_catch()
+assert isinstance(error, RuntimeError) and str(error) == "the work failed", error
+assert events == [] and not await is_closed(opened[-1])
+assert len(printed) == 1 and "failed to close the store or its connection" in printed[0][0]
+assert "the physical close is still running" in printed[0][0], printed
+await release(opened[-1])
+SqliteEngravaCore.ensure_schema = recorded_ensure_schema
+error = await run_and_catch()
+assert isinstance(error, ConnectionQuarantinedError), error
+assert events == [] and not await is_closed(opened[-1])
+await release(opened[-1])
+
+# A cancellation of the store's close that repeats on the retry propagates, and the connection
+# is left open: nothing says a close of it is not still running.
+SqliteEngravaCore.close = cancelled_close
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == [] and not await is_closed(opened[-1])
+await release(opened[-1])
+SqliteEngravaCore.ensure_schema = work_fails
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == [] and not await is_closed(opened[-1])
+await release(opened[-1])
+
+# A cancellation of the store's close, then a retry: the connection is closed or left by the
+# rule above, and the cancellation is what propagates, on both paths.
+SqliteEngravaCore.close = close_that(asyncio.CancelledError(), None)
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == ["store.close", "connection.close"], events
+assert await is_closed(opened[-1])
+SqliteEngravaCore.ensure_schema = recorded_ensure_schema
+SqliteEngravaCore.close = close_that(asyncio.CancelledError(), None)
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == ["store.close", "connection.close"], events
+assert await is_closed(opened[-1])
+SqliteEngravaCore.close = close_that(asyncio.CancelledError(), quarantined)
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == [] and not await is_closed(opened[-1])
+await release(opened[-1])
+SqliteEngravaCore.close = close_that(asyncio.CancelledError(), damaged)
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == ["connection.close"], events
+assert await is_closed(opened[-1])
+SqliteEngravaCore.close = close_that(asyncio.CancelledError(), None)
+aiosqlite.Connection.close = failing_connection_close
+error = await run_and_catch()
+assert isinstance(error, asyncio.CancelledError), error
+assert events == ["store.close"], events
+aiosqlite.Connection.close = recorded_connection_close
+await release(opened[-1])
+
+# Any other Exception from the store's close comes after its wait has finished: the connection
+# is closed, then the error propagates (the success path) or is reported (the failure path,
+# where the body's own error is the one to see).
+SqliteEngravaCore.ensure_schema = work_fails
+SqliteEngravaCore.close = damaged_close
+error = await run_and_catch()
+assert isinstance(error, RuntimeError) and str(error) == "the work failed", error
+assert events == ["connection.close"], events
+assert await is_closed(opened[-1])
+assert len(printed) == 1 and str(damaged) in printed[0][0], printed
+SqliteEngravaCore.ensure_schema = recorded_ensure_schema
+error = await run_and_catch()
+assert error is damaged, error
+assert events == ["connection.close"], events
+assert await is_closed(opened[-1])
+assert printed == [], printed
+
+# A failing connection close on the failure path is reported and never replaces the body's error.
+SqliteEngravaCore.close = recorded_store_close
+SqliteEngravaCore.ensure_schema = work_fails
+aiosqlite.Connection.close = failing_connection_close
+error = await run_and_catch()
+assert isinstance(error, RuntimeError) and str(error) == "the work failed", error
+assert events == ["store.close"], events
+assert len(printed) == 1 and "failed to close the store or its connection" in printed[0][0]
+aiosqlite.Connection.close = recorded_connection_close
+await release(opened[-1])
+assert len(opened) == 14, len(opened)
 """,
     ),
     PromotedBlock(
         path="docs/extensions.md",
         anchor="on_store / on_retrieve now run during CRUD",
-        digest="d3bea1553a71baf7",
+        digest="2855861194b4f776",
         shape=Shape.EXERCISED,
         covers=(
             "runs CRUD inside the block's own store, right after its ensure_schema while its "
-            "connection is open, and asserts on_store and on_retrieve fire and decay_function "
-            "does not (the store has no hygiene policy, so run_hygiene refuses)"
+            "connection is open, asserts on_store and on_retrieve fire and decay_function "
+            "does not (the store has no hygiene policy, so run_hygiene refuses), and asserts "
+            "the block closes the store and then its connection"
         ),
         prelude=_HELPERS
+        + _RECORD_CLOSE_ORDER
         + """
 from engrava import DefaultEngravaHooks, SqliteEngravaCore
 
@@ -911,8 +1111,8 @@ class MyHooks(DefaultEngravaHooks):
         return 1.0
 
 
-# The block's own async with closes its connection when it ends, so the CRUD that fires
-# the hooks runs here: right after the block's store has applied its schema.
+# The block closes its connection right after its schema is applied, so the CRUD that
+# fires the hooks runs here: right after the block's store has applied its schema.
 _ensure_schema = SqliteEngravaCore.ensure_schema
 
 
@@ -940,12 +1140,13 @@ assert calls == [
     ("on_retrieve", "hook-1"),
 ], calls
 assert Path("my.db").is_file()
+assert events == ["store.close", "connection.close"], events
 try:
     await conn.execute("SELECT 1")
 except ValueError:
     pass
 else:
-    raise AssertionError("the block's connection is still open after async with")
+    raise AssertionError("the block's connection is still open after the block")
 """,
     ),
     PromotedBlock(
