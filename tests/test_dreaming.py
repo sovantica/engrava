@@ -502,6 +502,44 @@ class TestGateBypass:
         )
         assert gates_strict.allow_zero_confirmation is False
 
+    @pytest.mark.parametrize(("confirmations", "promoted"), [(1, False), (2, True), (3, True)])
+    async def test_min_confirmations_is_applied_at_its_boundary_when_zero_confirmation_is_off(
+        self, confirmations: int, promoted: bool
+    ) -> None:
+        """The confirmation gate only runs with ``allow_zero_confirmation=False``."""
+        import aiosqlite
+
+        from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
+
+        db = await aiosqlite.connect(":memory:")
+        try:
+            db.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(db)
+            await store.ensure_schema()
+            await store.create_thought(
+                _make_thought(
+                    thought_id="t-conf",
+                    created_cycle=0,
+                    updated_cycle=50,
+                    confirmation_count=confirmations,
+                    confidence=0.9,
+                )
+            )
+            cfg = DreamingConfig(
+                enabled=True,
+                promote_threshold=0.1,
+                gates=DreamingGates(
+                    min_confirmations=2, min_age_cycles=1, allow_zero_confirmation=False
+                ),
+            )
+
+            result = await DreamingExtension(config=cfg).run_consolidation(store, current_cycle=10)
+
+            assert ("t-conf" in result.promoted_ids) is promoted
+            assert result.skipped_gate_count == (0 if promoted else 1)
+        finally:
+            await db.close()
+
 
 class TestSingleWriteScenario:
     """Simulate batch-ingest with no confirmation, verify promotion works."""

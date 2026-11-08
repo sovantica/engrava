@@ -7,7 +7,9 @@ and resolve_embedding_provider.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+import json
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiosqlite
@@ -70,13 +72,15 @@ def callback_provider() -> CallbackProvider:
 async def db() -> AsyncIterator[aiosqlite.Connection]:
     """In-memory SQLite connection with core schema."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode = WAL")
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
-    yield conn
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode = WAL")
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn)
+        await store.ensure_schema()
+        yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
@@ -1347,6 +1351,147 @@ class TestHuggingFaceProvider:
 
 
 # ---------------------------------------------------------------------------
+# What the remote providers' clients send on the first request
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mock_http(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    """Route every httpx client a provider builds to a mock transport and record each request."""
+    from tests._provider_close_support import route_to_mock_transport
+
+    return route_to_mock_transport(monkeypatch)
+
+
+def _sent_inputs(http: Any) -> list[list[str]]:  # noqa: ANN401
+    """The ``input`` list of every request the mock transport received, in order."""
+    return [json.loads(request.content)["input"] for request in http.requests]
+
+
+class TestGetClientBuildsWhatTheFirstRequestCarries:
+    """``_get_client`` is the one place a provider's key, base URL and headers are applied."""
+
+    async def test_openai_request_carries_the_bearer_key_on_the_configured_base_url(
+        self,
+        mock_http: Any,  # noqa: ANN401
+    ) -> None:
+        from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
+
+        # Two trailing slashes: httpx folds one itself, so only two show a missing rstrip.
+        provider = OpenAICompatibleProvider(
+            base_url="https://api.test/v1//", api_key="sk-test", dimension=3
+        )
+        async with contextlib.aclosing(provider):
+            await provider.embed("hello")
+
+        (request,) = mock_http.requests
+        assert str(request.url) == "https://api.test/v1/embeddings"
+        assert request.headers["authorization"] == "Bearer sk-test"
+        assert request.headers["content-type"] == "application/json"
+
+    async def test_openai_key_falls_back_to_the_environment_and_an_argument_beats_it(
+        self,
+        mock_http: Any,  # noqa: ANN401
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+        from_env = OpenAICompatibleProvider(base_url="https://api.test/v1", dimension=3)
+        explicit = OpenAICompatibleProvider(
+            base_url="https://api.test/v1", api_key="sk-arg", dimension=3
+        )
+        async with contextlib.aclosing(from_env), contextlib.aclosing(explicit):
+            await from_env.embed("a")
+            await explicit.embed("b")
+
+        assert [r.headers["authorization"] for r in mock_http.requests] == [
+            "Bearer sk-env",
+            "Bearer sk-arg",
+        ]
+
+    async def test_openai_key_is_empty_without_an_argument_or_the_environment(
+        self,
+        mock_http: Any,  # noqa: ANN401
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
+
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        provider = OpenAICompatibleProvider(base_url="https://api.test/v1", dimension=3)
+        async with contextlib.aclosing(provider):
+            await provider.embed("a")
+
+        (request,) = mock_http.requests
+        assert request.headers["authorization"].strip() == "Bearer"
+
+    async def test_ollama_request_goes_to_the_configured_base_url_without_credentials(
+        self,
+        mock_http: Any,  # noqa: ANN401
+    ) -> None:
+        provider = OllamaProvider(base_url="http://ollama.test//", dimension=3)
+        async with contextlib.aclosing(provider):
+            await provider.embed("hello")
+
+        (request,) = mock_http.requests
+        assert str(request.url) == "http://ollama.test/api/embed"
+        assert "authorization" not in request.headers
+
+    async def test_the_client_is_built_once_and_reused_until_aclose(
+        self,
+        mock_http: Any,  # noqa: ANN401
+    ) -> None:
+        provider = OllamaProvider(base_url="http://ollama.test", dimension=3)
+        async with contextlib.aclosing(provider):
+            await provider.embed("one")
+            await provider.embed("two")
+            assert len(mock_http.clients) == 1
+
+    async def test_huggingface_token_falls_back_to_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub = pytest.importorskip("huggingface_hub")
+        built: list[dict[str, Any]] = []
+
+        class _Client:
+            def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+                built.append(kwargs)
+
+            def feature_extraction(self, text: str, model: str) -> list[float]:
+                return [0.1, 0.2, 0.3]
+
+        monkeypatch.setattr(hub, "InferenceClient", _Client)
+        monkeypatch.setenv("HF_TOKEN", "hf-env")
+
+        from_env = HuggingFaceProvider(dimension=3)
+        explicit = HuggingFaceProvider(api_key="hf-arg", dimension=3)
+        await from_env.embed("a")
+        await explicit.embed("b")
+
+        assert [kwargs["token"] for kwargs in built] == ["hf-env", "hf-arg"]
+
+    async def test_huggingface_token_is_empty_without_an_argument_or_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub = pytest.importorskip("huggingface_hub")
+        built: list[dict[str, Any]] = []
+
+        class _Client:
+            def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+                built.append(kwargs)
+
+            def feature_extraction(self, text: str, model: str) -> list[float]:
+                return [0.1, 0.2, 0.3]
+
+        monkeypatch.setattr(hub, "InferenceClient", _Client)
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+
+        await HuggingFaceProvider(dimension=3).embed("a")
+
+        assert [kwargs["token"] for kwargs in built] == [""]
+
+
+# ---------------------------------------------------------------------------
 # from_config with embeddings section (integration)
 # ---------------------------------------------------------------------------
 
@@ -1712,6 +1857,85 @@ class TestRoleDispatchCoverage:
         stub.embed_calls.clear()
         await store.search_hybrid("a query", top_k=5)
         assert stub.embed_calls == ["a query"]
+
+
+class TestRemoteProvidersApplyTheirRolePrefixes:
+    """The role methods of the real providers put the configured prefix on the wire."""
+
+    async def test_ollama_sends_the_role_prefix_on_every_role_method(
+        self,
+        mock_http: Any,  # noqa: ANN401
+    ) -> None:
+        provider = OllamaProvider(
+            base_url="http://ollama.test",
+            dimension=3,
+            query_prefix="search_query: ",
+            document_prefix="search_document: ",
+        )
+        async with contextlib.aclosing(provider):
+            await provider.embed_document("d")
+            await provider.embed_query("q")
+            await provider.embed_document_batch(["a", "b"])
+            await provider.embed_query_batch(["c", "d"])
+            await provider.embed("plain")
+
+        assert _sent_inputs(mock_http) == [
+            ["search_document: d"],
+            ["search_query: q"],
+            ["search_document: a", "search_document: b"],
+            ["search_query: c", "search_query: d"],
+            ["plain"],
+        ]
+
+    async def test_huggingface_sends_the_role_prefix_on_every_role_method(self) -> None:
+        sent: list[str] = []
+
+        def _feature_extraction(text: str, model: str) -> list[float]:
+            sent.append(text)
+            return [0.1, 0.2, 0.3]
+
+        provider = HuggingFaceProvider(
+            dimension=3, query_prefix="query: ", document_prefix="passage: "
+        )
+        provider._client = MagicMock(feature_extraction=_feature_extraction)
+
+        await provider.embed_document("d")
+        await provider.embed_query("q")
+        await provider.embed_document_batch(["a", "b"])
+        await provider.embed_query_batch(["c", "d"])
+        await provider.embed("plain")
+
+        assert sent == [
+            "passage: d",
+            "query: q",
+            "passage: a",
+            "passage: b",
+            "query: c",
+            "query: d",
+            "plain",
+        ]
+
+    async def test_a_store_over_a_real_ollama_provider_embeds_with_the_role_prefixes(
+        self,
+        db: aiosqlite.Connection,
+        mock_http: Any,  # noqa: ANN401
+    ) -> None:
+        provider = OllamaProvider(
+            base_url="http://ollama.test",
+            dimension=3,
+            query_prefix="query: ",
+            document_prefix="passage: ",
+        )
+        store = SqliteEngravaCore(db, embedding_provider=provider, auto_embed=True)
+        async with contextlib.aclosing(provider):
+            await store.create_thought(_make_thought(content="Cats purr."))
+            stored = _sent_inputs(mock_http)
+            assert len(stored) == 1
+            assert stored[0][0].startswith("passage: ")
+
+            await store.search_hybrid("find cats", top_k=3)
+
+            assert _sent_inputs(mock_http)[-1] == ["query: find cats"]
 
 
 class TestDefaultPathParity:

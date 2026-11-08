@@ -87,11 +87,13 @@ def _make(
 async def store(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
     """Fresh store."""
     db = await aiosqlite.connect(str(tmp_path / "test.db"))
-    db.row_factory = aiosqlite.Row
-    s = SqliteEngravaCore(db=db)
-    await s.ensure_schema()
-    yield s
-    await db.close()
+    try:
+        db.row_factory = aiosqlite.Row
+        s = SqliteEngravaCore(db=db)
+        await s.ensure_schema()
+        yield s
+    finally:
+        await db.close()
 
 
 def _reflection_cfg(
@@ -1143,6 +1145,84 @@ class TestAgglomerativeNoEdges:
         combined = {n for c in clusters for n in c}
         assert t1.thought_id in combined
         assert t2.thought_id in combined
+
+
+class TestAgglomerativeSeparatesAndJoinsAtTheThreshold:
+    """The grouping is asserted by what is separated and by the boundary, not by membership.
+
+    Each case runs once single-shot and once with the chunk size shrunk below the number of
+    vectors, so the chunked branch (its own mask) is held to the same answer.
+    """
+
+    @staticmethod
+    async def _embed(store: SqliteEngravaCore, vectors: dict[str, list[float]]) -> list[str]:
+        for thought_id, vector in vectors.items():
+            await store.create_thought(_make(thought_id, essence=thought_id))
+            await store.store_embedding(thought_id, vector, model_name="test")
+        return list(vectors)
+
+    @staticmethod
+    def _shrink_chunk(monkeypatch: pytest.MonkeyPatch, chunk_size: int | None) -> None:
+        from engrava.extensions import dreaming as dreaming_mod
+
+        if chunk_size is not None:
+            monkeypatch.setattr(dreaming_mod, "_VECTORIZED_CLUSTERING_CHUNK_SIZE", chunk_size)
+
+    @pytest.mark.parametrize("chunk_size", [None, 2], ids=["single-shot", "chunked"])
+    async def test_two_distant_groups_come_back_as_exactly_two_clusters(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        # Four vectors over a chunk of two: the chunked branch runs, in two blocks.
+        self._shrink_chunk(monkeypatch, chunk_size)
+        node_ids = await self._embed(
+            store,
+            {
+                "g1-a": [0.95, 0.05, 0.0],
+                "g1-b": [0.90, 0.10, 0.0],
+                "g2-a": [0.0, 0.05, 0.95],
+                "g2-b": [0.0, 0.10, 0.90],
+            },
+        )
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=0.7
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["g1-a", "g1-b"], ["g2-a", "g2-b"]]
+
+    @pytest.mark.parametrize("chunk_size", [None, 1], ids=["single-shot", "chunked"])
+    async def test_a_pair_exactly_at_the_threshold_is_joined(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        import numpy as np
+
+        # Two vectors over a chunk of one: the chunked branch runs, one row per block.
+        self._shrink_chunk(monkeypatch, chunk_size)
+        # [3, 4] has a norm of exactly 5, so it normalises to [0.6, 0.8] with no rounding of the
+        # norm and its cosine with [1, 0] is exactly float32(0.6): the threshold is that number.
+        node_ids = await self._embed(store, {"eq-a": [1.0, 0.0], "eq-b": [3.0, 4.0]})
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=float(np.float32(0.6))
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["eq-a", "eq-b"]]
+
+    @pytest.mark.parametrize("chunk_size", [None, 1], ids=["single-shot", "chunked"])
+    async def test_a_pair_just_under_the_threshold_is_not_joined(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        import numpy as np
+
+        self._shrink_chunk(monkeypatch, chunk_size)
+        node_ids = await self._embed(store, {"near-a": [1.0, 0.0], "near-b": [3.0, 4.0]})
+        just_above = float(np.nextafter(np.float32(0.6), np.float32(1.0)))
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=just_above
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["near-a"], ["near-b"]]
 
 
 # ---------------------------------------------------------------------------

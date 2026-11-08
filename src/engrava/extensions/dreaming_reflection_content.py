@@ -208,7 +208,7 @@ def _build_member_excerpts(
 
 
 def _negative_iso(value: str | None) -> str:
-    """Return a sort key that orders None last, then ISO timestamps descending.
+    """Return a sort key that orders None first, then ISO timestamps descending.
 
     The trick: ISO-8601 strings sort lexicographically the same way they
     sort temporally.  We invert each character to flip ascending into
@@ -219,11 +219,13 @@ def _negative_iso(value: str | None) -> str:
 
     Returns:
         A surrogate string that, when sorted ascending, yields the
-        equivalent of "newest first" with ``None`` pushed to the end.
+        equivalent of "newest first" with ``None`` ahead of every dated
+        value: an undated member is treated as the newest, as a record
+        not yet stored would be.
 
     """
     if value is None:
-        return "\xff" * 32  # comes after every printable ISO
+        return "\xff" * 32  # sorts before every inverted ISO timestamp
     return "".join(chr(0xFFFF - ord(c)) for c in value)
 
 

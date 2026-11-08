@@ -55,13 +55,15 @@ if TYPE_CHECKING:
 async def db() -> AsyncIterator[aiosqlite.Connection]:
     """Create an in-memory SQLite database with core schema."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode = WAL")
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
-    yield conn
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode = WAL")
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn)
+        await store.ensure_schema()
+        yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
@@ -1573,6 +1575,59 @@ class TestExecutorBooleanExpression:
         )
         ids = {row["thought_id"] for row in result.rows if "wire-" not in row["thought_id"]}
         assert "t-future" in ids
+
+
+# ---------------------------------------------------------------------------
+# Comparison operators on both WHERE paths
+# ---------------------------------------------------------------------------
+
+# ``populated_db`` holds t-000 .. t-004 with ``updated_cycle`` 1 .. 5, so the pivot 3 sits on t-002
+# and every operator selects a different set around it: a swap, a one-off boundary or a collapse to
+# ``=`` changes the set.
+_OPERATOR_SETS: dict[str, set[str]] = {
+    "=": {"t-002"},
+    "!=": {"t-000", "t-001", "t-003", "t-004"},
+    ">": {"t-003", "t-004"},
+    "<": {"t-000", "t-001"},
+    ">=": {"t-002", "t-003", "t-004"},
+    "<=": {"t-000", "t-001", "t-002"},
+}
+
+# A single comparison (or a pure AND) is compiled on the flat ``conditions`` path. An OR (or an IN,
+# or parentheses) is compiled on the ``where`` tree path, which looks the operator up on its own;
+# the second arm matches nothing, so the set is the first arm's.
+_OPERATOR_QUERIES: dict[str, str] = {
+    "flat": "{head}",
+    "tree": "{head} OR thought_id = 'absent'",
+}
+
+
+class TestComparisonOperatorsSelectTheirRows:
+    """Each operator of the table is run, against rows on both sides of the pivot and on it."""
+
+    @pytest.mark.parametrize("path", sorted(_OPERATOR_QUERIES))
+    @pytest.mark.parametrize("operator", sorted(_OPERATOR_SETS))
+    async def test_find_selects_exactly_the_rows_the_operator_means(
+        self, populated_db: aiosqlite.Connection, operator: str, path: str
+    ) -> None:
+        where = _OPERATOR_QUERIES[path].format(head=f"updated_cycle {operator} 3")
+        query = parse(f"FIND thoughts WHERE {where}")
+        assert (query.where is not None) == (path == "tree")
+
+        result = await MindQLExecutor(populated_db).execute(query)
+
+        assert {row["thought_id"] for row in result.rows} == _OPERATOR_SETS[operator]
+
+    @pytest.mark.parametrize("path", sorted(_OPERATOR_QUERIES))
+    @pytest.mark.parametrize("operator", sorted(_OPERATOR_SETS))
+    async def test_count_agrees_with_the_rows_the_operator_selects(
+        self, populated_db: aiosqlite.Connection, operator: str, path: str
+    ) -> None:
+        where = _OPERATOR_QUERIES[path].format(head=f"updated_cycle {operator} 3")
+
+        result = await MindQLExecutor(populated_db).execute(parse(f"COUNT thoughts WHERE {where}"))
+
+        assert result.count == len(_OPERATOR_SETS[operator])
 
 
 # ---------------------------------------------------------------------------

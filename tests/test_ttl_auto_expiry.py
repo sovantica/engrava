@@ -21,6 +21,7 @@ Covers:
 from __future__ import annotations
 
 import datetime
+import types
 from typing import TYPE_CHECKING
 
 import aiosqlite
@@ -41,6 +42,8 @@ from engrava import (
 )
 from engrava.config import ConfigError, _parse_ttl
 from engrava.domain.exceptions import ReadOnlyViolationError
+from engrava.infrastructure.sqlite import engrava_core as _core_module
+from engrava.infrastructure.sqlite.core import retrieval as _retrieval_module
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -56,13 +59,15 @@ if TYPE_CHECKING:
 async def db() -> AsyncIterator[aiosqlite.Connection]:
     """In-memory SQLite database with core-7 schema."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode = WAL")
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
-    yield conn
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode = WAL")
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn)
+        await store.ensure_schema()
+        yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
@@ -471,6 +476,25 @@ class TestCleanupArchive:
         result = await store.cleanup_expired(now=far_future)
         assert result.expired_count == 1
 
+    @pytest.mark.parametrize(
+        ("offset_us", "taken"),
+        [(-1, False), (0, True), (1, True)],
+        ids=["one-us-before", "at-the-instant", "one-us-after"],
+    )
+    async def test_cleanup_takes_a_row_at_its_expiry_instant_and_not_before(
+        self, store: SqliteEngravaCore, offset_us: int, taken: bool
+    ) -> None:
+        # A non-zero microsecond part keeps the stored text and the canonical form the same shape.
+        expires = datetime.datetime(2030, 1, 1, 0, 0, 0, 500_000, tzinfo=datetime.UTC)
+        await store.create_thought(
+            _make_thought(thought_id="t-edge", expires_at=expires.isoformat())
+        )
+        now = expires + datetime.timedelta(microseconds=offset_us)
+
+        result = await store.cleanup_expired(now=now.isoformat())
+
+        assert result.expired_count == (1 if taken else 0)
+
 
 class TestCleanupArchiveWroteAnythingDiscrimination:
     """The ARCHIVE branch's ``wrote_anything`` must reflect what the UPDATE actually did.
@@ -876,6 +900,98 @@ class TestSearchExclusion:
         results = await store.search_fts("Test thought")
         ids = [r[0] for r in results]
         assert "t-future" in ids
+
+
+# A non-zero microsecond part gives an expiry one microsecond either side the same textual
+# shape as the value each read binds as "now".
+_EDGE_NOW = datetime.datetime(2030, 6, 1, 12, 0, 0, 500_000, tzinfo=datetime.UTC)
+_ONE_US = datetime.timedelta(microseconds=1)
+
+
+class _EdgeClock(datetime.datetime):
+    """``datetime.datetime`` whose ``now`` is the frozen instant."""
+
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return _EDGE_NOW if tz is None else _EDGE_NOW.astimezone(tz)
+
+
+def _freeze_read_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Freeze the clock every read path samples: the core module's and the retrieval module's."""
+    shim = types.SimpleNamespace(
+        **{name: getattr(datetime, name) for name in dir(datetime) if not name.startswith("__")}
+    )
+    shim.datetime = _EdgeClock
+    monkeypatch.setattr(_core_module, "datetime", shim)
+    monkeypatch.setattr(_retrieval_module, "datetime", shim)
+
+
+def _observation(thought_id: str, expires_at: datetime.datetime) -> ThoughtRecord:
+    return ThoughtRecord(
+        thought_id=thought_id,
+        thought_type=ThoughtType.OBSERVATION,
+        essence="Test thought",
+        content="Full content",
+        priority=Priority.P3,
+        lifecycle_status=LifecycleStatus.ACTIVE,
+        created_cycle=0,
+        updated_cycle=0,
+        source="test",
+        expires_at=expires_at.isoformat(),
+    )
+
+
+class TestAThoughtExpiresAtItsExpiryInstant:
+    """``expires_at`` equal to "now" has expired; one microsecond later it has not."""
+
+    async def test_every_read_path_hides_a_row_at_its_expiry_instant_and_not_before(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expiries = {
+            "word-before": _EDGE_NOW - _ONE_US,
+            "word-equal": _EDGE_NOW,
+            "word-after": _EDGE_NOW + _ONE_US,
+        }
+        for thought_id, instant in expiries.items():
+            await store.create_thought(_observation(thought_id, instant))
+            await store.store_embedding(thought_id, [1.0, 0.0, 0.0, 0.0], model_name="test")
+        _freeze_read_clocks(monkeypatch)
+
+        listed = {t.thought_id for t in await store.list_thoughts()}
+        counted = await store.count_thoughts()
+        fts = {tid for tid, _ in await store.search_fts("Full")}
+        similar = {tid for tid, _ in await store.search_similar([1.0, 0.0, 0.0, 0.0])}
+        hybrid = {
+            tid for tid, _ in (await store.search_hybrid("Full", [1.0, 0.0, 0.0, 0.0])).results
+        }
+
+        assert listed == {"word-after"}
+        assert counted == 1
+        assert fts == {"word-after"}
+        assert similar == {"word-after"}
+        assert hybrid == {"word-after"}
+
+    async def test_the_eligibility_filters_hide_a_row_at_its_expiry_instant(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The post-filter and the reflection-source expansion gate share the boundary."""
+        expiries = {
+            "obs-before": _EDGE_NOW - _ONE_US,
+            "obs-equal": _EDGE_NOW,
+            "obs-after": _EDGE_NOW + _ONE_US,
+        }
+        for thought_id, instant in expiries.items():
+            await store.create_thought(_observation(thought_id, instant))
+        _freeze_read_clocks(monkeypatch)
+        candidates = list(expiries)
+
+        post_filter = await store._retrieval._filter_expired_results(
+            [(tid, 0.5) for tid in candidates]
+        )
+        expansion_pool = await store._retrieval._filter_observation_ids(candidates)
+
+        assert [tid for tid, _ in post_filter] == ["obs-after"]
+        assert expansion_pool == frozenset({"obs-after"})
 
 
 # =====================================================================

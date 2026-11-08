@@ -202,6 +202,79 @@ class TestMemberExcerpts:
         ids = [e["thought_id"] for e in content["member_excerpts"]]
         assert set(ids) == {"t-001", "t-002"}
 
+    @staticmethod
+    def _excerpt_ids(cluster: list[ThoughtRecord], top_n: int) -> list[str]:
+        content = build_reflection_content_v2(
+            cluster,
+            algorithm="lpa",
+            config=DreamingConfig(top_member_excerpts_count=top_n),
+            now=_FIXED_NOW,
+        )
+        return [e["thought_id"] for e in content["member_excerpts"]]
+
+    def test_equal_priority_members_are_taken_newest_first(self) -> None:
+        cluster = [
+            _thought(
+                thought_id=f"t-{day:02d}",
+                content=f"member {day} content",
+                created_at=f"2026-04-{day:02d}T12:00:00+00:00",
+            )
+            for day in (10, 20, 15, 5)
+        ]
+
+        assert self._excerpt_ids(cluster, top_n=2) == ["t-20", "t-15"]
+        assert self._excerpt_ids(cluster, top_n=4) == ["t-20", "t-15", "t-10", "t-05"]
+
+    def test_priority_outranks_recency_inside_the_selection(self) -> None:
+        cluster = [
+            _thought(
+                thought_id="t-old-p1",
+                content="a",
+                priority=Priority.P1,
+                created_at="2026-04-01T00:00:00+00:00",
+            ),
+            _thought(
+                thought_id="t-new-p2",
+                content="b",
+                priority=Priority.P2,
+                created_at="2026-04-28T00:00:00+00:00",
+            ),
+            _thought(
+                thought_id="t-mid-p1",
+                content="c",
+                priority=Priority.P1,
+                created_at="2026-04-15T00:00:00+00:00",
+            ),
+        ]
+
+        assert self._excerpt_ids(cluster, top_n=3) == ["t-mid-p1", "t-old-p1", "t-new-p2"]
+
+    def test_an_undated_member_leaves_the_order_of_the_dated_ones_alone(self) -> None:
+        cluster = [
+            _thought(thought_id="t-undated", content="a", created_at=None),
+            _thought(thought_id="t-old", content="b", created_at="2026-04-01T00:00:00+00:00"),
+            _thought(thought_id="t-new", content="c", created_at="2026-04-28T00:00:00+00:00"),
+        ]
+
+        ids = self._excerpt_ids(cluster, top_n=3)
+
+        assert [i for i in ids if i != "t-undated"] == ["t-new", "t-old"]
+
+    def test_an_undated_member_is_taken_before_every_dated_one(self) -> None:
+        cluster = [
+            _thought(
+                thought_id=f"t-{day:02d}",
+                content=f"member {day} content",
+                created_at=f"2026-04-{day:02d}T12:00:00+00:00",
+            )
+            for day in (10, 20, 15)
+        ]
+        cluster.append(_thought(thought_id="t-undated", content="undated member", created_at=None))
+
+        # The count is smaller than the cluster: the undated member takes the first slot, and the
+        # dated members that follow are newest first.
+        assert self._excerpt_ids(cluster, top_n=3) == ["t-undated", "t-20", "t-15"]
+
 
 # ---------------------------------------------------------------------------
 # Temporal span + named entities

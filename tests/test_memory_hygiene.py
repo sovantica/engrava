@@ -93,17 +93,25 @@ async def _make_store(
     journal_enabled: bool = False,
     ttl_strategy: str = "archive",
 ) -> SqliteEngravaCore:
-    """Build a bootstrapped in-memory store carrying the given hygiene policy."""
+    """Build a bootstrapped in-memory store carrying the given hygiene policy.
+
+    The caller closes the returned store's connection. A failure while building it closes the
+    connection here, since no caller holds it yet.
+    """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA foreign_keys = ON")
-    s = SqliteEngravaCore(
-        conn,
-        hygiene_policy=policy,
-        journal_enabled=journal_enabled,
-        ttl_strategy=ttl_strategy,
-    )
-    await s.ensure_schema()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys = ON")
+        s = SqliteEngravaCore(
+            conn,
+            hygiene_policy=policy,
+            journal_enabled=journal_enabled,
+            ttl_strategy=ttl_strategy,
+        )
+        await s.ensure_schema()
+    except BaseException:
+        await conn.close()
+        raise
     return s
 
 
@@ -1533,6 +1541,37 @@ class TestDeterministicCappedSelection:
             assert selected == ["id-00", "id-01", "id-02"]
         finally:
             await s._db.close()
+
+
+class TestEvictionThresholdIsExclusive:
+    """A thought scoring exactly the threshold is kept; one ulp above it, it is evicted."""
+
+    async def _would_evict(self, threshold: float) -> dict[str, float]:
+        policy = _forgetful_policy(eviction_threshold=threshold, dry_run=True)
+        s = await _make_store(policy)
+        try:
+            for tid, updated in (("warm", 1000), ("cold", 0)):
+                await s.create_thought(
+                    _thought(tid, updated_cycle=updated, action_outcome_score=0.0)
+                )
+            result = await s.run_hygiene(current_cycle=1000)
+            return {r.thought_id: r.eviction_score for r in result.would_evict}
+        finally:
+            await s._db.close()
+
+    async def test_a_score_at_the_threshold_is_skipped_and_one_ulp_above_it_is_taken(self) -> None:
+        measured = await self._would_evict(1.0)  # every candidate, with its own score
+        assert set(measured) == {"warm", "cold"}
+        assert (
+            0.0 < measured["cold"] < measured["warm"] < 1.0
+        )  # control: two distinct, usable scores
+        boundary = measured["warm"]
+
+        at_boundary = await self._would_evict(boundary)
+        just_above = await self._would_evict(math.nextafter(boundary, 1.0))
+
+        assert set(at_boundary) == {"cold"}  # score == threshold: skipped
+        assert set(just_above) == {"cold", "warm"}  # score < threshold by one ulp: taken
 
 
 # ---------------------------------------------------------------------------

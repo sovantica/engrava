@@ -12,6 +12,7 @@ import asyncio
 import datetime
 import shutil
 import sqlite3
+import types
 from typing import TYPE_CHECKING
 
 import aiosqlite
@@ -19,6 +20,7 @@ import pytest
 from click.testing import CliRunner, Result
 
 from engrava import LifecycleStatus, Priority, SqliteEngravaCore, ThoughtRecord, ThoughtType
+from engrava.cli import main as cli_main
 from engrava.cli.main import cli
 
 if TYPE_CHECKING:
@@ -52,16 +54,29 @@ def _thought(
 def _build(path: Path, *thoughts: ThoughtRecord) -> Path:
     async def setup() -> None:
         conn = await aiosqlite.connect(str(path))
-        conn.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(conn)
-        await store.ensure_schema()
-        for thought in thoughts:
-            await store.create_thought(thought)
-        await conn.commit()
-        await conn.close()
+        try:
+            conn.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(conn)
+            await store.ensure_schema()
+            for thought in thoughts:
+                await store.create_thought(thought)
+            await conn.commit()
+        finally:
+            await conn.close()
 
     asyncio.run(setup())
     return path
+
+
+@pytest.fixture(autouse=True)
+def _no_configuration_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the caller's ``ENGRAVA_CONFIG`` and ``ENGRAVA_DB`` out of every command run here.
+
+    A run without ``--config`` would otherwise load whatever file the variable names (its
+    ``ttl.strategy`` and ``journal`` decide what ``gc --expired`` prints and does).
+    """
+    monkeypatch.delenv("ENGRAVA_CONFIG", raising=False)
+    monkeypatch.delenv("ENGRAVA_DB", raising=False)
 
 
 def _config(tmp_path: Path, db: Path, strategy: str) -> Path:
@@ -172,3 +187,91 @@ def test_the_dry_run_never_changes_the_database(tmp_path: Path, strategy: str) -
     _gc(db, config, "--dry-run")
 
     assert _ids(db) == {"old": "ACTIVE", "archived": "ARCHIVED"}
+
+
+def _journaled_targets(db: Path) -> list[str]:
+    conn = sqlite3.connect(db)
+    try:
+        return [row[0] for row in conn.execute("SELECT target_id FROM journal_entry")]
+    finally:
+        conn.close()
+
+
+class TestTheJournalRecordsWhatTheSweepPurges:
+    """``gc --expired`` reads ``journal.enabled`` from the config the way ``gc`` itself does."""
+
+    @pytest.mark.parametrize("strategy", ["archive", "delete"])
+    def test_a_configured_journal_records_the_purged_thought(
+        self, tmp_path: Path, strategy: str
+    ) -> None:
+        db = _build(tmp_path / "j.db", _thought("old", expired=True))
+        config = tmp_path / "engrava.yaml"
+        config.write_text(
+            f"database:\n  path: {db}\nttl:\n  strategy: {strategy}\njournal:\n  enabled: true\n",
+            encoding="utf-8",
+        )
+        assert _journaled_targets(db) == []
+
+        _gc(db, config)
+
+        assert "old" in _journaled_targets(db)
+
+    @pytest.mark.parametrize(
+        ("strategy", "left"), [("archive", {"old": "ARCHIVED"}), ("delete", {})]
+    )
+    def test_without_the_journal_section_the_purge_is_not_journaled(
+        self, tmp_path: Path, strategy: str, left: dict[str, str]
+    ) -> None:
+        db = _build(tmp_path / "n.db", _thought("old", expired=True))
+
+        _gc(db, _config(tmp_path, db, strategy))
+
+        assert _ids(db) == left  # the purge ran
+        assert _journaled_targets(db) == []
+
+
+class TestThePreviewCountsARowAtItsExpiryInstant:
+    """The dry run reads its own clock; frozen at the row's expiry instant, it counts the row."""
+
+    @pytest.mark.parametrize(
+        ("expires_after_us", "first_line"),
+        [
+            (1, "No expired thoughts to cleanup."),
+            (0, "Would archive 1 expired thoughts."),
+            (-1, "Would archive 1 expired thoughts."),
+        ],
+        ids=["one-us-after", "at-the-instant", "one-us-before"],
+    )
+    def test_the_preview_follows_the_boundary_exactly(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        expires_after_us: int,
+        first_line: str,
+    ) -> None:
+        # A non-zero microsecond part keeps the stored text and the bound "now" the same shape.
+        now = datetime.datetime(2030, 6, 1, 12, 0, 0, 500_000, tzinfo=datetime.UTC)
+
+        class _Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+                return now if tz is None else now.astimezone(tz)
+
+        shim = types.SimpleNamespace(
+            **{name: getattr(datetime, name) for name in dir(datetime) if not name.startswith("__")}
+        )
+        shim.datetime = _Clock
+        thought = _thought("edge")
+        thought = thought.model_copy(
+            update={
+                "expires_at": (now + datetime.timedelta(microseconds=expires_after_us)).isoformat()
+            }
+        )
+        db = _build(tmp_path / "edge.db", thought)
+        monkeypatch.setattr(cli_main, "datetime", shim)
+
+        result = _gc(db, None, "--dry-run")
+
+        # With nothing expired the archived collection's preview follows; only the first line
+        # belongs to the expiry boundary.
+        assert result.output.splitlines()[0] == first_line
