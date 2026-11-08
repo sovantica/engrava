@@ -98,18 +98,6 @@ _ClauseKey = tuple[str, str]
 # a live failure -- see ``test_every_unparseable_clause_is_on_a_reasoned_allowlist``.
 _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
     (
-        "docs/architecture.md",
-        (
-            "`search_hybrid()` `include_reflections` (default `True`) and `reflection_boost` "
-            "(default `None`, which uses config)"
-        ),
-    ): (
-        "value tokens: `include_reflections`, `True`, `None` -- `include_reflections` is a "
-        "`search_hybrid()` keyword, not a tracked field, and `reflection_boost`'s own value "
-        "here is the per-call default `None`, not the field's shipped default -- "
-        "3 values against 1 field"
-    ),
-    (
         "docs/configuration.md",
         (
             "This is separate from > `graph_expansion_enabled` (default `true`), which "

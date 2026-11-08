@@ -27,7 +27,7 @@ see [extensions.md](extensions.md).
 ### 1.2 Available hooks
 
 `on_store`, `on_retrieve`, and `decay_function` are invoked by the public engrava
-package today. The remaining two are part of the protocol contract but are
+package. The remaining two are part of the protocol contract but are
 **reserved**: core engrava does not call them (they exist for downstream
 consumers and future use). Implement them if you want protocol conformance,
 but do not expect core to invoke them.
@@ -48,8 +48,9 @@ Sometimes an extension needs to turn **one** stored thought into **several**
 records: split a document into sections, distil an observation into atomic
 facts, extract structured items. `on_store` cannot express this: it is
 one-in / one-out. The derived-records seam fills that gap through a **separate,
-optional capability protocol**: `EngravaHooksProtocol` is unchanged, so an
-existing hooks class keeps working unchanged (byte-identical persisted results).
+optional capability protocol**: `EngravaHooksProtocol` does not include it, so
+a hooks class without `derive_records` is unaffected (byte-identical persisted
+results).
 
 ### 1A.1 Contract
 
@@ -98,13 +99,13 @@ is linked, not duplicated.
 
 **Scope.** A derived child takes its **source's** scope (`metadata["scope"]`; see
 [Memory scopes](concepts.md#memory-scopes)), and its identity includes it. In the default scope the id is the
-content address, as it has always been. In any other scope it is a scoped content address in a namespace of its own.
+content address. In any other scope it is a scoped content address in a namespace of its own.
 The same derived content in two scopes is therefore two thoughts, and a `DERIVED_FROM` edge always joins two thoughts
 of one scope. A record that sets no `scope` gets its source's. Two cases are a `DerivedRecordError`, handled per
 `on_error` like the other rejections: a record that sets a `scope` other than its source's, and a source that holds a
 scope outside the grammar. When an existing row is reused, with or without the provenance edge, its scope must equal
-the source's; otherwise it is an identity collision and no edge is attached. The content comparison is unchanged: it
-runs only for a record that attaches the edge.
+the source's; otherwise it is an identity collision and no edge is attached. The content comparison runs only for a
+record that attaches the edge.
 
 **When derivation fires.** Only on a **durably auto-committed** create: a normal
 `create_thought` (dispatched inline right after its own commit) or a `bulk_store`
@@ -191,7 +192,7 @@ selected with `split_mode` (a `SplitMode` value):
 
 | Mode | What it does |
 |---|---|
-| `SplitMode.PARAGRAPH` (default) | Splits on a blank-line (paragraph) boundary: the byte-identical original behaviour. |
+| `SplitMode.PARAGRAPH` (default) | Splits on a blank-line (paragraph) boundary. |
 | `SplitMode.FIXED_WINDOW` | Tiles the content into fixed-size windows, bounding chunk size for embedding robustness on long content with no dependence on natural boundaries. |
 
 The complete constructor surface is:
@@ -329,8 +330,8 @@ window's `_write_lock` is still held while this seam runs: it is *your*
 lock, acquired before you ever reached this call, not one the call took for
 itself. This is not something a pre-insert override can close (a plain
 in-process `asyncio.Lock` cannot distinguish "the caller's own reentrant
-hold" from "a lock this call should release"), and it is not new: it applies
-identically to a raw `create_thought` call inside your own
+hold" from "a lock this call should release"). It applies identically
+to a raw `create_thought` call inside your own
 `suspend_auto_commit()` block, seam or no seam.
 
 **Invocation count, by entry point:**
@@ -362,8 +363,8 @@ pre-phase would have let a later item's ordinary (non-seam) validation
 failure pre-empt an
 earlier item's duplicate-id error or `on_store` call, which a bare loop of
 `create_thought` calls never does (see `_bulk_store_inner`'s docstring for
-the full reasoning). Restoring that per-item failure ordering means
-`bulk_store`'s per-item validation now runs in its insert phase, after this
+the full reasoning). Keeping that per-item failure ordering means
+`bulk_store`'s per-item validation runs in its insert phase, after this
 seam already ran for the whole batch, so an override reached through
 `bulk_store` sees whatever was passed to `bulk_store`, unvalidated, and must
 not assume otherwise.
@@ -384,15 +385,12 @@ old override and the new seam risks running your logic twice on a direct
 `upsert_by_hash`'s hit branch (when the content-hash probe matches an
 existing row) updates it, if a mutable field differs, by calling the public,
 overridable `update_thought` while `_write_lock` and `_dedup_lock` are held.
-**The locked `update_thought` shape predates the
-pre-insert seam; the decisive-probe hit route does not.** Before the seam
-was wired into `upsert_by_hash`, the method had a single probe (what is
-now called the exploratory probe) whose hit branch already called
-`update_thought`, when a field differed, under those two locks; that part is unchanged
-behaviour. The decisive probe exists only because wiring in the seam split
-the miss path into two phases, so that route is new; its hit branch reuses
+**Both hit routes call `update_thought` under those two locks.** The
+exploratory probe's hit branch calls `update_thought`, when a field differed,
+under those two locks. The decisive probe exists only because the seam splits
+the miss path into two phases; its hit branch reuses
 the same `_upsert_matched_row` implementation as the exploratory probe's,
-so it inherits the identical restriction on a route this seam introduced.
+so it has the identical restriction.
 A hit on the exploratory probe costs zero calls to
 `prepare_thought_for_insert`; a hit on the decisive probe comes after the seam
 has already run once for the call (see the invocation-count table above). If

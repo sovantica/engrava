@@ -21,10 +21,10 @@ its weight is **redistributed proportionally** across active signals.
 **The vector arm keeps a candidate only when its cosine similarity is strictly
 above the threshold.** `search_similar()` takes `threshold` (default `0.0`) and
 `search_hybrid()` uses that default. At `0.0` a stored vector orthogonal to the
-query (cosine exactly `0`) or pointing away from it is not a candidate, so it no
-longer pads the result of a small store with rows that share nothing with the
-query. For any other threshold the only change is that a candidate scoring
-exactly the threshold is dropped. The numpy arm and the sqlite-vec (`vec0`) arm
+query (cosine exactly `0`) or pointing away from it is not a candidate, so it does
+not pad the result of a small store with rows that share nothing with the
+query. For any other threshold, a candidate scoring exactly the threshold is
+dropped. The numpy arm and the sqlite-vec (`vec0`) arm
 apply the same rule. To keep zero-cosine rows, pass a negative threshold to
 `search_similar()`.
 
@@ -162,9 +162,8 @@ The exclusion is **reversible**:
 - passing `include_archived=True` to any of the four methods re-admits archived
   rows for that one call, without restoring them.
 
-> **Behaviour change.** Marking a thought `ARCHIVED` (including via the TTL
-> `archive` strategy) now removes it from default retrieval; previously an
-> archived thought still surfaced in search. It is still counted by
+> Marking a thought `ARCHIVED` (including via the TTL `archive` strategy)
+> removes it from default retrieval. It is still counted by
 > `count_thoughts()` / `list_thoughts()` (those are not ranked retrieval),
 > provided it is not also expired: both methods default to excluding expired
 > rows regardless of lifecycle status, so an archived-and-expired row needs
@@ -234,11 +233,9 @@ automatically on what you type:
 `what was my sister doing` is treated as a bag of words joined with `OR`, so a
 document matches when it shares **any** word. BM25's IDF weighting then ranks the
 documents that share the most *distinctive* words first, so common function words
-(`what`, `was`, `my`) carry little weight and need no stopword list. The index does no stemming (`run` does not
-match `running`) and splits words on spaces and most punctuation, so part of an unspaced Chinese or Japanese run is
-not found. (Before this, the words were joined with FTS5's
-implicit `AND`, so a question only matched documents containing *every* word and
-relevant answers were missed.)
+(`what`, `was`, `my`) carry little weight and need no stopword list. The index
+does no stemming (`run` does not match `running`) and splits words on spaces and
+most punctuation, so part of an unspaced Chinese or Japanese run is not found.
 
 ```python
 # Bare query -> OR-matched: finds docs sharing any content word, best-ranked first
@@ -324,7 +321,7 @@ Key properties:
   Both are left out before the `max_neighbors` cap, so an excluded edge never
   takes a neighbour slot from a valid one. `create_edge()` and `update_edge()`
   refuse a self-edge; one already stored stays readable and is ignored here. An
-  edge valid until a future instant, or with no end, boosts as before.
+  edge valid until a future instant, or with no end, boosts.
 - **A `SUPERSEDES` edge gives no boost**: it records that one thought replaced
   another, not that the two are associated, and a boost across it would lift the
   replaced thought whenever its successor matches. It is left out before the

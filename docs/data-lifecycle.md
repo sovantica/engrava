@@ -199,8 +199,7 @@ archived data is finally deleted from the live table.
 **`gc` keeps pinned and protected-priority rows by default.** An `ARCHIVED`
 thought that is `pinned`, or at a priority in the hygiene policy's
 protected-priority set, survives a plain `gc`: it prints how many it kept.
-Pass `--include-pinned` to delete them too, the unconditional behaviour `gc`
-used to always have. See [Forgetting: Protection](memory-hygiene.md#protection-what-never-gets-forgotten)
+Pass `--include-pinned` to delete them too. See [Forgetting: Protection](memory-hygiene.md#protection-what-never-gets-forgotten)
 for the default protected-priority set and how `--config`'s `hygiene_policy:`
 section overrides it.
 When `--config` names an `engrava.yaml` with `journal.enabled: true`, `gc` also

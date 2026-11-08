@@ -102,7 +102,7 @@ path journals it: neither `cleanup_expired()` nor Memory Hygiene's archive stage
 `UPDATE_THOUGHT` entry for a row whose update changed nothing. The row keeps its previous lifecycle status.
 
 (The separate `engrava gc` CLI command, which physically purges already-archived
-rows, now also appends its own `DELETE_THOUGHT` entry per row it deletes (in
+rows, also appends its own `DELETE_THOUGHT` entry per row it deletes (in
 the same transaction as the delete) when `--config` names an `engrava.yaml`
 with `journal.enabled: true`. Without `--config`, or with journaling disabled,
 nothing is journaled: `gc` builds its own connection and only wires a journal

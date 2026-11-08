@@ -179,8 +179,8 @@ promise under them. Plain SQL writes to `embedding` without such triggers are co
   they differ, that search runs the NumPy arm, which reads the `embedding` table
   and is right whatever the index holds.
 - **A store class or a database without the counters** keeps the plain
-  behaviour: the open only adds the rows the index lacks, nothing is counted, and
-  a read-only open uses NumPy.
+  behaviour: the open adds the rows the index lacks and drops its orphans, nothing
+  is counted, and a read-only open uses NumPy.
 
 **Important caveats.**
 
@@ -211,7 +211,7 @@ not configure any of this:
 - **`busy_timeout=5000`**: a second connection waits up to 5 s for a lock instead
   of failing immediately with `database is locked`.
 - **Seven hot-path indexes** back the equality filters and sort columns that the
-  common reads hit, turning what were full-table scans into index lookups:
+  common reads hit, so the reads below are index lookups:
 
   | Index | Column | Speeds up |
   |---|---|---|

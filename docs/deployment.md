@@ -112,8 +112,9 @@ servers (Gunicorn/Uvicorn workers, etc.):
   same way, once: the others wait for the lock under the open's budget and find
   the index current. A read-write open of a sqlite-vec store takes the write
   lock for its index on every open, so it can wait for a writer even when the
-  schema is current, under the same budget (the stores that keep the earlier
-  behaviour are listed in [Upgrade](upgrade.md)). See
+  schema is current, under the same budget (a store class that does not keep the
+  index current, and a database that has no index-currency counters, add the rows
+  the index lacks and drop its orphans). See
   [Concurrency](concurrency.md#multiple-stores-one-database-file) and
   [Rolling upgrades](upgrade.md#rolling-upgrades-multiple-workers).
 - **Per-tenant or per-worker isolation:** give each its own database file via

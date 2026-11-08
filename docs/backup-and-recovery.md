@@ -63,11 +63,11 @@ the same snapshot goes above the copy restored before it.
 >   tables it wipes, so the journal ends empty too. Otherwise it would keep
 >   describing thoughts the clear had just discarded.
 > - **A restore without `--clear`** merges into an existing database, and if
->   that database's journal is non-empty, **it now refuses any record that
+>   that database's journal is non-empty, **it refuses any record that
 >   collides** with an existing row on a primary key or `UNIQUE` constraint,
 >   rolling the whole restore back rather than writing anything from that
 >   snapshot. Restoring a one-thought snapshot back into the journalled
->   database it came from failed like this:
+>   database it came from fails like this:
 >
 >   ```text
 >   Error: Restore refused: snapshot line 2 collides with an existing row (matching primary key or UNIQUE constraint), and the target's journal_entry table is not empty. Replacing that row would leave the audit trail describing data this merge discarded, while 'engrava verify' kept reporting the chain as valid. Re-run with --orphan-journal-entries to allow the merge and accept that gap, or with --clear to discard the journal along with the data.
@@ -81,10 +81,10 @@ the same snapshot goes above the copy restored before it.
 >   opt-in and the CLI never turns it on itself, so a merge restore into a
 >   database that has never enabled it is never refused by this gate.
 >
->   **`--orphan-journal-entries`** allows the merge anyway, and restores that
->   prior behaviour: the merged-in records are inserted directly and are not
->   themselves journalled, and a journal entry can be orphaned even when no
->   incoming ID collides with one the journal already describes. Within the
+>   **`--orphan-journal-entries`** allows the merge anyway: the merged-in records are inserted
+>   directly and are not themselves journalled, and a journal entry can be
+>   orphaned even when no incoming ID collides with one the journal already
+>   describes. Within the
 >   stock core schema, an incoming edge with a fresh `edge_id` but the same
 >   `(from_thought_id, to_thought_id, edge_type)` triple as a journalled edge
 >   replaces it through the table's own UNIQUE constraint: no ID collision
@@ -126,7 +126,7 @@ from the target's `thought` rows before committing (a database without a
 `thought_fts` table has nothing to rebuild), so a colliding record
 restore replaces can never leave keyword search matching stale content behind.
 See [Troubleshooting](troubleshooting.md#keyword-search-returns-a-thought-after-restore-that-does-not-contain-the-word)
-if you restored with an older build, before restore rebuilt the index.
+if you restored with a build older than `0.7.0`.
 
 ### Embedding handling during restore
 

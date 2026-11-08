@@ -113,8 +113,8 @@ nest calls (notably a write issued from inside its own
 `suspend_auto_commit()` window), but a *different* task genuinely waits for
 whichever critical section it is trying to enter (a task is not waiting on
 this lock at all while it sits in the gap described above: nothing holds the
-lock there to wait for). This closes several races the rest of this page used
-to document as permanent; the exact scope (what changed and what did not) is
+lock there to wait for). This closes several races between tasks on one
+store instance; the exact scope (what it covers and what it does not) is
 stated precisely below rather than summarised here, because the two are easy
 to conflate and the difference matters.
 
@@ -122,7 +122,7 @@ to conflate and the difference matters.
 performs *across two separate calls* atomic: `thought = await
 store.get_thought(id)` followed later by `await store.update_thought(id,
 field=thought.field + 1)` is still two independent critical sections with a gap
-between them, exactly as before. For a thought, an edge or an action you can
+between them. For a thought, an edge or an action you can
 opt in to close that gap with a revision token: read with
 `get_thought_versioned` (or `get_edge_versioned`, `get_action_versioned`), write
 with `expected_revision`, and the write is refused with `StaleDataError` if the
@@ -147,7 +147,7 @@ direct `append()` call as unmediated use of the connection.
   on a dedicated background thread and marshals every call onto it, so two tasks'
   statements are serialised rather than executed at once, and SQLite applies
   each statement atomically, so no query observes a half-written row.
-- **A guarded write's own existence check and write are now atomic across
+- **A guarded write's own existence check and write are atomic across
   tasks, and so is its validation for most of these calls**: the exception
   is broader than one miss path: `get_or_create` / `upsert_by_hash` have
   their own real gap between the two probes on a miss, and `create_thought` /
@@ -158,16 +158,15 @@ direct `append()` call as unmediated use of the connection.
   incoming candidate, it never reads a row this store already holds), but it
   means the atomicity below covers each call's locked work, not literally
   every line it executes. For every other guarded write, a
-  different task's entire operation could, before this, land between one
-  call's read and its write; now it cannot start until the first call's write
+  different task's entire operation cannot land between one call's read and
+  its write: it cannot start until the first call's write
   lock is released. Concretely: a second task's read inside
   `update_thought` / `restore_thought` / `update_edge` / `update_action` always
   observes the *first* task's already-committed result, never a stale
-  in-flight value; a competing cycle stamp that used to spuriously reject an
-  unrelated edit (merely because the two calls' reads and writes happened to
-  straddle each other) no longer does, because the second call's version guard
-  is now captured against the post-first-call row; and a lifecycle transition
-  is now validated against whatever the *most recently completed* call on this
+  in-flight value; its version guard is captured against the post-first-call
+  row, so an unrelated edit is not rejected merely because the two calls'
+  reads and writes straddle each other; and a lifecycle transition
+  is validated against whatever the *most recently completed* call on this
   instance actually left behind, not a value another task's call might still be
   mid-write on.
 - **An edit writes only the columns it owns.** `update_thought` writes the fields
@@ -182,24 +181,22 @@ direct `append()` call as unmediated use of the connection.
   the time the second call does its own internal read, the first call's write
   has fully committed, so the second call's guard is captured against the
   post-first-call row and never finds it stale.** Every update also carries a
-  `revision` guard now ([below](#optimistic-concurrency-and-staledataerror)),
+  `revision` guard ([below](#optimistic-concurrency-and-staledataerror)),
   and the engine bumps `revision` on *every* guarded write, automatically: not
   only when a caller stamps something. What that guard actually catches is
   exactly the interleavings the write lock does **not** serialise: a same-task
   nested write reached through a caller-owned hook (the lock is
   task-reentrant, so it does not block this), and a second *store* on the same
   database file (a second process, or a second connection in this one). Either
-  of those now makes the guarded write match no row and raise `StaleDataError`
-  in full (even when the two edits share no column) where before, the first
-  case only ever raised if the competing writer happened to stamp a cycle
-  explicitly, and the second case never raised at all (see [Multiple stores,
+  of those makes the guarded write match no row and raise `StaleDataError`
+  in full, even when the two edits share no column (see [Multiple stores,
   one database file](#multiple-stores-one-database-file)).
 - **A deduplication sighting counts.** `create_thought(deduplicate=True)`,
   `get_or_create()` and `confirm_thought()` bump `confirmation_count`
   **relative to what is stored** (`confirmation_count + 1`, evaluated by
   SQLite), so a bump made by another writer since the row was read is added to,
   never overwritten. None of these paths refreshes `updated_at` or bumps `revision`.
-- **Deduplication is serialised against itself, and now against every other
+- **Deduplication is serialised against itself, and against every other
   guarded write too.** `create_thought(deduplicate=True)`, `get_or_create()`
   and `upsert_by_hash()` share an internal `asyncio.Lock` covering the whole
   "probe the content hash, then insert or bump" window, so two tasks on this
@@ -212,7 +209,7 @@ direct `append()` call as unmediated use of the connection.
   [Multiple stores, one database file](#multiple-stores-one-database-file).
 - **`suspend_auto_commit()` genuinely excludes every other task's guarded
   write for its duration**, and survives nesting. See
-  [the dedicated section below](#suspend_auto_commit-is-now-a-real-exclusive-window).
+  [the dedicated section below](#suspend_auto_commit-is-a-real-exclusive-window).
 
 ### What is not guaranteed
 
@@ -298,17 +295,17 @@ window's, can still quarantine the store. Close the store after such a failure. 
 `KeyboardInterrupt` or `SystemExit` raised while a call unwinds, or a `CancelledError` an unwind statement raises
 itself, propagates as itself, ahead of the error being unwound.
 
-### `suspend_auto_commit()` is now a real, exclusive window
+### `suspend_auto_commit()` is a real, exclusive window
 
-Before this, the deferred-commit flag lived on the store instance with
-nothing to stop a *different* task's write from landing inside an open
-`suspend_auto_commit()` window: it joined the window's transaction, and if the
-window rolled back, that unrelated write rolled back with it, silently, with
-the other task never told. `suspend_auto_commit()` now holds `_write_lock` for
+The deferred-commit state lives on the store instance, so without a lock a
+*different* task's write could land inside an open `suspend_auto_commit()`
+window: it would join the window's transaction, and if the window rolled back,
+that unrelated write would roll back with it, silently, with the other task
+never told. `suspend_auto_commit()` holds `_write_lock` for
 its entire duration, so a different task's call to any guarded write path
 cannot even begin until the window has closed. Concretely:
 
-- **A different task's write now waits, and survives independently.** It
+- **A different task's write waits, and survives independently.** It
   cannot join the window's transaction (by the time it runs, the window has
   already committed or rolled back), so it cannot share the window's writes.
   If the window's rollback fails, the store instead revokes admission before
@@ -433,12 +430,12 @@ from the exception alone. Lower it only for a deployment that never drives
   a lock: read it with `get_thought_versioned` (`get_edge_versioned`,
   `get_action_versioned`), write with `expected_revision`, and re-read on
   `StaleDataError`. A competing writer is refused rather than made to wait; see
-  [the caller-held token](#the-caller-held-token). It is opt-in, and the calls
-  without it behave as before.
-- **`suspend_auto_commit()` no longer needs this discipline enforced by
-  convention**: see the dedicated section above. It remains true that only
+  [the caller-held token](#the-caller-held-token). It is opt-in: a call without
+  it keeps the single-call guard described above.
+- **`suspend_auto_commit()` does not need this discipline enforced by
+  convention**: see the dedicated section above. Only
   the task that opened the window (or a write nested inside it) should be the
-  one issuing writes inside it; a *different* task's write now simply waits
+  one issuing writes inside it; a *different* task's write simply waits
   rather than racing in, which is what `bulk_store()` relies on.
 
 ## Optimistic concurrency and `StaleDataError`
@@ -448,11 +445,7 @@ from the exception alone. Lower it only for a deployment that never drives
 `edge`, `action`) has a `revision` column, and every one of these guarded
 writes both checks and increments it in the same atomic `UPDATE`: `revision
 = revision + 1 WHERE id = ? AND revision = ?`. **No caller action arms this:**
-unlike the `updated_cycle` guard this replaced (which nothing advanced on its
-own, so an ordinary edit passed it silently), `revision` moves on *every*
-guarded write to a row, automatically. `update_edge` and `update_action` carry
-this guard for the first time: before this, neither could ever raise
-`StaleDataError`.
+`revision` moves on *every* guarded write to a row, automatically.
 
 **Without a token, `StaleDataError` means the guarded `UPDATE` matched no
 row.** Two different situations produce that, and the error does not tell them
@@ -467,7 +460,7 @@ apart:
 
 The consequences are worth stating plainly:
 
-- **An ordinary concurrent edit now raises `StaleDataError`, whatever field it
+- **An ordinary concurrent edit raises `StaleDataError`, whatever field it
   touched**, the moment it lands on a row between this call's own read and
   write: because `revision` moved. The rejected update then writes *nothing
   at all*: no field of it reaches storage. Recover by re-reading the record
@@ -477,15 +470,13 @@ The consequences are worth stating plainly:
   store](#many-async-tasks-one-store)) already serialises them end to end, so
   the second call's own read happens strictly after the first call's write has
   committed, and its guard is captured against the post-first-call `revision`.
-- What it *does* catch, for the first time, is exactly the two shapes the
+- What it *does* catch is exactly the two shapes the
   write lock cannot reach: a same-task nested write issued from inside a
   caller-owned hook (the lock is task-reentrant, so it does not block this:
   see the narrow shape noted under [Many async tasks, one
   store](#many-async-tasks-one-store)), and a write from a **second store on
   the same database file**: a second connection in this process, or a second
-  process entirely. Both used to be silently lost (or, for the same-task case,
-  spuriously rejected only if the competing write happened to stamp a cycle
-  explicitly); both now raise `StaleDataError` before anything is written. See
+  process entirely. Both raise `StaleDataError` before anything is written. See
   [Multiple stores, one database file](#multiple-stores-one-database-file) for
   the cross-connection case in full.
 
@@ -554,8 +545,8 @@ row of another entity type), or one that is malformed, raises
 except in `upsert_by_hash`, which can compare the id only once its probe has
 found a row) rather than `StaleDataError`. It is not a security boundary: a token
 carries no signature, and a forged one can only fail as stale or match the
-truth. Omitting `expected_revision`, or passing `None`, leaves every call
-exactly as it was.
+truth. Omitting `expected_revision`, or passing `None`, leaves each call guarded
+over its own read-to-write window only.
 
 **The order of refusals** with a token is fixed, so a refusal means one thing:
 
@@ -579,8 +570,8 @@ argument errors in step 1 still win over it.
 
 **For edges and actions** the order is the same. Step 1 holds an engine-owned
 field (`update_edge` only), then a token that cannot belong to the call, then
-`invalidate_edge`'s malformed `valid_until`; step 2 is an absent row with the
-error the call raised before (`EdgeNotFoundError`, still a `ValueError`, for an
+`invalidate_edge`'s malformed `valid_until`; step 2 is an absent row
+(`EdgeNotFoundError`, a `ValueError`, for an
 edge, `ActionNotFoundError` for an action); step 3 is a stale token; step 4 is the unknown field check and the field and metadata
 checks of `update_edge`, the transition check of `update_action` and the
 interval ordering of `invalidate_edge`. `invalidate_edge` checks the token at
@@ -601,7 +592,7 @@ therefore reported even for a call the stored row would have refused.
 `update_edge` return the stored record untouched when the change they are given
 equals what is stored. With a token the check comes first: a stale token raises
 `StaleDataError` instead of returning, because a stale caller must not get a
-silent success. A current token leaves the call as it always was: no revision
+silent success. A current token leaves the call as it is without one: no revision
 change, no `UPDATE`; `update_action` also writes no journal entry, recomputes no
 outcome score and commits nothing, so it never flushes unrelated pending work,
 while `update_edge` still appends its journal entry when journaling is on.
@@ -630,8 +621,8 @@ call raises `InvalidRevisionTokenError` before anything is read or opened.
 Then **an absent row is stale, not `False`**: the row you hold is gone, so the
 call raises `StaleDataError`, deletes nothing, and for a thought does not sweep
 orphaned child rows. A row that changed, or a restore since the read, raises
-`StaleDataError` the same way. Without a token nothing changes: deleting an
-absent id still returns `False` and still sweeps, as it always did.
+`StaleDataError` the same way. Without a token, deleting an
+absent id returns `False` and sweeps.
 
 One outcome is not an error. If a `BEFORE DELETE` trigger vetoes the delete
 (`RAISE(IGNORE)`) while the row is still at the token's revision and epoch,
@@ -641,8 +632,7 @@ veto, with nothing deleted and the trigger's own writes undone.
 
 A refused delete ends a transaction the call opened and leaves a
 `suspend_auto_commit()` window as it found it, like the writes above. The TTL
-`delete` strategy and memory-hygiene collection delete without a token, exactly
-as before.
+`delete` strategy and memory-hygiene collection delete without a token.
 
 **What invalidates a token.** Any guarded write to the thought bumps its
 `revision` and makes the held token stale, and so do the archive paths:
@@ -664,8 +654,8 @@ that changes `valid_until`, and an `update_action` that changes the status or th
 verification status. A call that changes nothing does not, as above. Deleting an
 edge (`delete_edge`), or a thought, which deletes the edges it is an endpoint of
 and the actions linked to it, leaves the token naming nothing: the next write
-raises the not-found error it always raised for an absent row (`EdgeNotFoundError`,
-still a `ValueError`, for an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
+raises the not-found error for an absent row (`EdgeNotFoundError`,
+a `ValueError`, for an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
 lands after the write's own read of the row. A conditional delete given that
 token raises `StaleDataError` instead, as above. `engrava restore` into the same database
 makes these tokens stale through the epoch exactly as it does for a thought, and
@@ -682,7 +672,7 @@ transaction it opened before raising, and a delete that removes nothing (the id
 names no row, or a `BEFORE DELETE` trigger vetoes it) rolls back to its own
 savepoint, so what the trigger wrote is undone and the window's pending writes
 stay; it rolls back a transaction only when it opened that itself. An exception
-that escapes the window rolls the whole window back, as ever; one you catch
+that escapes the window rolls the whole window back; one you catch
 inside it keeps the window's earlier writes.
 
 The same holds for a dedup call (`create_thought(deduplicate=True)`,
@@ -693,7 +683,7 @@ absent id. If the call opened the transaction, in an empty window, it closes it
 before raising, so a second connection can take the write lock at once and the
 window's later writes work as usual. A caller's own pending write keeps the
 transaction open, and the write survives. A failure that relies on this rule
-leaves the transaction to the window's exit, as before, in four cases: a failure
+leaves the transaction to the window's exit in four cases: a failure
 after the call's own write (a raising embedding provider under
 `require_embedding`, say); a failure that unwound a statement of its own; a
 cancellation that lands during the duplicate probe; and a store that replaces `update_thought`, by subclass, on the
@@ -772,11 +762,10 @@ row untouched), before the window closes, so `update_thought`
 is called there while `_write_lock` and the in-process `_dedup_lock` are
 held. The
 exploratory hit never reaches the pre-insert preparation seam; the decisive hit
-comes after the seam has already run once for the call. Which of the two routes
-predates the seam and which one the seam introduced is stated once, in
-[Extension hooks
+comes after the seam has already run once for the call. The restriction on an
+`update_thought` override is also stated in [Extension hooks
 section 1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch):
-not repeated here. An `update_thought` override reached this way must not
+an override reached this way must not
 call back into
 `create_thought(deduplicate=True)` / `get_or_create` /
 `upsert_by_hash` / `bulk_store(deduplicate=True)` on the same task
@@ -784,20 +773,20 @@ call back into
 the same task raises `DedupLockReentryError` rather than deadlocking: see
 below).
 
-**The probe-and-row window used to have a second exposure, in-process: a
+**The probe-and-row window excludes a second exposure, in-process: a
 concurrent, unrelated write from a *different task on this same instance*
-(`record_access()`, `update_thought()`, a delete, ...) could land while the
-window was open: joining its transaction, made durable a little earlier than
-that other task's own commit would have if this call's write succeeded, and
-rolled back along with this call's own work if it failed.** That was the
-"riding along" exposure: a connection has exactly one transaction, so once
-another task's write had joined this one there was no way to tell the two
-apart when deciding what to commit or roll back. An in-process
-task-reentrant write lock closes it
-in-process: the probe-and-row window now runs under the same `_write_lock`
-every other guarded write does, so a different task's write can no longer even
-start until the window has closed. It is not closed **across connections**: a
-second store's write still can, which is exactly [Multiple stores, one
+(`record_access()`, `update_thought()`, a delete, ...) cannot land while the
+window is open.** Landing there, it would join the window's transaction, be
+made durable a little earlier than that other task's own commit would have if
+this call's write succeeded, and be rolled back along with this call's own work
+if it failed: the "riding along" exposure. A connection has exactly one
+transaction, so once another task's write had joined this one there would be no
+way to tell the two apart when deciding what to commit or roll back. The
+probe-and-row window runs under the same task-reentrant `_write_lock`
+every other guarded write does, so a different task's write cannot even
+start until the window has closed. The lock does not reach **across
+connections**: a second store's write still can land in the window, which is
+exactly [Multiple stores, one
 database file](#multiple-stores-one-database-file)'s subject.
 **`bulk_store(deduplicate=True)` does not share this property, by design.**
 Its insert loop, and (when auto-embed is on)
@@ -805,10 +794,10 @@ the one batch embedding call it makes afterwards, run inside a single
 `suspend_auto_commit` transaction (see
 [Many async tasks, one store](#many-async-tasks-one-store)), so the write lock
 taken for the first row's probe is held until the whole batch commits at the
-end: across every row's insert *and* across the batch embedding call. This is
-not new behaviour. Before `BEGIN IMMEDIATE` existed on this path, the first
-`INSERT` in the loop already took SQLite's RESERVED lock implicitly and held
-it for exactly as long, because `bulk_store` is documented as one
+end: across every row's insert *and* across the batch embedding call. That is
+the span the lock would cover without `BEGIN IMMEDIATE`: the first `INSERT` in
+the loop takes SQLite's RESERVED lock implicitly and holds it for exactly as
+long, because `bulk_store` is documented as one
 all-or-nothing transaction per batch when it owns that transaction outright
 (see the [API reference](api-reference.md) for the nested-caller case, where
 a caught row error still commits the batch's successful prefix, and a caught
@@ -818,7 +807,7 @@ way). `BEGIN IMMEDIATE` only moves *when* the
 lock is acquired (to before the first row's probe instead of at the first
 row's insert); it does not change how long the lock is held.
 
-One case falls back to the pre-`BEGIN IMMEDIATE` behaviour: a caller already
+One case uses the caller's existing transaction: a caller already
 holding an open transaction on the connection through means this store does
 not manage (a raw `BEGIN` issued directly against it, with nothing written
 yet). This store cannot open a second `BEGIN` inside an already-open
@@ -845,27 +834,27 @@ cannot do is make engrava's own multi-statement operations correct across
 connections, because every mechanism that orders those operations lives on a
 single store object and stops at its boundary:
 
-1. **An update landing in the window is now rejected, not silently discarded.**
+1. **An update landing in the window is rejected, not silently discarded.**
    The read-modify-write window described above does not stop at the store: a
    second store's edit can still land inside it, since no *in-process* lock
    could ever reach across a connection boundary, but the `revision` guard
    lives in the database itself, not in a lock, so it closes this window
    anyway: the first store's own guarded write reads `revision` fresh at write
    time, finds the second store's committed bump, matches no row, and raises
-   `StaleDataError` instead of overwriting. This is a correctness improvement,
-   not a support statement: multiple writers on one file remain outside what
+   `StaleDataError` instead of overwriting. This is not a support statement:
+   multiple writers on one file remain outside what
    this store is built and tested for (below), and a caller still needs a
-   retry idiom for the newly-typed rejection.
+   retry idiom for `StaleDataError`.
 2. **`deduplicate=True`, `get_or_create()`, `upsert_by_hash()` and
-   `bulk_store(deduplicate=True)` no longer duplicate across stores.** The
+   `bulk_store(deduplicate=True)` do not duplicate across stores.** The
    in-process `asyncio.Lock` is still per store instance, but the
-   probe-and-row window itself now opens with `BEGIN IMMEDIATE` (see
+   probe-and-row window itself opens with `BEGIN IMMEDIATE` (see
    [Busy timeout](#busy-timeout)) as soon as no transaction is already open on
    the connection, including the first row of a `bulk_store` batch, which
    covers the whole batch under that same lock even though `bulk_store` defers
    every row's own commit to the end. A second store reaching the same window
-   while it is open cannot even start its own transaction, so the two can no
-   longer both probe unlocked and both insert. Ordinary contention is waited
+   while it is open cannot even start its own transaction, so the two cannot
+   both probe unlocked and both insert. Ordinary contention is waited
    out; only past a bounded number of retries does the second store raise
    `WriteContentionError` instead of getting a turn. The one case this does not
    cover (a caller holding a raw, unmediated transaction on the connection)
@@ -883,10 +872,10 @@ single store object and stops at its boundary:
    RuntimeError: Failed to append journal entry after 5 retries due to sequence contention
    ```
 
-   That error is the loud symptom of this topology. The first of the three now
-   raises `StaleDataError` (above) rather than staying silent; the second is no
-   longer a failure in the case this store manages: only the raw-transaction
-   fallback described above still fails the same way, silently.
+   That error is the loud symptom of this topology. The first of the three
+   raises `StaleDataError` (above) rather than staying silent; the second is
+   not a failure in the case this store manages: only the raw-transaction
+   fallback described above fails the same way, silently.
 
 **Opening an older database from several processes at once is supported.** The
 first open after an upgrade migrates, and workers started together can all find
@@ -902,9 +891,10 @@ budget as below. Preparing a sqlite-vec index is not part of that check: a
 store configured with `sqlite-vec` takes the write lock for it on every open,
 whether it rebuilds a stale index or finds a current one and only adds the rows
 it lacks and drops its orphans, and it waits for a peer's lock under the same
-budget (a store or database that does not count index currency keeps the
-earlier behaviour; see [Upgrade](upgrade.md)). Each extension migration still commits on its own, so the migrations
-that succeeded stay applied when a later one fails.
+budget (a store class that does not keep the index current, and a database
+that has no index-currency counters, count nothing: their open adds the rows
+the index lacks and drops its orphans). Each extension migration still commits on its own, so
+the migrations that succeeded stay applied when a later one fails.
 
 The wait for a peer's lock is bounded by one budget per migrating open (60
 seconds, counted from the start of the connection setup). It covers the
@@ -920,7 +910,7 @@ spills its cache, up to that timeout each time, and if a reader outlasts it the
 step is rolled back and the open fails. An open with `migrate=False` waits
 under a budget only for its sqlite-vec index preparation, and the journal check
 that `journal.verify_on_open` adds is not budgeted: a busy database there fails
-after the connection's own busy timeout, as before. The cut is applied when each attempt starts: if the event loop is held
+after the connection's own busy timeout. The cut is applied when each attempt starts: if the event loop is held
 by other code between that point and the statement, that one attempt can still
 wait up to the timeout it was given; the time is charged and the next attempt
 gets none. A peer that holds the lock past the budget makes the open raise
@@ -934,8 +924,8 @@ Several things *do* survive a second connection, and they are worth knowing so
 the rule is not read as broader than it is: **reading** (any number of
 processes may read one file under WAL); the **relative `confirmation_count`
 bump**, evaluated by SQLite against the stored row rather than derived from a
-prior read; and, as of the `BEGIN IMMEDIATE` window described above, **the
-dedup probe-and-insert itself**: no longer racy, whether it lands as a fresh
+prior read; and, through the `BEGIN IMMEDIATE` window described above, **the
+dedup probe-and-insert itself**: not racy, whether it lands as a fresh
 insert or a confirmation bump.
 
 Across connections, revision guards reject stale writes: a guarded write
@@ -1016,10 +1006,10 @@ For MCP, run one server per role, each with its own database path (see
 | One writer at a time | yes | SQLite serialises writes. |
 | Two tasks editing **different** fields of one row | yes | An update writes only the columns it owns, and the write lock serialises the two calls end to end, so the second one's `revision` guard always matches. |
 | A competing guarded write landing between one call's own read and write | yes (rejected) | `revision` bumps on every guarded write automatically; a write that lands in that window (a same-task nested call, or a second store on the file) makes the guard match no row, and the call raises `StaleDataError` rather than landing partially or silently. |
-| Two tasks editing the **same** field of one row | yes | Still last write wins (that is the correct outcome for two genuine edits), but each call's own read and write can no longer be corrupted by the other landing mid-operation. |
+| Two tasks editing the **same** field of one row | yes | Last write wins (that is the correct outcome for two genuine edits), but each call's own read and write cannot be corrupted by the other landing mid-operation. |
 | Two tasks moving one row through its state machine | yes | Each transition is validated against the row the *previous, now-completed* call actually left: a forbidden composite move is rejected instead of silently landing. |
 | Two auto-embed provider calls for the same thought complete out of order | yes (rejected) | Each completion re-checks the thought's current `essence`/`content` against what it embedded before installing the vector; a completion for now-superseded content is dropped instead of overwriting a newer vector. |
-| `suspend_auto_commit()` with another writer on that store | yes | The window now holds a task-reentrant lock for its duration; a different task's write waits instead of joining the window's transaction. |
+| `suspend_auto_commit()` with another writer on that store | yes | The window holds a task-reentrant lock for its duration; a different task's write waits and does not join the window's transaction. |
 | `supersede_thought()` (close, insert and edge as one write) | yes, for one caller | The three writes and their journal entries succeed or fail together, in a savepoint of their own, at the top level and inside the same task's `suspend_auto_commit()` window. The successor's follow-up is `create_thought()`'s: after the commit at the top level, before the window's commit inside one. This is a single-caller guarantee on the transaction behaviour above and adds nothing for concurrent writers: tasks on one store are serialised by the write lock as for every guarded write, and two stores writing one file stay unsupported. |
 | One store across multiple event loops | no | The store's `asyncio.Lock`s bind to one loop; one store per loop. |
 | Many processes reading the same file | yes | WAL supports concurrent readers. |

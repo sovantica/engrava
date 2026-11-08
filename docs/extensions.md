@@ -88,7 +88,7 @@ If no hooks are provided, `DefaultEngravaHooks` is used. `on_store`,
 `on_retrieve`, and `decay_function` are pass-throughs that return their input
 unchanged. `score_function` is the one exception: it returns a priority-based
 default score (`P1` maps to `4.0` ... `P4` to `1.0`), not a neutral value: harmless
-today because core never calls it, but not a no-op if you invoke it directly.
+because core never calls it, but not a no-op if you invoke it directly.
 
 ## Custom MindQL Commands
 

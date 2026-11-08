@@ -1275,7 +1275,8 @@ supported, and the values make no promise under them; plain SQL writes to `embed
 - Deleting a thought removes the vector of every `embedding` row it owned. It removed one of them, so a thought
   stored under several `embedding_id` values left vectors behind.
 - A store class that does not keep the index current, and a database that lacks the two values, keep the earlier
-  behaviour: nothing is counted, the open only adds the rows the index lacks, and a read-only open uses NumPy.
+  behaviour: nothing is counted, the open adds the rows the index lacks and drops its orphans, and a read-only
+  open uses NumPy.
 
 **What you see.** A write made on the NumPy backend, SQL from outside, `engrava gc` and a snapshot restore make the
 index stale until the next read-write open with `sqlite-vec` rebuilds it; sqlite-vec searches use NumPy in between and
@@ -2195,6 +2196,27 @@ checking for a task spawned and awaited from inside a `suspend_auto_commit()`
 window on the same store instance: see
 [Concurrency](concurrency.md#a-deadlock-this-store-cannot-resolve-raises-it-does-not-hang).
 
+**A different task's write no longer joins an open `suspend_auto_commit()`
+window.** On 0.6.x the window belonged to the store instance, not to the task
+that opened it: a write issued by any task while it was open joined its
+transaction, a rollback of the window discarded that write too, and the task
+that issued it was never told. On 0.7 `suspend_auto_commit()` holds the write
+lock for its whole duration, so a different task's guarded write waits until
+the window has closed and then commits or rolls back on its own. The same lock
+keeps a different task's write out of the dedup probe-and-row window, which it
+would otherwise join in the same way. See
+[Concurrency](concurrency.md#suspend_auto_commit-is-a-real-exclusive-window).
+
+**Guarded writes of different tasks no longer interleave.** On 0.6.x a
+different task's whole operation could land between one guarded call's read and
+its write. On 0.7 it cannot start until the first call's write lock is
+released, so a second task's read inside `update_thought()`,
+`restore_thought()`, `update_edge()` or `update_action()` observes the first
+task's committed result, a competing cycle stamp no longer rejects an unrelated
+edit merely because the two calls' reads and writes straddled each other, and a
+lifecycle transition is validated against what the most recently completed call
+left behind.
+
 **Overriding `create_thought()` no longer runs on three insert paths: override
 `prepare_thought_for_insert()` for that instead.** No schema change.
 
@@ -2216,7 +2238,9 @@ on `0.6.x`, so it is not affected;
 override can't safely nest into:
   see [Concurrency](concurrency.md#busy-timeout) and
 [Extension hooks section 1B.3](extension-hooks.md#1b3-a-pre-existing-restriction-update_thought-on-upsert_by_hashs-hit-branch)
-for what that means for an `update_thought` override.
+for what that means for an `update_thought` override. The decisive probe, which
+`0.7.0` adds together with the pre-insert seam, reaches the same hit branch, so
+an `update_thought` override can also be called from there.
 
 **What to do.** Move validation or persisted enrichment out of a
 `create_thought()` override and into `prepare_thought_for_insert()`, the one
@@ -3065,6 +3089,12 @@ journal; see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-res
 and [Audit Trail](audit-trail.md#backup--retention-note) for the full
 mechanism the override accepts.
 
+**`restore` rebuilds the full-text index.** On `0.6.0`, a `restore` that resolved a collision with
+`INSERT OR REPLACE` left the replaced row's full-text entry behind, so a keyword search could return an unrelated
+thought. On `0.7.0`, `restore` rebuilds the full-text index inside its own transaction after every merge or `--clear`.
+A database that an older build already restored into keeps its stale entries until its index is rebuilt: see
+[Troubleshooting](troubleshooting.md#keyword-search-returns-a-thought-after-restore-that-does-not-contain-the-word).
+
 **Logger name change: the vector-search backend's logger moved with the module.**
 No schema change, and no behaviour change to search itself: only where its log
 records appear.
@@ -3223,7 +3253,8 @@ Review these behavior changes before deployment:
   default. Pass `include_archived=True` for an archive-search call, or use
   `restore_thought(...)` to return a thought to `ACTIVE`. `list_thoughts` and
   `count_thoughts` retain their lifecycle-neutral behavior unless you filter
-  them explicitly.
+  them explicitly. This includes a thought that the TTL `archive` strategy
+  archives: once expired, it drops out of default search too.
 - **Query-vector dimensions fail loudly.** `search_similar` and the vector arm
   reject a vector whose length does not match the store dimension with
   `VectorDimensionMismatchError` (an `EngravaError` subclass). Code that caught
@@ -3284,6 +3315,9 @@ Review these behavior changes before deployment:
   with an optional runtime `cycle_provider`. Callers without a cognitive cadence
   can select transaction-time recency with `recency_now`; supplying both explicit
   references raises `RecencyModeConflictError` rather than combining clocks.
+- **A runtime `cycle_provider` is passive.** It supplies a cognitive cycle only
+  when the call passes neither explicit reference, so an explicit `recency_now`
+  wins; it is a runtime object and is never read from YAML.
 - **Configuration validation is uniform.** Invalid values in supported config
   sections are rejected consistently whether the store is built from YAML or
   through the corresponding typed construction path. Fix invalid legacy values
@@ -3299,6 +3333,11 @@ Review these behavior changes before deployment:
 The new edge-metadata, derived-record, cycle-provider, and transaction-time
 recency surfaces are additive. Existing stores do not enable automatic
 derivation or a cycle provider merely by being migrated.
+
+The derived-records seam adds `DerivedRecordProducerProtocol`, `DeriveGates`,
+`DeriveResult`, an explicit `derive_existing()` backfill, and the deterministic
+`StructuralSplitProducer` with paragraph and fixed-window modes. It reuses
+ordinary thought and edge storage and needs no new schema table.
 
 ### 0.4 -> 0.5
 
@@ -3320,12 +3359,22 @@ each is committed on its own (there is no single transaction spanning all
 four; `user_version` advances one step at a time as each step succeeds). They
 add columns or indexes without dropping or rewriting user content.
 
+Memory Hygiene is default-off. Merely calling `ensure_schema()` on an upgraded
+database adds the columns but does not archive or delete records.
+
+As with every schema-changing open, back up the database and quiesce other
+writers before the first open (see
+[Rolling upgrades](#rolling-upgrades-multiple-workers)).
+
 **Breaking change for MCP-server users.** The Model Context Protocol server moved
 out of `engrava` into its own package, **`engrava-mcp`**. Removed from `engrava`
 in 0.5.0:
 
 - the `engrava[mcp]` optional-dependency extra, and
 - the in-engrava `engrava-mcp` console command.
+
+Plain `pip install engrava` carries no MCP dependency on either release: on
+0.4 the server's dependencies came only with the `engrava[mcp]` extra.
 
 **Migrate as follows:**
 
@@ -3426,6 +3475,15 @@ keyword/full-text search are not schema changes but do change results:
 > (which requires real bounds on both ends) until you set their bounds
 > explicitly. This is expected, not a defect.
 
+**New in 0.4 (additive, opt-in).** Thoughts and edges gain two optional,
+nullable ISO-8601 fields, `valid_from` and `valid_until`; an open bound means
+unbounded. Four MindQL `WHERE` predicates query valid time (`valid_now`,
+`valid_at`, `valid_within`, `valid_between`), and `invalidate_thought()` /
+`invalidate_edge()` close an interval without deleting. A REFLECTION inherits
+the valid-time extent of its members. `execute_mindql()` is a store-level
+convenience that runs a parsed `MindQLQuery` against the store's own
+connection.
+
 **MCP server.** 0.4 shipped an optional Model Context Protocol server behind an
 in-tree `engrava[mcp]` extra. As of 0.5 the server moved to its own package,
 [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) (`uvx engrava-mcp`); the
@@ -3444,6 +3502,26 @@ against one database file.
 
 ### 0.2.0 -> 0.3.0
 
+- **No code or schema change.** 0.3.0 changes packaging, documentation and
+  release metadata only: the library code is identical to 0.2.0, so no
+  migration runs and nothing in your code needs to change.
+- The graph, dream-edge and reflection settings are the same in both releases,
+  so an existing database sees no difference. `SearchConfig` `default_graph_weight`,
+  `graph_edge_decay` and `max_neighbors_per_candidate` default to `0.0`, `0.5`
+  and `5`, and `SearchConfig.reflection_boost` defaults to `1.0`;
+  `DreamingConfig.edges` defaults to `enabled=True`, and dream edges appear on
+  the next consolidation run, with no retroactive edge creation for historical
+  data; REFLECTION clustering (`run_consolidation()` creating
+  `ThoughtType.REFLECTION` meta-thoughts) runs unless
+  `DreamingGates.enable_reflections = False` is set, and likewise creates
+  REFLECTIONs on the next consolidation run, with no retroactive clustering.
+- The reflection surface is available in both releases: the `DreamingGates`
+  fields `min_cluster_size`, `cluster_similarity_threshold`, `cluster_algorithm`
+  and `enable_reflections`, `ConsolidationResult.reflections_created`, the
+  `search_hybrid()` keywords `include_reflections` (`True` when omitted) and
+  `reflection_boost` (the configured value when omitted), and the
+  `search_reflections_only()` and `thought_exists_by_source()` helpers.
+- `ConsolidationResult.reflections_created` is `0` unless a run creates REFLECTIONs, in both releases.
 - Extension schema migration tracking is now part of the upgrade path.
 - Upgrade-path CI validates the previous release against a wheel built from
   `HEAD`, not a fixed version pair or an editable checkout. That wheel still

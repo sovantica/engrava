@@ -56,7 +56,7 @@ relates to the other memory options you might be choosing between.
   extraction, summarisation, or entity resolution (see [Non-goals](#non-goals)).
   It stores and retrieves what you give it; your agent decides what to write.
 - **You need real per-tenant retrieval *isolation* out of the box.**
-  `search_hybrid`/`recall` now take optional `filters=`/`visibility=` to *scope* a
+  `search_hybrid`/`recall` take optional `filters=`/`visibility=` to *scope* a
   ranked query (project, session, visibility class), but that is a query filter,
   **not** a security boundary. True cross-tenant isolation is a store per tenant
   (`EngravaManager`), not this filter; see the

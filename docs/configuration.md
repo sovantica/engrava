@@ -412,8 +412,8 @@ vector dimension lives under `extensions.vector.dimension`, not here.
 > like E5, BGE, GTE, and Ollama's `nomic-embed-text` are trained with mandatory
 > role instructions (`"query: "` on the query, `"passage: "` on the document) and
 > retrieve worse when run without them. Leave both prefixes empty (the default) for
-> OpenAI and other symmetric models: the empty path is byte-identical to prior
-> behaviour, and no existing store needs migrating. See
+> OpenAI and other symmetric models: the empty path embeds the text exactly as
+> given, and no existing store needs migrating. See
 > [the embeddings guide](guides/embeddings.md#asymmetric-prefixes-for-instruction-tuned-models)
 > for the full re-embed policy.
 

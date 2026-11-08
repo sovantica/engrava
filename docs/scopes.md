@@ -67,8 +67,7 @@ Example: `feat(dreaming): add priority signal to hybrid search`
 - `perf` - performance-oriented changes (as a scope; `perf:` is also a type)
 - `architecture` - layering and boundary invariants (tier boundaries, protocol seams)
 - `hygiene` - memory hygiene: archival, restore window, deterministic forgetting / GC
-- `migration` - schema migrations and the upgrade ladder (singular chosen because it is the spelling
-  the current release head uses; history is split 2 plural / 1 singular)
+- `migration` - schema migrations and the upgrade ladder
 - `read-only` - the read-only store view and its capability boundary
 - `readme` - `README.md`
 - `pyproject` - `pyproject.toml` (package metadata)
@@ -90,7 +89,7 @@ contains. Using one in a new commit passes commitlint and is still wrong; review
 - `tests` - in history; no canonical of its own: name the area under test, or omit the scope
 - `edges` - in history; canonical is `core` for the edge record, `dreaming` for edges consolidation creates
 - `api` - in history; canonical is `core` for the public store surface (`api-reference` is the docs file)
-- `mcp` - in history; nothing canonical here: the MCP server left this repo for the standalone
+- `mcp` - in history; nothing canonical here: the MCP server lives in the standalone
   `engrava-mcp` package, so no new commit in this repository has that subject
 - `performance` - in history; canonical is the short `perf`
 
@@ -102,9 +101,7 @@ contains. Using one in a new commit passes commitlint and is still wrong; review
 4. Merge before using the scope in another commit
 
 Prefer an existing scope. A second spelling for a subject area that already has one makes the whole
-vocabulary meaningless: the deprecated tier above is the record of that happening. Two never-used
-duplicates (`storage`, `embedding`) were removed outright rather than deprecated, because a scope
-commitlint accepts for no commit in the repository's history is accepted for nothing.
+vocabulary meaningless.
 
 ## Multi-scope commits
 

@@ -256,9 +256,9 @@ single-cycle store.
 
 This is a separately-typed second axis, not a replacement: a consumer with a
 real cadence keeps using `current_cycle`; one without simply supplies
-`recency_now` at query time. The three time axes engrava keeps distinct
-(transaction time, valid time, cognitive cycle) are unchanged: recency ranking
-can now read the transaction-time axis *as well as* the cognitive-cycle axis.
+`recency_now` at query time. The three time axes (transaction time, valid
+time, cognitive cycle) stay distinct: recency ranking can read the
+transaction-time axis *as well as* the cognitive-cycle axis.
 
 ### Injecting the cycle once (the cycle provider)
 
@@ -308,8 +308,8 @@ Engrava validates the *value*, but that containment is **your** obligation.
 
 > **The seam standardises injection; it does not manufacture a cadence.** It
 > gives you one plug point instead of threading `current_cycle` everywhere. A
-> consumer that already advances a cycle can now plug it in once; a consumer with
-> **no** natural cycle still has nothing to supply: the seam enables the wiring,
+> consumer that already advances a cycle can plug it in once; a consumer with
+> **no** natural cycle has nothing to supply: the seam enables the wiring,
 > it does not invent a clock.
 
 #### Recovering the counter: `max_cycle()`
@@ -380,7 +380,7 @@ index and no migration.
   `_ . : -`, starting with a letter or a digit, at most 64 characters. It is flat and opaque: there is no hierarchy
   and no wildcard.
 - **The default scope.** A thought with no `scope` key, or with `scope` set to `null`, is in the default scope. A
-  store that never sets a scope is one default scope, and it behaves as it always did.
+  store that never sets a scope is one default scope.
 - **Checked on write.** A write that stores a `scope` outside the grammar raises `ValueError`, naming the value, and
   writes nothing. That covers a number, a boolean, an object, a list, the empty string and a string outside the
   grammar. The check runs on `create_thought()`, `remember()`, `get_or_create()`, `upsert_by_hash()` and

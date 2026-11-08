@@ -88,13 +88,12 @@ A consolidation run works one **scope partition** at a time (see
 [Memory scopes](concepts.md#memory-scopes)). A thought's scope is the string at
 `metadata["scope"]`; the default scope (no `scope` key, or `null`) is one partition and
 every scope name is another. The run takes the default scope first, then the scope
-names in name order. A store that uses only the default scope is one partition and
-consolidates as it always did. Its neighbour search for dream edges keeps the path it
-always used, a `vec0` index included; once a second scope exists, every partition's
+names in name order. A store that uses only the default scope is one partition. Its
+neighbour search for dream edges is the unfiltered one, served by a configured
+`vec0` index; once a second scope exists, every partition's
 search carries the scope filter, which scans every vector exactly. On a `vec0` store
 the unfiltered search is answered by the same exact scan when expired, archived or
-retired rows fill its window, so a promoted thought whose nearest rows are mostly such
-rows can gain edges it used to lack.
+retired rows fill its window.
 
 Every stage reads only its partition's thoughts, so a thought of one scope takes no
 slot in, and adds no statistic to, another scope's pass:
@@ -532,7 +531,7 @@ result = await store.search_hybrid(
 )
 ```
 
-The graph signal is **opt-in** in v0.3.0 (`default_graph_weight=0.0`).
+The graph signal is **opt-in** (`default_graph_weight=0.0`).
 When the weight is `0.0`, the graph ranking signal is off and costs nothing.
 Candidate-pool expansion over `CONSOLIDATED_FROM` edges is controlled
 separately by `graph_expansion_enabled` (default `true`) and reads those edges only
@@ -746,12 +745,12 @@ yield a new REFLECTION.
 Re-running `run_consolidation()` on unchanged data creates zero
 duplicate REFLECTIONs.
 
-**Scope.** In the default scope the hash covers the member IDs alone, as it
-always did, so no existing REFLECTION is created again. In any other scope the
+**Scope.** In the default scope the hash covers the member IDs alone, so an
+existing REFLECTION over the same members is not created again. In any other scope the
 hash covers the scope name too, and the lookup tests only REFLECTIONs of that
 scope. So a REFLECTION in another scope with the same source (one a caller moved
-there, or a legacy default-scope REFLECTION over the same members) no longer
-stands in for this scope's own. An archived REFLECTION of the same scope still
+there, or a legacy default-scope REFLECTION over the same members) does not
+stand in for this scope's own. An archived REFLECTION of the same scope still
 does.
 
 ### Members of an active reflection
@@ -771,19 +770,19 @@ exclusion leaves decides what happens:
   `min_cluster_size` of `3`), the next pass creates one REFLECTION over D, E
   and F.
 - **At least one, but fewer than `min_cluster_size`, left.** The excluded
-  members are kept and the whole cluster continues as it always did, so the
+  members are kept and the whole cluster continues, so the
   new REFLECTION overlaps the earlier one. A lone newcomer is summarised with
   the neighbours it clusters with; excluding them would leave it unable to
   form a cluster on its own, and it would stay out of every REFLECTION for
   good. The cluster must still have `min_cluster_size` eligible members before
-  the exclusion, and the metadata filter and the other rules apply as before.
+  the exclusion, and the metadata filter and the other rules apply.
 - **None left.** Every eligible member is already in an active REFLECTION, so
   there is nothing new to summarise and the cluster is skipped.
 
 A REFLECTION created by dreaming carries its partition's scope (no `scope` key for
-the default scope), so it counts for members of that scope. A REFLECTION that a
-release before this rule created over members of a named scope carries no `scope`
-key, and counts for members of the default scope only.
+the default scope), so it counts for members of that scope. A legacy REFLECTION
+created over members of a named scope carries no `scope` key, and counts for
+members of the default scope only.
 
 When the REFLECTION is retired (every source left `ACTIVE`, or it is archived),
 the exclusion ends, but the idempotence hash above still finds the retired
@@ -826,8 +825,8 @@ first:
 
 - **No source is live.** A source is live only while it is `ACTIVE` **and** in
   the REFLECTION's own scope. A REFLECTION is retired when every thought it was
-  consolidated from is now `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`), or
-  has moved to another scope: the synthesis now summarises nothing that is
+  consolidated from is `ARCHIVED` / `DONE` (or otherwise non-`ACTIVE`), or
+  has moved to another scope: the synthesis summarises nothing that is
   still in its scope. This also retires a legacy REFLECTION of the default
   scope whose members all sit in other scopes. A mixed legacy REFLECTION that
   still has one live default-scope member stays. Retirement archives, and
@@ -838,8 +837,8 @@ first:
   is retired exactly like the all-non-`ACTIVE` case, but **only** for a
   REFLECTION dreaming itself created (`source_type` is `DREAMING`): one with
   no edges that was not created by dreaming (for example built directly
-  through the API) is left alone, the same defensive guard that has always
-  kept a malformed or legacy zero-edge REFLECTION from being wrongly swept.
+  through the API) is left alone; that guard keeps a malformed or legacy zero-edge REFLECTION
+  from being wrongly swept.
 
 **A hard delete retires the REFLECTIONs the thought fed.** When a thought is hard-deleted
 (`delete_thought()`, the TTL `delete` strategy, Memory Hygiene's GC stage or `engrava gc`),

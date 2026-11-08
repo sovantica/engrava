@@ -222,9 +222,9 @@ by `await store.metrics()` (bumped when a field is added to that dataclass),
 and `database schema version` is the database's own `PRAGMA user_version`:
 the one [Schema-version checks](#schema-version-checks) above gates on.
 `--format json info` carries the same two numbers as
-`metrics_schema_version` and `database_schema_version`; see the [Upgrade
-Guide](upgrade.md#06---07) if you parse that JSON and used to read
-`schema_version`.
+`metrics_schema_version` and `database_schema_version`, and has no
+`schema_version` key; see the [Upgrade Guide](upgrade.md#06---07) if you parse
+that JSON.
 
 Use this after an upgrade or a restore to confirm the database is readable and
 the counts look right.
@@ -284,8 +284,8 @@ predicates work here too: see [MindQL](mindql.md) for their full semantics.
 (or `ENGRAVA_DB`) first, then the `database.path` of `--config`, then
 `./engrava.db`. The existence check and the schema gate apply to that resolved
 database. So `engrava --config engrava.yaml query "FIND thoughts"` with no
-`--db` now reads the database `engrava.yaml` names, where it used to read
-`./engrava.db`; a `--config` that is missing or malformed is an error (exit `1`)
+`--db` reads the database `engrava.yaml` names, not `./engrava.db`; a
+`--config` that is missing or malformed is an error (exit `1`)
 whenever it is the one being read.
 
 **Mutations.** A mutation takes the destructive schema gate (a database below
@@ -331,7 +331,7 @@ precedence, highest first, plus the CLI's own default:
 3. Otherwise, the CLI's own default (`./engrava.db`).
 
 Exactly one tier fires per invocation; `--verbose` reports which one and the
-resolved path. None of the three commands takes a `--service` option today
+resolved path. None of the three commands takes a `--service` option
 (unlike [`snapshot`](#snapshot) / [`restore`](#restore)), so a service
 selected via `services.default_service` is never reachable from any of the
 three: that config section is consulted only by `snapshot` / `restore`
@@ -364,7 +364,7 @@ $ echo $?
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output now escaping immediately too, rather than the earlier behaviour where it could be absorbed and the command would still exit `1` with an ordinary error object. |
+| `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output escaping immediately too. |
 | `2` | A usage or validation error: an unknown edge type, `link` given the same id for `FROM` and `TO`, an empty `TEXT`, a malformed `--meta` / `--filter` token, a `--meta` the store would refuse (`invalid_metadata`), an out-of-range `--top-k` / `--weight`, or a non-empty `--config` that does not exist or fails to parse. The message names the offending value when available, and for an enum, every valid member. |
 | `3` | The resolved database does not exist (`recall` only, `remember` / `link` create it instead). |
 | `4` | `link` named a `FROM` or `TO` thought that does not exist. The message names it, when available. |
@@ -806,9 +806,9 @@ a restored target: restore itself cannot tell you.
 > is non-empty, **it refuses any record that collides** with an existing row
 > (primary key or `UNIQUE` constraint) and rolls the whole restore back,
 > rather than letting the merge silently replace it. Pass
-> **`--orphan-journal-entries`** to allow the merge anyway; that restores the
-> pre-gate behaviour, where a merge can orphan journal entries even when no
-> incoming ID collides with one the journal describes: a duplicate
+> **`--orphan-journal-entries`** to allow the merge anyway; such a merge can
+> orphan journal entries even when no incoming ID collides with one the journal
+> describes: a duplicate
 > `(from_thought_id, to_thought_id, edge_type)` triple replaces an existing
 > edge, and replacing a thought cascades to that thought's own edges,
 > embeddings, and actions, and `verify` still reports the chain as **valid**
@@ -839,7 +839,7 @@ committed.
 > deleted: see [Forgetting: Protection](memory-hygiene.md#protection-what-never-gets-forgotten)
 > for the default and how `--config`'s `hygiene_policy:` section overrides it.
 > Pass `--include-pinned` to delete them
-> too: the unconditional behaviour `gc` used to always have. `gc --expired`'s
+> too. `gc --expired`'s
 > TTL pass has its own, narrower rule: it skips a `pinned` row regardless of
 > `--include-pinned` (a TTL is the row's own explicit lifetime, not hygiene
 > protection), but a protected-priority row with an expired TTL still expires:
@@ -848,14 +848,14 @@ committed.
 > passes append their journal entries (`DELETE_THOUGHT` for what `gc` itself
 > deletes; the TTL pass's own entries the way `cleanup_expired()` already
 > records them) in the same transaction as the write; without `--config`, or
-> with journaling disabled, nothing is journaled, as before.
+> with journaling disabled, nothing is journaled.
 
-> **`gc` now refuses on a database that is not on the current schema.** If
+> **`gc` refuses on a database that is not on the current schema.** If
 > `--db` (or the resolved service database) is below or above this build's
 > head schema version, `gc` deletes nothing and exits `1` naming
 > `engrava migrate`: see [Schema-version checks](#schema-version-checks)
-> above. If a `gc` that used to run cleanly now exits non-zero, that is this
-> refusal, not a regression in what it collects: run `engrava migrate` first.
+> above. A non-zero exit from `gc` on such a database is this refusal, not a
+> failure in what it collects: run `engrava migrate` first.
 
 | Option | Type | Default | Description |
 |---|---|---|---|

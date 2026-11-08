@@ -98,7 +98,7 @@ it rolls back with the rest of that window. This is surfaced two ways:
   `embed_batch()`, or their role-aware equivalents) is never silent for the
   thought a caller directly created or updated: a `WARNING` naming the
   thought id and the provider error's type is always logged, then the
-  provider's own exception propagates (unchanged default behaviour). That guarantee is
+  provider's own exception propagates (the default behaviour). That guarantee is
   scoped to that one call, not to provider failures in general: a provider
   whose `model_name` property raises (read right after a successful embed,
   to store alongside the vector) skips the logging and typing entirely,
@@ -265,9 +265,8 @@ the next call builds a new client. See
 an `httpx` timeout that applies to each phase of a request on its own (connect,
 read, write and pool), and the read timeout restarts with every chunk received.
 It is not a deadline for a whole call, so a response that keeps trickling in is not
-cut off by it. The defaults are `60.0` seconds for `OpenAICompatibleProvider` and
-`120.0` for `OllamaProvider`, the values they have always used, and `120.0` for
-`HuggingFaceProvider`, which had no timeout before; `None` waits without a bound.
+cut off by it. The defaults are `60.0` seconds for `OpenAICompatibleProvider`, `120.0` for
+`OllamaProvider` and `120.0` for `HuggingFaceProvider`; `None` waits without a bound.
 These are Python arguments, not `engrava.yaml` keys, like `max_attempts`.
 
 ### `SentenceTransformerProvider`: local model (no API, no network)
@@ -516,9 +515,9 @@ embeddings:
 A few rules make this safe to adopt incrementally:
 
 - **Opt-in and default-off.** Both prefixes default to empty. An empty prefix is a
-  literal passthrough (the text is embedded exactly as before, with no separator
+  literal passthrough (the text is embedded exactly as given, with no separator
   or whitespace added), so a store with no prefixes configured (and every symmetric
-  model, including OpenAI) behaves byte-identically to prior versions. Nothing to
+  model, including OpenAI) embeds exactly the text it is given. Nothing to
   migrate.
 - **The symmetric OpenAI provider ignores prefixes entirely.** `OpenAICompatibleProvider`
   has no prefix parameters; a `query_prefix` / `document_prefix` in config is simply

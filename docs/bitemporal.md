@@ -60,7 +60,7 @@ during which the fact is considered true:
 > rule on this page. A NULL bound means the interval extends to infinity on that
 > side, so a row with open bounds *stays visible* to point-in-time queries: it
 > is not filtered out. That is what makes adopting valid time incremental: facts
-> you never annotate keep showing up exactly as before.
+> you never annotate keep showing up in point-in-time queries.
 
 > **Bounds may not be inverted.** When you set *both* `valid_from` and
 > `valid_until`, the interval must run forwards: `valid_from` at or before
@@ -68,8 +68,8 @@ during which the fact is considered true:
 > pair (a zero-length, instantaneous fact) is allowed; a strictly inverted pair
 > is rejected on write: construction, the update path, and `invalidate` all
 > refuse it. Because the invariant lives in the domain model, the store also
-> validates on **read**: a row that became inverted out of band (written by an
-> older build before this check existed, or edited directly in the database file)
+> validates on **read**: a row that became inverted out of band (for example written by an
+> older build, or edited directly in the database file)
 > raises a `ValidationError` when it is loaded, rather than returning a corrupt
 > interval. Use an open (`None`) bound for "no known start/end", never an
 > inverted one.
@@ -79,7 +79,7 @@ during which the fact is considered true:
 Valid time is queried through four **opt-in** `WHERE` predicates in
 [MindQL](mindql.md). They are only valid against the `thoughts` and `edges`
 tables (the two record types that carry valid-time columns). A query that uses
-**no** temporal predicate behaves exactly as it did before this feature existed.
+**no** temporal predicate is not filtered by valid time.
 
 | Predicate | Arguments | Matches a row when... | NULL bounds |
 |---|---|---|---|
@@ -517,7 +517,7 @@ anything. Every record is created with `valid_from = None` and
 [The four query predicates](#the-four-query-predicates)), so:
 
 - you never have to set a timestamp,
-- queries that use no temporal predicate are unchanged, and
+- queries that use no temporal predicate are not filtered by valid time, and
 - if you *do* later run a `valid_now` / `valid_at` query, your never-annotated
   facts still match (open bounds are unbounded).
 

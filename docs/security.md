@@ -191,9 +191,9 @@ the target, and if that target's journal is non-empty, it refuses any record
 that collides with an existing row (primary key or `UNIQUE` constraint) and
 rolls the whole restore back, rather than silently replacing it. This gate
 never applies to an empty journal, the ordinary case, since journaling is
-opt-in. `--orphan-journal-entries` allows the merge anyway and restores the
-prior behaviour, where it can orphan journal entries even when no incoming ID
-collides with what the journal already describes: a duplicate
+opt-in. `--orphan-journal-entries` allows the merge anyway, and it can
+orphan journal entries even when no incoming ID collides with what the journal
+already describes: a duplicate
 `(from_thought_id, to_thought_id, edge_type)` triple replaces an existing
 edge, and replacing a thought cascades to that thought's own edges,
 embeddings, and actions: neither needs its own ID to collide. The journal

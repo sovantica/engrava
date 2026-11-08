@@ -170,7 +170,7 @@ if __name__ == "__main__":
 
 The recipe above **does not produce derived records**, and nothing in its output
 says so. The transaction suppresses derivation for the rows it inserts, and a
-deduplication *hit* never dispatches it in the first place:
+deduplication *hit* never dispatches it at all:
 
 - Inside a `suspend_auto_commit()` block the source thought is not yet durable,
   so the on-store derivation trigger returns without dispatching: a caller-held

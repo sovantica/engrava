@@ -43,8 +43,7 @@ path. One thing is **not** gated on the policy, though: retrieval eligibility. A
 archived row (whether archived by hygiene, by the
 [TTL `archive` strategy](data-lifecycle.md#archive-vs-delete), or manually) is
 excluded from default retrieval (see
-[Search](search.md#archived-thoughts-are-excluded-by-default)), so a store is
-byte-identical to the pre-feature behaviour only when it holds no archived rows.
+[Search](search.md#archived-thoughts-are-excluded-by-default)).
 Following the same pattern as Dreaming (the concept "Dreaming" over the method
 `consolidate()`), the public API keeps the mechanism's name: you invoke Forgetting
 with `store.run_hygiene(...)` and configure it under `hygiene_policy`.
@@ -206,7 +205,7 @@ Stage 2 (garbage collection) runs **only** when `auto_gc_enabled` is set (it is
     fast-cycling or bulk store cannot burn through the cycle window and delete a
     just-archived thought before there was any real-time chance to
     `restore_thought` it. Set `gc_restore_window_seconds: 0` to disable the
-    wall-clock window (cycle-only, the pre-window behaviour).
+    wall-clock window (cycle-only).
 
   With both windows disabled (`0`), a hygiene-archived thought has no restore
   window before it becomes GC-eligible: opt into that only deliberately.
@@ -217,9 +216,9 @@ Stage 2 (garbage collection) runs **only** when `auto_gc_enabled` is set (it is
   TTL cleanup, both of which refresh or clear it) leaves a prior hygiene
   archival's `archived_at_cycle` in place, so a thought re-archived that way
   can still be picked up by a later GC pass.
-- A hygiene-archived row that predates the wall-clock `archived_at` column
-  (so `archived_at` is `None`) is **never** GC'd while the wall-clock window is
-  active: the irreversible stage **fails closed** rather than guess an age.
+- A hygiene-archived row whose wall-clock `archived_at` is `None` is **never**
+  GC'd while the wall-clock window is active: the irreversible stage **fails
+  closed** rather than guess an age.
 - Deletion runs an orphan-reflection sweep first (so no
   [REFLECTION](dreaming.md) is left summarising a cluster the delete would empty),
   then cascades to edges/embeddings/actions, then purges the vector index.
@@ -329,8 +328,8 @@ archival the keep-score alone would not.
   only if one of those persisted timestamps is recent enough: an imported
   row carrying an old `created_at` (for example, a restored backup) is
   archival-eligible immediately, not protected by virtue of having just been
-  imported. `min_inactivity_age_seconds: 0` disables the gate (the pre-gate
-  behaviour); a row with no known last-contact time fails closed (protected).
+  imported. `min_inactivity_age_seconds: 0` disables the gate; a
+  row with no known last-contact time fails closed (protected).
 - **Usage-signal access gate.** The score-based archive stage selects **nothing**
   unless at least one *usage-history* signal, `frequency` (reads),
   `confirmation` (reinforcements), or `action_outcome`, is active across the

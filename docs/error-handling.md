@@ -14,7 +14,7 @@ Engrava does not make every write idempotent.
 |---|---|---|---|
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
-| `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` those calls used to raise still catches it | Refresh the edge id (list the thought's edges again) | No |
+| `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` catches it too | Refresh the edge id (list the thought's edges again) | No |
 | `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that would change the row other than a repair, before that call writes anything. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
@@ -90,7 +90,7 @@ These failures require a changed request, not backoff:
   vector is fixed at its source; re-embed the corpus only when the model,
   dimension or document prefix changed.
 - `EmbeddingProviderContractError` identifies a custom embedding provider that
-  does not expose a required `EmbeddingProviderProtocol` member: today a public
+  does not expose a required `EmbeddingProviderProtocol` member, a public
   `dimension`. It names the provider class and the member; retrying cannot help,
   add the property. A provider that *has* the property and fails inside it does
   not raise this: its own exception propagates unchanged, and is classified by
@@ -595,7 +595,7 @@ Operational rules:
 - Let an error escape the `async with` block. Catching it inside and then leaving
   normally tells the context manager to commit.
 - `suspend_auto_commit()` holds a task-reentrant lock for its whole duration: a
-  *different* task's write on the same store instance now waits for the window
+  *different* task's write on the same store instance waits for the window
   to close instead of joining its transaction (a wait that is bounded: past
   `write_lock_acquire_timeout_seconds` it raises `WriteLockTimeoutError`), and
   nesting on the *same* task is supported (only the outermost call commits or
@@ -603,7 +603,7 @@ Operational rules:
   window from one task at a time regardless: a second task's write is safe
   from corruption, but it still simply waits, so interleaving unrelated writes
   through a long-running window serialises them for no benefit. See
-  [Concurrency](concurrency.md#suspend_auto_commit-is-now-a-real-exclusive-window)
+  [Concurrency](concurrency.md#suspend_auto_commit-is-a-real-exclusive-window)
   for the full contract.
 - Automatic on-store derivation is skipped inside a caller-held transaction.
   After commit, invoke `derive_existing()` explicitly for sources that need it.

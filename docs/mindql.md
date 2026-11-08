@@ -67,7 +67,7 @@ A column outside the per-table allowlist raises `MindQLParseError`.
 **No metadata predicate yet.** `FIND`'s `WHERE` has no way to reach into the
 `metadata` JSON column: there is no `metadata` entry in the per-table
 allowlist above, so `FIND thoughts WHERE metadata.scope = 'a'` raises
-`MindQLParseError`. For an arbitrary metadata predicate today, use
+`MindQLParseError`. For an arbitrary metadata predicate, use
 `list_thoughts(filters=...)` (see
 [the filters table](api-reference.md#list_thoughts--count_thoughts-filters-keyword-only)),
 or a read-only `SELECT` with `json_extract`:
@@ -119,8 +119,7 @@ ASC` ends with `thought_id ASC` and `ORDER BY updated_cycle DESC` with
 fixed order, and `LIMIT`/`OFFSET` pages partition the result. If your `ORDER BY`
 already names the id column, nothing is appended and your direction stands:
 `FIND thoughts ORDER BY thought_id ASC` runs in ascending id order. A `FIND` with
-no `ORDER BY` at all returns its first rows by id descending, where it used to
-return them in whatever order SQLite chose.
+no `ORDER BY` at all returns its first rows by id descending.
 
 `FIND thoughts ORDER BY updated_at DESC LIMIT 10` lists the ten most recently
 updated thoughts, and `FIND thoughts ORDER BY created_at ASC LIMIT 10 OFFSET 10`
@@ -232,7 +231,7 @@ result = await MindQLExecutor(conn).execute(query)
 ```
 
 When `select_params` is `None` (the default, and what `parse()` produces) the
-statement runs with no bound parameters, exactly as before.
+statement runs with no bound parameters.
 
 > **The executor re-validates a hand-built query.** A `MindQLQuery` is public API
 > and can be constructed directly, as above, so validation is not left to
@@ -299,7 +298,7 @@ FIND thoughts WHERE valid_between '2026-01-01T00:00:00+00:00' '2026-12-31T00:00:
 - `valid_now` / `valid_at` / `valid_within` are **NULL-tolerant** (a record with
   an open `valid_from`/`valid_until` bound stays in the result); `valid_between`
   requires real bounds on both ends and therefore excludes open-bound rows.
-- A query that uses **no** temporal predicate behaves exactly as before.
+- A query that uses **no** temporal predicate is not filtered by valid time.
 
 > **Valid time is predicate-only, not a filterable column.** Query valid time
 > *only* through the four predicates above. `valid_from` and `valid_until` are not
@@ -430,13 +429,12 @@ described above and returns a restricted cursor: `fetchone`, `fetchall`,
 `fetchmany`, async iteration, and `description`: no `execute()`-family
 method on the cursor, and no `connection` to reach back through. A handler
 that only reads through a single parameterised `SELECT` (the shape every
-documented example uses) is unaffected; one that tried to write through the
-connection it used to receive directly now raises `MindQLParseError` (for
-anything that is not a `SELECT`) or `AttributeError` (for a write attempted
-through the cursor). This closes the ordinary and attribute-level paths to a
-write: a handler is in-process Python code, so deliberate introspection
-(closure cells, `gc`) can still reach the underlying connection; the accessor
-is not a sandbox against that.
+documented example uses) runs normally; one that tries to write through the
+accessor raises `MindQLParseError` (for anything that is not a `SELECT`) or
+`AttributeError` (for a write attempted through the cursor). This closes the
+ordinary and attribute-level paths to a write: a handler is in-process Python
+code, so deliberate introspection (closure cells, `gc`) can still reach the
+underlying connection; the accessor is not a sandbox against that.
 
 ## Python API
 
@@ -454,8 +452,8 @@ canonical entity (`thought`, `edge` or `action`). All four default to empty.
 
 `where` is `None` whenever the `WHERE` uses only simple comparisons and/or
 valid-time predicates joined by `AND`: in that case `conditions` +
-`temporal_predicates` are populated and execution follows the historical path
-unchanged. It is a tree (`Comparison`, `InCondition`, `TemporalPredicate`, and
+`temporal_predicates` are populated and execution follows the pure-`AND` path.
+It is a tree (`Comparison`, `InCondition`, `TemporalPredicate`, and
 `BoolExpr` nodes, all in `engrava.mindql.parser`) only when the `WHERE` contains
 `OR`, parentheses, or `IN`.
 

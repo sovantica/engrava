@@ -60,12 +60,12 @@ regardless.
 
 This is deliberate. Construction does not read the member, and a store that
 never searches by vector, and never calls `verify_embedding_model()`, never
-needs it, so failing at construction would reject stores that work today. Call
+needs it, so failing at construction would reject stores that work without it. Call
 `verify_embedding_model()` after construction when you want the failure at
 startup instead.
 
-The requirement is not new: `dimension` has been a required member of
-the protocol since the first public release. See [Upgrade](upgrade.md#05---06).
+`dimension` is a required member of the protocol. See
+[Upgrade](upgrade.md#05---06).
 
 ## HuggingFace model lookup has no timeout
 
@@ -91,8 +91,8 @@ The bi-temporal `valid_from` / `valid_until` bounds on a `ThoughtRecord` or
 - **On read**: the invariant lives in the domain model, and the store
   reconstructs that model whenever it loads a full record (`get_thought()`,
   `list_thoughts()`, `get_edges()` and `list_edges()`). A row that became
-  inverted **out of band** (for example one written by an older engrava build
-  before this validation existed, or edited directly in the database file)
+  inverted **out of band** (for example one written by an older engrava build,
+  or edited directly in the database file)
   therefore raises a `ValidationError` when it is loaded through one of those
   calls, rather than silently returning a corrupt interval. This is a
   deliberate fail-loud choice for a data-integrity fault. Ranked search is the
@@ -225,7 +225,7 @@ see [Concurrency](concurrency.md#many-async-tasks-one-store). What survives
 as a real gap is a competing write from **outside** that lock: a same-task
 nested call reached through a caller-owned hook, or a write from a *second
 store on the same database file* (a second connection, or a second process).
-Every core row now carries a `revision` column that every guarded update
+Every core row carries a `revision` column that every guarded update
 checks and increments atomically, so a competing write landing in either of
 those gaps makes the guard match no row and raises `StaleDataError` (nothing
 of the rejected update is written) rather than silently overwriting. Two
@@ -322,11 +322,11 @@ silently returning an empty result. The check is dimension-only and runs before
 the degeneracy check, so a wrong-length all-zero vector is a dimension error, not
 a [degenerate-vector degradation](observability.md#observability-signals).
 
-> **Behaviour change: catch the typed error.** The wrong-dimension case now
-> raises `VectorDimensionMismatchError` (a subclass of `EngravaError`, **not** of
-> `ValueError`). Any caller that previously caught a plain `ValueError` around a
-> vector search must catch `VectorDimensionMismatchError` (or `EngravaError`)
-> instead.
+> **Catch the typed error.** The wrong-dimension case raises
+> `VectorDimensionMismatchError` (a subclass of `EngravaError`, **not** of
+> `ValueError`). A caller that wraps a vector search catches
+> `VectorDimensionMismatchError` (or `EngravaError`); a plain `ValueError`
+> handler does not match it.
 
 ## Archived thoughts and default retrieval
 
@@ -337,9 +337,8 @@ and `search_similar()`. This is the retrieval side of
 the exclusion applies to **any** archived row, whether or not that loop is enabled:
 a forgotten (archived) thought stops surfacing without being deleted.
 
-- **Behaviour change:** previously an `ARCHIVED` thought still appeared in search.
-  It no longer does. This also affects the TTL `archive` strategy: a TTL-expired,
-  archived thought now drops out of default search too.
+- **TTL archive:** the exclusion also covers the TTL `archive` strategy: a
+  TTL-expired, archived thought drops out of default search too.
 - **Reversible:** `restore_thought()` re-activates a row, and `include_archived=True`
   re-admits archived rows for a single call without restoring them.
 - **Not applied to counts/listing:** `count_thoughts()` and `list_thoughts()` still
@@ -401,7 +400,7 @@ one indexed lookup per insert (one per 500 rows in `bulk_store()`) and
 deletes nothing when there is nothing to remove. Only a row that is really
 inserted triggers it: a deduplication hit, or a derived child that was
 already stored, keeps its own vector. A leftover that a migration adopted
-before this release, under an id that already belongs to a stored thought,
+before 0.8.0, under an id that already belongs to a stored thought,
 is not removed by this.
 
 **Limitation: a store without the sqlite-vec backend leaves `embedding_vec`
@@ -412,15 +411,13 @@ vectors in `embedding_vec` that a later sqlite-vec open serves for a newer
 thought.
 
 **`engrava gc` refuses instead of running on a database below head.**
-Physically deleting rows through an engine that does not understand the
-schema it is deleting from is how this defect reached a user in the first
-place, so `gc` (and every other built-in command that deletes user data)
-now exits non-zero and names `engrava migrate` rather than proceeding on an
+`gc` (and every other built-in command that deletes user data)
+exits non-zero and names `engrava migrate` rather than proceeding on an
 unmigrated database. A read-only command (the list is under
 [Schema-version checks](cli.md#schema-version-checks), which also names the one
-exception, `recall` under `--config`) is still allowed to run against a behind
-schema: refusing an ordinary read because a
-migration is pending would trade this defect for a worse one, but it warns
+exception, `recall` under `--config`) is allowed to run against a behind
+schema, because refusing an ordinary read for a pending
+migration would do more harm than good; it warns
 on stderr that the schema is behind rather than staying silent about it.
 
 ## A damaged stored record stops what reads or writes it
