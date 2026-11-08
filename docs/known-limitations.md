@@ -263,8 +263,9 @@ degenerate query vector that passes dimension validation, which returns `[]`.
 Quarantine does not retract an operation already in flight: a reader admitted
 just before quarantine may complete a possibly-stale read on the pre-quarantine
 connection (never a commit). During quarantine the physical connection close is
-a detached, best-effort cleanup; a permanently-hung close is only a pending-task
-lifecycle nicety, not a safety concern.
+a detached, best-effort cleanup; a permanently-hung close cannot commit anything, but a
+wedged worker thread is non-daemon and keeps the process from exiting (see
+[Deployment: If the worker never answers](deployment.md#if-the-worker-never-answers)).
 
 ## Embedding Dimension Consistency
 
@@ -368,6 +369,13 @@ remove a deleted thought's child rows. What the code does about that:
   confirm that a `thought` row with that id exists (and is otherwise
   eligible) rather than only checking that it isn't *excluded*; an id that
   matches no `thought` row is dropped, not passed through by default.
+- **A trigger that skips a child delete is not detected.** A trigger you install
+  on `edge`, `embedding` or `action` that skips the child delete with
+  `RAISE(IGNORE)` is not noticed: when the child table has its foreign-key
+  constraint and enforcement is on, `delete_thought` fails with `IntegrityError`;
+  without that constraint (an unmigrated database) or with enforcement off, it
+  returns `True` and the skipped child rows stay. A trigger that raises
+  (`RAISE(ABORT)` or `RAISE(FAIL)`) fails the call and keeps the thought.
 
 **Historical residue.** On a pre-core-12 schema an older engrava build left
 a deleted thought's `embedding` row behind, since nothing removed it.

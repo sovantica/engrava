@@ -123,7 +123,7 @@ def _normalize_fts_query(query: str) -> str:
       with ``OR``. This lets a question match any document sharing a content
       word, instead of requiring every function word ("what", "was", "my") to
       appear. BM25 IDF weighting keeps uninformative tokens from dominating the
-      ranking, so no stopword list or stemmer is needed in any language. A
+      ranking, so no stopword list is needed; the index does no stemming. A
       fragment holding ``-`` or ``_`` (``metrics-router``) also contributes the
       parts between them as extra terms (``metrics``, ``router``), so a query
       for the joined word finds text that wrote the words apart.

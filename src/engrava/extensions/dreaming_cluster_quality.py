@@ -282,10 +282,10 @@ def _pairwise_cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float
     """Compute the true cosine similarity between two embedding vectors.
 
     **Design decision — normalisation lives here, at the gate, not at the
-    provider boundary.** ``EmbeddingProviderProtocol.embed()`` is documented
-    to return an "L2-normalized" vector, but only
+    provider boundary.** ``EmbeddingProviderProtocol.embed()`` promises no
+    magnitude, and only
     :class:`~engrava.embeddings.sentence_transformer.SentenceTransformerProvider`
-    actually does; ``HuggingFaceProvider``, ``OllamaProvider``,
+    returns unit-length vectors; ``HuggingFaceProvider``, ``OllamaProvider``,
     ``OpenAICompatibleProvider`` and ``CallbackProvider`` all pass through
     whatever magnitude the remote model or user callback returns. Normalising
     at the provider boundary instead would change what *every* consumer of

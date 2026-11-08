@@ -181,12 +181,24 @@ class ConsolidationResult:
 CENTROID_MODEL_NAME = "dreaming-centroid"
 
 
-def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
-    """Compute the L2-normalized mean of a cluster's member vectors.
+def _scaled_to_unit_length(vector: list[float]) -> list[float]:
+    """Return ``vector`` scaled to unit length, or unchanged when it is the zero vector."""
+    norm = math.sqrt(sum(x * x for x in vector))
+    if norm > 0.0:
+        return [x / norm for x in vector]
+    return vector
 
-    The centroid is the arithmetic mean of the member vectors, normalized to
-    unit length. When the mean is the zero vector, it is returned unchanged
-    rather than dividing by zero.
+
+def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
+    """Compute the L2-normalized mean of a cluster's unit-length member vectors.
+
+    Each member vector is first scaled to unit length (a zero member stays
+    zero), so a member contributes its direction and not its magnitude: an
+    embedding provider need not return unit-length vectors, and a long vector
+    would otherwise dominate the mean. The centroid is the arithmetic mean of
+    those unit vectors, normalized to unit length. When the mean is the zero
+    vector, it is returned unchanged rather than dividing by zero. Scaling a
+    member that already has unit length leaves it as it is.
 
     Args:
         member_vectors: Non-empty list of equal-length embedding vectors.
@@ -201,20 +213,19 @@ def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
     Examples:
         >>> compute_centroid([[1.0, 0.0], [0.0, 1.0]])
         [0.7071067811865475, 0.7071067811865475]
+        >>> compute_centroid([[1.0, 0.0], [0.0, 10.0]])
+        [0.7071067811865475, 0.7071067811865475]
 
     """
     if not member_vectors:
         msg = "compute_centroid requires at least one member vector"
         raise ValueError(msg)
 
-    dim = len(member_vectors[0])
-    count = len(member_vectors)
-    centroid = [sum(v[i] for v in member_vectors) / count for i in range(dim)]
-
-    norm = math.sqrt(sum(x * x for x in centroid))
-    if norm > 0.0:
-        centroid = [x / norm for x in centroid]
-    return centroid
+    units = [_scaled_to_unit_length(v) for v in member_vectors]
+    dim = len(units[0])
+    count = len(units)
+    centroid = [sum(v[i] for v in units) / count for i in range(dim)]
+    return _scaled_to_unit_length(centroid)
 
 
 # ------------------------------------------------------------------

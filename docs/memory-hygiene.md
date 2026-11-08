@@ -1,5 +1,8 @@
 # Forgetting
 
+> **Experimental.** Forgetting has not yet passed a benchmark showing it does
+> not reduce recall, so enable it on data you can restore.
+
 > **Mechanism: Memory Hygiene**: the built-in memory-hygiene loop makes no
 > LLM calls. A configured `on_retrieve` or `decay_function` hook is async and
 > can itself call an LLM or any other external service during a pass. See
@@ -15,10 +18,9 @@ due hygiene policy runs as a convenience step inside `consolidate()` (see
 [Running it](#running-it)); physical garbage-collection additionally requires
 `auto_gc_enabled`.
 
-## Dreaming + Forgetting: the two halves of memory maintenance
+## Dreaming and Forgetting
 
-Forgetting is the **subtractive** half of a memory-maintenance cycle whose
-**additive** half is [Dreaming](dreaming.md):
+Forgetting works alongside [Dreaming](dreaming.md):
 
 - **Dreaming** (consolidation) *promotes*: it keeps and strengthens what matters,
   links related memories with edges, and clusters them into higher-level
@@ -431,8 +433,8 @@ hygiene_policy:
 
 ## Related
 
-- [Dreaming: memory consolidation](dreaming.md): the additive counterpart in the
-  "Dreaming + Forgetting" pair.
+- [Dreaming: memory consolidation](dreaming.md): the consolidation side of memory
+  maintenance.
 - [Data lifecycle, retention & deletion](data-lifecycle.md): lifecycle states,
   TTL, and honest hard-deletion mechanics.
 - [Audit trail](audit-trail.md): the hash-chain journal that records evictions.

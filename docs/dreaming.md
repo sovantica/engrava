@@ -608,6 +608,8 @@ extensions:
       edge_weight_factor: 0.5
 ```
 
+`min_confirmations` applies only when `allow_zero_confirmation` is false.
+
 A partial `signals` mapping merges onto the six defaults. Unknown signal names
 require a matching `custom_signals` implementation when constructing
 `DreamingExtension`; the YAML-only `from_config()` path has no custom-signal
@@ -632,7 +634,7 @@ higher-order abstraction over a cluster of related thoughts:
 | Field | Value |
 |-------|-------|
 | `thought_type` | `REFLECTION` |
-| `embedding` | Centroid of member embeddings (mean, L2-normalised) |
+| `embedding` | Centroid of member embeddings: the unit-length mean of the members scaled to unit length |
 | `content` | Structural JSON schema v2 (fields below) |
 | `priority` | `reflection_default_priority` (`P2` by default) |
 | `source` | `"dreaming:<cluster_hash>"` (hex-16) |
@@ -653,6 +655,9 @@ The v2 content payload preserves the legacy `member_ids`, `keywords`, and
 | `member_excerpts` | Bounded excerpts from priority/recency-ordered members |
 | `temporal_span` | Member creation-time bounds and span |
 | `named_entities` | Sorted unique structurally extracted entities |
+
+`keywords` and `top_keyphrases` drop a built-in list of English function words and tokens shorter than three
+characters, with no list for other languages and no stemming.
 
 **No LLM is involved**. Content, essence, centroid, metadata enrichments, and
 valid-time extent are derived structurally from member records and vectors; the

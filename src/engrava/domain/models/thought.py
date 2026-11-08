@@ -134,7 +134,8 @@ class ThoughtRecord(BaseModel):
     Args:
         thought_id: Stable UUID identity.
         thought_type: Classification of thought content.
-        essence: Compact canonical text used in prompts (1-200 chars).
+        essence: Short summary or preview of the thought (1-200 chars), stored
+            beside ``content``.
         content: Full stored content.
         priority: Urgency level (P1 highest).
         lifecycle_status: Current state in the lifecycle state machine.

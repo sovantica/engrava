@@ -86,7 +86,9 @@ These failures require a changed request, not backoff:
 - `EmbeddingModelMismatchError`, `EmbeddingQueryPrefixMismatchError`, and
   `VectorDimensionMismatchError` protect the corpus from incompatible vectors.
   Restore the matching model/prefix/dimension or deliberately re-embed the
-  corpus; repeating the same call cannot repair the mismatch.
+  corpus; repeating the same call cannot repair the mismatch. A wrong-length
+  vector is fixed at its source; re-embed the corpus only when the model,
+  dimension or document prefix changed.
 - `EmbeddingProviderContractError` identifies a custom embedding provider that
   does not expose a required `EmbeddingProviderProtocol` member: today a public
   `dimension`. It names the provider class and the member; retrying cannot help,

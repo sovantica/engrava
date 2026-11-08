@@ -204,7 +204,7 @@ through that loop instead (e.g. a thread-safe future) rather than nesting
 
 The main metric groups on `EngravaMetrics` are `thoughts` (`total`, `by_type`,
 `by_status`), `edges` (`total`, `by_type`), `storage` (`db_bytes`, `wal_bytes`,
-`vec_index_bytes`, `total_bytes`), and `search_latency` (`sample_count`,
+`vec_index_bytes`, which is reserved and always `0` in this release, `total_bytes`), and `search_latency` (`sample_count`,
 `p50_ms`, `p95_ms`, `p99_ms`, `min_ms`, `max_ms`, `mean_ms`), and `embeddings`
 (`eligible`, `embedded`, `missing`, `model_name`, `dimension`, or `None`). The
 snapshot also carries `schema_version`, `snapshot_timestamp`, and `measured` for

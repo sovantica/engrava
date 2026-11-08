@@ -1877,8 +1877,8 @@ class DreamingExtension:
                     )
                     continue
 
-                # Centroid = L2-normalized mean of member vectors. Shared with
-                # the re-bind path so creation and refresh cannot diverge.
+                # Centroid = unit-length mean of the unit-normalized member vectors.
+                # Shared with the re-bind path so creation and refresh cannot diverge.
                 centroid = compute_centroid(member_vectors)
 
                 # --- Build structured content (schema v2 — additive over legacy v1) ---

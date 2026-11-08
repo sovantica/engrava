@@ -66,6 +66,11 @@ not covered by the same critical section that protects the write (see
 [Extension hooks section 1B.1](extension-hooks.md#1b1-contract) for the
 per-entry-point seam invocation count).
 
+A connection handed to the store (`SqliteEngravaCore(conn)`) must not be used by
+another task while a store call is in flight, because the store commits and rolls
+back on that connection. Give each concurrent task its own store, or share one
+store.
+
 **`get_or_create` and `upsert_by_hash` are the exception, on a miss.** Each
 runs an exploratory probe under the lock; when that probe finds nothing, the
 call releases `_write_lock`, `_dedup_lock`, and any `BEGIN IMMEDIATE` it
@@ -998,6 +1003,9 @@ Because each service is a separate file, writes to `tenant_a` never contend with
 writes to `tenant_b`, and each can be backed up or deleted independently. See the
 [scoping section](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy)
 for when to choose per-service isolation over in-store filtering.
+
+For MCP, run one server per role, each with its own database path (see
+[Examples: MCP client configuration](../examples/README.md#mcp-client-configuration)).
 
 ## Summary
 

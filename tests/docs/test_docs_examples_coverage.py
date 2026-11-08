@@ -425,7 +425,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "async def retrieve_context",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def with undefined my_embed_fn; search_hybrid asserted elsewhere",
-        "3e2516dfcd6965b9",
+        "19dcbe5bbf3fa083",
     ),
     (
         "docs/guides/agent-memory.md",

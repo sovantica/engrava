@@ -289,10 +289,10 @@ for thought_id, score in await store.search_similar(vector, top_k=5):
         print(f"  {record.essence}  (score: {score:.3f})")
 ```
 
-> Tip: configure the provider on the store with `auto_embed=True` (or via
-> `engrava.yaml`) and Engrava embeds thoughts on write, and embeds your query
-> for you in `search_hybrid`, with a positive `vector_weight` (the default) and a
-> non-blank query.
+> Tip: configure the provider on the store and `search_hybrid` embeds your
+> query for you, with a positive `vector_weight` (the default) and a non-blank
+> query. Set `auto_embed=True` (or via `engrava.yaml`) to embed thoughts on
+> write as well.
 > See the [Embeddings guide](guides/embeddings.md).
 
 ## Query with MindQL

@@ -1526,6 +1526,38 @@ that catches the exception an Ollama call raises.
 closed has had its client closed, and builds a new one on its next call. See
 [Deployment: Graceful shutdown](deployment.md#graceful-shutdown) and the [embeddings guide](guides/embeddings.md#providers).
 
+**Behaviour change: the embedding-mismatch messages name a way out, and a reflection centroid no longer leans toward
+its longest member vectors.**
+
+**Who is affected.** Code or scripts that match the tail of the `EmbeddingModelMismatchError` message or of the
+`engrava restore` mismatch error; a database whose REFLECTIONs were formed by an embedding provider that does not
+return unit-length vectors (the Ollama, OpenAI-compatible, Hugging Face and callback providers; the
+sentence-transformers provider does).
+
+**What changed.**
+
+- `EmbeddingModelMismatchError` keeps its type, its attributes and its first sentence. The tail used to read "Use a
+  new database or matching provider." and now reads "Use the matching provider, or move the data: snapshot it, then
+  restore with --clear --re-embed into a database configured with the new provider."
+- The `engrava restore` mismatch error keeps its exit code (`1`) and the two identities it names, and the text after
+  them depends on the state. A mismatch in the target's own embedding rows names `--clear --clear-identity`,
+  `--clear --skip-embeddings` and `--clear --re-embed`, because `--re-embed` and `--skip-embeddings` alone do not
+  repair a target that is inconsistent on its own. A mismatch in a row of the snapshot names `--skip-embeddings` and
+  `--clear --re-embed`. Both messages used to say "Use --re-embed ... or --skip-embeddings", and `--re-embed` is
+  refused on a target that holds embeddings unless `--clear` is given.
+- `compute_centroid` scales each member vector to unit length before it averages (a zero member stays zero), then
+  normalises the mean as before, so a member contributes its direction and not its magnitude. Members that already
+  have unit length give the same centroid. `EmbeddingProviderProtocol` no longer promises unit-length vectors.
+
+**What you see.** A REFLECTION formed, or re-bound after one of its members is re-embedded, by 0.8.0 from a provider
+that does not normalise has a different centroid. Active REFLECTION embeddings take part in ordinary vector search, so
+a REFLECTION can rank differently in `search_similar()`, in `search_hybrid()` and `recall()` with a vector weight above
+`0.0`, and in `search_reflections_only()`, and consolidation expansion, where it is enabled, can start from different
+REFLECTIONs. Dreaming's own neighbour search for dream edges (`search_similar()` from each promoted thought) also sees
+active REFLECTION centroids, so a later dreaming run can form different dream edges and, through the LPA clustering that
+reads those edges, different or no new REFLECTIONs. A centroid already stored changes only when it is re-bound. A
+provider that returns unit-length vectors is unaffected.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

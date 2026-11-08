@@ -178,6 +178,10 @@ only closes a connection it **owns**:
   `try`/`except`/`else` shape above whenever a close failure must never hide
   the original one.
 
+  A connection handed to the store must not be used by another task while a
+  store call is in flight, because the store commits and rolls back on that
+  connection. Give each concurrent task its own store, or share one store.
+
 A store also closes the **embedding provider it built**. A provider that engrava
 resolved from `config.embeddings` (through `from_config`, `open_store` or
 `open_read_only` with a `config`, or an `EngravaManager`) belongs to the store:

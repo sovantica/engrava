@@ -125,7 +125,7 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
         "",
         "CONSOLIDATED_FROM  (created by dreaming)",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
-        "77167e626ac24894",
+        "5a91a697441bafd4",
     ),
     (
         "docs/concurrency.md",
@@ -167,7 +167,7 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
         "",
         "record the action taken",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
-        "3f68500b9095f13d",
+        "4d3a80b0afb26eb5",
     ),
     (
         "docs/known-limitations.md",

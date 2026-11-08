@@ -156,6 +156,8 @@ result = await dreaming.run_consolidation(store, current_cycle=42)
 print(f"Promoted {result.promoted_count} thoughts")
 ```
 
+`min_confirmations` applies only when `allow_zero_confirmation` is false.
+
 The weighted-score cutoff is `DreamingConfig.promote_threshold`;
 `DreamingGates` controls eligibility (confirmations, age, per-run cap, and the
 clustering/quality thresholds). See [Dreaming](dreaming.md) for the full

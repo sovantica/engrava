@@ -23,7 +23,7 @@ user message
    v
 1. store it as a percept  -------------->  create_thought(OBSERVATION)
 2. retrieve relevant memory  ----------->  search_hybrid(query, current_cycle)
-3. build prompt from retrieved essences ->  call your LLM
+3. build prompt from retrieved memory   ->  call your LLM
 4. store the reply as an utterance ----->  create_thought(OUTPUT_DRAFT)
 5. record the action taken ------------->  create_action(ActionRecord)
 6. advance the cycle counter ----------->  cycle += 1   (you own this clock)
@@ -79,7 +79,7 @@ async def store_percept(store, text, cycle, user_id, session_id, turn_index):
     record = ThoughtRecord(
         thought_id=str(uuid.uuid4()),
         thought_type=ThoughtType.OBSERVATION,
-        essence=text[:200],          # the prompt-facing one-liner
+        essence=text[:200],          # a short preview of the message
         content=text,                # the full message
         priority=Priority.P2,
         lifecycle_status=LifecycleStatus.ACTIVE,
@@ -119,7 +119,7 @@ async def retrieve_context(store, query, cycle):
     for thought_id, _score in result.results:
         record = await store.get_thought(thought_id)
         if record is not None:
-            essences.append(record.essence)   # essence = prompt-ready text
+            essences.append(record.essence)   # or record.content for the full text
     return essences
 ```
 

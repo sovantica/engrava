@@ -233,8 +233,10 @@ evidence (synthetic benchmark suite runnable in ~5 minutes).
 
 ### Forgetting / Memory Hygiene
 
-The subtractive half of memory maintenance, paired with Dreaming: an **opt-in**
-loop whose built-in scoring makes no LLM calls, that **archives** cold,
+**Experimental.** Forgetting has not yet passed a benchmark showing it does not
+reduce recall, so enable it on data you can restore.
+
+An **opt-in** loop whose built-in scoring makes no LLM calls, that **archives** cold,
 low-signal thoughts (the default action, reversible via `restore_thought`)
 and, as a *separately* opted-in step, garbage-collects them (not reversible)
 once both restore windows have elapsed under their non-zero defaults: a

@@ -484,7 +484,10 @@ class EmbeddingModelMismatchError(EngravaError):
 
     Once a database has embeddings for a specific model, opening it with
     a different model would produce incompatible vectors. This error
-    enforces model immutability at the database level.
+    enforces model immutability at the database level. There is no in-place
+    migration: use the matching provider, or move the data by taking a
+    snapshot and restoring it with ``engrava restore --clear --re-embed``
+    into a database configured with the new provider.
 
     Args:
         stored_model: Model name recorded in ``_metadata``.
@@ -513,7 +516,9 @@ class EmbeddingModelMismatchError(EngravaError):
         super().__init__(
             f"Embedding model mismatch: database has '{stored_model}' "
             f"(dim={stored_dimension}), but provider offers '{configured_model}'"
-            f"{provider_dimension}. Use a new database or matching provider."
+            f"{provider_dimension}. Use the matching provider, or move the data: "
+            "snapshot it, then restore with --clear --re-embed into a database "
+            "configured with the new provider."
         )
 
 

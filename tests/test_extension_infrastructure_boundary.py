@@ -948,8 +948,10 @@ def test_centroid_edge_cases() -> None:
     # A zero mean is returned unchanged instead of dividing by zero.
     assert compute_centroid([[0.0, 0.0, 0.0]]) == [0.0, 0.0, 0.0]
     assert compute_centroid([[1.0, 0.0], [-1.0, 0.0]]) == [0.0, 0.0]
+    # Each member counts by direction: [1, 1] is scaled to unit length first, so the
+    # centroid bisects the two directions (22.5 degrees), not the raw mean's 26.6.
     assert compute_centroid([[1.0, 0.0], [1.0, 1.0]]) == pytest.approx(
-        [0.8944271909999159, 0.4472135954999579]
+        [0.9238795325112867, 0.3826834323650898]
     )
     assert CENTROID_MODEL_NAME == "dreaming-centroid"
 

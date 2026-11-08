@@ -30,7 +30,7 @@ for why those two variables are needed).
 |---|---|
 | [`quickstart.py`](quickstart.py) | 5-minute end-to-end tour: in-memory store, percepts + utterances ingest, one dreaming cycle, hybrid-search query, top-K print. |
 | [`notes_memory.py`](notes_memory.py) | The runnable companion to [`docs/tutorial.md`](../docs/tutorial.md): ingests a handful of notes, links related ones with an edge, and searches them, using a deterministic hash in place of a real embedding model. |
-| [`simple_agent.py`](simple_agent.py) | Lower-level walkthrough using a custom scoring hook, manual edges, and a fake embedding function: useful for understanding the API surface without the local-encoder dependency. |
+| [`simple_agent.py`](simple_agent.py) | Lower-level walkthrough using manual edges, similarity search, and a fake embedding function: useful for understanding the API surface without the local-encoder dependency. |
 | [`agent_loop.py`](agent_loop.py) | A per-turn memory-backed agent loop: store the message, retrieve prior context with hybrid search, call an LLM (a canned stand-in here), store the reply, and run dreaming consolidation every few turns. |
 
 ## Quick-start configuration profiles
@@ -66,6 +66,8 @@ replace the store path with your own.
 | [`mcp-client-config.db-path.json`](mcp-client-config.db-path.json) | Same shape, but points at a bare SQLite file via `ENGRAVA_DB_PATH` (lexical search only). |
 | [`mcp-client-config.readonly.json`](mcp-client-config.readonly.json) | Read-only deployment: `ENGRAVA_MCP_READ_ONLY=true` hides the write tools. |
 | [`mcp-client-config.vscode.json`](mcp-client-config.vscode.json) | VS Code: the content of `.vscode/mcp.json` (or the profile-level `mcp.json`). |
+
+To give each agent role its own memory, run one MCP server per role, each with its own server name and its own database path (or its own configuration file). Roles do not share a database file.
 
 The settings form (multi-root workspace settings, and the older user `settings.json`, which VS Code migrates to `mcp.json` automatically since 1.102) nests the same `servers` object one level deeper, under an `mcp` key.
 

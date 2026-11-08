@@ -52,7 +52,7 @@ async def context_for(store, query, cycle, top_k=5):
     for thought_id, _score in result.results:
         record = await store.get_thought(thought_id)
         if record is not None:
-            lines.append(record.essence)        # essence = the prompt-facing one-liner
+            lines.append(record.essence)        # or record.content for the full text
     return "\n".join(f"- {line}" for line in lines)
 ```
 

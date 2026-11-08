@@ -20,7 +20,7 @@ run shares so that each text is tokenised once; the results do not depend on it.
 Both functions are intentionally LLM-free per the cognitive-boundary
 guard test at ``tests/test_tier_boundary_guard.py`` — they rely only on
 ``numpy``, ``re``, and ``math`` from the standard library.  The
-stopword list is an inline tuple constant; no ``nltk`` / ``spaCy``
+stopword list is an inline English ``frozenset``; no ``nltk`` / ``spaCy``
 dependency is required.
 
 Determinism guarantees:
@@ -300,9 +300,8 @@ def _strip_role_markers(text: str) -> str:
     return text
 
 
-# Stopword list inlined per the zero-dep policy (no nltk / spaCy).
-# Ordered to mirror the canonical English short-list; tuple keeps the
-# membership check O(1) on a frozenset built at import time.
+# English stopword list, inlined per the zero-dependency policy (no nltk / spaCy).
+# A frozenset, so the membership check is O(1). There is no list for another language.
 _STOPWORDS: frozenset[str] = frozenset(
     {
         "the",

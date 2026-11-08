@@ -2139,6 +2139,56 @@ def _format_embedding_identity(identity: tuple[str, int]) -> str:
     return f"{model_name!r} at dimension {dimension}"
 
 
+_TARGET_ROWS_SUBJECT = "one of the target's existing embedding rows"
+_SNAPSHOT_ROW_SUBJECT = "a row in the snapshot"
+
+
+def _embedding_mismatch_message(
+    identity: tuple[str, int],
+    reference: tuple[str, int],
+    reference_label: str,
+    subject_label: str,
+) -> str:
+    """Build the restore error for an embedding identity or width mismatch.
+
+    The two identities come first. The remedy that follows depends on where the
+    disagreeing identity came from, because only some flag sets repair each
+    state. Every command the remedy offers is in double quotes and is a complete
+    set of flags that works for the state the message reports.
+
+    Args:
+        identity: The ``(model_name, dimension)`` pair that disagrees.
+        reference: The identity it was compared against.
+        reference_label: A phrase describing where ``reference`` came from.
+        subject_label: A phrase describing where ``identity`` came from. The
+            target's own rows (:data:`_TARGET_ROWS_SUBJECT`) get the remedy for a
+            target that is inconsistent on its own; any other subject is a
+            snapshot row.
+
+    Returns:
+        The full error message.
+
+    """
+    head = (
+        f"Embedding model mismatch: {reference_label} declares "
+        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
+        f"{_format_embedding_identity(identity)}. "
+    )
+    if subject_label == _TARGET_ROWS_SUBJECT:
+        return head + (
+            "The target's own embedding state is inconsistent, so --re-embed and "
+            "--skip-embeddings alone do not repair it. Restore with "
+            '"--clear --clear-identity", "--clear --skip-embeddings" or '
+            '"--clear --re-embed" (an embedding provider must be configured); '
+            "each removes the target's existing data first."
+        )
+    return head + (
+        'Restore with "--skip-embeddings" to skip importing vectors, or with '
+        '"--clear --re-embed" to replace the target\'s data and regenerate embeddings '
+        "(an embedding provider must be configured)."
+    )
+
+
 def _track_embedding_identity(
     identity: tuple[str, int],
     reference: tuple[str, int] | None,
@@ -2177,14 +2227,9 @@ def _track_embedding_identity(
         return identity
     if identity == reference:
         return reference
-    msg = (
-        f"Embedding model mismatch: {reference_label} declares "
-        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
-        f"{_format_embedding_identity(identity)}. Use --re-embed to regenerate "
-        "embeddings, or --skip-embeddings to skip "
-        "importing vectors."
+    raise click.ClickException(
+        _embedding_mismatch_message(identity, reference, reference_label, subject_label)
     )
-    raise click.ClickException(msg)
 
 
 def _track_embedding_width(
@@ -2228,14 +2273,9 @@ def _track_embedding_width(
         return identity
     if identity[1] == reference[1]:
         return reference
-    msg = (
-        f"Embedding model mismatch: {reference_label} declares "
-        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
-        f"{_format_embedding_identity(identity)}. Use --re-embed to regenerate "
-        "embeddings, or --skip-embeddings to skip "
-        "importing vectors."
+    raise click.ClickException(
+        _embedding_mismatch_message(identity, reference, reference_label, subject_label)
     )
-    raise click.ClickException(msg)
 
 
 async def _read_embedding_lock(conn: aiosqlite.Connection) -> tuple[str, int] | None:
@@ -2486,7 +2526,7 @@ async def _initial_embedding_state(
             existing_identity,
             identity_reference,
             identity_reference_label,
-            subject_label="one of the target's existing embedding rows",
+            subject_label=_TARGET_ROWS_SUBJECT,
         )
 
     width_reference = stored_lock
@@ -2495,7 +2535,7 @@ async def _initial_embedding_state(
             existing_row,
             width_reference,
             width_reference_label,
-            subject_label="one of the target's existing embedding rows",
+            subject_label=_TARGET_ROWS_SUBJECT,
         )
 
     may_adopt = stored_lock is None and not existing_identities
@@ -2561,7 +2601,7 @@ async def _check_embedding_row_before_insert(
         row_identity,
         width_reference,
         width_reference_label,
-        subject_label="a row in the snapshot",
+        subject_label=_SNAPSHOT_ROW_SUBJECT,
     )
     if row_identity[0] == CENTROID_MODEL_NAME:
         return identity_reference, width_reference
@@ -2569,7 +2609,7 @@ async def _check_embedding_row_before_insert(
         row_identity,
         identity_reference,
         identity_reference_label,
-        subject_label="a row in the snapshot",
+        subject_label=_SNAPSHOT_ROW_SUBJECT,
     )
     return identity_reference, width_reference
 
@@ -2961,11 +3001,13 @@ async def _refresh_sqlite_vec_for_replaced_rows(
 async def _has_fts_index(conn: aiosqlite.Connection) -> bool:
     """Report whether the target carries the ``thought_fts`` virtual table.
 
-    Mirrors :func:`_has_persisted_vector_index`: a build without the FTS5
-    extension compiled in tolerates its absence (``ensure_schema``'s
-    ``_probe_fts`` simply leaves ``thought_fts`` unset rather than failing
-    bootstrap), so a restore against such a target must skip the rebuild
-    below instead of failing on ``no such table: thought_fts``.
+    Mirrors :func:`_has_persisted_vector_index`. The schema bootstrap and the
+    core migrations create ``thought_fts``, and on a build without the FTS5
+    extension they fail instead, so ``ensure_schema`` raises and the store does
+    not open. The table is absent only when something removed it from a
+    database that did open, and then there is nothing for the restore to
+    rebuild: the rebuild below skips instead of failing on
+    ``no such table: thought_fts``.
 
     Args:
         conn: An open connection to the database.
@@ -2997,7 +3039,7 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
     later reuse -- at which point the index would resolve a search hit for
     the old content to a completely different, unrelated thought.
 
-    Rebuilding unconditionally after every restore closes this regardless of
+    Rebuilding after every restore closes this regardless of
     which of the collisions above produced it, including a stale entry the
     target already carried before the restore began (a merge or ``--clear``
     restore into an already-damaged database comes out consistent too). The
@@ -3470,7 +3512,8 @@ async def _import_records_to_db(
 
     Every path through this function -- an ordinary merge, a journalled merge,
     and ``--clear`` alike -- rebuilds ``thought_fts`` from ``thought`` before
-    committing (see :func:`_rebuild_fts_index_for_restore`), so a restore never
+    committing (see :func:`_rebuild_fts_index_for_restore`; a database without
+    a ``thought_fts`` table has nothing to rebuild), so a restore never
     leaves a stale full-text index entry an ``INSERT OR REPLACE`` collision
     created, even one the target already carried before the restore.
 
@@ -3612,10 +3655,10 @@ async def _import_records_to_db(
         # have replaced embedding rows whose freed rowid a later insert in
         # this same pass reused -- refresh exactly those before committing.
         await _refresh_sqlite_vec_for_replaced_rows(conn, stream_result.replaced_embedding_rowids)
-        # Unconditional on every restore path -- merge or --clear -- so a
-        # stale thought_fts entry (see _rebuild_fts_index_for_restore) can
-        # never survive a restore, including one that inherits damage already
-        # present in the target.
+        # On every restore path -- merge or --clear -- so a stale thought_fts
+        # entry (see _rebuild_fts_index_for_restore) can never survive a
+        # restore, including one that inherits damage already present in the
+        # target. A database without a thought_fts table has nothing to rebuild.
         await _rebuild_fts_index_for_restore(conn)
         # Not journalled: the journal records entity mutations. Written in this
         # transaction, so the rows and the epoch land together or not at all. The

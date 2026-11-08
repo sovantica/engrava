@@ -122,10 +122,11 @@ restore drops the derived table transactionally and the next configured open
 rebuilds it. Keep `engrava[vec]` installed for that virtual-table reset.
 
 Every restore (merge or `--clear`) also rebuilds the full-text search index
-from the target's `thought` rows before committing, so a colliding record
+from the target's `thought` rows before committing (a database without a
+`thought_fts` table has nothing to rebuild), so a colliding record
 restore replaces can never leave keyword search matching stale content behind.
 See [Troubleshooting](troubleshooting.md#keyword-search-returns-a-thought-after-restore-that-does-not-contain-the-word)
-if you restored with an older build before this was unconditional.
+if you restored with an older build, before restore rebuilt the index.
 
 ### Embedding handling during restore
 

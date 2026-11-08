@@ -1687,13 +1687,19 @@ class SqliteEngravaCore:
     exact invocation-count and locking contract per entry point.
 
     Args:
-        db: An open aiosqlite connection (WAL mode, FK enabled).
+        db: An open aiosqlite connection (WAL mode, FK enabled). It must not be
+            used by another task while a store call is in flight, because the
+            store commits and rolls back on that connection; give each
+            concurrent task its own store, or share one store.
         hooks: Optional extension hooks; defaults to ``DefaultEngravaHooks``.
         embedding_provider: Optional async embedding provider for auto-embed.
             It stays the caller's: :meth:`close` never closes a provider passed
             here, so the caller closes it (``await provider.aclose()`` on the
             remote providers) when it is done with it.
         auto_embed: Whether to auto-embed on ``create_thought``/``update_thought``.
+            Governs writes only: with a provider configured and ``auto_embed``
+            off, a non-blank search query is still sent to the provider whenever
+            the vector weight is above 0 and no query vector is supplied.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
             provider's own exception (byte-identical to prior behaviour). When
@@ -9272,8 +9278,8 @@ class SqliteEngravaCore:
 
         Ergonomic shorthand over :meth:`create_thought` for the common case
         of persisting a bare string. A :class:`ThoughtRecord` is built with a
-        fresh UUID, ``content=text`` and ``essence=text[:200]`` (the compact
-        canonical prefix used in prompts), then handed to ``create_thought``.
+        fresh UUID, ``content=text`` and ``essence=text[:200]`` (a preview of
+        the text), then handed to ``create_thought``.
         Unless told otherwise the thought is an ``ACTIVE`` ``OBSERVATION`` at
         priority ``P2`` with source ``"agent"``: the type that default
         dreaming promotes and clusters, so a thought stored this way takes
@@ -10938,6 +10944,15 @@ class SqliteEngravaCore:
         trigger that vetoes the thought's own ``DELETE`` does. A REFLECTION with
         a damaged stored payload is retired like any other, and its journal
         entry lists the damaged column under ``damaged_columns``.
+
+        **A trigger that skips a child delete is not detected.** A trigger on
+        ``edge``, ``embedding`` or ``action`` that skips the child delete with
+        ``RAISE(IGNORE)`` is not noticed: when the child table has its
+        foreign-key constraint and enforcement is on, the call fails with
+        ``IntegrityError``; without that constraint (an unmigrated database) or
+        with enforcement off, the call returns ``True`` and the skipped child
+        rows stay. A trigger that raises (``RAISE(ABORT)`` or ``RAISE(FAIL)``)
+        fails the call and keeps the thought.
 
         Args:
             thought_id: UUID of the thought to delete.
@@ -12737,8 +12752,9 @@ class SqliteEngravaCore:
         cluster, so when a member's vector changes the REFLECTION's centroid
         must be recomputed from the current member vectors rather than stay
         frozen at its creation-time value. The recompute reuses the same
-        deterministic L2-normalized mean as REFLECTION creation
-        (:func:`compute_centroid`) and overwrites the centroid in place via
+        deterministic rule as REFLECTION creation (:func:`compute_centroid`: the
+        unit-length mean of the unit-normalized member vectors) and overwrites
+        the centroid in place via
         the ``store_embedding`` upsert — no schema change, no model call.
 
         This is intentionally *not* invoked on metadata-only edits: it is

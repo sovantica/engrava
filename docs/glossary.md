@@ -13,9 +13,9 @@ The unit of memory: one idea, fact, observation, or message, stored as a frozen
 
 ### Essence
 
-The compact, canonical, **prompt-facing** one-liner of a thought (1-200
-characters, enforced): the text you inject into an LLM prompt when the memory is
-retrieved. Think *headline*. See
+A short summary or preview of a thought (1-200 characters, enforced), stored
+beside its content. What goes into a prompt is your choice: `content` for the
+full text, `essence` where you wrote a real summary. Think *headline*. See
 [Core Concepts: essence vs content](concepts.md#essence-vs-content-two-text-fields-on-purpose).
 
 ### Content
@@ -72,8 +72,7 @@ and, conditionally, producing promotions, edges, and reflections via
 
 ### Forgetting
 
-The **subtractive** counterpart to [dreaming](#dreaming): the two halves of
-memory maintenance. An **opt-in** loop (mechanism:
+An **opt-in** loop (mechanism:
 [Memory Hygiene](#memory-hygiene), built-in scoring makes no LLM calls) that
 lets cold, low-signal thoughts fade by **archiving** them (the default
 action, reversible via `restore_thought`) and, as a *separately* opted-in

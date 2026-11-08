@@ -234,8 +234,9 @@ automatically on what you type:
 `what was my sister doing` is treated as a bag of words joined with `OR`, so a
 document matches when it shares **any** word. BM25's IDF weighting then ranks the
 documents that share the most *distinctive* words first, so common function words
-(`what`, `was`, `my`) carry little weight and need no stopword list or stemmer:
-this works in any language. (Before this, the words were joined with FTS5's
+(`what`, `was`, `my`) carry little weight and need no stopword list. The index does no stemming (`run` does not
+match `running`) and splits words on spaces and most punctuation, so part of an unspaced Chinese or Japanese run is
+not found. (Before this, the words were joined with FTS5's
 implicit `AND`, so a question only matched documents containing *every* word and
 relevant answers were missed.)
 
@@ -916,3 +917,6 @@ to the query.  It does not compete against regular thoughts for result slots.
 Only active, unexpired REFLECTIONs are eligible. Expiry is compared against one
 UTC instant captured for the call, and a row with `expires_at <= now` is
 excluded. Equal scores are ordered by `thought_id` for deterministic results.
+
+`search_reflections_only()` takes no weight: with a provider configured and no
+`query_vector`, it embeds a non-blank query text, whatever `auto_embed` says.

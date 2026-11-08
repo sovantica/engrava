@@ -1,7 +1,7 @@
 """Memory Hygiene forgetting-loop scoring and result types.
 
-The deterministic, no-LLM forgetting loop is the subtractive counterpart to
-dreaming consolidation. This module holds its **pure** pieces — the keep-score
+The deterministic, no-LLM forgetting loop is experimental.
+This module holds its **pure** pieces -- the keep-score
 computation with active-signal weight redistribution, the per-thought eviction
 reason, and the run-result value object — while the loop's orchestration (the
 two-stage archive then garbage-collect, journaling, and database access) lives

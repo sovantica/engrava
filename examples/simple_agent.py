@@ -4,7 +4,6 @@ Demonstrates:
   1. Creating a thought-graph from plain observations
   2. Building edges based on keyword overlap
   3. Querying with ``search_similar`` (cosine similarity)
-  4. Custom scoring hooks
 
 Usage::
 
@@ -26,49 +25,17 @@ import uuid
 import numpy as np
 
 from engrava import (
-    DefaultEngravaHooks,
     EdgeRecord,
     EdgeType,
-    EngravaConfig,
     LifecycleStatus,
     Priority,
-    ScoringContext,
     ThoughtRecord,
     ThoughtType,
     open_store,
 )
 
 # ---------------------------------------------------------------------------
-# 1. Custom hooks — weight recent thoughts higher
-# ---------------------------------------------------------------------------
-
-
-class RecencyHooks(DefaultEngravaHooks):
-    """Score thoughts where newer cycle numbers rank higher."""
-
-    async def score_function(
-        self,
-        thought: ThoughtRecord,
-        _context: ScoringContext,
-    ) -> float:
-        """Return a recency-biased relevance score.
-
-        Args:
-            thought: The thought to score.
-            context: Scoring context with query metadata.
-
-        Returns:
-            Float score combining base priority and recency bonus.
-
-        """
-        priority_scores = {"P1": 4.0, "P2": 3.0, "P3": 2.0, "P4": 1.0}
-        base = priority_scores.get(thought.priority.value, 0.0)
-        recency_bonus = min(thought.created_cycle / 100.0, 0.2)
-        return base + recency_bonus
-
-
-# ---------------------------------------------------------------------------
-# 2. Simple embedding function (bag of words → random-but-deterministic)
+# 1. Simple embedding function (bag of words -> random-but-deterministic)
 # ---------------------------------------------------------------------------
 
 EMBED_DIM = 64
@@ -91,7 +58,7 @@ def embed(text: str) -> list[float]:
 
 
 # ---------------------------------------------------------------------------
-# 3. Build the graph
+# 2. Build the graph
 # ---------------------------------------------------------------------------
 
 OBSERVATIONS = [
@@ -129,10 +96,7 @@ def _find_overlaps(texts: list[str]) -> list[tuple[int, int]]:
 
 async def main() -> None:
     """Run the minimal agent demo."""
-    # Hooks are named in the configuration by their dotted import path; this
-    # module is importable under its own name, so the class path is built from it.
-    config = EngravaConfig(hooks_class=f"{__name__}.RecencyHooks")
-    async with open_store(":memory:", config=config) as store:
+    async with open_store(":memory:") as store:
         # --- create thoughts ---
         thoughts: list[ThoughtRecord] = []
         for idx, obs in enumerate(OBSERVATIONS):

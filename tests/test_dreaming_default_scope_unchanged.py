@@ -2,8 +2,12 @@
 
 ``tests/data/dreaming_default_scope_run.json`` records two consecutive consolidation
 runs over a fixed default-scope corpus, taken from the code as it stood before dreaming
-worked one scope partition at a time. Random ids and the wall clock are frozen while the
-run is recorded and while it is compared, so nothing is left out of the comparison:
+worked one scope partition at a time, except for the reflection centroids and what follows from
+them: the fixture's vectors are not unit length (their third component is ``0.1 * index``), and a
+centroid is the normalised mean of unit-length members, so the centroids recorded here, and what a
+second run does with them, follow that rule (for unit-length vectors it changes nothing). Random
+ids and the wall clock are frozen while the run is recorded and while it is compared, so nothing
+is left out of the comparison:
 every field of each run's result; every thought, reflection ids, timestamps, priorities
 and the whole reflection content included (member excerpts, temporal span and
 ``created_at`` among them); every edge with its id; and every reflection centroid. A

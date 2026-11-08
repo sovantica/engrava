@@ -283,3 +283,8 @@ jobs:
           python -m twine check dist/*.whl dist/*.tar.gz
       - name: Publish to PyPI (OIDC, no token)
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Each uploaded file carries a PyPI attestation. The action does this
+          # by default for trusted publishing; the input states it so
+          # docs/security.md does not rest on a default.
+          attestations: true

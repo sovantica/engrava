@@ -57,8 +57,8 @@ and permission details.
 ## Embedding providers and data egress
 
 Embedding generation sends the input text to the configured provider. That can
-include newly stored thought content, re-embedded content, and search queries.
-Vectors generated for stored or re-embedded content are persisted locally and
+include newly stored thought content, re-embedded content, and search queries,
+which are sent whatever `auto_embed` says. Vectors generated for stored or re-embedded content are persisted locally and
 are sensitive derived data; they should receive the same storage protection as
 the source text. A vector generated for a search query is used transiently for
 that query and is not inserted into the `embedding` table.
@@ -140,6 +140,11 @@ Use the extension boundary deliberately:
 - prefer explicit manifest paths for library-created stores;
 - review new hook behavior and every pending migration before deployment;
 - back up the database before applying core or extension migrations.
+
+Engrava's own releases are published from GitHub Actions by trusted publishing
+(OIDC, no stored token), after the release gates, and the files uploaded to PyPI
+are the ones the gates verified. Each file carries a PyPI attestation that names
+the repository, the release workflow and the `pypi` environment.
 
 Discovery boundaries differ between the library and CLI:
 

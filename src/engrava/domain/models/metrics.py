@@ -43,7 +43,10 @@ class EdgeCounts:
 
 @dataclass(frozen=True)
 class StorageFootprint:
-    """On-disk storage footprint for the main database."""
+    """On-disk storage footprint for the main database.
+
+    ``vec_index_bytes`` is reserved: it is always ``0`` in this release.
+    """
 
     db_bytes: int = 0
     wal_bytes: int = 0

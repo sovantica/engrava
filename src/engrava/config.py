@@ -10,7 +10,9 @@ Usage::
 
 The manual constructor ``SqliteEngravaCore(db, hooks=...)`` is **not**
 affected — callers who manage their own connections continue to work
-without changes.
+without changes. A connection handed to the store must not be used by another
+task while a store call is in flight, because the store commits and rolls back
+on that connection; give each concurrent task its own store, or share one store.
 """
 
 from __future__ import annotations
@@ -870,7 +872,8 @@ class DreamingConfig:
 class HygienePolicyConfig:
     """Configuration for the deterministic Memory Hygiene forgetting loop.
 
-    Memory Hygiene is the subtractive counterpart to dreaming consolidation: a
+    Memory Hygiene is **experimental**: it has not yet passed a benchmark showing
+    it does not reduce recall, so enable it on data you can restore. It is a
     deterministic, no-LLM, **opt-in** pass that archives cold/low-value thoughts
     (and, separately opt-in, garbage-collects them after a restore window). It
     reuses the dreaming signal library to compute a per-thought *keep-score*,
@@ -1096,6 +1099,9 @@ class EmbeddingConfig:
             or ``None`` for no built-in provider.
         model: Model name passed to the provider constructor.
         auto_embed: Automatically embed on ``create_thought``/``update_thought``.
+            Governs writes only: with a provider configured and ``auto_embed``
+            off, a non-blank search query is still sent to the provider whenever
+            the vector weight is above 0 and no query vector is supplied.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
             provider's own exception — byte-identical to the pre-existing

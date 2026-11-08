@@ -17,7 +17,7 @@ more sense.
                                  | CONSOLIDATED_FROM  (created by dreaming)
                                  | (the edge points from the reflection to its member)
                  +---------------v--------------------------+
-   OBSERVATION   |  "User prefers email over phone"         |  essence (prompt-facing)
+   OBSERVATION   |  "User prefers email over phone"         |  essence (short summary)
    (a thought)   |  content: "Stated during onboarding..."  |  content (full text)
                  |  priority P2, lifecycle ACTIVE           |
                  +---------------+--------------------------+
@@ -38,15 +38,15 @@ don't mutate one in place, you `create_thought()` it and later
 
 Every thought carries **two** texts, and the split is deliberate:
 
-- **`essence`**: the compact, canonical, **prompt-facing** one-liner
-  (1-200 characters, enforced). This is the text you inject into an LLM prompt
-  when this memory is retrieved. Keep it short and self-contained.
+- **`essence`**: a short summary or preview of the thought (1-200 characters,
+  enforced), stored beside `content`. Keep it short and self-contained.
 - **`content`**: the **full** source text, retained for full-text search and
   provenance.
 
-> Why it matters: when you retrieve memories to build a prompt, you want the
-> tight `essence`, not the whole `content`. Putting the same long text in both
-> defeats the purpose. Think *headline* (`essence`) vs *article* (`content`).
+> What goes into a prompt is your choice: `content` for the full text, or
+> `essence` where you wrote a real summary. `remember()` stores the first 200
+> characters of the text as `essence`, so it is a preview unless you write a
+> summary. Think *headline* (`essence`) vs *article* (`content`).
 
 ### `valid_from` / `valid_until` (optional valid time)
 
@@ -496,7 +496,7 @@ from engrava import (
 observation = ThoughtRecord(
     thought_id=str(uuid.uuid4()),
     thought_type=ThoughtType.OBSERVATION,  # learned from the world
-    essence="User prefers email over phone",  # prompt-facing one-liner
+    essence="User prefers email over phone",  # short summary
     content="The user said during onboarding that email is the best way to reach them.",
     priority=Priority.P2,
     lifecycle_status=LifecycleStatus.ACTIVE,
@@ -513,8 +513,8 @@ observation = ThoughtRecord(
 
 - [Quick Start](quickstart.md): create, link, and search in five minutes.
 - [Dreaming](dreaming.md): how consolidation turns observations into reflections.
-- [Forgetting (Memory Hygiene)](memory-hygiene.md): the subtractive counterpart to
-  Dreaming: the opt-in, reversible loop that lets cold memories fade.
+- [Forgetting (Memory Hygiene)](memory-hygiene.md): the opt-in, reversible loop
+  that lets cold memories fade.
 - [Hybrid Search](search.md): how the signals (including recency/cycle and priority) fuse into a ranking.
 - [The Bi-temporal Model](bitemporal.md): the optional second time axis (valid time) and how it differs from the cycle.
 - [API Reference](api-reference.md): the exact fields, enums, and methods.

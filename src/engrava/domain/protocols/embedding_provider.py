@@ -61,7 +61,8 @@ class EmbeddingProviderProtocol(Protocol):
             text: Input text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...
@@ -138,7 +139,8 @@ class RoleAwareEmbeddingProvider(Protocol):
             text: The query text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...
@@ -150,7 +152,8 @@ class RoleAwareEmbeddingProvider(Protocol):
             text: The document text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...
