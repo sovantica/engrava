@@ -127,7 +127,7 @@ writing to it (no migration, no journal-mode switch, no new file), use
 ```python
 from engrava import SqliteEngravaCore
 
-# from_config opens and OWNS the connection — use it as an async context manager.
+# from_config opens and OWNS the connection - use it as an async context manager.
 async with await SqliteEngravaCore.from_config("engrava.yaml") as store:
     # The schema is already applied by from_config.
     thought = await store.get_thought("some-id")

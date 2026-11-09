@@ -43,7 +43,7 @@ prefer to fetch the files manually:
 mkdir -p ~/.engrava/benchmarks/longmemeval/
 cd ~/.engrava/benchmarks/longmemeval/
 
-# Oracle variant (smallest — recommended for smoke runs):
+# Oracle variant (smallest - recommended for smoke runs):
 curl -L -o longmemeval_oracle.json \
     https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_oracle.json
 

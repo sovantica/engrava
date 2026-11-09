@@ -317,7 +317,7 @@ _ROWS_README_AND_STORES: tuple[PromotedBlock, ...] = (
     PromotedBlock(
         path="README.md",
         anchor='from_config("engrava.yaml") as store:',
-        digest="049f945fa261d1e1",
+        digest="8e9a87d099f5e62d",
         shape=Shape.EXERCISED,
         covers=(
             "opens the configured store, reads an unknown id as None (the schema was applied "
