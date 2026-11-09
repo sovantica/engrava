@@ -108,10 +108,18 @@ class ActionRecord(BaseModel):
 
         Raises:
             InvalidTransitionError: If status change is invalid.
+            ValueError: If a keyword is not a field of the model (an input alias
+                is not a field name); the message carries every such name, sorted.
             pydantic.ValidationError: If a changed field fails validation,
                 including a ``status`` that is not a member or the name of one.
 
         """
+        unknown = sorted(name for name in changes if name not in type(self).model_fields)
+        if unknown:
+            label = "field" if len(unknown) == 1 else "fields"
+            names = ", ".join(repr(name) for name in unknown)
+            msg = f"{type(self).__name__} has no {label} named {names}"
+            raise ValueError(msg)
         if "status" in changes:
             target = _as_action_status(changes["status"])
             if target is not None:

@@ -709,6 +709,11 @@ thought = await ro.get_thought("abc")  # OK
 await ro.create_thought(...)           # Raises ReadOnlyViolationError
 ```
 
+`ReadOnlyEngrava(store)` raises `TypeError` for a store that cannot back the view.
+The message names each member of `EngravaReadProtocol` the store lacks and,
+separately, a missing `suppress_access_tracking()`; a store that lacks both gets
+both named.
+
 ### `EngravaManager`
 
 Multi-service database isolation. Each service owns a separate
@@ -750,6 +755,11 @@ All models are **frozen** Pydantic objects. For `ThoughtRecord`, use
 lifecycle transitions, preserves `created_at` immutability, refreshes
 `updated_at` unless supplied explicitly, and revalidates the complete record.
 Likewise, `ActionRecord.evolve(...)` validates action-status transitions.
+
+`evolve(...)` on a `ThoughtRecord` or an `ActionRecord` raises `ValueError` for a
+keyword that is not a field of the model (`thought.evolve(essnce="x")`), before
+it builds anything. The message names every such keyword, sorted. An input alias
+is not a field name and is refused too, as in `update_thought`.
 
 Pydantic's `model_copy(update={...})` does **not** validate its update payload.
 Reserve it for trusted, already-validated changes to fields on which no domain

@@ -373,8 +373,10 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             does); otherwise a read-only guarantee cannot be enforced.
 
     Raises:
-        TypeError: If ``inner`` cannot make its reads side-effect free (no
-            ``suppress_access_tracking`` capability).
+        TypeError: If ``inner`` lacks a read member of the protocol or the
+            ``suppress_access_tracking`` capability; the message names each
+            read member missing and, separately, a missing
+            ``suppress_access_tracking``.
 
     Examples:
         >>> ro_store = ReadOnlyEngrava(sqlite_store)
@@ -384,11 +386,30 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     """
 
     def __init__(self, inner: _SuppressibleReadStore) -> None:
-        if not isinstance(inner, _SuppressibleReadStore):
+        # Checked on the instance too: ``isinstance`` against a runtime protocol
+        # accepts an instance whose member is set to ``None`` over a class that
+        # defines it.
+        missing_reads = sorted(
+            {
+                name
+                for klass in EngravaReadProtocol.__mro__
+                for name in vars(klass)
+                if not name.startswith("_") and getattr(inner, name, None) is None
+            }
+        )
+        lacks_suppression = getattr(inner, "suppress_access_tracking", None) is None
+        if missing_reads or lacks_suppression or not isinstance(inner, _SuppressibleReadStore):
+            lacking: list[str] = []
+            if missing_reads:
+                names = ", ".join(missing_reads)
+                lacking.append(f"the read members {names}")
+            if lacks_suppression:
+                lacking.append("a suppress_access_tracking() context manager")
+            what = " and ".join(lacking) or "the read members and suppress_access_tracking()"
             msg = (
-                "ReadOnlyEngrava requires a store whose reads can be made "
-                "side-effect free via a suppress_access_tracking() context "
-                f"manager; {type(inner).__name__} does not provide one, so a "
+                "ReadOnlyEngrava requires a store with the full read surface and a "
+                "suppress_access_tracking() context manager that makes its reads "
+                f"side-effect free; {type(inner).__name__} lacks {what}, so a "
                 "read-only guarantee cannot be enforced over it."
             )
             raise TypeError(msg)

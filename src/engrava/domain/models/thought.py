@@ -370,7 +370,9 @@ class ThoughtRecord(BaseModel):
 
         Raises:
             InvalidTransitionError: If lifecycle_status change is invalid.
-            ValueError: If caller attempts to change ``created_at``.
+            ValueError: If caller attempts to change ``created_at``, or names
+                a keyword that is not a field of the model (an input alias is
+                not a field name); the message carries every such name, sorted.
             pydantic.ValidationError: If a changed field fails validation,
                 including a ``lifecycle_status`` that is not a member or the
                 name of one.
@@ -399,7 +401,8 @@ class ThoughtRecord(BaseModel):
             A new ThoughtRecord with the specified changes applied.
 
         Raises:
-            ValueError: If caller attempts to change ``created_at``.
+            ValueError: If caller attempts to change ``created_at`` or names
+                a keyword that is not a field of the model.
             pydantic.ValidationError: If a changed field fails validation.
 
         """
@@ -421,10 +424,17 @@ class ThoughtRecord(BaseModel):
         Raises:
             InvalidTransitionError: If ``check_transition`` and the lifecycle
                 change is not an allowed transition.
-            ValueError: If caller attempts to change ``created_at``.
+            ValueError: If caller attempts to change ``created_at`` or names
+                a keyword that is not a field of the model.
             pydantic.ValidationError: If a changed field fails validation.
 
         """
+        unknown = sorted(name for name in changes if name not in type(self).model_fields)
+        if unknown:
+            label = "field" if len(unknown) == 1 else "fields"
+            names = ", ".join(repr(name) for name in unknown)
+            msg = f"{type(self).__name__} has no {label} named {names}"
+            raise ValueError(msg)
         if "created_at" in changes and self.created_at is not None:
             new_val = changes["created_at"]
             if not _restates_timestamp(new_val, self.created_at):

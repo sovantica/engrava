@@ -1629,6 +1629,17 @@ refused row. Exit codes are unchanged: a refusal is not an error, and a refused 
 archived pass still exits `1`. Code that wants the number of rows changed reads `applied_count`; code that
 constructs a `CleanupResult` keeps working.
 
+**Behaviour change: `ThoughtRecord.evolve` and `ActionRecord.evolve` refuse a keyword that is not a field.**
+
+**Who is affected.** Code that passes `evolve` a name the model does not have, usually a typo such as
+`thought.evolve(essnce="x")`, or a leftover argument that was never a field.
+
+**What changed.** `evolve` used to ignore such a name and return a copy without the change, so a typo looked like a
+successful edit. It now raises `ValueError` naming every keyword that is not a field of the model, before it builds
+anything, as `update_thought` already does. An input alias is not a field name. A call with valid names behaves as
+before. `ReadOnlyEngrava(store)` also names what a refused store lacks: each missing member of
+`EngravaReadProtocol` and, separately, a missing `suppress_access_tracking()`; the exception is still `TypeError`.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.
