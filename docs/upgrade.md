@@ -1603,6 +1603,32 @@ or raise, lasts under twice the `busy_timeout`. Inside a transaction you opened 
 `attempts` is the number of attempts made. See [Concurrency](concurrency.md#multiple-stores-one-database-file) and
 [Error handling](error-handling.md).
 
+**Behaviour change: `gc` keeps a thought a delete trigger kept, with its children, and both `gc` passes say what a
+trigger refused. `CleanupResult` gains `applied_count` and `vetoed_count`.**
+
+**Who is affected.** Databases with a `BEFORE DELETE` trigger on `thought` that refuses a delete with
+`RAISE(IGNORE)`, or a `BEFORE UPDATE` trigger that refuses the TTL archive; and any caller that reads
+`expired_count` from `cleanup_expired()` or the `Cleaned up N` line of `gc --expired` as the number of rows changed.
+
+**What changed.** The archived pass of `engrava gc` deleted the edges, embeddings, actions and vectors of every
+eligible thought, then the thoughts, so a thought a trigger kept lost its children and was reported as
+"protected". It now deletes a thought's children only when the thought itself is deleted, and an edge only when one
+of its two ends is deleted: an edge between two surviving thoughts stays. The `DELETE_THOUGHT` journal entries
+cover only the rows deleted. The archived pass prints a third count, `Kept N archived thoughts because a trigger
+refused the delete.`, only when it is not zero. `CleanupResult` has two new fields, both defaulting to `0`:
+`applied_count` (rows actually archived or deleted) and `vetoed_count` (expired rows that still exist unchanged
+because a trigger refused the archive or delete, or, under `delete`, because the pass rolled the candidate back
+when a trigger refused the retirement of a REFLECTION it fed). `expired_count` keeps its meaning, the expired
+candidates processed, so `expired_count >= applied_count + vetoed_count`; a candidate another connection removed
+after the candidate read is in neither new count. `gc --expired` now prints `Cleaned up` with `applied_count` and a
+line for `vetoed_count` when it is not zero.
+
+**What you see.** A kept thought keeps its edges to surviving thoughts, its embedding, actions and vector. A
+`gc --expired` run that used to say `Cleaned up 3` with one row refused now says `Cleaned up 2` and reports one
+refused row. Exit codes are unchanged: a refusal is not an error, and a refused REFLECTION retirement in the
+archived pass still exits `1`. Code that wants the number of rows changed reads `applied_count`; code that
+constructs a `CleanupResult` keeps working.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

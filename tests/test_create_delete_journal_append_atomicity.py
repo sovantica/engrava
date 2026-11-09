@@ -673,7 +673,10 @@ NO_WRITE_CASES: list[NoWriteCase] = [
         # vetoed, so the count is 1 -- not the 0 a "nothing happened" read
         # would suggest -- while still writing (and journaling) nothing.
         expected_result=CleanupResult(
-            expired_count=1, strategy_applied="delete", timestamp=_FUTURE_NOW
+            expired_count=1,
+            strategy_applied="delete",
+            timestamp=_FUTURE_NOW,
+            vetoed_count=1,
         ),
     ),
 ]

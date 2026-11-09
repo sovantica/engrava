@@ -9631,7 +9631,10 @@ class SqliteEngravaCore:
         Returns:
             A ``CleanupResult`` with the count of processed thoughts, the
             strategy that was applied, the canonical UTC form of the instant
-            it cleaned up to, and the number of pinned rows left untouched.
+            it cleaned up to, the number of pinned rows left untouched, and
+            how many expired rows were actually archived or deleted
+            (``applied_count``) and how many a trigger or a refused REFLECTION
+            retirement left as they were (``vetoed_count``).
 
         Raises:
             ValueError: If ``now`` is not a valid ISO-8601 timestamp, or has no

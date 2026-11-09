@@ -280,6 +280,11 @@ class LifecycleService:
             # _DeleteAtomicResult), which is a write this batch must still
             # commit even though that one candidate reports ``deleted=False``.
             wrote_anything = False
+            # Candidates this batch changed, and candidates that still exist
+            # unchanged after their own archive or delete was attempted (see
+            # ``CleanupResult``). A candidate gone by then is in neither.
+            applied_count = 0
+            vetoed_count = 0
 
             # The candidate read is inside the same critical section as the
             # writes below: a concurrent task extending a thought's
@@ -338,6 +343,10 @@ class LifecycleService:
                         # the archive with ``RAISE(IGNORE)`` leaves the row as it was
                         # and the row count at 0, and history must not record an
                         # archive that did not happen.
+                        if archive_cursor.rowcount > 0:
+                            applied_count += 1
+                        elif await self._core._thought_exists(tid):
+                            vetoed_count += 1
                         if (
                             archive_cursor.rowcount > 0
                             and self._core._journal is not None
@@ -401,7 +410,10 @@ class LifecycleService:
                                 )
                         wrote_anything = result.wrote_anything or wrote_anything
                         if not result.deleted:
+                            if await self._core._thought_exists(tid):
+                                vetoed_count += 1
                             continue
+                        applied_count += 1
                         if self._core._journal is not None and before_row is not None:
                             await self._core._journal.append(
                                 mutation_type="DELETE_THOUGHT",
@@ -425,6 +437,8 @@ class LifecycleService:
             strategy_applied=strategy.value,
             timestamp=now,
             pinned_kept_count=pinned_kept_count,
+            applied_count=applied_count,
+            vetoed_count=vetoed_count,
         )
 
     async def restore_thought(

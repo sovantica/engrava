@@ -158,6 +158,14 @@ print(result.timestamp)  # ISO-8601 time of the pass
 print(result.pinned_kept_count)  # past-TTL rows kept because they are pinned
 ```
 
+`expired_count` counts the expired candidates. The result also carries `applied_count`, the rows actually archived or
+deleted, and `vetoed_count`, the rows a trigger refused, so `expired_count >= applied_count + vetoed_count`. A
+`BEFORE DELETE` or `BEFORE UPDATE` trigger that refuses a row's delete or archive with `RAISE(IGNORE)` leaves the
+row as it was: it is counted in `vetoed_count`, not in `applied_count`. Under `delete`, a candidate whose delete is
+rolled back because a trigger refused the retirement of a REFLECTION it fed counts in `vetoed_count` too. A
+candidate that another connection removed after the candidate read is in neither count, and the difference to
+`expired_count` is those rows.
+
 You can also have the store run cleanup automatically via
 `ttl.check_every_n_operations` (default `0` = manual only): the counter
 advances on thought create/update calls, not on every store operation, and
@@ -205,6 +213,17 @@ section overrides it.
 When `--config` names an `engrava.yaml` with `journal.enabled: true`, `gc` also
 appends a `DELETE_THOUGHT` journal entry per row it deletes, in the same
 transaction as the delete.
+
+**`gc` keeps a thought a trigger kept, whole.** When a `BEFORE DELETE` trigger refuses the delete of an
+`ARCHIVED` thought (`RAISE(IGNORE)`), the thought stays together with its embeddings, actions and vector, and with
+every edge whose other end survives: `gc` deletes an edge only when one of its two ends is deleted in the pass.
+Plain `gc` prints `Collected N archived thoughts.`, the protected line when a pinned or protected-priority row was
+kept, and a third line, `Kept N archived thoughts because a trigger refused the delete.`, when a trigger kept one.
+`--dry-run` cannot know what a trigger will refuse and prints no such line. With `--expired`, the first line is
+`Cleaned up N expired thoughts (strategy: ...)` with the rows actually archived or deleted, followed by
+`Kept N expired thoughts because a trigger refused the delete.` (or `the archive`) when a trigger refused some. A
+refused thought delete or TTL row exits `0`; a refused REFLECTION retirement in the archived pass keeps its exit `1`
+(see [`gc`](cli.md#gc)).
 
 > **`gc` refuses to delete on a `vec0`-indexed store without the vector extra.**
 > If the database carries an `embedding_vec` table and `sqlite-vec` cannot be

@@ -122,7 +122,11 @@ class TestAVetoedArchiveIsNotJournaled:
             assert sorted(await _journal(store, "UPDATE_THOUGHT")) == ["v0", "v2"]
             assert store._db.in_transaction is False
             assert result == CleanupResult(
-                expired_count=3, strategy_applied="archive", timestamp=_NOW
+                expired_count=3,
+                strategy_applied="archive",
+                timestamp=_NOW,
+                applied_count=2,
+                vetoed_count=1,
             )
         finally:
             await store._db.close()
@@ -264,7 +268,11 @@ class TestTheDeleteStrategyWithAVeto:
             assert await _journal(store, "UPDATE_THOUGHT") == []
             assert await _status(store, "v1") == "ACTIVE"
             assert result == CleanupResult(
-                expired_count=3, strategy_applied="delete", timestamp=_NOW
+                expired_count=3,
+                strategy_applied="delete",
+                timestamp=_NOW,
+                applied_count=2,
+                vetoed_count=1,
             )
         finally:
             await store._db.close()

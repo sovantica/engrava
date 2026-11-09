@@ -4158,11 +4158,16 @@ async def _gc_expired(
         if purge_vectors and result.expired_count > 0:
             await _reconcile_vector_index(conn)
     click.echo(
-        f"Cleaned up {result.expired_count} expired thoughts (strategy: {result.strategy_applied})."
+        f"Cleaned up {result.applied_count} expired thoughts (strategy: {result.strategy_applied})."
     )
+    if result.vetoed_count:
+        click.echo(
+            f"Kept {result.vetoed_count} expired thoughts because a trigger refused "
+            f"the {ttl_cfg.strategy}."
+        )
     if result.pinned_kept_count:
         click.echo(f"Kept {result.pinned_kept_count} pinned thoughts with an expired TTL.")
-    return result.strategy_applied == CleanupStrategy.ARCHIVE and result.expired_count > 0
+    return result.strategy_applied == CleanupStrategy.ARCHIVE and result.applied_count > 0
 
 
 async def _resolve_gc_protection(
@@ -4363,11 +4368,71 @@ def _echo_gc_archived_nothing_eligible(protected_count: int, *, quiet: bool) -> 
         click.echo(f"Kept {protected_count} archived thoughts because they are protected.")
 
 
-def _echo_gc_archived_collected(collected: int, protected_count: int) -> None:
-    """Report what a real (non-``--dry-run``) pass actually collected and kept."""
+def _echo_gc_archived_collected(collected: int, protected_count: int, refused_count: int) -> None:
+    """Report what a real (non-``--dry-run``) pass actually collected and kept.
+
+    The refused line names the eligible thoughts a ``BEFORE DELETE`` trigger kept
+    and prints only when there is one: ``--dry-run`` cannot know it.
+    """
     click.echo(f"Collected {collected} archived thoughts.")
     if protected_count:
         click.echo(f"Kept {protected_count} archived thoughts because they are protected.")
+    if refused_count:
+        click.echo(f"Kept {refused_count} archived thoughts because a trigger refused the delete.")
+
+
+_GC_ID_CHUNK = 400
+"""Ids bound per statement by the archived pass's per-thought child deletes."""
+
+
+async def _gc_eligible_ids(
+    conn: aiosqlite.Connection, archived_filter: str, protect_params: list[object]
+) -> list[str]:
+    """Return the ids the archived pass will try to delete, in id order."""
+    cursor = await conn.execute(
+        f"SELECT thought_id FROM thought WHERE {archived_filter} ORDER BY thought_id",  # noqa: S608 - only ``?`` placeholders
+        protect_params,
+    )
+    return [r["thought_id"] for r in await cursor.fetchall()]
+
+
+async def _gc_surviving_ids(conn: aiosqlite.Connection, thought_ids: list[str]) -> set[str]:
+    """Return which of ``thought_ids`` still exist as thought rows."""
+    survivors: set[str] = set()
+    for start in range(0, len(thought_ids), _GC_ID_CHUNK):
+        chunk = thought_ids[start : start + _GC_ID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        cursor = await conn.execute(
+            f"SELECT thought_id FROM thought WHERE thought_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
+        survivors.update(r["thought_id"] for r in await cursor.fetchall())
+    return survivors
+
+
+async def _gc_delete_children_of(conn: aiosqlite.Connection, thought_ids: list[str]) -> None:
+    """Delete the edges, embeddings and actions owned by thoughts the pass deleted.
+
+    An edge goes when either endpoint is one of ``thought_ids``; an edge between
+    two surviving thoughts is not touched. The deletes are explicit, not left to
+    ``ON DELETE CASCADE``, for a connection that does not enforce foreign keys.
+    """
+    for start in range(0, len(thought_ids), _GC_ID_CHUNK):
+        chunk = thought_ids[start : start + _GC_ID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        await conn.execute(
+            f"DELETE FROM edge WHERE from_thought_id IN ({marks}) "  # noqa: S608 - only ``?`` placeholders
+            f"OR to_thought_id IN ({marks})",
+            [*chunk, *chunk],
+        )
+        await conn.execute(
+            f"DELETE FROM embedding WHERE owner_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
+        await conn.execute(
+            f"DELETE FROM action WHERE source_thought_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
 
 
 async def _gc_archived(
@@ -4379,6 +4444,13 @@ async def _gc_archived(
     include_pinned: bool,
 ) -> None:
     """Physically delete ARCHIVED thoughts, their edges, embeddings, actions and vectors.
+
+    A thought a ``BEFORE DELETE`` trigger refuses to delete (``RAISE(IGNORE)``) is
+    kept whole: the thought rows are deleted first, and only the edges (either
+    endpoint deleted), embeddings, actions and vectors of the thoughts that are
+    actually gone are removed, so an edge between two surviving thoughts stays.
+    The report counts the rows collected, kept as protected, and kept because a
+    trigger refused; the journal records only the rows deleted.
 
     Pinned and protected-priority ARCHIVED rows are kept by default — the
     protected-priority set is the configured ``hygiene_policy.protected_priorities``
@@ -4502,39 +4574,37 @@ async def _gc_archived(
         archived_total_row = await archived_total_cursor.fetchone()
         archived_total = archived_total_row[0] if archived_total_row else 0
 
+        # The eligible set, read under the lock and fixed for the rest of the pass.
+        eligible_ids = await _gc_eligible_ids(conn, archived_filter, protect_params)
+
+        # The thoughts first, so a ``BEFORE DELETE`` trigger runs before anything
+        # else is removed and a thought it keeps stays whole. Then only what the
+        # deleted thoughts owned: a kept thought keeps its edges to a surviving
+        # thought, its embeddings, actions and vectors.
         await conn.execute(
-            "DELETE FROM edge WHERE from_thought_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter}) "
-            "OR to_thought_id IN "
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            [*protect_params, *protect_params],
-        )
-        await conn.execute(
-            "DELETE FROM embedding WHERE owner_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            protect_params,
-        )
-        await conn.execute(
-            "DELETE FROM action WHERE source_thought_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            protect_params,
-        )
-        cursor = await conn.execute(
             f"DELETE FROM thought WHERE {archived_filter}",  # noqa: S608
             protect_params,
         )
-        collected = cursor.rowcount
+        survivors = await _gc_surviving_ids(conn, eligible_ids)
+        deleted_ids = [thought_id for thought_id in eligible_ids if thought_id not in survivors]
+        await _gc_delete_children_of(conn, deleted_ids)
+        collected = len(deleted_ids)
+        refused_count = len(eligible_ids) - collected
         await _gc_retire_fed_reflections(store, fed_reflections, protected_priorities)
         if journal_enabled and before_snapshots:
-            await _journal_gc_deletes(conn, before_snapshots)
+            deleted_set = set(deleted_ids)
+            await _journal_gc_deletes(
+                conn,
+                {tid: row for tid, row in before_snapshots.items() if tid in deleted_set},
+            )
         if purge_vectors:
             await _reconcile_vector_index(conn)
         await conn.commit()
     except BaseException:
         await _rollback_quietly(conn)
         raise
-    protected_count = archived_total - collected
-    _echo_gc_archived_collected(collected, protected_count)
+    protected_count = archived_total - len(eligible_ids)
+    _echo_gc_archived_collected(collected, protected_count, refused_count)
 
 
 @cli.command()

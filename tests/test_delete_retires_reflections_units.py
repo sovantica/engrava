@@ -439,7 +439,9 @@ class TestEngravaGc:
             result = await seeded.run_gc("--expired")
 
             assert result.exit_code == 0
-            assert "Cleaned up 1 expired thoughts (strategy: delete)." in result.output
+            # The rolled-back candidate is refused, not cleaned up: it is counted as kept.
+            assert "Cleaned up 0 expired thoughts (strategy: delete)." in result.output
+            assert "Kept 1 expired thoughts because a trigger refused the delete." in result.output
             assert await seeded.status(seeded.target) == "ACTIVE"
             assert await seeded.status("r1") == "ACTIVE"
             assert await seeded.journal() == []

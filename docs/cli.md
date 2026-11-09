@@ -829,9 +829,19 @@ Each `ACTIVE` REFLECTION that was consolidated from a thought `gc` deletes is re
 transaction unless it is pinned or at a protected priority (`--include-pinned` does not lift that
 protection); see [Dreaming: Orphan sweep](dreaming.md#orphan-sweep). In the archived-collection pass, a
 trigger that refuses a retirement makes `gc` exit `1` and roll that pass back, so it deletes nothing. In the
-`--expired` TTL pass, a refusal keeps only that thought, which the pass still counts as it counts any vetoed
-delete, and the command carries on; a TTL pass that finished before a refusal in the archived pass stays
+`--expired` TTL pass, a refusal keeps only that thought, which the pass reports as refused rather than cleaned
+up, and the command carries on; a TTL pass that finished before a refusal in the archived pass stays
 committed.
+
+A thought a `BEFORE DELETE` trigger refuses to delete (`RAISE(IGNORE)`) stays whole: `gc` deletes its edges,
+embeddings, actions and vector only when it deletes the thought, and an edge only when one of its two ends is
+deleted, so an edge between two surviving thoughts stays. The archived pass prints three counts: the thoughts
+collected, `Kept N archived thoughts because they are protected.` for pinned and protected-priority rows, and
+`Kept N archived thoughts because a trigger refused the delete.` when a trigger kept one (printed only when
+non-zero; `--dry-run` cannot know it). A refused thought delete is not an error and exits `0`. With `--expired`,
+`Cleaned up N expired thoughts (strategy: ...)` counts the rows actually archived or deleted, and
+`Kept N expired thoughts because a trigger refused the delete.` (or `the archive`) follows when a trigger
+refused some; that also exits `0`.
 
 > **`gc` keeps pinned and protected-priority rows by default.** An `ARCHIVED`
 > thought that is `pinned`, or at a priority in the hygiene policy's
