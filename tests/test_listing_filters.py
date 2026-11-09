@@ -10,10 +10,10 @@ and ``list_edges``.
   so a filtered page and a filtered count agree.
 * ``list_edges(endpoint_filters=)`` — an edge is kept only when **both**
   endpoints' thoughts exist and match the predicate.
-* ``list_edges(offset=)`` and its new deterministic tie order
+* ``list_edges(offset=)`` and its deterministic tie order
   (``created_cycle DESC, edge_id DESC``), so consecutive pages partition the
   filtered set with no gap or overlap.
-* ``ReadOnlyEngrava`` forwards every new argument of its four read methods,
+* ``ReadOnlyEngrava`` forwards every filter argument of its four read methods,
   and still satisfies :class:`EngravaReadProtocol`.
 """
 
@@ -367,7 +367,7 @@ class TestListEdgesPaging:
 
 
 # ---------------------------------------------------------------------------
-# ReadOnlyEngrava forwards the new listing arguments
+# ReadOnlyEngrava forwards ``filters``, ``endpoint_filters`` and ``offset``
 # ---------------------------------------------------------------------------
 
 
@@ -412,9 +412,8 @@ class TestReadOnlyEngravaForwardsListingArguments:
 # ---------------------------------------------------------------------------
 #
 # The equivalence test above calls both sides with offset=0 -- the default --
-# so it cannot tell a dropped ``offset`` forwarding from a correct one (a
-# real regression: a reviewer dropped the offset forwarding from
-# ReadOnlyEngrava.list_edges and the suite still passed). Each spy below
+# so it cannot tell a dropped ``offset`` forwarding from a correct one (one dropped
+# from ReadOnlyEngrava.list_edges would still pass it). Each spy below
 # checks exactly one named keyword, with a non-default value, at the
 # ReadOnlyEngrava -> wrapped-store boundary (the only forwarding boundary
 # list_thoughts and list_edges have; count_thoughts has none -- it builds

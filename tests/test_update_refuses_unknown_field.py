@@ -1,10 +1,8 @@
 """``update_thought`` and ``update_edge`` refuse a field name the record does not have.
 
-``update_thought(id, prioritty="P1")`` used to succeed: the typo changed nothing the
-caller asked for, moved ``updated_at`` and looked like a successful edit (an edge
-dropped the name without a trace). A name in ``changes`` that is not a field of the
-record the store read now raises a plain ``ValueError`` naming the record type and
-every unknown name, and nothing is written or journaled.
+``update_thought(id, prioritty="P1")`` must not succeed as an edit. A name in ``changes``
+that is not a field of the record the store read raises a plain ``ValueError`` naming
+the record type and every unknown name, and nothing is written or journaled.
 
 The accepted names are the fields of the record's own type (the record the store just
 read), so a store subclass whose ``_row_to_thought`` returns a record subclass keeps the
@@ -493,8 +491,8 @@ class TestTheUnknownNameWinsOverTheRest:
 # 4. Nothing else is refused
 # ---------------------------------------------------------------------------
 
-#: What naming a field with its current value already did before the check existed. Every other
-#: field is accepted. ``thought_id`` and ``edge_id`` cannot be named at all: the keyword meets the
+#: What naming a field with its current value raises. Every other field is accepted.
+#: ``thought_id`` and ``edge_id`` cannot be named at all: the keyword meets the
 #: positional parameter of the same name.
 _ALREADY_RAISES: dict[str, type[Exception]] = {
     "thought.lifecycle_status": InvalidTransitionError,
@@ -511,7 +509,7 @@ _EDGE_FIELDS = [
 
 
 class TestNothingElseIsRefused:
-    """Every field of the record stays accepted as a name; its value is judged as before."""
+    """Every field of the record is accepted as a name; its value is judged by the field's rules."""
 
     @pytest.mark.parametrize("qualified", _THOUGHT_FIELDS + _EDGE_FIELDS)
     async def test_a_field_named_with_its_current_value(
@@ -541,10 +539,10 @@ class TestNothingElseIsRefused:
         assert len(_THOUGHT_FIELDS) == len(ThoughtRecord.model_fields) - len(_ENGINE_OWNED)
         assert len(_EDGE_FIELDS) == len(EdgeRecord.model_fields)
 
-    async def test_an_edge_update_with_no_arguments_behaves_as_before(
+    async def test_an_edge_update_with_no_arguments_changes_no_column(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
-        """No column changes; with journaling on, the before == after entry is still appended."""
+        """No column changes; with journaling on, the before == after entry is appended."""
         before_row = await raw_cells(conn, "edge", "e-1")
         journal_before = (await world(conn))["journal_entry"]
         stored = (await store.get_edge_versioned("e-1")).record  # type: ignore[union-attr]

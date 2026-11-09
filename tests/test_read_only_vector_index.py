@@ -3,7 +3,7 @@
 The open binds the existing index when the store class and the database can tell whether it
 is current, the table exists at the configured width and the extension loads. Each search then
 checks the counts in its own statement and leaves a stale index for NumPy, so the store never
-needs to write. Anything else about the index sends the read-only store to NumPy, as before.
+needs to write. Anything else about the index sends the read-only store to NumPy.
 """
 
 from __future__ import annotations

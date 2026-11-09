@@ -260,7 +260,7 @@ class TestOrphanRetire:
 
         Deleting a source thought removes its ``CONSOLIDATED_FROM`` edge with it
         (cascade), so a sweep that only looked at live sources would leave a
-        REFLECTION like this ``ACTIVE`` forever. A hard delete now retires the
+        REFLECTION like this ``ACTIVE`` forever. A hard delete retires the
         REFLECTIONs the thought fed in the same unit, so the REFLECTION is
         ``ARCHIVED`` after the first delete, while the second source is still
         live, and the sweep that follows retires nothing.
@@ -358,8 +358,8 @@ class TestPartialArchivedKept:
         so ``source_type`` is not ``DREAMING``) with zero source edges. The
         deleted-sources rule only fires for a dreaming-created REFLECTION --
         see ``test_dreaming_sourced_zero_edges_is_retired`` above for that
-        case -- so this one is left alone, exactly as a zero-edge
-        all-non-ACTIVE rule firing over an empty set always has been.
+        case -- so this one is left alone: the all-non-ACTIVE rule does not
+        fire over an empty set.
         """
         reflection = ThoughtRecord(
             thought_id="orphan-noedge",
@@ -557,7 +557,7 @@ class TestSweepCoversAllActiveReflections:
           later page -> must transition ACTIVE -> ARCHIVED.
 
         With ``candidates_limit=1`` and a single-row sweep page, ``r-fresh``
-        alone would fill the first page; the sweep continues to the next page
+        alone would fill the first page; the sweep goes on to the next page
         and retires ``r-orphan``.
         """
         # Force single-row pagination so two REFLECTIONs span two pages. The

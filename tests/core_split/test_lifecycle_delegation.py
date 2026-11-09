@@ -1,21 +1,21 @@
 """The six facade stubs delegate completely and correctly to ``LifecycleService``.
 
 Four checks. The first two read signatures and parse source with ``ast``
-without running any of the moved bodies themselves (the AST tool and the
-lifecycle suites already prove those unchanged); the third runs the moved
-bodies through real subclasses, to prove reachability rather than shape; the
-fourth runs one stub to see a forwarded parameter arrive:
+without running any of the service bodies (the lifecycle suites cover what
+they do); the third runs the service bodies through real subclasses, to prove
+reachability rather than shape; the fourth runs one stub to see a forwarded
+parameter arrive:
 
 1. **Signature parity.** Each service method's ``inspect.signature``, with
    ``self`` dropped, equals the facade stub's: same parameter names, kinds,
    defaults and annotations, in the same order. A drifted default or a
    dropped parameter on either side shows up here before it reaches a caller.
 2. **Full keyword forwarding.** Each stub's body, read with ``ast`` rather
-   than run, is its original docstring followed by exactly one statement:
+   than run, is its docstring followed by exactly one statement:
    ``return await self._lifecycle.<name>(p1=p1, ..., pn=pn)``, every
    parameter forwarded by keyword, in signature order, with no stray
    ``*args``/``**kwargs`` and no parameter silently dropped.
-3. **Override reachability (A3).** The moved bodies call these facade
+3. **Override reachability.** The service bodies call these facade
    methods: ``update_thought``, ``update_edge``, ``list_thoughts``,
    ``retire_orphan_reflections`` and, for the orphan sweep's scope-aware liveness
    check, the two reads ``_consolidated_member_scope_states`` and
@@ -29,9 +29,9 @@ fourth runs one stub to see a forwarded parameter arrive:
    ``update_thought`` returns, so its case checks the awaited call and the
    retirement count instead.
 4. **Forwarding, observed.** ``restore_thought(..., current_cycle=n)`` stamps
-   ``n`` as the restored thought's ``updated_cycle``. No pre-existing runtime
-   test detected a stub that dropped the argument (the static check in item 2
-   does); this case observes the forwarding at runtime.
+   ``n`` as the restored thought's ``updated_cycle``. The static check in
+   item 2 catches a stub that drops the argument; this case observes the
+   forwarding at runtime.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ from engrava.infrastructure.sqlite.core.lifecycle import LifecycleService
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-#: The six public methods whose body moved to ``LifecycleService`` behind a
+#: The six public methods whose body lives in ``LifecycleService``, behind a
 #: delegating stub.
 _STUB_NAMES: tuple[str, ...] = (
     "cleanup_expired",
@@ -199,7 +199,7 @@ def test_stub_body_is_docstring_then_one_full_keyword_forwarding_call(name: str)
 
 
 # ---------------------------------------------------------------------------
-# 3. Override reachability (A3): one case per public call edge in the moved code
+# 3. Override reachability: one case per public call edge in the service code
 # ---------------------------------------------------------------------------
 
 _CLOSE = "2025-04-01T00:00:00+00:00"

@@ -1031,7 +1031,7 @@ class TestPrecedence:
     """The four verbs are reserved ahead of extensions; the existing verbs are not."""
 
     @pytest.mark.parametrize("verb", ["CREATE", "UPDATE", "DELETE", "INVALIDATE"])
-    def test_a_mutation_verb_registered_as_an_extension_still_parses_as_a_mutation(
+    def test_a_mutation_verb_registered_as_an_extension_parses_as_a_mutation(
         self, verb: str
     ) -> None:
         text = f"{verb} thought 'x'{_TAILS[verb]}"
@@ -1052,7 +1052,7 @@ class TestPrecedence:
         text = f"{verb} thought 'x'{_TAILS[verb.upper()]}"
         assert parse(text, known_extensions=_EXTENSIONS).command is MindQLCommand(verb.upper())
 
-    def test_ping_is_still_an_extension(self) -> None:
+    def test_ping_is_an_extension(self) -> None:
         query = parse("PING x", known_extensions=_EXTENSIONS)
         assert query.command is MindQLCommand.EXTENSION
         assert query.extension_name == "PING"
@@ -1065,24 +1065,24 @@ class TestPrecedence:
         query = parse(f"{verb} thought 'x'{_TAILS[verb]}", known_extensions=None)
         assert query.command is MindQLCommand(verb)
 
-    def test_an_extension_named_find_still_shadows_find(self) -> None:
+    def test_an_extension_named_find_shadows_find(self) -> None:
         query = parse("FIND thoughts", known_extensions={"FIND"})
         assert query.command is MindQLCommand.EXTENSION
         assert query.extension_name == "FIND"
 
-    def test_an_extension_named_count_still_shadows_count(self) -> None:
+    def test_an_extension_named_count_shadows_count(self) -> None:
         query = parse("COUNT thoughts", known_extensions={"COUNT"})
         assert query.command is MindQLCommand.EXTENSION
 
-    def test_find_and_count_parse_as_before_with_other_extensions(self) -> None:
+    def test_find_and_count_parse_with_other_extensions_registered(self) -> None:
         assert parse("FIND thoughts", known_extensions=_EXTENSIONS).command is MindQLCommand.FIND
         assert parse("COUNT edges", known_extensions=_EXTENSIONS).command is MindQLCommand.COUNT
 
 
-class TestOtherCommandsUnchanged:
-    """FIND, COUNT, SELECT and extensions parse as before; only the unknown-command text grew."""
+class TestReadCommandsParseAlongsideTheMutationVerbs:
+    """FIND, COUNT, SELECT and extensions parse alongside the mutation verbs."""
 
-    def test_unknown_command_lists_the_new_verbs(self) -> None:
+    def test_unknown_command_lists_the_mutation_verbs(self) -> None:
         with pytest.raises(MindQLParseError) as caught:
             parse("DROP thoughts")
         assert str(caught.value) == (
@@ -1090,22 +1090,22 @@ class TestOtherCommandsUnchanged:
             "INVALIDATE, or extension command."
         )
 
-    def test_find_still_carries_no_mutation_fields(self) -> None:
+    def test_find_carries_no_mutation_fields(self) -> None:
         query = parse("FIND thoughts WHERE a = 1 LIMIT 3")
         assert query.entity_id is None
         assert query.assignments == ()
         assert query.valid_until is None
         assert query.expected_revision is None
 
-    def test_select_passthrough_is_untouched(self) -> None:
+    def test_select_passes_its_sql_through(self) -> None:
         query = parse("SELECT 1")
         assert query.command is MindQLCommand.SELECT
         assert query.raw_sql == "SELECT 1"
 
-    def test_explain_of_a_read_is_untouched(self) -> None:
+    def test_explain_of_a_read_sets_the_explain_flag(self) -> None:
         assert parse("EXPLAIN FIND thoughts").explain is True
 
-    def test_explain_with_nothing_after_it_is_still_that_error(self) -> None:
+    def test_explain_with_nothing_after_it_requires_a_query(self) -> None:
         with pytest.raises(MindQLParseError, match="EXPLAIN requires a query"):
             parse("EXPLAIN")
 
@@ -1113,7 +1113,7 @@ class TestOtherCommandsUnchanged:
         with pytest.raises(MindQLParseError, match="Unknown command"):
             parse("CREATED thought 'x' SET a = 1")
 
-    def test_empty_query_is_still_empty(self) -> None:
+    def test_empty_query_is_an_empty_query_error(self) -> None:
         with pytest.raises(MindQLParseError, match="Empty query"):
             parse("   ")
 

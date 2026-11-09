@@ -7,7 +7,7 @@ taken from. Within one epoch, a thought, edge or action a restore writes goes
 above the revision the target held for the same id when the restore began.
 
 Cases that must fail on a build without the feature read the epoch and the
-revisions with plain SQL instead of through the new reader, so they fail on
+revisions with plain SQL instead of through the versioned reader, so they fail on
 behaviour rather than on a missing import. The tests named ``control`` pass on
 both builds. Restores run through the CLI entry point or through
 ``_import_records_to_db``, the way the other restore tests do.
@@ -632,7 +632,7 @@ class TestHeaderEpochValidation:
         assert isinstance(record, MetadataRecord)
         assert record.restore_epoch is None
 
-    def test_control_the_model_name_check_is_unchanged(self) -> None:
+    def test_control_a_non_string_model_name_is_refused(self) -> None:
         line = json.dumps(_header(embedding_model_name=123))
         with pytest.raises(MalformedMetadataError) as caught:
             parse_snapshot_record(line, line_number=1)

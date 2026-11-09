@@ -1,9 +1,8 @@
 """The promotion cap stops promoting, not scoring.
 
 ``run_consolidation`` scores every candidate it evaluates and reports the score
-of each in ``ConsolidationResult.scores``. The per-run cap on promotions used to
-end the loop at the first qualifying candidate beyond it, so the rest of the
-window was left unscored while ``candidates_evaluated`` still counted it. These
+of each in ``ConsolidationResult.scores``. The per-run cap on promotions does not
+end the loop at the first qualifying candidate beyond it. These
 tests pin that every candidate is scored whatever the cap, and that which
 thoughts are promoted does not change.
 """
@@ -95,7 +94,7 @@ class TestScoresCoverTheWindow:
     async def test_the_promoted_thoughts_are_the_first_qualifying_ones(
         self, store: SqliteEngravaCore
     ) -> None:
-        """The cap decides who is promoted exactly as before: the walk's first two."""
+        """The cap decides who is promoted: the walk's first two."""
         await _seed(store, _IDS)
         extension = DreamingExtension(config=_config(max_promoted=2))
 

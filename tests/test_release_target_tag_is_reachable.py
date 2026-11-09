@@ -990,8 +990,8 @@ class TestReleaseWorkflowWiring:
     must run whether or not the release was published, and its failure must
     fail the workflow. The step is pinned to one plain command with no
     argument and no key but its name. The workflow trigger, the workflow's
-    keys and the keys of the job that holds the step are pinned to what they
-    are today, so a new trigger or a new key fails here until the pin is
+    keys and the keys of the job that holds the step are pinned to the values
+    listed here, so a new trigger or a new key fails here until the pin is
     updated. The step must also sit in the same job as the ``detect`` step.
     """
 
@@ -1047,7 +1047,7 @@ class TestReleaseWorkflowWiring:
     def test_the_workflow_runs_on_a_push_to_the_release_branch_and_on_nothing_else(self) -> None:
         assert self._workflow()["on"] == RELEASE_TRIGGER
 
-    def test_the_job_and_the_workflow_carry_no_key_they_do_not_carry_today(self) -> None:
+    def test_the_job_and_the_workflow_carry_only_known_keys(self) -> None:
         job_name, _ = self._gate_step()
         workflow = self._workflow()
         job = self._jobs()[job_name]
@@ -1077,12 +1077,12 @@ class TestReleaseWorkflowWiring:
 
 
 # ---------------------------------------------------------------------------
-# No file names the script by the name it had before it was renamed
+# No file names _OLD_NAME
 # ---------------------------------------------------------------------------
 
-# The script used to be named for a check it does not make (it proves a tag is
-# reachable, not that a release was published). The name is built from two
-# pieces so that this file does not contain what it searches for.
+# The script proves a tag is reachable, not that a release was published. The
+# name is built from two pieces so that this file does not contain what it
+# searches for.
 _OLD_NAME = "release_target_" + "was_published"
 
 # Directories that are never tracked (build output, caches, environments); the
@@ -1124,7 +1124,7 @@ def _walk_files(root: Path) -> list[Path]:
 
 
 def _files_naming_the_old_script(root: Path) -> list[str]:
-    """Return the files under ``root`` whose name or content holds the old script name."""
+    """Return the files under ``root`` whose name or content holds ``_OLD_NAME``."""
     needle = _OLD_NAME.encode("ascii")
     return [
         path.relative_to(root).as_posix()
@@ -1140,7 +1140,7 @@ def _write(root: Path, relative: str, text: str) -> None:
 
 
 class TestNoFileNamesTheOldScript:
-    """The rename left no reference behind, in any file, the changelog included."""
+    """No file refers to the removed script, the changelog included."""
 
     def test_no_file_in_the_repository_names_the_old_script(self) -> None:
         assert _files_naming_the_old_script(REPO_ROOT) == []

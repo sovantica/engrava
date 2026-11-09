@@ -1,7 +1,7 @@
-"""Compatibility exports for the legacy Dreaming signal import path.
+"""Re-exports of the Dreaming signal implementations.
 
-The backend-independent implementations live in :mod:`engrava.domain.dreaming`.
-This module remains as an import-compatible facade for existing consumers.
+The backend-independent implementations live in :mod:`engrava.domain.dreaming`;
+this module re-exports them under ``engrava.extensions.dreaming_signals``.
 """
 
 from engrava.domain.dreaming import (

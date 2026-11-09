@@ -1,11 +1,12 @@
 """A quarantine reason is constant text: it never formats the exceptions that caused it.
 
-Six unwind paths used to build their quarantine reason with ``{exc!r}`` and ``{unwind_exc!r}``
-before they quarantined. An exception whose ``__repr__`` raises made that f-string raise, so the
-quarantine was skipped and a ``repr`` error escaped in place of the real failure. Each reason now
-names its site and what failed, built from literals (and the savepoint name, itself a literal at
-every call site). The exceptions still propagate exactly as before: the original error, chained
-from the unwind failure, or a cancellation that outranks it.
+Six unwind paths quarantine the connection with a reason built from literals (and the
+savepoint name, itself a literal at every call site), never from ``{exc!r}`` or
+``{unwind_exc!r}``: an exception whose ``__repr__`` raises would make such an f-string
+raise, so the quarantine would be skipped and a ``repr`` error would escape in place of
+the real failure. Each reason names its site and what failed. The exceptions propagate
+unchanged: the original error, chained from the unwind failure, or a cancellation that
+outranks it.
 
 Every path is driven through its own handler, by making the statement that fails the unit fail
 and then the statement that unwinds it fail too.

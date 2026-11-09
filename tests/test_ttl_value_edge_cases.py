@@ -3,12 +3,12 @@
 * **A TTL that fits at the check but not at the insert.** The up-front check counts the
   expiry from "now"; the insert counts it again from a later "now", taken after the
   preparation seam and the locks. A TTL landing exactly at the end of the ``datetime``
-  range passes the first and used to leak a bare ``OverflowError`` from the second. The
-  insert now refuses it with the same ``ValueError`` that names the argument, before any
+  range passes the first and would leak a bare ``OverflowError`` from the second. The
+  insert refuses it with the same ``ValueError`` that names the argument, before any
   row is written.
 * **A huge integer.** ``repr`` of an ``int`` past Python's integer-to-string digit limit
-  raises its own ``ValueError``, which hid the argument's name. The message now describes
-  such a value by its size instead of printing it.
+  raises its own ``ValueError``, which would hide the argument's name. The message
+  describes such a value by its size instead of printing it.
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ class TestATtlThatFitsAtTheCheckButNotAtTheInsert:
     async def test_one_second_past_the_boundary_is_refused_before_the_seam_runs(
         self, make_store: MakeStore, entry: Entry
     ) -> None:
-        """The up-front check is kept: it still refuses at the first instant."""
+        """The up-front check refuses at the first instant."""
         store = await make_store(0)
 
         with pytest.raises(ValueError, match="expires_after_seconds"):
@@ -308,9 +308,8 @@ def _peer_can_begin_immediate(path: str) -> bool:
 class TestALateRefusalInsideASuspendedWindow:
     """The insert refuses after the call opened its own ``BEGIN IMMEDIATE``.
 
-    Outside a window the probe rolls that back; inside one it used to leave it open,
-    so a caller that caught the refusal in an empty window held the write lock until
-    the window ended. The call now closes what it opened, and only that.
+    Outside a window the probe rolls that back; inside one it must not leave it open.
+    The call closes what it opened, and only that.
     """
 
     async def test_an_empty_window_is_left_with_no_transaction_open(

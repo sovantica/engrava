@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 # Row-chunk size for the vectorized agglomerative clustering.
 # N <= this threshold -> single-shot N x N matmul; N > threshold -> chunked
 # processing in blocks of this size. At 10 000 the peak float32 similarity
-# matrix is ~400 MB, well within a workstation budget. Exposed as a module
+# matrix is 400 MB (10 000 x 10 000 x 4 bytes). Exposed as a module
 # constant so tests can monkey-patch it to exercise the chunked path on
 # small synthetic inputs.
 _VECTORIZED_CLUSTERING_CHUNK_SIZE = 10_000
@@ -72,7 +72,7 @@ class _PartitionRun:
         promoted_ids: Thought ids promoted in the partition.
         scores: Promotion score of every candidate.
         skipped_gate_count: Candidates that failed a gate.
-        promotion_capped: Whether promotion stopped at the P1 fraction cap.
+        promotion_capped: Whether promotion stopped at the P1 promotion budget.
         p1_fraction_after: The partition's P1 fraction after the pass.
         active_signal_weights: Redistributed signal weights over the partition.
         flat_signals: Configured signals found inactive in the partition.
@@ -232,8 +232,8 @@ class DreamingExtension:
         """Run consolidation only when the configured cadence is due.
 
         This is the schedule-aware convenience path. Explicit callers that
-        intentionally need an immediate pass can continue to call
-        :meth:`run_consolidation`, which remains unconditional.
+        intentionally need an immediate pass can call
+        :meth:`run_consolidation`, which is unconditional.
 
         Args:
             store: Store to consolidate when the cadence is due.
@@ -291,20 +291,23 @@ class DreamingExtension:
         The pass works one scope partition at a time (``metadata["scope"]``: the
         default scope, then each scope name in name order), so a thought of one
         scope never shapes another scope's candidates, scores or budgets. A store
-        that uses only the default scope is one partition and behaves as it
-        always has. A partition whose scope is outside the scope grammar, or whose
+        that uses only the default scope is one partition. A partition whose
+        scope is outside the scope grammar, or whose
         metadata is not valid JSON, is skipped with one log line naming the count.
 
         For each partition it fetches the ``ACTIVE`` thoughts (up to
         ``config.candidates_limit`` of that partition), scores each via configured
         signals, applies gate thresholds, and promotes qualifying thoughts by
-        setting their priority to ``P1``.  Two additional constraints
-        the configured promotion gates are enforced, each per partition:
+        setting their priority to ``P1``.  Besides the configured promotion
+        gates, two constraints are enforced, each per partition:
 
-        * **P1 fraction cap** — at most ``config.max_p1_fraction`` of
-          the partition's corpus may be ``P1`` after this run.  Once the
-          cap is reached, promotion stops regardless of how many
-          candidates still qualify by score.
+        * **P1 promotion budget** -- before its promotion phase a run reads
+          the partition's size and ``P1`` count once; it may promote up to
+          ``max(1, int(partition_size * config.max_p1_fraction))`` minus that
+          count, or none if that is negative, so a partition with no ``P1``
+          can still receive one.  Once that budget is used, promotion stops
+          regardless of how many candidates still qualify by score.  Existing
+          ``P1`` thoughts are never demoted, so the budget does not bound the ``P1`` population.
         * **Promote-targets filter** — only thought types listed in
           ``config.promote_targets`` are eligible for promotion.
           Default is ``"OBS_ONLY"`` (OBSERVATION thoughts only).
@@ -361,7 +364,7 @@ class DreamingExtension:
             )
 
         # The store-wide P1 population, read once before any promotion: the
-        # result reports the store's fraction, as it always has, while each
+        # result reports the store's fraction, while each
         # partition spends its own budget (see ``_consolidate_partition``).
         store_total = await store.count_thoughts()
         store_p1_count = await store.count_thoughts(priority="P1")
@@ -392,7 +395,7 @@ class DreamingExtension:
         outcomes = [_outcome_of(run) for run in runs]
         if not runs:
             # No partition has a candidate: report the empty pool of the default
-            # scope, which is the answer a store with no candidates always gave.
+            # scope.
             runs.append(
                 await self._consolidate_partition(
                     store,
@@ -529,8 +532,8 @@ class DreamingExtension:
         the promotion cap are the partition's own, and another scope's thoughts
         take no slot in any of them. The neighbour search for dream edges is the
         one read that does not carry it when the store holds only the default
-        scope: there is no other scope to exclude, and the search keeps the path
-        (and, on a ``vec0`` store, the nearest-neighbour index) it always had.
+        scope: there is no other scope to exclude, and the search takes the
+        unfiltered path (and, on a ``vec0`` store, the nearest-neighbour index).
 
         Args:
             store: The store to consolidate.
@@ -570,12 +573,12 @@ class DreamingExtension:
                 flat_signals,
             )
 
-        # --- compute available P1 slots under fraction cap ---
-        # Population-level cap, per partition: ``current_p1_count`` is the
-        # partition's existing P1 population, so ``available_slots`` already
-        # accounts for every P1 promoted by prior runs - repeated cycles cannot
-        # push a scope's P1 population past ``max_p1_fraction`` of its size, and
-        # one scope's P1s never use another scope's budget.
+        # --- compute available P1 slots under the promotion budget ---
+        # Per partition: ``current_p1_count`` is the partition's existing P1
+        # count, whatever set it, so ``available_slots`` is the budget left after
+        # those P1s (never negative; the budget itself has a floor of one P1).
+        # Existing P1s are never demoted, so this does not bound the P1
+        # population, and one scope's P1s never use another scope's budget.
         total_thoughts = await store.count_thoughts(filters=selector)
         current_p1_count = await store.count_thoughts(priority="P1", filters=selector)
         max_p1_count = max(1, int(total_thoughts * self._config.max_p1_fraction))
@@ -805,7 +808,7 @@ class DreamingExtension:
                 # ``current_p1_count`` and must not consume a new slot.
                 if thought.priority.value == "P1":
                     continue
-                # P1 fraction cap — continue scoring but stop promoting
+                # P1 promotion budget used -- continue scoring but stop promoting
                 if len(promoted) >= available_slots:
                     promotion_capped = True
                     continue
@@ -841,7 +844,7 @@ class DreamingExtension:
         When ``active_weights`` is ``None`` (direct callers / unit tests) the
         raw configured weights are used unchanged. **On this compatibility
         path a structurally-flat signal still consumes its weight**; it exists
-        only for direct/legacy callers. The consolidation path MUST pass the
+        only for direct callers. The consolidation path MUST pass the
         redistributed ``active_weights`` from
         :meth:`_compute_active_weights` — it is the only production caller and
         always does. Do not add a new production caller that omits them.
@@ -926,7 +929,7 @@ class DreamingExtension:
         neither becomes a neighbour nor takes a slot from one of this scope. A
         filter makes the store scan every vector exactly, so a run over a store
         that holds only the default scope passes ``filter_neighbours=False`` and
-        keeps the search it always used.
+        uses the unfiltered search.
 
         Idempotent: skips edges that already exist (``UNIQUE``
         constraint on ``(from_thought_id, to_thought_id, edge_type)``).
@@ -1106,12 +1109,12 @@ class DreamingExtension:
         The LPA edge read returns at most ``_CLUSTER_EDGE_READ_LIMIT`` edges,
         newest first. When it returns exactly that many, older edges of the
         partition may be missing from the graph, and one WARNING per call
-        names the partition and the limit. The clusters are the same either way.
+        names the partition and the limit.
 
         Args:
             store: The store instance to read edges and embeddings from.
-            current_cycle: Current cognitive cycle (reserved for
-                future cycle-scoped clustering; unused at present).
+            current_cycle: Current cognitive cycle (named in this method's
+                log messages; the clustering does not depend on it).
             partition: The scope partition to cluster.
 
         Returns:
@@ -1269,9 +1272,8 @@ class DreamingExtension:
         footprint of the N x N float32 similarity matrix is ``4 * N**2``
         bytes. For N greater than ``_VECTORIZED_CLUSTERING_CHUNK_SIZE``
         a chunked mode processes rows in blocks to bound peak RAM.
-        Mathematically identical to the legacy pure-Python loop (modulo
-        ~1e-7 float32 accumulation noise — safely below the 0.65-0.70
-        cluster threshold).
+        Mathematically identical to the pure-Python loop (modulo
+        float32 accumulation noise).
 
         Args:
             store: Store to read embeddings from.
@@ -1293,8 +1295,8 @@ class DreamingExtension:
             if emb is None:
                 continue
             vec = list(struct.unpack(f"{emb.dimension}f", emb.vector_blob))
-            # Drop all-zero vectors (parity with the legacy path which
-            # skipped them via the ``norm == 0.0`` guard).
+            # Drop all-zero vectors (the pure-Python path skips them
+            # via the ``norm == 0.0`` guard).
             if any(vec):
                 vectors[tid] = vec
 
@@ -1377,8 +1379,8 @@ class DreamingExtension:
         a float32 numerical discrepancy between backends is ever
         suspected.
 
-        **Do not use in production** -- this path is ~1000x slower
-        for N > 1 000.
+        **Do not use in production** -- this path is the O(N^2)
+        pure-Python loop.
 
         Args:
             store: Store to read embeddings from.
@@ -1498,7 +1500,7 @@ class DreamingExtension:
                 set the clusters were drawn from.  Forwarded to the v2
                 content builder as the IDF document set so
                 ``top_keyphrases`` get meaningful TF-IDF scores.  When
-                omitted (legacy callers) the builder degenerates to a
+                omitted the builder degenerates to a
                 tie-broken-by-phrase ordering — that is the documented
                 empty-corpus behaviour, but production callsites should
                 always supply the corpus to keep the enrichment
@@ -1585,7 +1587,7 @@ class DreamingExtension:
         # keyphrases ahead of the main loop so the boilerplate filter
         # has a corpus-wide phrase-frequency picture before any
         # REFLECTION is materialised.  The map produced here is fed
-        # to ``build_reflection_content_v2`` as the new
+        # to ``build_reflection_content_v2`` as the
         # ``cluster_phrase_df`` / ``total_clusters`` pair — the
         # in-builder filter is the actual decision point, the
         # pre-pass merely collects the statistics.  Clusters that
@@ -1676,7 +1678,7 @@ class DreamingExtension:
                         vec = list(struct.unpack(f"{emb.dimension}f", emb.vector_blob))
                         resolved_vectors[tid] = vec
 
-                # --- Metadata-aware eligibility filter (Aggressive C2a) ---
+                # --- Metadata-aware eligibility filter ---
                 # Filtered subset feeds the cluster hash, the centroid
                 # embedding, the structured content payload and the
                 # CONSOLIDATED_FROM lineage edges.  A cluster with too few
@@ -1704,7 +1706,7 @@ class DreamingExtension:
                 # form a cluster. With none left there is nothing new to
                 # summarise and the cluster is skipped. With at least one but
                 # fewer than ``min_cluster_size`` left, the excluded members are
-                # kept and the whole cluster continues as it always did, so a
+                # kept and the whole cluster continues, so a
                 # lone newcomer is summarised with its neighbours (in a
                 # reflection that overlaps the earlier one) instead of being
                 # left out of every reflection for good.
@@ -1834,8 +1836,7 @@ class DreamingExtension:
                 # --- Idempotence check (content-hash of filtered member IDs) ---
                 # Filter-aware hash: same cluster scanned under different
                 # eligibility configuration legitimately yields a new
-                # REFLECTION, matching the C2a contract that filtered
-                # members alone form the synthesis.
+                # REFLECTION, since the filtered members alone form the synthesis.
                 # The default scope hashes the member ids alone, so no existing
                 # reflection is created again; any other scope hashes the scope
                 # with them, in a shape no list of ids can take.
@@ -2205,10 +2206,11 @@ def _is_eligible_for_dreaming(  # noqa: PLR0911 -- one return per filter axis re
     * ``metadata["content_type"]`` — orthogonal modality filter.
 
     Each axis is honoured only when the relevant ``DreamingConfig``
-    field opts in (sentinel ``None`` / ``"any"``).  Thoughts that omit
-    an annotation pass the corresponding axis to preserve backward
-    compatibility with legacy stores written before the metadata
-    schema landed; this matches the contract documented on the
+    field opts in (sentinel ``None`` / ``"any"``).  A thought that omits
+    the ``perspective``, ``is_self`` or ``content_type`` annotation passes
+    that axis, a missing ``confidence`` ranks as ``"low"``, and a thought
+    with no metadata at all bypasses every axis; this matches the
+    contract documented on the
     ``DreamingConfig`` fields.  Type-/source-level filters such as
     ``ThoughtType.OBSERVATION`` and ``KnowledgeSource.EXPERIENCE``
     remain the caller's responsibility — they are intentionally
@@ -2226,8 +2228,8 @@ def _is_eligible_for_dreaming(  # noqa: PLR0911 -- one return per filter axis re
     """
     metadata = thought.metadata or {}
 
-    # Backward-compat policy: thoughts with NO structured
-    # metadata at all (legacy callers that pre-date the schema) bypass
+    # Policy: thoughts with NO structured
+    # metadata at all bypass
     # every metadata-driven filter.  Once any structured attribute is
     # present the per-axis filters apply, with missing-key semantics
     # documented per field on ``DreamingConfig``.
@@ -2249,7 +2251,7 @@ def _is_eligible_for_dreaming(  # noqa: PLR0911 -- one return per filter axis re
     # purpose: ``is_self`` is contractually a strict ``bool`` and any
     # other shape (string ``"false"``, int ``0``, missing key, malformed
     # payload) is treated as an unclassified caller and falls through to
-    # the backward-compat "eligible" branch, exactly like a thought that
+    # the "eligible" branch, exactly like a thought that
     # never carried the annotation in the first place.  A plain truthiness
     # check would let ``"false"`` masquerade as ``True``, silently breaking
     # ``external_only`` deployments.

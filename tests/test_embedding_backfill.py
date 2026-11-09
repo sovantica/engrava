@@ -164,7 +164,7 @@ async def closing() -> AsyncIterator[list[SqliteEngravaCore]]:
 
 
 class TestEmbedsExactlyTheMissingOnes:
-    """Criterion 2: the missing thoughts, oldest first; then nothing more to do."""
+    """The missing thoughts, oldest first; then nothing more to do."""
 
     async def test_embeds_the_missing_thoughts_in_creation_order(
         self, population: Population
@@ -314,7 +314,7 @@ class TestEmbedsExactlyTheMissingOnes:
 
 
 class TestTheTextAndTheRouteAreAutoEmbeds:
-    """Criterion 2, second half: the backfilled vector equals the auto-embedded one."""
+    """The backfilled vector equals the auto-embedded one."""
 
     async def test_a_role_aware_provider_embeds_documents_in_the_document_role(
         self, tmp_path: Path, closing: list[SqliteEngravaCore]
@@ -359,7 +359,7 @@ class TestTheTextAndTheRouteAreAutoEmbeds:
 
 
 class TestOutcomesArePerItem:
-    """Criteria 3 and 6: a failed batch fails its thoughts, a refused vector fails one."""
+    """A failed batch fails its thoughts, a refused vector fails one."""
 
     async def test_a_failed_batch_is_recorded_and_the_other_batches_are_stored(
         self, tmp_path: Path, closing: list[SqliteEngravaCore]
@@ -564,7 +564,7 @@ class TestAStoredModelThatDiffersEndsTheRunBeforeTheFirstCall:
 
 
 class TestLimitAndBatchSizeBoundTheWork:
-    """Criterion 4: the provider is called in batches no larger than ``batch_size``."""
+    """The provider is called in batches no larger than ``batch_size``."""
 
     async def test_batch_size_bounds_every_provider_call(
         self, tmp_path: Path, closing: list[SqliteEngravaCore]
@@ -678,7 +678,7 @@ class TestLimitAndBatchSizeBoundTheWork:
 
 
 class TestInvalidArguments:
-    """Criterion 4: invalid values raise ``ValueError`` before anything is read or sent."""
+    """Invalid values raise ``ValueError`` before anything is read or sent."""
 
     @pytest.mark.parametrize("batch_size", [0, -1, True, False, "3", 1.5, None])
     async def test_an_invalid_batch_size_is_refused(
@@ -730,7 +730,7 @@ class TestInvalidArguments:
 
 
 class TestAThoughtThatChangedWhileItsBatchWasInFlight:
-    """Criterion 5: no stale vector, no overwrite, no failure recorded."""
+    """No stale vector, no overwrite, no failure recorded."""
 
     async def test_an_edited_thought_keeps_no_vector_from_the_old_text(
         self, tmp_path: Path, closing: list[SqliteEngravaCore]
@@ -921,9 +921,12 @@ class TestARunThatEndsEarlyKeepsWhatItStored:
 
 
 class TestJournalAndView:
-    """Journaling is unchanged by the verb; the read-only view refuses it."""
+    """The verb adds no journal entry, as ``store_embedding`` adds none.
 
-    async def test_with_journaling_on_the_verb_journals_as_store_embedding_does(
+    The read-only view refuses the verb.
+    """
+
+    async def test_with_journaling_on_the_verb_adds_no_journal_entry_as_store_embedding_adds_none(
         self, tmp_path: Path
     ) -> None:
         population = await build_population(tmp_path / "journal.db", journal=True)

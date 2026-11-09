@@ -127,7 +127,7 @@ class TestFrameOnlyStackNormalizesFrameMetadata:
         assert re.fullmatch(rf"  {re.escape(__file__)}:\d+ in _stack_of", caller)
         assert re.fullmatch(r"  /hostile/both\.py:\d+ in both_names", hostile)
 
-    def test_an_ordinary_frame_renders_exactly_as_before(self) -> None:
+    def test_an_ordinary_frame_renders_as_the_tracebacks_own_frame(self) -> None:
         try:
             _failing()
         except RuntimeError as exc:

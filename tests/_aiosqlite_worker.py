@@ -52,10 +52,10 @@ async def wait_for_worker_exit(
 ) -> bool:
     """Wait up to *wait_seconds* for *conn*'s worker thread to exit; return whether it has.
 
-    ``close()`` returns before the worker has finished on every aiosqlite shape:
-    up to 0.21 it only queues the stop, and from 0.22 it returns once the worker
-    has acknowledged it, a hair before the thread ends. A test that asserts the
-    worker is gone right after a close waits here instead of racing that exit.
+    ``close()`` does not join the worker thread, so the thread may still be
+    running when it returns: up to 0.21 it only queues the stop, and from 0.22 it
+    returns once the worker has acknowledged it. A test that asserts the worker
+    is gone right after a close waits here instead of racing that exit.
     """
     deadline = time.monotonic() + wait_seconds
     while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
@@ -68,12 +68,12 @@ async def stop_worker(
     *,
     wait_seconds: float = _DEFAULT_WAIT_SECONDS,
 ) -> None:
-    """Stop *conn*'s worker thread if it is running, then join it.
+    """Ask *conn*'s worker thread to stop if it is running, then wait for it.
 
-    A test whose close was deliberately broken calls this so the non-daemon
-    worker cannot outlive it and block interpreter shutdown. Does nothing when
+    A test whose close was deliberately broken calls this. Does nothing when
     the worker has already stopped. Waits at most *wait_seconds* for the stop
-    to be acknowledged and at most *wait_seconds* more for the thread to exit.
+    to be acknowledged and at most *wait_seconds* more for the thread to exit;
+    a worker that is blocked can still be alive when this returns.
     """
     thread = worker_thread(conn)
     if not thread.is_alive():
@@ -100,11 +100,8 @@ async def settle_quarantined_connection(
 
     Quarantine hands the real connection's close to a background task and
     returns, so a test that ends right after it can close its event loop with
-    that close still in flight. The worker then reports its result to a loop
-    that is gone. aiosqlite up to 0.21 does not guard that report, and the
-    worker thread dies with ``RuntimeError: Event loop is closed``. Awaiting
-    the close here, then the worker's exit, leaves nothing in flight when the
-    loop closes.
+    that close still in flight. Awaiting the close here, then the worker's
+    exit, leaves nothing in flight when the loop closes.
 
     *conn* is the connection the store held before it was quarantined: after
     quarantine the store's own handle is a refusing stand-in. A worker that has

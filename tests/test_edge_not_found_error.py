@@ -1,8 +1,8 @@
 """A missing edge raises a typed ``EdgeNotFoundError`` that is still a ``ValueError``.
 
-``invalidate_edge`` and ``update_edge`` used to raise a bare ``ValueError("Edge not
-found: ...")``, the same type as a malformed ``valid_until``. The typed error
-subclasses ``ValueError``, so a handler written for the old type keeps working.
+``invalidate_edge`` and ``update_edge`` raise the typed ``EdgeNotFoundError`` for an id
+that names no edge. It subclasses ``ValueError``, the type a malformed ``valid_until``
+raises, so a handler for a bare ``ValueError`` catches it.
 ``delete_edge`` keeps its own contract for a missing id: ``False`` without a token,
 ``StaleDataError`` with one.
 """
@@ -147,9 +147,7 @@ class TestAMissingEdge:
         with pytest.raises(EdgeNotFoundError, match="Edge not found: gone"):
             await store._read_back_edge("gone")
 
-    async def test_an_old_handler_for_value_error_still_catches_it(
-        self, store: SqliteEngravaCore
-    ) -> None:
+    async def test_a_handler_for_value_error_catches_it(self, store: SqliteEngravaCore) -> None:
         caught: ValueError | None = None
         try:
             await store.update_edge("nope", weight=0.2)

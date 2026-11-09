@@ -13,13 +13,12 @@ content is *structural* (centroid + keyword union + n-gram TF-IDF + regex
 entities), with no LLM prose.  Any capability that summarises with a model would
 live in a separate opt-in extension, never in this package.
 
-A module can also leave ``extensions/`` for the opposite reason: it turns out
-to be core infrastructure, not an extension, and gets re-homed with a
-``sys.modules`` alias left at the old name. The directory walk cannot see
-that coming — the file it discovers there is the thin alias, not the logic
-that moved — so such a module is named explicitly in
-``TestNoLLMInMigratedCoreModules`` below rather than silently losing the
-coverage the walk gives a module that lives under ``extensions/``.
+A core module can also be reachable under ``extensions/`` only through a
+``sys.modules`` alias. The directory walk cannot see it -- the file it
+discovers there is the thin alias, not the real logic -- so such a module is
+named explicitly in ``TestNoLLMInAliasedCoreModules`` below rather than
+silently losing the coverage the walk gives a module that lives under
+``extensions/``.
 """
 
 from __future__ import annotations
@@ -41,15 +40,15 @@ if TYPE_CHECKING:
 _EXTENSIONS_DIR = Path(__file__).parent.parent / "src" / "engrava" / "extensions"
 
 #: Dotted names under ``extensions/`` that are intentionally a ``sys.modules``
-#: alias to a module living elsewhere: importing the old name transparently
-#: hands back the relocated implementation, which is the whole point of the
+#: alias to a module living elsewhere: importing the aliased name transparently
+#: hands back the real implementation, which is the whole point of the
 #: alias (see ``engrava.extensions.vector_sqlite_vec``). The by-directory
 #: origin check below cannot know that on its own — it would otherwise read a
 #: genuine, intentional alias as "this name resolved to some other copy of
 #: the package", which is exactly the failure that check exists to catch —
 #: so the mapping is spelled out here, by name, rather than guessed at. The
 #: aliased module's own content is not scanned by walking this
-#: directory; its coverage lives in ``TestNoLLMInMigratedCoreModules`` below,
+#: directory; its coverage lives in ``TestNoLLMInAliasedCoreModules`` below,
 #: pointed at the real file directly.
 _KNOWN_MODULE_ALIASES: dict[str, Path] = {
     "engrava.extensions.vector_sqlite_vec": (
@@ -303,15 +302,15 @@ class TestGuardedFileDiscovery:
 
         This exists to catch the failure mode that replacing a hand-written file
         list invites: quietly dropping an awkward module inside
-        ``_discover_guarded_files`` instead of listing it, which restores the
-        original defect one layer down and still reads as a derived guard.  The
+        ``_discover_guarded_files`` instead of listing it, which brings the
+        hand-written list back one layer down and still reads as a derived guard.  The
         comparison walks the tree by a different route than discovery does, so
         it is a second opinion rather than the same expression twice.
         """
         assert set(_GUARDED_FILES) == _walk_python_files(_EXTENSIONS_DIR)
 
     def test_a_newly_added_module_is_covered_by_construction(self, tmp_path: Path) -> None:
-        """A module that did not exist when this file was written is still guarded.
+        """A module added to the directory is guarded without any edit to this file.
 
         The counter-case to a hand-listed file set: dropping a new module into
         the directory must extend the guarded set with no edit here.
@@ -535,44 +534,41 @@ class TestNoLLMInFreeExtensions:
         ]
 
 
-class TestNoLLMInMigratedCoreModules:
-    """The same cognitive-boundary guarantee, for modules that left ``extensions/``.
+class TestNoLLMInAliasedCoreModules:
+    """The same cognitive-boundary guarantee, for core modules aliased under ``extensions/``.
 
-    ``_GUARDED_FILES`` is discovered by walking ``extensions/``, so a module
-    that moves out of that directory — because it turns out to be core
-    infrastructure rather than an optional extension, and is re-homed with a
-    ``sys.modules`` alias left at the old name — stops being found by that
-    walk. Two of the three checks above would then silently start reading the
-    thin alias left behind instead of the logic that moved: the alias file
+    ``_GUARDED_FILES`` is discovered by walking ``extensions/``, so a core
+    module that is exposed there only through a ``sys.modules`` alias is not
+    found by that walk. Two of the three checks above would then silently
+    start reading the thin alias instead of the real module: the alias file
     has almost nothing in it, so the AST-import scan and the source-text scan
-    would both read as clean regardless of what the relocated module actually
+    would both read as clean regardless of what the real module actually
     does. The import-closure probe stays honest on its own, because the alias
     still executes the real module's code — that one is patched only for the
     origin precondition, in ``test_importing_the_extensions_does_not_pull_llm_sdks``
     above.
 
-    A directory walk cannot discover a module once it has left the directory,
-    so — unlike the guard above — this one is a short, explicit, by-name list.
-    That is the same shape of risk a hand-listed extension set would have
-    carried (silently stops covering a module nobody remembers to add), just
-    on a list expected to almost never grow: it is exactly as long as the
-    number of modules this package has ever decided were miscategorised as
-    extensions.
+    A directory walk cannot discover such a module, so -- unlike the guard
+    above -- this one is a short, explicit, by-name list. That is the same
+    shape of risk a hand-listed extension set would carry (silently stops
+    covering a module nobody remembers to add), just on a list expected to
+    almost never grow: it is exactly as long as the number of core modules
+    aliased under ``extensions/``.
     """
 
     #: Every entry needs its own reason it still belongs on the Free side of
     #: the cognitive boundary despite not living under ``extensions/``.
     #:
     #: ``vector_sqlite_vec.py`` — a SQLite adapter for KNN vector search, not
-    #: an extension. Re-homed to ``infrastructure/sqlite/``; the alias left at
-    #: ``engrava.extensions.vector_sqlite_vec`` keeps the old import path (and
-    #: a monkeypatch through it) working, but this is where its content is
+    #: an extension. It lives in ``infrastructure/sqlite/``;
+    #: ``engrava.extensions.vector_sqlite_vec`` is an alias that keeps the deprecated import path
+    #: (and a monkeypatch through it) working, but this is where its content is
     #: actually checked.
     #:
     #: ``extension_discovery.py`` -- the loader that finds installed
     #: extensions, which the store builder calls and which therefore belongs
-    #: to infrastructure. Re-homed to ``infrastructure/``; the alias left at
-    #: ``engrava.extensions.discovery`` is deprecated.
+    #: to infrastructure. It lives in ``infrastructure/``;
+    #: ``engrava.extensions.discovery`` is a deprecated alias.
     _MIGRATED_MODULES: ClassVar[dict[str, Path]] = {
         "engrava.infrastructure.sqlite.vector_sqlite_vec": (
             Path(__file__).parent.parent
@@ -617,7 +613,7 @@ class TestNoLLMInMigratedCoreModules:
             f"memory database and does not depend on LLM runtimes"
         )
 
-    def test_importing_the_migrated_modules_does_not_pull_llm_sdks(self) -> None:
+    def test_importing_the_aliased_core_modules_does_not_pull_llm_sdks(self) -> None:
         """Same import-closure probe the extension surface gets, aimed at the real file."""
         loaded = _modules_loaded_by(list(self._MIGRATED_MODULES))
 
@@ -630,7 +626,7 @@ class TestNoLLMInMigratedCoreModules:
 
         pulled_in = _forbidden_among(loaded)
         assert not pulled_in, (
-            f"Importing a migrated core module pulled in LLM modules: {pulled_in} — "
+            f"Importing an aliased core module pulled in LLM modules: {pulled_in} -- "
             f"violates the cognitive-boundary contract"
         )
 
@@ -672,7 +668,7 @@ class TestTheProbeAndTheFilterJoinUp:
         """Importing a forbidden runtime makes the guard's own pair report it.
 
         Parametrised over the whole forbidden set rather than one hand-picked
-        member: picking a literal would be the same defect the derived guards in
+        member: picking a literal would bring back the hand-written list the derived guards in
         this file exist to remove, and it would leave a runtime added to the set
         later with no evidence that the join works for it.  Dotted entries are
         covered too — they are synthesised as nested packages — so the set needs

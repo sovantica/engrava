@@ -10,7 +10,8 @@ at the audited environment's ``purelib``.
 The structure tests read the workflow (strict YAML) and check that wiring. They
 cannot show that the wiring works, so ``test_the_new_steps_report_a_pinned_*``
 executes the workflow's own commands against an environment that pins
-``certifi==2022.12.7`` and shows the old commands passing it. That test needs
+``certifi==2022.12.7`` and shows that installing the auditor into the audited
+environment lets it pass. That test needs
 the network (a package index and the advisory service), so it runs only when
 ``ENGRAVA_RUN_AUDIT_CHECK=1`` is set.
 """
@@ -50,7 +51,7 @@ AUDIT_COMMAND = '"${AUDIT_VENV}/bin/pip-audit" --strict --path "${audited_pureli
 #: A row of pip-audit's table naming the pinned distribution at its pinned version.
 _PINNED_ROW = rf"^{PINNED_DISTRIBUTION}\s+{re.escape(PINNED_VERSION)}\s"
 
-#: The commands the job ran before the auditor got an environment of its own.
+#: The commands that install the auditor into the audited environment itself.
 OLD_AUDIT_COMMANDS = "pip install pip-audit\npip-audit --strict\n"
 
 
@@ -200,7 +201,7 @@ def _step_environment(bin_dir: Path, runner_temp: Path) -> dict[str, str]:
     os.environ.get(RUN_LIVE_CHECK) != "1",
     reason=f"needs the network (package index, advisory service); set {RUN_LIVE_CHECK}=1 to run it",
 )
-def test_the_new_steps_report_a_pinned_vulnerable_dependency_that_the_old_ones_hid(
+def test_the_audit_steps_report_a_pinned_vulnerable_dependency(
     tmp_path: Path,
 ) -> None:
     # The workflow's own commands, with the environment pinned to a vulnerable certifi.
@@ -218,7 +219,7 @@ def test_the_new_steps_report_a_pinned_vulnerable_dependency_that_the_old_ones_h
         rf"^{PINNED_DISTRIBUTION}\s+{re.escape(PINNED_VERSION)}\s", audit.stdout, re.MULTILINE
     )
 
-    # The commands the job ran before, on an identical environment.
+    # The same environment audited with the auditor installed into it.
     old_dir = tmp_path / "old"
     old_dir.mkdir()
     old_bin = _build_audited_environment(old_dir)

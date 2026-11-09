@@ -13,13 +13,10 @@ question three different ways in three different places:
   a mutation under a ``--config`` target opens the store that file configures.
 * ``snapshot`` / ``restore`` additionally resolve a ``--service`` name
   through :class:`~engrava.infrastructure.service_manager.EngravaManager`.
-* ``remember`` / ``recall`` / ``link`` are the first CLI commands to open a
-  store via
+* ``remember`` / ``recall`` / ``link`` open a store via
   :meth:`~engrava.infrastructure.sqlite.engrava_core.SqliteEngravaCore.from_config`
-  — see ``_opened_full_store`` in :mod:`engrava.cli.memory_commands`, which
+  -- see ``_opened_full_store`` in :mod:`engrava.cli.memory_commands`, which
   dispatches to it whenever this module resolves the ``config`` tier below.
-  Before that, a ``--config`` file's ``database.path`` and its ``embeddings``
-  section were never consulted by any built-in command.
 
 Copying the first (bare) pattern for ``recall`` would silently ignore
 embedding, search, and journal configuration — a configured library

@@ -205,7 +205,7 @@ class TestTheErrorObjectMatchesTheOtherKinds:
 
 
 class TestControls:
-    """What was accepted before is accepted now."""
+    """Valid scopes are accepted and stored."""
 
     @pytest.mark.parametrize("scope", ["team-a", "a", "team.ops:1", "7", "a" * 64])
     def test_a_valid_scope_is_stored(self, tmp_path: Path, scope: str) -> None:

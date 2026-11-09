@@ -10,7 +10,7 @@
 #
 # Cost: none beyond the base install. `pip install engrava` is enough — no
 # embeddings extra, no additional dependency, no model download. This does
-# not make store-open itself "instant"; it is simply unchanged from the base
+# not make store-open itself "instant"; it adds nothing to the base
 # install's cost.
 #
 # See docs/configuration.md#quick-start-profiles for the `network` and

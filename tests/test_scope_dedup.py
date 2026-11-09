@@ -4,8 +4,8 @@ Identical content in two scopes is two rows: ``get_or_create`` and
 ``create_thought(deduplicate=True)`` confirm only a row of their own scope,
 ``bulk_store`` collapses only inside a scope, and ``upsert_by_hash`` updates
 only a row of its own scope and never re-tags another scope's row. The absent
-``scope`` key and ``null`` are one default scope, and dedup there behaves as it
-always did. A row holding an off-grammar scope, or ``metadata_json`` that is not
+``scope`` key and ``null`` are one default scope, and dedup there is ordinary
+dedup. A row holding an off-grammar scope, or ``metadata_json`` that is not
 valid JSON, is never a match.
 """
 
@@ -139,7 +139,7 @@ class TestGetOrCreate:
         assert (await _stored(db, "a-1"))["confirmations"] == 1
         assert await _count(db) == 1
 
-    async def test_the_default_scope_dedups_as_it_always_did(
+    async def test_the_default_scope_get_or_create_confirms_the_existing_row(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         await store.create_thought(_thought("d-1"))
@@ -214,7 +214,7 @@ class TestCreateThoughtWithDedup:
         assert (await _stored(db, "b-1"))["confirmations"] == 0
         assert await _count(db) == 2
 
-    async def test_dedup_in_the_default_scope_is_unchanged(
+    async def test_dedup_in_the_default_scope_reuses_the_existing_row(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         await store.create_thought(_thought("d-1"))
@@ -323,7 +323,7 @@ class TestUpsertByHash:
         assert stored.thought_id == "a-1"
         assert await _stored(db, "d-1") == before
 
-    async def test_the_default_scope_upserts_as_it_always_did(
+    async def test_the_default_scope_upsert_updates_the_matched_row(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         await store.create_thought(_thought("d-1", essence="old"))

@@ -143,7 +143,7 @@ class TestStoreEmbeddingSqliteVecAtomicity:
         finally:
             await store.close()
 
-    async def test_wrong_dimension_second_call_now_caught_before_vec0(self, tmp_path: Path) -> None:
+    async def test_wrong_dimension_second_call_is_caught_before_vec0(self, tmp_path: Path) -> None:
         """A wrong-dimension second call is refused before it can leave an orphan.
 
         A genuinely wrong-dimension vector on a second call is refused by
@@ -187,8 +187,8 @@ class TestStoreEmbeddingNumpyBackendFailure:
         ``self._vector_backend`` as ``None``), so it cannot fail there — the
         only way ``store_embedding`` fails for numpy is inside the base-row
         INSERT/UPDATE itself, e.g. a foreign-key violation from an
-        ``owner_id`` that names no thought. A single failing statement never
-        leaves a *partial* write of its own pending, but this pins that the
+        ``owner_id`` that names no thought. A single failing statement
+        leaves no *partial* write of its own pending, but this pins that the
         savepoint wrapper does not change that, and that the connection is
         not left in a dangling open-transaction state afterward.
         """

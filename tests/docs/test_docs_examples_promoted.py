@@ -1088,7 +1088,7 @@ _RENAMES: tuple[tuple[str, str, str, str, str], ...] = (
         "AssertionError",
     ),
     # A plain constructor in place of the documented from_config call, over a connection the
-    # block closes itself: the search still works and the connection is closed, as with the
+    # block closes itself: the search works and the connection is closed, as with the
     # real block, but the block no longer opens the store the migration page describes, so no
     # index is created or back-filled on open.
     (

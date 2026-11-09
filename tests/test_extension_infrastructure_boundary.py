@@ -210,8 +210,8 @@ _PACKAGE_ROOT = Path(engrava.__file__).parent
 _COMPOSITION_ROOT = "engrava._composition"
 _COMPOSITION_ENTRY = "engrava.infrastructure.sqlite.engrava_core"
 
-#: Crossings that predate the Dreaming inversion and are unrelated to it.  None
-#: remain.  They are enumerated so the walk below can be an exact allow-list
+#: Crossings from an extension into infrastructure that the walk below allows.  None
+#: exist.  They are enumerated so the walk below can be an exact allow-list
 #: instead of a "known-bad prefix" filter -- extending this tuple is an
 #: architecture decision, not a test fix.
 #:
@@ -578,7 +578,7 @@ def test_an_allow_listed_edge_that_still_exists_is_accepted(tmp_path: Path) -> N
 
 
 # ------------------------------------------------------------------
-# Alias identity: the relocated SQLite vector-search backend
+# Alias identity: the SQLite vector-search backend under its deprecated path
 # ------------------------------------------------------------------
 
 _OLD_VECTOR_MODULE_NAME = "engrava.extensions.vector_sqlite_vec"
@@ -786,7 +786,7 @@ def test_dreaming_store_protocol_signatures_match_the_sqlite_implementation() ->
 
 
 # ------------------------------------------------------------------
-# Behavioural parity of the relocated logic
+# Behaviour of the dreaming signals and helpers
 # ------------------------------------------------------------------
 
 _PARITY_CTX = DreamingContext(current_cycle=100, total_thoughts=50)

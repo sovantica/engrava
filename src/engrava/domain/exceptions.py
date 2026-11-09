@@ -133,11 +133,10 @@ class EdgeNotFoundError(EngravaError, ValueError):
     """Raised when an edge record is not found.
 
     ``update_edge`` and ``invalidate_edge`` raise it for an id that names no
-    edge. It is also a :class:`ValueError`: those calls used to raise a bare
-    ``ValueError("Edge not found: ...")``, so a handler written for that type
-    keeps catching it. ``delete_edge`` does not raise it: a delete of an
-    absent id returns ``False``, or raises :class:`StaleDataError` when it
-    holds a token.
+    edge. It is also a :class:`ValueError`, so a handler for the bare
+    ``ValueError("Edge not found: ...")`` keeps catching it. ``delete_edge`` does
+    not raise it: a delete of an absent id returns ``False``, or raises
+    :class:`StaleDataError` when it holds a token.
 
     Args:
         edge_id: The ID that was not found.
@@ -158,10 +157,8 @@ class StaleDataError(EngravaError):
     operation's read and its write, or the row was deleted in that window.
     Either way nothing of the operation was applied.
 
-    Unlike the ``updated_cycle`` guard this replaced — which nothing in
-    engrava advanced on its own, so an ordinary competing edit passed it
-    silently — the engine bumps ``revision`` by one on *every* guarded write
-    to a row, automatically. So, for a call without a token, this error means
+    The engine bumps ``revision`` by one on *every* guarded write to a row,
+    automatically. So, for a call without a token, this error means
     what its name says: the row really did move since this call read it (or it
     is gone). It is still broader than "the row changed" in one direction: a
     delete raises it too, since there is no longer a row to distinguish
@@ -460,8 +457,8 @@ class EmbeddingDimensionUnknownError(EngravaError, RuntimeError):
     should raise this error from the property while that is so. Any other
     exception raised by ``dimension`` is a failure of the provider and propagates.
 
-    It derives from :class:`RuntimeError` as well, so code that caught the
-    ``RuntimeError`` these providers used to raise keeps working.
+    It derives from :class:`RuntimeError` as well, so a handler for a bare
+    ``RuntimeError`` catches it.
 
     Args:
         message: Human-readable description of the cause.
@@ -658,8 +655,7 @@ class EmbeddingGenerationError(EngravaError):
     See ``docs/api-reference.md``'s ``bulk_store`` and
     ``EmbeddingGenerationError`` entries for the fuller treatment. By
     default the store logs a ``WARNING`` naming the thought and re-raises
-    the provider's own exception (behaviour is unchanged for existing
-    callers). When the operator opts in via
+    the provider's own exception. When the operator opts in via
     ``embeddings.require_embedding = true`` (or ``require_embedding=True``
     on the store), that failure is instead normalised into this typed
     error — an explicit fail-fast signal whose durability outcome depends
@@ -745,14 +741,15 @@ class DuplicateEdgeError(EngravaError):
 
 
 class InvalidFilterError(EngravaError):
-    """Raised when a metadata/visibility filter is invalid at construction.
+    """Raised when a metadata/visibility filter, or a search's filter argument, is invalid.
 
     Covers value-domain violations (a non-finite float, an out-of-range
     integer, a scalar of an unsupported type), an empty
     :class:`~engrava.domain.models.filters.VisibilityQueryFilter`, an
     unsupported operator, and a predicate count beyond the documented
-    maximum. The error is always raised at *filter construction* — never
-    mid-query — so a compiled filter that reaches the store is known-good.
+    maximum. Those are raised when the filter is built. ``search_hybrid`` also
+    raises it at call time, before any query runs, for a ``collapse_max_per_unit``
+    below ``1``.
 
     Args:
         message: Human-readable description of why the filter is invalid.
@@ -1254,15 +1251,12 @@ class WriteContentionError(EngravaError):
       times with backoff on top of that; this error is raised only once both
       are exhausted (``attempts`` reflects that count).
     * The ``revision``-guarded update paths. ``update_thought``,
-      ``restore_thought``, ``update_edge`` and ``update_action`` each execute
-      at most one guarded ``UPDATE`` per call — ``update_edge`` executes none
-      when the merged change leaves every column equal to its current value,
-      since there is then nothing to write; if that single ``execute()`` does
-      run and reports lock contention (after SQLite's own busy-timeout wait),
-      it is converted here too, rather than left to leak as a raw driver
-      error — this is not retried at the application level (``attempts`` is
-      always ``1``), since a caller is already free to retry the whole
-      operation.
+      ``restore_thought``, ``update_edge`` and ``update_action``: if the
+      guarded ``UPDATE``'s ``execute()`` reports lock contention (after
+      SQLite's own busy-timeout wait), it is converted here too, rather than
+      left to leak as a raw driver error -- this is not retried at the
+      application level (``attempts`` is ``1``), since a caller is already
+      free to retry the whole operation.
     * A schema or extension migration at open. ``ensure_schema()``, the
       factory's connection setup and ``engrava migrate`` wait for a peer's
       write lock under one budget per open (60 seconds). Once it is spent the
@@ -1348,7 +1342,7 @@ class WriteLockTimeoutError(EngravaError):
     failure and unwind, which lets the window's own task resume and close its
     transaction. Fix that caller by driving every write on a given store
     instance that is inside an open transaction-deferral window from the one
-    task that opened it (nested calls on that same task are always safe) —
+    task that opened it (nested calls on that same task re-enter the lock) --
     never from a task spawned and joined inside the window. See the
     concurrency documentation.
 

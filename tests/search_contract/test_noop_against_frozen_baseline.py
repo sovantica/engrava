@@ -1,12 +1,12 @@
-"""Without the newer optional arguments, the read calls run the same SQL and return the same rows.
+"""Calls that omit the optional filter arguments run the same SQL and return the same rows.
 
-The valid-time and visibility-column filters thread new optional arguments through the
-listing, the count, ``search_hybrid`` and ``recall``. Left out, they must change nothing: not
+The valid-time and visibility-column filters are optional arguments of the listing, the
+count, ``search_hybrid`` and ``recall``. Left out, they must change nothing: not
 the ordered SQL statements a call runs, not the values bound to them, not the ids, order,
 scores or counts it returns.
 
-The baseline is a golden (``goldens/noop_sql_and_results.json``) recorded from the code as it
-stood before those arguments existed, by ``noop_recorder.py``: a store built the same way every
+The baseline is a golden (``goldens/noop_sql_and_results.json``) recorded by
+``noop_recorder.py`` from calls that omit those arguments: a store built the same way every
 time (fixed ids, fixed cycles), a frozen clock, and every statement and bound parameter noted as
 the call runs. Search builds some bound parameters from sets, whose order follows string hashing,
 so the recording and this check each run in a subprocess started with the same
@@ -15,7 +15,7 @@ value's type), and each score to the last digit.
 
 The calls cover ``list_thoughts``, ``count_thoughts``, and ``search_hybrid`` and ``recall`` on
 the FTS-only, vector-only (NumPy and sqlite-vec), hybrid (NumPy and sqlite-vec) and query-less
-paths, each plain and with one of the filters that already existed. ``REQUIRED_PATHS`` names
+paths, each plain and with one of the other filters. ``REQUIRED_PATHS`` names
 them, and the first test fails when the golden or the recording holds a call more or fewer, so
 a path cannot drop out of the control unnoticed.
 """

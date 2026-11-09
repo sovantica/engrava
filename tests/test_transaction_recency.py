@@ -10,7 +10,7 @@ Verifies: store-time recency favours more-recently-written rows on a standalone
 explicit ``recency_now`` takes precedence over a passive ``cycle_provider`` (the
 provider is not consulted); transaction recency is off without ``recency_now``;
 an **explicit** ``current_cycle`` + ``recency_now`` ⇒ ``RecencyModeConflictError``;
-the default (no transaction args) cycle path is byte-for-byte unchanged; a
+with no transaction args the cycle-based path runs; a
 malformed ``recency_now`` / non-positive half-life ⇒ ``InvalidRecencyArgumentError``;
 a missing / malformed row timestamp ⇒ the deterministic minimum score;
 same-instant and future-dated tie-break determinism; weight-0 recency is inert
@@ -200,8 +200,8 @@ class TestStoreTimeRecencyRanking:
         self, store: SqliteEngravaCore
     ) -> None:
         # A mixed store: an agent's fresh cycle-0 write (recent updated_at) must
-        # NOT rank oldest, even though a high-cycle row exists — the cycle-0
-        # killer bug is structurally impossible on the transaction axis.
+        # NOT rank oldest, even though a high-cycle row exists -- the cycle-0
+        # misranking is structurally impossible on the transaction axis.
         await store.create_thought(
             _thought("stale_high_cycle", updated_cycle=100, updated_at="2026-01-01T00:00:00+00:00")
         )
@@ -370,14 +370,13 @@ class TestRecencyModeConflict:
 
 
 # ---------------------------------------------------------------------------
-# Default-unchanged golden — COMPLETE result equality
+# Default path golden -- COMPLETE result equality
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultUnchangedGolden:
-    #: Golden captured on the pre-change base (release/v0.6.0) for the cycle-
-    #: recency path with NO transaction args, and re-verified byte-for-byte
-    #: identical on this branch. The store is embedding-free with priority and
+class TestDefaultCyclePathMatchesTheGolden:
+    #: Golden for the cycle-recency path with NO transaction args. The store is
+    #: embedding-free with priority and
     #: graph off, so the fused path is FTS (all tied -> 0.5) + cycle recency:
     #: eff_fts = 0.3/1.3, eff_rec = 1.0/1.3; cycle ages are (5-uc). Locks the
     #: existing cycle path against any perturbation from the transaction axis.
@@ -408,8 +407,8 @@ class TestDefaultUnchangedGolden:
         assert result.reflections_evicted == 0
 
     async def test_transaction_defaults_are_inert(self, store: SqliteEngravaCore) -> None:
-        # Passing the new params at their defaults (None) must be byte-for-byte
-        # identical to omitting them entirely — the additive params are inert.
+        # Passing ``recency_now`` and ``recency_now_half_life`` at their defaults (None)
+        # must be byte-for-byte identical to omitting them entirely.
         await self._seed(store)
         without = await store.search_hybrid(
             "alpha", current_cycle=5, recency_weight=1.0, recency_half_life=5, priority_weight=0.0
@@ -699,7 +698,7 @@ class TestNoClockRead:
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # End-to-end guard. The search path's ONLY wall-clock reads are the
-        # pre-existing expiry-liveness filter, never recency. Adding a
+        # expiry-liveness filter's, never recency's. Adding a
         # recency reference (transaction OR cycle) to a fused OR fallback query
         # makes the SAME number of clock reads as the no-recency baseline — so
         # recency itself reads no clock. A fixed instant is returned so the

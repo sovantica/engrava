@@ -6,7 +6,7 @@ Covers:
 - Idempotence (re-run dream ≠ duplicate edges)
 - Graph growth per dream cycle
 - Graph-aware hybrid search signal (1-hop-weighted boost)
-- Graph signal disabled → backward-compat ordering
+- Graph signal disabled -> ordering ignores edges
 - EdgeCreationConfig validation
 """
 
@@ -484,11 +484,11 @@ class TestGraphAwareSearch:
         assert ids.index("t-conn") < ids.index("t-iso")
         assert "graph" in result.backends_used
 
-    async def test_graph_signal_disabled_matches_pre_p1_ordering(
+    async def test_graph_signal_disabled_ignores_a_boosting_edge(
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """graph_weight=0.0 → identical ordering to pre-graph-signal baseline."""
+        """graph_weight=0.0 leaves the ordering to the other signals, ignoring a boosting edge."""
         t1 = await store.create_thought(
             _make("t-gd-1", essence="first", content="content first"),
         )
@@ -620,7 +620,7 @@ class TestGraphRankingChunkedFetch:
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """Both endpoints in the same (small) chunk — ordinary, unchanged case."""
+        """Both endpoints in the same (small) chunk -- ordinary case."""
         t_a = await store.create_thought(_make("t-a-same-chunk"))
         t_b = await store.create_thought(_make("t-b-same-chunk"))
         edge = EdgeRecord(

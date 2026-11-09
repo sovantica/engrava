@@ -223,12 +223,10 @@ class TestHandBuiltMutations:
             await MindQLExecutor(db).execute(query)
 
 
-class TestReadsStillRun:
+class TestReadsRun:
     """The refusal does not touch the reads."""
 
-    async def test_find_count_select_and_explain_still_execute(
-        self, db: aiosqlite.Connection
-    ) -> None:
+    async def test_find_count_select_and_explain_execute(self, db: aiosqlite.Connection) -> None:
         executor = MindQLExecutor(db)
         assert (await executor.execute(parse("FIND thoughts"))).rows
         assert (await executor.execute(parse("COUNT thoughts"))).count == 2

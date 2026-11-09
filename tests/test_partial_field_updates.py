@@ -784,10 +784,10 @@ class TestUpdateEdge:
     ) -> None:
         """A no-op ``update_edge`` (no journal) has nothing of its own to commit.
 
-        Mirrors the ``delete_thought`` defect this pins in
+        Mirrors the ``delete_thought`` case pinned in
         ``tests/test_referential_integrity.py``: the caller opens a
         transaction, makes its own pending edit, then calls a store method
-        that — on this branch — writes nothing at all. That method must not
+        that writes nothing at all. That method must not
         reach out and commit the caller's unrelated pending work.
         """
         await self._seed(store)
@@ -847,8 +847,8 @@ class TestUpdateEdge:
         """An edge deleted between the read and the write is not reported as updated.
 
         The guarded ``UPDATE`` matches no row (the row is gone), which is
-        exactly what ``StaleDataError`` means now that the write carries a
-        ``revision`` guard — see ``update_thought`` for why this error does
+        exactly what ``StaleDataError`` means for a write that carries a
+        ``revision`` guard -- see ``update_thought`` for why this error does
         not distinguish "moved" from "gone".
         """
         await self._seed(store)
@@ -1098,8 +1098,8 @@ class TestUpdateAction:
         """An action deleted between the read and the write is not reported as updated.
 
         The guarded ``UPDATE`` matches no row (the row is gone), which is
-        exactly what ``StaleDataError`` means now that the write carries a
-        ``revision`` guard — see ``update_thought`` for why this error does
+        exactly what ``StaleDataError`` means for a write that carries a
+        ``revision`` guard -- see ``update_thought`` for why this error does
         not distinguish "moved" from "gone". ``ActionNotFoundError`` remains
         what the *initial* read raises, before any guarded write is attempted.
         """

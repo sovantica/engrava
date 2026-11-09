@@ -373,9 +373,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Recursion guard for the derived-records extension seam. Set for the duration
-#: of a ``derive_records`` dispatch and its per-child inserts; every write entry
-#: point consults it so that a write issued *during* derivation (including one a
-#: contract-violating producer performs) never dispatches a nested derivation.
+#: of a ``derive_records`` dispatch and its per-child inserts; the dispatch paths
+#: consult it, so a write issued *during* derivation (including one a
+#: contract-violating producer performs) does not dispatch a nested derivation.
 #: Depth is thereby bounded to at most one. A ``ContextVar`` (not a plain
 #: attribute) so the flag is task-local and safe under concurrent stores.
 _IN_DERIVATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -1040,9 +1040,9 @@ def _build_embed_input(essence: str, content: str) -> str:
 
 #: ``_metadata`` key recording the fingerprint of the ``document_prefix`` the
 #: corpus was embedded with. Present only when a non-empty document prefix is
-#: active — an unprefixed corpus (the default) never writes it, so the
-#: ``_metadata`` shape is byte-identical to the legacy one and a pre-existing
-#: store never false-trips the lock.
+#: active -- an unprefixed corpus (the default) never writes it, so such a
+#: corpus's ``_metadata`` carries no extra key and an unprefixed store never
+#: false-trips the lock.
 _METADATA_DOCUMENT_PREFIX_FINGERPRINT = "embedding_document_prefix_fingerprint"
 
 #: ``_metadata`` key recording the literal ``query_prefix`` the corpus was
@@ -1060,7 +1060,7 @@ def _role_prefixes(provider: object) -> tuple[str, str]:
     (both prefixes *and* every role method) declares prefixes. A provider
     without it — a user callback, a third-party class, the symmetric OpenAI
     provider, or one that implements the capability only partially — reports
-    empty prefixes, the legacy, byte-identical behaviour. Detecting the
+    empty prefixes. Detecting the
     prefixes and dispatching the role methods (see :func:`_embed_document` /
     :func:`_embed_query`) therefore key off the *same* capability check, so a
     partial provider can never be prefixed on one path yet recorded as
@@ -1082,8 +1082,8 @@ def _role_prefixes(provider: object) -> tuple[str, str]:
 def _document_prefix_fingerprint(document_prefix: str) -> str | None:
     """Return a deterministic fingerprint of a non-empty document prefix.
 
-    An empty prefix maps to ``None`` — the legacy corpus identity — so the
-    lock records nothing extra and an existing unprefixed store is untouched.
+    An empty prefix maps to ``None`` (no stored key), so the lock records
+    nothing extra and an unprefixed store is untouched.
     A non-empty prefix hashes to a stable hex digest that changes whenever
     the prefix changes, which is exactly when every stored vector would
     change and the corpus needs re-embedding.
@@ -1107,10 +1107,10 @@ async def _embed_document(provider: object, text: str) -> list[float]:
     Dispatches by the full :class:`RoleAwareEmbeddingProvider` capability: a
     provider that satisfies it encodes ``text`` with its document-role
     prefix; any other provider (including one that implements the capability
-    only partially) falls back to plain ``embed`` — byte-identical to before
-    this capability existed. Using the whole-capability check keeps dispatch
-    consistent with :func:`_role_prefixes`, so a provider can never be
-    prefixed here yet reported as unprefixed to the model lock.
+    only partially) falls back to plain ``embed`` with ``text`` unchanged.
+    Using the whole-capability check keeps dispatch consistent with
+    :func:`_role_prefixes`, so a provider can never be prefixed here yet
+    reported as unprefixed to the model lock.
 
     Args:
         provider: The embedding provider.
@@ -1191,7 +1191,7 @@ def _provider_dimension(provider: EmbeddingProviderProtocol) -> int:
     ``hasattr(provider, ...)`` would be the shorter spelling and is deliberately
     not used: it evaluates the property to answer, so the read would happen twice
     and a provider whose ``dimension`` is stateful, expensive, or single-use
-    would behave differently than it does today.
+    would behave differently.
 
     Only a *missing* member is translated. A provider that declares ``dimension``
     and whose own property raises ``AttributeError`` has not violated the
@@ -1404,32 +1404,20 @@ def _validate_provider_cycle(value: object) -> int:
 #: docstring) into an attributable, catchable error — not a policy against
 #: slow legitimate work, though it **can** still misfire on one if this
 #: value is too small for your own provider or batch sizes, which is exactly
-#: why it is a per-instance parameter rather than a hardcoded constant. Must
-#: never be tightened without re-deriving this number.
+#: why it is a per-instance parameter rather than a hardcoded constant.
 #:
-#: Derived, not guessed, from the shipped default provider
-#: (:class:`~engrava.embeddings.openai_compatible.OpenAICompatibleProvider`):
-#: one ``embed_batch``/``embed_document_batch`` call is one HTTP round trip
-#: for the *whole* batch (no internal chunking), made with a 60s client
-#: timeout, up to 3 attempts total, with backoff of ``1 * attempt`` seconds
-#: between them. Worst case before that provider itself gives up:
-#: ``3 * 60 + (1 + 2) = 183`` seconds — and that is only the shipped
-#: default's own retry-exhaustion ceiling, not an upper bound on every
-#: provider a caller can configure (a self-hosted or custom provider may
-#: have its own, larger timeout and retry budget the lock cannot see) or on
-#: how long a large batch can legitimately take to process even on a single
-#: successful attempt. The default below is a small integer multiple of that
-#: 183s figure for headroom, not a round number picked for the sake of
-#: looking generous — tune it via ``SqliteEngravaCore(...,
-#: write_lock_acquire_timeout_seconds=...)`` for a slower configured
-#: provider or a larger batch ceiling than this covers.
+#: A configured provider may have its own timeout and retry budget, which the
+#: lock cannot see, and a large batch can legitimately take long to process.
+#: Tune it via
+#: ``SqliteEngravaCore(..., write_lock_acquire_timeout_seconds=...)`` for a
+#: slower configured provider or a larger batch ceiling than this covers.
 _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS = 600.0
 
 #: How long :meth:`SqliteEngravaCore.close` waits for the aiosqlite worker
-#: thread to answer the physical close before giving up on it. Unbounded
-#: before this: a worker that never answers — busy with something
+#: thread to answer the physical close before giving up on it. Without a
+#: bound, a worker that never answers -- busy with something
 #: legitimately slow, or genuinely wedged inside a call nothing can
-#: interrupt — left ``close()`` queued behind it forever. See ``close``'s own
+#: interrupt -- leaves ``close()`` queued behind it forever. See ``close``'s own
 #: docstring for what happens once this bound expires.
 #:
 #: **Not a per-call budget.** ``close()`` applies this same value,
@@ -1460,14 +1448,10 @@ _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS = 600.0
 #: *different* task waiting through a legitimate, network-bound embedding
 #: round trip that never touches the worker thread at all (the wait happens
 #: on the Python/asyncio side, while the connection itself is idle). This
-#: bound covers a caller waiting on the worker thread itself, where
-#: measurement behind this bound found only two shapes: a slow statement
-#: that finishes in seconds, or a worker that will never answer at any
-#: bound, however large — so a large default buys nothing for the first
-#: case and only makes the second case's caller wait longer than it has to.
-#: That caller is plausibly a short-lived command-line invocation through
-#: the ``--config`` tier (``SqliteEngravaCore.from_config`` — the case that
-#: motivated this): the CLI's other, bare-connection tier calls
+#: bound covers a caller waiting on the worker thread itself. That caller is
+#: plausibly a short-lived command-line invocation through
+#: the ``--config`` tier (``SqliteEngravaCore.from_config``): the CLI's
+#: other, bare-connection tier calls
 #: ``aiosqlite.Connection.close()`` directly and does not go through this
 #: method at all, so it does not inherit this bound regardless of the
 #: default chosen here.
@@ -1500,8 +1484,8 @@ class _TaskReentrantLock:
     there instead of blocking, unlike this lock's free same-task recursion)
     plus the
     task-local ``ContextVar``s already in this file
-    (:attr:`SqliteEngravaCore._suppress_access_tracking`) rather than inventing
-    a new primitive: an ``asyncio.Lock`` for the store-wide serialisation, task
+    (:attr:`SqliteEngravaCore._suppress_access_tracking`), with no bespoke
+    primitive: an ``asyncio.Lock`` for the store-wide serialisation, task
     identity for the reentrancy.
 
     **Re-entrancy is keyed on the task, and a task boundary is a hard edge.**
@@ -1702,7 +1686,7 @@ class SqliteEngravaCore:
             the vector weight is above 0 and no query vector is supplied.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
-            provider's own exception (byte-identical to prior behaviour). When
+            provider's own exception. When
             ``True``, that failure is normalised into a typed
             :class:`~engrava.domain.exceptions.EmbeddingGenerationError` — the
             opt-in fail-fast. This flag decides the exception *type*, not
@@ -1747,8 +1731,8 @@ class SqliteEngravaCore:
             eligibility paths (``search_hybrid`` / ``recall`` recency,
             ``consolidate``, ``run_hygiene``) pull ``current_cycle`` from it
             **only** when the caller did not pass one explicitly — an explicit
-            ``current_cycle`` (including ``0``) always wins. ``None`` (default)
-            preserves today's behaviour byte-for-byte: no cycle is pulled and
+            ``current_cycle`` (including ``0``) always wins. ``None`` (default):
+            no cycle is pulled and
             recency / age-gating stay off unless a cycle is passed per call. The
             provider is **read-time only** — it never stamps ``created_cycle`` /
             ``updated_cycle`` on writes.
@@ -1770,7 +1754,7 @@ class SqliteEngravaCore:
             for the batches you actually send is close to or above the
             default; lower it only for a deployment that never runs
             ``bulk_store`` with network-bound embedding under load, since a
-            legitimate hold longer than this value now fails loudly instead
+            legitimate hold longer than this value fails loudly instead
             of completing.
         close_timeout_seconds: How long :meth:`close` waits for the aiosqlite
             worker thread to answer the physical close before giving up on
@@ -1800,12 +1784,11 @@ class SqliteEngravaCore:
     #: declaration. The vector backend counts the changes it mirrors, rebuilds a
     #: stale index and lets a read-only open bind sqlite-vec only for such a
     #: class; any other class that opens a database with the counters in it
-    #: keeps the backend it always had.
+    #: leaves the backend untracked.
     _KEEPS_VECTOR_INDEX_CURRENT: ClassVar[bool] = True
 
-    def __init__(  # noqa: PLR0915 -- one statement per collaborator it constructs; more
-        # collaborators are still being carved out of this class, so this constructor
-        # keeps gaining one wiring line at a time. Splitting this body would not shrink
+    def __init__(  # noqa: PLR0915 -- one statement per collaborator it constructs; the
+        # constructor wires them one line at a time. Splitting this body would not shrink
         # the class, only hide the count from this one rule.
         self,
         db: aiosqlite.Connection,
@@ -2006,7 +1989,7 @@ class SqliteEngravaCore:
         # sequence so concurrent ``create_thought(deduplicate=True)`` calls
         # converge on a single row even though aiosqlite does not expose
         # row-level locking.  Acquired only on the dedup branch — the
-        # legacy ``deduplicate=False`` path stays lock-free.
+        # ``deduplicate=False`` path stays lock-free.
         self._dedup_lock: _DedupLock = _DedupLock()
         # Task-reentrant lock around every write path on the instance. Held
         # for the duration of each read-validate-write critical section —
@@ -2060,8 +2043,8 @@ class SqliteEngravaCore:
         )
         # The backend-independent dreaming consolidator, supplied by the
         # composition root when enabled. ``None`` for a manually built store or
-        # dreaming-off configuration. The legacy private attribute name is kept
-        # to avoid disrupting existing diagnostic integrations. This is the one
+        # dreaming-off configuration. The private attribute name is kept stable
+        # for diagnostic integrations. This is the one
         # slot every wiring route targets: ``from_config`` and every other
         # caller go through ``attach_dreaming_extension`` (below), the
         # supported door onto this state.
@@ -2088,7 +2071,7 @@ class SqliteEngravaCore:
         # omitted one (an explicit ``current_cycle`` — including ``0`` — wins);
         # the pulled value is validated (``_validate_provider_cycle``). It is
         # never consulted for write-side cycle stamping and is never serialized
-        # into config (a live object). ``None`` ⇒ today's behaviour unchanged.
+        # into config (a live object). ``None`` means no provider.
         self._cycle_provider: CycleProvider | None = cycle_provider
 
     @property
@@ -2277,8 +2260,8 @@ class SqliteEngravaCore:
            raises becomes a ``CycleProviderError`` chained to it, except a
            ``CycleProviderError`` or a ``CorruptRecordError``, which propagates
            unchanged.
-        3. else ``None`` — today's behaviour (recency signal off; no
-           age-gating). No invented default.
+        3. else ``None`` -- recency signal off; no
+           age-gating. No invented default.
 
         Args:
             current_cycle: The cycle the caller passed for this call, or
@@ -2441,7 +2424,7 @@ class SqliteEngravaCore:
             embedding_provider: A pre-built provider to use verbatim instead
                 of resolving one from *embeddings* — the seam a caller-supplied
                 provider object goes through. ``None`` resolves one from
-                *embeddings* exactly as ``from_config`` always has. A provider
+                *embeddings* the way ``from_config`` does. A provider
                 passed in stays the caller's and is never closed by the store; one
                 resolved here is the store's, closed by :meth:`close`, and by
                 this builder when the open fails after it was resolved.
@@ -2539,7 +2522,7 @@ class SqliteEngravaCore:
             # Access tracking feeds the dreaming ``frequency`` signal. It is on
             # only when dreaming is enabled AND its ``access_tracking_enabled``
             # flag is set (the default). With dreaming off, tracking stays off,
-            # so the retrieval and scoring paths are byte-identical to today.
+            # so the retrieval and scoring paths take no access-tracking step.
             # A read-only open never stages an access-count write.
             access_tracking_enabled = (
                 not read_only
@@ -2575,9 +2558,8 @@ class SqliteEngravaCore:
             # SQLite facade retains only the inward consolidator contract. Keep
             # construction after the store, matching the established error and
             # cleanup ordering, and avoid importing Dreaming when it is disabled.
-            # Attached through the public seam (rather than the private
-            # attribute from_config used to write directly) — the two are the
-            # same underlying slot, so this is not a behaviour change.
+            # Attached through the public seam rather than by writing the
+            # private attribute directly.
             if config.dreaming is not None and config.dreaming.enabled:
                 from engrava._composition import (  # noqa: PLC0415
                     compose_dreaming_consolidator,
@@ -2599,9 +2581,8 @@ class SqliteEngravaCore:
                 schema_at_head = (int(row[0]) if row else 0) == CORE_SCHEMA_HEAD_VERSION
 
             # Opt-in on-open integrity check. With migrate=True the schema has
-            # just been ensured, so this runs unconditionally when enabled —
-            # byte-identical to from_config's original behaviour. With
-            # migrate=False (a caller that deliberately opened the database
+            # just been ensured, so this runs unconditionally when enabled.
+            # With migrate=False (a caller that deliberately opened the database
             # exactly as stored) the chain is walked only when the core schema
             # journal_entry depends on is already at head, and skipped with a
             # debug line otherwise rather than failing a read this call was
@@ -2641,7 +2622,7 @@ class SqliteEngravaCore:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives
             # from ``BaseException``, and a cancellation during any await
             # above must close ``db`` exactly like an ordinary failure does
-            # — otherwise it leaks aiosqlite's non-daemon connection worker
+            # -- otherwise it leaks aiosqlite's connection worker
             # thread just as an uncaught error during open would. Routed
             # through ``_close_quietly`` rather than a direct
             # ``await db.close()`` so a failure in the close itself cannot
@@ -2839,7 +2820,7 @@ class SqliteEngravaCore:
                 thought = await store.get_thought("abc")
 
         The manual constructor ``SqliteEngravaCore(db, hooks=...)``
-        still works unchanged — the caller owns the connection in that case.
+        leaves the connection with the caller.
 
         Args:
             config_path: Filesystem path to ``engrava.yaml``.
@@ -2847,7 +2828,7 @@ class SqliteEngravaCore:
                 source, forwarded verbatim to the constructor. A provider is a
                 live object, so it is **never** read from (or written to) the
                 config file — it is supplied here as a runtime keyword. ``None``
-                (default) preserves today's behaviour. See the constructor's
+                (default) pulls no cycle. See the constructor's
                 ``cycle_provider`` for the resolution and read-time-only rules.
             write_lock_acquire_timeout_seconds: Forwarded verbatim to the
                 constructor — see its own docstring. Not read from the config
@@ -3030,7 +3011,7 @@ class SqliteEngravaCore:
         store or a later one piggybacking on an earlier expiry. The store is
         left terminally unusable either way (the same
         :class:`~engrava.domain.exceptions.ConnectionQuarantinedError` every
-        other quarantine path raises, not a new sibling state), because the
+        other quarantine path raises, not a sibling state of its own), because the
         worker's last operation never reported and the connection's true
         state is unknown from here. This call itself raises that same error
         once the hand-off completes — unless a cancellation of this call's
@@ -3040,22 +3021,14 @@ class SqliteEngravaCore:
         expiry is logged instead, and the pending cancellation is what
         propagates.
 
-        **Bounding this wait does not bound the ordinary ~20s residual delay
-        measured behind this bound, and for that delay the reason is not
-        the worker thread.** A daemon and a non-daemon worker took the same
-        ~20s to exit, and by the time that residual wait is even observed
-        the worker thread has already finished — that delay lives inside
-        the interpreter's own async-runtime shutdown sequence, which runs
-        *after* this method (and the rest of your code) has already
-        returned control, not in anything ``close()`` is waiting on. That
-        measurement did not test, and does not rule out, a worker that
-        never finishes at all: aiosqlite creates its connection's worker
-        thread non-daemon, so a genuinely wedged worker leaves that thread
-        running indefinitely even after this method has abandoned the wait
-        and raised :class:`ConnectionQuarantinedError` — and a live
-        non-daemon thread is what keeps a Python process from exiting,
-        regardless of the async-runtime delay above. Neither delay is
-        something this method — or any bound it applies — can fix; see
+        **Bounding this wait does not bound what happens after this method
+        returns.** A genuinely wedged worker leaves its thread running
+        indefinitely even after this method has abandoned the wait and
+        raised :class:`ConnectionQuarantinedError`. aiosqlite creates the
+        worker thread without a ``daemon`` argument, so the thread takes the
+        daemon status of the thread that opened the connection; a live
+        non-daemon thread is what keeps a Python process from exiting. That
+        is not something this method, or any bound it applies, can fix; see
         ``docs/deployment.md`` for what a caller can do about it.
 
         Raises:
@@ -3072,7 +3045,7 @@ class SqliteEngravaCore:
 
         """
         # A cancellation during the flush must not skip the close below --
-        # that would strand the connection's non-daemon worker exactly like
+        # that would strand the connection's worker thread exactly like
         # an uncaught error would, contradicting this method's own "a flush
         # failure never blocks the close" promise (a cancellation is a kind
         # of failure too). Caught here and re-raised only once the close
@@ -3523,8 +3496,8 @@ class SqliteEngravaCore:
         declares that its write paths keep the index current
         (:attr:`_KEEPS_VECTOR_INDEX_CURRENT`), and the database carries both
         counters. A database without them (one that has not been migrated)
-        leaves the backend in the mode it has always had, and so does a class
-        without the declaration, even on a database that carries them.
+        leaves the backend untracked, and so does a class without the
+        declaration, even on a database that carries them.
 
         **Contention never decides this.** The counters are absent when the
         ``_metadata`` table is not in the catalog or does not hold both keys, and only
@@ -3751,9 +3724,9 @@ class SqliteEngravaCore:
         separately at search time (see :meth:`_ensure_query_prefix_pairs`),
         never here.
 
-        Empty prefixes (the default) write nothing extra, so the
-        ``_metadata`` shape is byte-identical to the legacy one and a
-        pre-existing unprefixed store never false-trips the lock.
+        Empty prefixes (the default) write nothing extra, so ``_metadata``
+        carries no extra key and an unprefixed store never false-trips the
+        lock.
 
         ``model_name == CENTROID_MODEL_NAME`` is exempt from all of the
         above: a REFLECTION centroid is a computed mean of member vectors,
@@ -3835,7 +3808,7 @@ class SqliteEngravaCore:
                     ("embedding_model_name", model_name),
                     ("embedding_dimension", str(dimension)),
                     # Only a non-empty document prefix records a fingerprint -- an
-                    # unprefixed corpus keeps the legacy _metadata shape untouched.
+                    # unprefixed corpus gets no extra _metadata key.
                     *(
                         [(_METADATA_DOCUMENT_PREFIX_FINGERPRINT, active_fingerprint)]
                         if active_fingerprint is not None
@@ -3890,8 +3863,8 @@ class SqliteEngravaCore:
     def _describe_corpus_model(model_name: str, fingerprint: str | None) -> str:
         """Render a model identity that includes any document-prefix fingerprint.
 
-        Keeps the plain model name for an unprefixed corpus (legacy, matching
-        the value stored in ``_metadata``) and appends a short fingerprint tag
+        Keeps the plain model name for an unprefixed corpus (matching the
+        value stored in ``_metadata``) and appends a short fingerprint tag
         when a document prefix is active, so a prefix-only mismatch produces a
         self-explanatory error rather than two identical model names.
 
@@ -3917,8 +3890,8 @@ class SqliteEngravaCore:
         prefix does not change any stored vector, a query-only change never
         forces a re-embed — but a *divergent* active query prefix would
         silently degrade ranking, so it is surfaced loudly here at search
-        time. Empty prefixes map to the legacy identity (no stored key), so a
-        pre-existing store or a symmetric provider never trips this check.
+        time. Empty prefixes map to no stored key, so an unprefixed store or
+        a symmetric provider never trips this check.
         Until the corpus has locked an embedding model (its first stored
         embedding), there is nothing to pair against, so the check is a
         no-op — searching a not-yet-populated store with a query prefix
@@ -4088,7 +4061,7 @@ class SqliteEngravaCore:
         alone, that open transaction would sit there until some later,
         unrelated write on the same connection committed it too — publishing
         this window's work despite the reported failure. See
-        :meth:`_commit_or_recover` for the recovery this now performs.
+        :meth:`_commit_or_recover` for the recovery it performs.
 
         **A failed rollback retires this store before another writer enters.**
         If the body fails and its outer rollback also fails, the existing
@@ -4180,7 +4153,7 @@ class SqliteEngravaCore:
     ) -> None:
         """Open :meth:`_write_readback_savepoint`'s own transaction and ``SAVEPOINT``.
 
-        Split out of that method purely to keep its own cyclomatic
+        Kept separate from that method purely to hold its own cyclomatic
         complexity in check. Also what :meth:`_delete_thought_children_explicit` and
         :meth:`_delete_thought_atomic` open their own units with.
 
@@ -4281,10 +4254,9 @@ class SqliteEngravaCore:
         read before its own ``INSERT``, and a failure or cancellation in
         that await must unwind the row write too — a mutation the journal
         never recorded must never be the one thing that survives. Releasing
-        the savepoint before the append ran (the original shape of every
-        call site above) left that same failure window with no savepoint
-        protecting the row write any more, guarded only by
-        :attr:`_write_lock` — a lock, not a transaction guard — so a later,
+        the savepoint before the append ran would leave that same failure
+        window with no savepoint protecting the row write, guarded only by
+        :attr:`_write_lock` -- a lock, not a transaction guard -- so a later,
         unrelated commit on the same connection could publish the row write
         with no matching journal entry.
 
@@ -4473,18 +4445,11 @@ class SqliteEngravaCore:
         ``update_action`` all execute their guarded write through this, so a
         lock timeout on any of them surfaces as :class:`WriteContentionError`
         rather than a raw :class:`sqlite3.OperationalError` — the same
-        conversion :meth:`_begin_dedup_write_lock` already performs for the
+        conversion :meth:`_begin_dedup_write_lock` performs for the
         dedup window's own ``BEGIN IMMEDIATE``. An ordinary ``UPDATE`` from a
-        second connection or process has always been able to hit the write
-        lock and time out — a ``revision`` predicate in the ``WHERE`` clause
-        does not, by itself, introduce SQL-level contention that was not
-        already there. What changed is how often that contention now surfaces
-        as a *typed* error: before these four paths ran through this method, a
-        lock timeout on any of them propagated as a raw
-        :class:`sqlite3.OperationalError`, and only
-        ``_begin_dedup_write_lock``'s cross-connection window converted its
-        own — leaving these four untyped would now be a gap this method
-        exists to close, not a property they merely inherit.
+        second connection or process can hit the write lock and time out; this
+        method makes that a *typed* error on all four paths, which would
+        otherwise propagate a raw :class:`sqlite3.OperationalError`.
 
         No application-level retry is added: ``PRAGMA busy_timeout`` already
         makes SQLite wait out ordinary contention inside this single
@@ -4706,7 +4671,7 @@ class SqliteEngravaCore:
         this runs, :meth:`_quarantine_connection`'s own physical-close step
         finds it non-``None`` and defers to it rather than starting a second
         one — the same coordination :meth:`close` already relies on for a
-        concurrent quarantine, reused here so an expired bound can never
+        concurrent quarantine, reused here so an expired bound does not
         cause a second physical close on the pinned connection.
 
         That deferral also means :meth:`_quarantine_connection` will *not*
@@ -5171,8 +5136,7 @@ class SqliteEngravaCore:
         fail on its own account (most concretely: a concurrent connection
         still holding a read lock when ``busy_timeout`` expires, reported as
         ``SQLITE_BUSY``) while the write transaction stays open on the
-        connection — SQLite does not roll a transaction back just because its
-        ``COMMIT`` failed. Left alone, that open transaction would sit there
+        connection in that case. Left alone, that open transaction would sit there
         until some later, unrelated write on the *same* connection committed
         it too, silently publishing the failed operation's changes alongside
         its own.
@@ -5534,8 +5498,8 @@ class SqliteEngravaCore:
     ) -> tuple[aiosqlite.Row, str | None]:
         """Read the thought row a guarded write starts from, applying the early check.
 
-        Without an expectation this is the plain row read every write has
-        always started with. With one, the row is read together with the
+        Without an expectation this is the plain row read of the thought.
+        With one, the row is read together with the
         restore epoch (one statement), and the token must name exactly that
         epoch and the row's ``revision``. This runs before any validation of
         the stored state, so a caller whose token is stale hears
@@ -5623,7 +5587,7 @@ class SqliteEngravaCore:
         """Build the guard clause of a thought ``UPDATE``, with its parameters.
 
         Without an expectation this is the row identity plus the ``revision``
-        the call read, exactly as always. With one, the same statement also
+        the call read. With one, the same statement also
         requires the stored restore epoch to still be what the early read saw,
         compared through its lossless fingerprint, so a restore (or any change
         to the stored value, a malformed one included) that commits after the
@@ -5738,8 +5702,7 @@ class SqliteEngravaCore:
 
         Serializes ``thought.provenance`` via ``model_dump_json`` when
         present, or ``None`` (a SQL NULL) when absent — so a thought with no
-        provenance writes a NULL column and is byte-identical to a pre-feature
-        row.
+        provenance writes a NULL column.
 
         Args:
             thought: The thought record.
@@ -6007,11 +5970,9 @@ class SqliteEngravaCore:
         which are read as UTF-8 too.
 
         In a **UTF-16** database a cast would hand back UTF-16 bytes, so the two
-        columns are selected as they are: SQLite converts a TEXT value to UTF-8
-        for the driver and repairs malformed UTF-16 while doing it, so the fetch
-        cannot fail on the text and a TEXT payload arrives as text, as everywhere
-        else. A BLOB value arrives as the bytes stored, which SQLite reads as
-        UTF-16 text there, and so does :func:`_stored_text`. The database encoding
+        columns are selected as they are, and a TEXT payload arrives as text, as
+        everywhere else. A BLOB value arrives as the bytes stored, which
+        :func:`_stored_text` reads as UTF-16 text there. The database encoding
         is read once (see :meth:`_database_codec`); the column list is kept until
         the schema is ensured again.
 
@@ -6719,7 +6680,7 @@ class SqliteEngravaCore:
         for itself. A plain in-process ``asyncio.Lock`` cannot distinguish
         "the caller's own reentrant hold" from "a lock this call should
         release", so a pre-insert override cannot close this on its own; it
-        is not new either — it applies identically to a raw
+        is not specific to the seam either -- it applies identically to a raw
         :meth:`create_thought` call inside your own
         :meth:`suspend_auto_commit` block, seam or no seam.
 
@@ -6727,11 +6688,11 @@ class SqliteEngravaCore:
         this seam's scope: a *different, spawned* task calling back in from
         inside a caller's own** :meth:`suspend_auto_commit` **window** (for
         example, from inside an override invoked by ``bulk_store``'s insert
-        loop). That window's pre-existing contract already requires every
+        loop). That window's contract already requires every
         guarded write on the instance to come from the one task that opened
         it; a spawned task's write times out on ``_write_lock`` there exactly
         as it would for any other code violating that same contract — not a
-        new gap this seam introduces, and not one a pre-insert hook could
+        gap this seam introduces, and not one a pre-insert hook could
         close without breaking that contract's own atomicity guarantee.
 
         **The returned record is revalidated, and its content is decisive.**
@@ -6896,8 +6857,8 @@ class SqliteEngravaCore:
         key and ``null`` are the default scope) is found, its
         ``confirmation_count`` is incremented and the existing record is
         returned instead of creating a duplicate.  Identical content in two
-        scopes is two rows.  The default ``deduplicate=False`` preserves the
-        legacy create-on-every-call behaviour.
+        scopes is two rows.  The default ``deduplicate=False`` stores identical
+        content again as a new row.
 
         Args:
             thought: The thought record to create.
@@ -6915,8 +6876,7 @@ class SqliteEngravaCore:
                 thought's ``confirmation_count`` is incremented (its
                 ``updated_at`` and ``revision`` are left alone) and the
                 updated record is returned without inserting a new row.
-                When False (default) a new thought is always inserted,
-                exactly matching the pre-deduplication behaviour.
+                When False (default) a new thought is always inserted.
 
         Returns:
             The persisted thought record (with timestamps populated).
@@ -6934,8 +6894,7 @@ class SqliteEngravaCore:
             consolidation decision.  ``actor_id`` is *not* a tenant boundary
             (tenant isolation is the store's file boundary), and the engine
             never infers provenance — the caller passes it explicitly.  A
-            thought with ``provenance=None`` (the default) writes a NULL column
-            and is byte-identical to a pre-feature row.
+            thought with ``provenance=None`` (the default) writes a NULL column.
 
         Raises:
             ValueError: If a thought with the same ID already exists, if
@@ -7067,15 +7026,15 @@ class SqliteEngravaCore:
     ) -> ThoughtRecord:
         """Insert-only half of ``create_thought``: row, journal, commit.
 
-        Split out of ``create_thought`` so the dedup entry points
+        Separate from ``create_thought`` so the dedup entry points
         (:meth:`_create_thought_with_dedup`, :meth:`get_or_create`,
         :meth:`upsert_by_hash`) can run **only this** inside
         :meth:`_serialize_dedup_probe`'s ``BEGIN IMMEDIATE`` window, and run
         :meth:`_finish_create_thought` (auto-embed, cleanup, ``on_store``,
         derivation) afterwards, outside it. This method's own
         :meth:`_maybe_commit` call is what ends that window on the normal
-        path — deliberately before any of the slower, I/O-bound follow-up work
-        the split keeps out of it. The journal append runs *before* that
+        path -- deliberately before any of the slower, I/O-bound follow-up work
+        that :meth:`_finish_create_thought` does. The journal append runs *before* that
         commit, not after: :meth:`_serialize_dedup_probe` takes no commit
         responsibility of its own, so whoever writes here is the one that
         must make the journal entry durable too.
@@ -7271,7 +7230,7 @@ class SqliteEngravaCore:
 
         Runs everything ``create_thought`` does *after* the row is inserted:
         auto-embed, hygiene cleanup, the ``on_store`` hook and derived-record
-        dispatch. Split out so the dedup entry points can call it once
+        dispatch. Separate so the dedup entry points can call it once
         :meth:`_serialize_dedup_probe`'s window has already closed — see
         :meth:`_insert_new_thought_row`.
 
@@ -7626,8 +7585,7 @@ class SqliteEngravaCore:
                 path too, and with ``expected_revision`` as well.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for the row this content is
-                expected to match. ``None`` (the default) leaves the call
-                exactly as it was.
+                expected to match. ``None`` (the default) skips the check.
 
         Returns:
             The persisted thought record: the freshly inserted row on a miss, or
@@ -7758,8 +7716,8 @@ class SqliteEngravaCore:
         restore epoch has moved -- all happen with the probe's own ``BEGIN
         IMMEDIATE`` possibly open. Each ends that transaction itself, through
         :meth:`_end_exploratory_probe` (a rollback of a transaction this call
-        opened, never a caller's), before raising. The explicit cleanup stays
-        although :meth:`_serialize_dedup_probe`'s exception handler now closes
+        opened, never a caller's), before raising. The explicit cleanup is needed
+        although :meth:`_serialize_dedup_probe`'s exception handler closes
         an empty transaction inside a caller's :meth:`suspend_auto_commit`
         window too: the handler leaves it open for a store that replaces
         ``update_thought`` and for a cancellation, and a caller who caught the
@@ -7837,8 +7795,8 @@ class SqliteEngravaCore:
                 ``existing`` by :meth:`_check_upsert_expectation`, forwarded to
                 :meth:`update_thought` so its own early check and epoch-atomic
                 guard protect the write. Passed on only when given, so an
-                ``update_thought`` override that predates the keyword is
-                called exactly as before.
+                ``update_thought`` override that does not accept the keyword
+                is called without it.
 
         Returns:
             ``existing`` unchanged when no field differs, or the record
@@ -7995,8 +7953,9 @@ class SqliteEngravaCore:
     ) -> list[ThoughtRecord]:
         """Run the ``bulk_store`` insert loop under the derivation-origin label.
 
-        Extracted so the ``bulk_store`` public method stays a thin wrapper that
-        sets the informational ``DeriveContext.origin`` for the batch.
+        This helper runs the insert loop; the ``bulk_store`` public method is
+        the thin wrapper that sets the informational ``DeriveContext.origin``
+        for the batch.
 
         **Two phases: only the seam runs holding no lock this call itself
         acquires, and batch-wide; ordinary
@@ -8196,7 +8155,7 @@ class SqliteEngravaCore:
         entry points (``create_thought`` / ``bulk_store`` / ``get_or_create`` /
         ``upsert_by_hash``) and again here, so a producer that keyed its output off
         ``origin`` would already diverge between two on-store writes — this is the
-        pre-existing seam contract, not a new limitation of backfill. Re-running it
+        seam contract, not a limitation specific to backfill. Re-running it
         is idempotent — already-present children are reused, missing ones filled.
 
         Gating (independent of ``DeriveGates.enabled``): this runs whenever a
@@ -8251,7 +8210,7 @@ class SqliteEngravaCore:
         catches it inside the window, the window's other writes survive. The
         already-committed **source thought is unaffected either way**. Outside a
         suspend window each child commits as its own durable unit (per-child
-        isolation), unchanged from before.
+        isolation).
 
         Args:
             thought_id: The already-stored source thought to derive from.
@@ -8541,7 +8500,7 @@ class SqliteEngravaCore:
         """Return the content-addressed ids the derived records would be stored under.
 
         A record whose scope the seam rejects has no id here; its own persistence
-        step reports that, per ``on_error``, as it always did.
+        step reports that, per ``on_error``.
 
         Args:
             source: The committed source thought.
@@ -8680,8 +8639,8 @@ class SqliteEngravaCore:
         it (see :func:`_derived_child_id`): the default scope keeps the plain
         content address, any other scope a scoped one. On every reuse, with or
         without a provenance edge, the stored row's scope must equal the
-        source's; otherwise it is a collision. The content comparison below is
-        unchanged: it runs only for a record that attaches the edge.
+        source's; otherwise it is a collision. The content comparison below runs
+        only for a record that attaches the edge.
 
         Raises:
             DerivedRecordError: When the source holds a scope outside the scope
@@ -9407,8 +9366,7 @@ class SqliteEngravaCore:
                 ``recall`` carries no per-call recency weight, this axis only
                 affects ranking when the store's ``default_recency_weight`` is
                 ``> 0`` (exactly like the cycle case). The store reads no host
-                clock — omitting it leaves the axis off. ``None`` (default) is
-                byte-identical to before.
+                clock -- omitting it leaves the axis off.
             recency_now_half_life: Optional per-call transaction-time half-life
                 override, **in seconds** (default
                 ``SearchConfig.recency_now_half_life_seconds`` = 604800);
@@ -9902,7 +9860,7 @@ class SqliteEngravaCore:
         attempted, so the error is raised for a stale token even when the row
         is unchanged and only the restore epoch moved.
 
-        **The read, the validation, and the write are now one critical section
+        **The read, the validation, and the write are one critical section
         with respect to every other task on this instance:** the whole span
         from the initial read to the commit runs
         under :attr:`_write_lock`, a task-reentrant lock, so a second task
@@ -9973,14 +9931,14 @@ class SqliteEngravaCore:
         write also requires, in the same ``UPDATE`` statement that checks the
         ``revision``, that the stored restore epoch is still the one the
         token's check saw, so a restore that commits between the check and the
-        write cannot slip through. Without ``expected_revision`` nothing
-        changes: the call behaves exactly as described above.
+        write cannot slip through. Without ``expected_revision`` the call
+        behaves as described above.
 
         Args:
             thought_id: UUID of the thought to update.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for this thought. ``None``
-                (the default) leaves the call exactly as it was.
+                (the default) skips the check.
             **changes: Fields to update.
 
         Returns:
@@ -10170,7 +10128,7 @@ class SqliteEngravaCore:
         a thought that is no longer archived because it changed reports
         ``StaleDataError``, not
         ``InvalidTransitionError``. See :meth:`update_thought` for the order of
-        refusals and the epoch-atomic guard, which apply here unchanged.
+        refusals and the epoch-atomic guard, which apply here as well.
 
         Args:
             thought_id: UUID of the archived thought to restore.
@@ -10178,7 +10136,7 @@ class SqliteEngravaCore:
                 when omitted the ``updated_cycle`` is left unchanged.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for this thought. ``None``
-                (the default) leaves the call exactly as it was.
+                (the default) skips the check.
 
         Returns:
             The restored thought record (``lifecycle_status`` is ``ACTIVE``).
@@ -10248,7 +10206,7 @@ class SqliteEngravaCore:
                 valid. Stored as the thought's ``valid_until`` bound.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for this thought. ``None``
-                (the default) leaves the call exactly as it was.
+                (the default) skips the check.
 
         Returns:
             The updated thought record.
@@ -10334,8 +10292,8 @@ class SqliteEngravaCore:
 
         **Lineage edges are ordinary edges.** :meth:`update_edge` and
         :meth:`delete_edge` can change or remove the ``SUPERSEDES`` edge, and
-        the guarantee that a thought has at most one successor holds only while
-        callers leave lineage edges alone. When automatic expiry cleanup is
+        a thought has at most one successor only while callers leave lineage
+        edges alone. When automatic expiry cleanup is
         enabled, it can run during the close, as after any
         :meth:`update_thought`, and then belongs to the same savepoint.
 
@@ -10350,8 +10308,8 @@ class SqliteEngravaCore:
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for the predecessor. The call is
                 refused if the predecessor changed (or ``engrava restore`` ran)
-                since the token was read. ``None`` (the default) leaves the
-                call exactly as it was.
+                since the token was read. ``None`` (the default) skips the
+                check.
 
         Returns:
             A frozen :class:`~engrava.domain.models.supersession.SupersessionResult`
@@ -10559,8 +10517,8 @@ class SqliteEngravaCore:
         Provenance querying reuses the same typed
         :class:`~engrava.domain.models.filters.MetadataFilter` machinery as
         metadata filtering, pointed at the ``provenance`` column instead of
-        ``metadata_json`` — so provenance is queryable **read-only** with no new
-        verb. This is a **query capability, not a security boundary**:
+        ``metadata_json`` -- so provenance is queryable **read-only** with no
+        verb of its own. This is a **query capability, not a security boundary**:
         provenance is an untrusted hint (see
         :class:`~engrava.domain.models.provenance.ProvenanceContext`) and is
         consulted for no access decision.
@@ -10768,7 +10726,7 @@ class SqliteEngravaCore:
                 ``list_thoughts(filters=f, ...)`` would return under the same
                 filter, not just one page's length. Only ``filters``,
                 ``valid_time``, ``visibility`` and ``exclude_visibility`` are
-                added here; parity with ``list_thoughts``'s other keyword
+                accepted here; parity with ``list_thoughts``'s other keyword
                 arguments (``min_cycle``, ``max_cycle``, ``provenance_filter``)
                 is out of scope.
             valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
@@ -10939,8 +10897,8 @@ class SqliteEngravaCore:
         token's revision and epoch: nothing moved and the token is still
         valid, so ``StaleDataError`` ("read again and retry") could never
         succeed; the call returns ``False``, as an unconditional delete does.
-        Without ``expected_revision`` nothing changes: the call behaves
-        exactly as described above, and so do the TTL ``delete`` strategy and
+        Without ``expected_revision`` the call behaves
+        as described above, and so do the TTL ``delete`` strategy and
         hygiene GC, which delete without an expectation.
 
         **A hard delete retires the REFLECTIONs the thought fed.** In the same
@@ -10974,7 +10932,7 @@ class SqliteEngravaCore:
             thought_id: UUID of the thought to delete.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for this thought. ``None``
-                (the default) leaves the call exactly as it was.
+                (the default) skips the check.
 
         Returns:
             True if the thought row was deleted. False if it was not found
@@ -11291,7 +11249,7 @@ class SqliteEngravaCore:
         journal entry are one failure-atomic unit**, via
         :meth:`_write_readback_savepoint` — see :meth:`update_thought` for
         what that protects against and how it treats a caller-owned
-        transaction. The ``UPDATE`` also now captures
+        transaction. The ``UPDATE`` captures
         its cursor and rejects a zero-row match immediately, rather than
         trusting the read-back alone: without that check, a row deleted
         after the initial read (so the ``UPDATE`` matches nothing) and
@@ -11327,19 +11285,19 @@ class SqliteEngravaCore:
         the field and metadata checks). A stale token is therefore reported
         even for an update the stored row would have refused, and also for an
         edit that changes nothing: with a token, a no-op is not a success when the token is
-        stale. A no-op under a current token behaves as it always did,
-        including its journal entry. When an ``UPDATE`` runs, it also requires,
-        in the same statement that checks the ``revision``, that the stored
+        stale. A no-op under a current token is a no-op as without a token: no edge
+        column changes and the ``revision`` is not bumped, and a store with a journal still
+        attempts to append its before-equals-after ``UPDATE_EDGE`` entry. When an ``UPDATE``
+        runs, it also requires, in the same statement that checks the ``revision``, that the stored
         restore epoch is still the one the check saw, so a restore that
         commits between the check and the write cannot slip through. Without
-        ``expected_revision`` nothing changes: the call behaves exactly as
-        described above.
+        ``expected_revision`` the call behaves as described above.
 
         Args:
             edge_id: UUID of the edge to update.
             expected_revision: Keyword-only. A token from
                 :meth:`get_edge_versioned` for this edge. ``None`` (the
-                default) leaves the call exactly as it was.
+                default) skips the check.
             **changes: Fields to update.
 
         Returns:
@@ -11583,8 +11541,8 @@ class SqliteEngravaCore:
         """Read the edge row a guarded write starts from, applying the early check.
 
         The counterpart of :meth:`_read_thought_row_for_write`. Without an
-        expectation this is the plain row read every edge write has always
-        started with. With one, the row is read together with the restore
+        expectation this is the plain row read every edge write starts
+        with. With one, the row is read together with the restore
         epoch (one statement), and the token must name exactly that epoch and
         the row's ``revision``. This runs before the merge and its validation,
         so a caller whose token is stale hears ``StaleDataError`` rather than
@@ -11630,8 +11588,8 @@ class SqliteEngravaCore:
         """Build the guard clause of an edge or action ``UPDATE``, with its parameters.
 
         The counterpart of :meth:`_thought_write_guard`. Without an expectation
-        this is the row identity plus the ``revision`` the call read, exactly
-        as always. With one, the same statement also requires the stored
+        this is the row identity plus the ``revision`` the call read. With
+        one, the same statement also requires the stored
         restore epoch to still be what the early read saw, compared through its
         lossless fingerprint, so a restore (or any change to the stored value,
         a malformed one included) that commits after the early check makes the
@@ -11697,7 +11655,7 @@ class SqliteEngravaCore:
                 valid. Stored as the edge's ``valid_until`` bound.
             expected_revision: Keyword-only. A token from
                 :meth:`get_edge_versioned` for this edge. ``None`` (the
-                default) leaves the call exactly as it was.
+                default) skips the check.
 
         Returns:
             The updated edge record.
@@ -11739,8 +11697,8 @@ class SqliteEngravaCore:
         if the edge changed in between. See :meth:`get_thought_versioned` for
         what the token is.
 
-        This is the single-id read edges did not have before: ``get_edges`` and
-        ``list_edges`` return lists. Like them it runs no retrieval hook and
+        This reads one edge by id; ``get_edges`` and ``list_edges`` return
+        lists. Like them it runs no retrieval hook and
         buffers no access. The row, the restore epoch and the token's revision
         are read in one statement, so they come from one snapshot.
 
@@ -11785,13 +11743,12 @@ class SqliteEngravaCore:
                 of them survive the bound is the same on every call. Must be
                 an ``int`` that is ``>= 0`` (not a ``bool``); ``0`` returns an
                 empty list.
-                ``None`` (the default) returns every matching edge, unordered,
-                exactly as before this parameter existed — callers that need
-                the complete adjacency (e.g. checking every existing
-                connection before creating a new one) must keep passing
-                ``None``; only pass a bound where the caller's own contract is
-                already "the top-N most relevant neighbours", not "all of
-                them".
+                ``None`` (the default) returns every matching edge, unordered;
+                callers that need the complete adjacency (e.g. checking every
+                existing connection before creating a new one) must keep
+                passing ``None``; only pass a bound where the caller's own
+                contract is already "the top-N most relevant neighbours", not
+                "all of them".
 
         Returns:
             List of matching edge records. Ordered by ``weight`` descending,
@@ -11912,8 +11869,8 @@ class SqliteEngravaCore:
     ) -> tuple[str, tuple[object, ...]]:
         """Build the ``WHERE`` clause of an edge ``DELETE``, with its parameters.
 
-        Without an expectation this is the row identity alone, exactly as the
-        delete has always been. With one, the same statement also requires the
+        Without an expectation this is the row identity alone. With one, the
+        same statement also requires the
         ``revision`` the token names and the stored restore epoch's
         fingerprint, so a restore (or any change to the stored value, a
         malformed one included) that commits after the early check makes the
@@ -12052,7 +12009,7 @@ class SqliteEngravaCore:
             edge_id: UUID of the edge to delete.
             expected_revision: Keyword-only. A token from
                 :meth:`get_edge_versioned` for this edge. ``None`` (the
-                default) leaves the call exactly as it was.
+                default) skips the check.
 
         Returns:
             True if the edge was deleted. False if it was not found (without
@@ -12595,8 +12552,8 @@ class SqliteEngravaCore:
         handler makes the certain half of that outcome visible either way:
         it always emits a ``WARNING`` naming the thought id and the
         provider error's type — never its message — then either re-raises
-        the provider's own exception (default, byte-identical to prior
-        behaviour) or, under ``require_embedding=True``, raises a typed
+        the provider's own exception (the default) or, under
+        ``require_embedding=True``, raises a typed
         :class:`EmbeddingGenerationError` — the opt-in fail-fast.
 
         Args:
@@ -13153,8 +13110,8 @@ class SqliteEngravaCore:
     ) -> tuple[str, tuple[object, ...]]:
         """Build the ``WHERE`` clause of the parent ``DELETE``, with its parameters.
 
-        Without an expectation this is the row identity alone, exactly as the
-        delete has always been. With one, the clause is the one a guarded
+        Without an expectation this is the row identity alone. With one, the
+        clause is the one a guarded
         thought write uses: the identity, the ``revision`` the token names and
         the stored restore epoch's fingerprint.
 
@@ -13506,7 +13463,7 @@ class SqliteEngravaCore:
         matches, nothing moved and a trigger vetoed the delete, which is
         reported exactly as an unconditional veto is (the third outcome above).
         A refusal never reaches the child sweep. Callers that delete without
-        an expectation pass none and see the behaviour above, unchanged.
+        an expectation pass none and see the behaviour above.
 
         **REFLECTIONs the thought fed are retired in the same unit.** Before the
         parent ``DELETE`` the method collects the ``ACTIVE`` REFLECTIONs with a
@@ -13916,7 +13873,7 @@ class SqliteEngravaCore:
         none counts as ``None`` here instead of raising: one with no public
         ``dimension`` member, or one that does not know its dimension yet
         (:class:`EmbeddingDimensionUnknownError`). The identity lock then
-        decides the width, as it did before the width check existed. Vector
+        decides the width. Vector
         search keeps raising for such a provider through
         :meth:`_declared_embedding_dimension`. A failure inside an existing
         ``dimension`` property propagates, whatever its type. A sqlite-vec store
@@ -14098,8 +14055,8 @@ class SqliteEngravaCore:
         ``NOT``, and the ``essence:``/``content:`` column filters — is preserved
         and matched exactly as written.
 
-        Returns an empty list when the FTS5 index is unavailable (backward
-        compat for databases that predate the migration), when the query
+        Returns an empty list when the FTS5 index is unavailable (a database
+        that predates the migration has none), when the query
         normalizes to no usable term, or when a malformed FTS5 expression slips
         through; such errors are logged and degraded rather than propagated, so
         a caller's other search arms can still serve the query.
@@ -14532,8 +14489,7 @@ class SqliteEngravaCore:
                 clock: omitting ``recency_now`` simply leaves this axis off (there
                 is no "use current time" fallback). A row with a missing or
                 malformed timestamp scores the deterministic minimum (treated as
-                maximally old). ``None`` (default) keeps the existing behaviour
-                byte-for-byte.
+                maximally old).
             recency_now_half_life: Optional per-call override for the
                 transaction-time half-life, **in wall-clock seconds** (distinct
                 from ``recency_half_life``, which is in cycles). Consulted only
@@ -14667,7 +14623,7 @@ class SqliteEngravaCore:
                 loop or TTL-archived) are excluded from **every** candidate path:
                 the FTS arm, the vector arm (``vec0`` post-filter and numpy
                 fallback), the query-less fallback, and the ``CONSOLIDATED_FROM``
-                graph expansion (so an archived source OBSERVATION cannot leak
+                graph expansion (so an archived source OBSERVATION is not admitted
                 back in via an ACTIVE seed REFLECTION). When ``True`` archived
                 rows are re-admitted across all of those paths for this call (the
                 "search my archive" / "recall something I forgot" escape hatch),
@@ -14745,9 +14701,8 @@ class SqliteEngravaCore:
         """Return only REFLECTION thoughts ranked by cosine similarity.
 
         Directly fetches all ``ThoughtType.REFLECTION`` thoughts and
-        scores them against the query vector — guarantees completeness
-        regardless of how many regular thoughts are in the store (no
-        pagination gap like an over-fetch approach would have).
+        scores them against the query vector, whatever the number of
+        regular thoughts in the store.
 
         When ``current_cycle`` is provided, a recency blend is applied
         alongside cosine similarity using the configured
@@ -15062,8 +15017,7 @@ class SqliteEngravaCore:
           archiving its earliest-ingested rows.
         * **Decay clamp.** The ``decay_function`` return is clamped to
           ``[0.0, 1.0]`` and a non-finite value is treated as ``1.0`` (no decay).
-        * **Deterministic capped selection.** Same store + config + cycle ⇒ the
-          identical eviction set; archive orders by ``eviction_score ASC,
+        * **Ordered capped selection.** Archive orders by ``eviction_score ASC,
           updated_cycle ASC, thought_id ASC`` and GC by ``archived_at_cycle ASC,
           thought_id ASC`` before the per-stage cap.
         * **GC keys off hygiene's own bookkeeping.** Only thoughts with a
@@ -15088,7 +15042,7 @@ class SqliteEngravaCore:
           ``None``) has no real-time stamp and is never auto-GC'd while the
           wall-clock window is active — the irreversible stage fails closed.
           Setting ``gc_restore_window_seconds = 0`` disables the wall-clock
-          window (cycle-only, backward-compatible).
+          window (cycle-only).
         * **Dry run.** When ``dry_run`` is set nothing is mutated and nothing is
           journaled; the would-evict set is returned for preview.
         * **Recent reads count.** With access tracking on, reads are counted in
@@ -15396,9 +15350,8 @@ class SqliteEngravaCore:
         (``CONFIRMED`` / ``FAILED``) it is outcome-affecting, so the source
         thought's ``action_outcome_score`` is recomputed in the same
         transaction (see :meth:`_recompute_action_outcome`). A non-terminal
-        create leaves the score untouched, so an action-free — or
-        only-in-flight — store never writes an outcome score and stays
-        byte-identical to one built before this feature.
+        create leaves the score untouched, so an action-free -- or
+        only-in-flight -- store never writes an outcome score.
 
         **The action write and the recompute's write + journal entry are one
         failure-atomic unit**, via :meth:`_write_readback_savepoint` — see
@@ -15531,8 +15484,8 @@ class SqliteEngravaCore:
         is still the one the check saw, so a restore that commits between the
         check and the write cannot slip through. The source thought's outcome
         score is recomputed only after a successful write, so a refusal
-        recomputes nothing. Without ``expected_revision`` nothing changes: the
-        call behaves exactly as described above.
+        recomputes nothing. Without ``expected_revision`` the call behaves as
+        described above.
 
         Args:
             action_id: UUID of the action to update.
@@ -15541,7 +15494,7 @@ class SqliteEngravaCore:
                 leave it unchanged.
             expected_revision: Keyword-only. A token from
                 :meth:`get_action_versioned` for this action. ``None`` (the
-                default) leaves the call exactly as it was.
+                default) skips the check.
 
         Returns:
             The stored action record (or, for a no-op, the unchanged record).
@@ -15729,8 +15682,8 @@ class SqliteEngravaCore:
         """Read the action row a guarded write starts from, applying the early check.
 
         The counterpart of :meth:`_read_thought_row_for_write`. Without an
-        expectation this is the plain row read :meth:`update_action` has always
-        started with. With one, the row is read together with the restore
+        expectation this is the plain row read :meth:`update_action` starts
+        with. With one, the row is read together with the restore
         epoch (one statement), and the token must name exactly that epoch and
         the row's ``revision``. This runs before the no-op short-circuit and
         the transition check, so a caller whose token is stale hears
@@ -15829,8 +15782,8 @@ class SqliteEngravaCore:
         in between, an update that changes nothing included. See
         :meth:`get_thought_versioned` for what the token is.
 
-        This is the single-id read actions did not have before:
-        :meth:`get_actions` returns the list linked to a thought. Like it, this
+        This reads one action by id; :meth:`get_actions` returns the list
+        linked to a thought. Like it, this
         runs no retrieval hook and buffers no access. The row, the restore
         epoch and the token's revision are read in one statement, so they come
         from one snapshot.
@@ -16063,10 +16016,9 @@ def _encode_provenance(value: ProvenanceContext | None) -> str | None:
     """Encode the optional provenance sub-model as a JSON string for storage.
 
     ``None`` maps to ``None`` (a SQL NULL) so a thought with no provenance
-    writes a NULL ``provenance`` column and is byte-identical to a pre-feature
-    row.  When present, ``model_dump_json`` produces a compact JSON document
-    with the ``json_extract`` identity paths (``$.session_id`` / ``$.actor_id``)
-    the expression indexes read.
+    writes a NULL ``provenance`` column.  When present, ``model_dump_json``
+    produces a compact JSON document with the ``json_extract`` identity paths
+    (``$.session_id`` / ``$.actor_id``) the expression indexes read.
 
     Args:
         value: The provenance sub-model, or ``None``.
@@ -16156,8 +16108,8 @@ async def _refuse_damaged_stored_thoughts(
 
     Reads only the two payloads of each row, in chunks, and judges them as hydration
     does. The first damaged record in ``thought_ids`` order is named. An id that
-    names no row is not an error here (the write that follows reports it as it
-    always did). Nothing is written, and the error is raised outside every
+    names no row is not an error here (the write that follows reports it).
+    Nothing is written, and the error is raised outside every
     handler, so it carries no cause and no context.
 
     Args:
@@ -16263,8 +16215,8 @@ def _checked_scope_key(thought_id: str, raw: str | bytes | None, *, codec: str |
 
     A document that cannot become metadata (the check every read of the row makes) is
     a damaged record, not a scope: the key it would get from :func:`_scope_key_of_stored`
-    is the malformed one, which a dreaming run used to skip without a word. It raises
-    instead, naming the thought and never the stored text. A document that decodes keeps
+    is the malformed one. It raises instead, naming the thought and never the
+    stored text. A document that decodes keeps
     the key the decoder gives it, including one outside the scope grammar, and an empty
     document (which hydrates as empty metadata) keeps the malformed key.
 
@@ -16576,10 +16528,7 @@ _METADATA_WARN_BYTES = 4 * 1024
 
 #: Hard rejection threshold (bytes) for serialized ``ThoughtRecord.metadata``.
 #:
-#: Crossing this size raises ``ValueError`` outright.  SQLite TEXT can
-#: store much larger values, but query latency on the JSON1 ``json_extract``
-#: paths used by downstream filtering degrades meaningfully past this
-#: scale, so the limit is set well below SQLite's hard cap.
+#: Crossing this size raises ``ValueError`` outright.
 _METADATA_REJECT_BYTES = 64 * 1024
 
 

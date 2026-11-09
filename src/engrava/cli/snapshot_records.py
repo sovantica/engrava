@@ -51,7 +51,7 @@ SnapshotBindValue: TypeAlias = str | int | float | bool | bytes | None
 METADATA_TYPE = "metadata"
 
 _TYPE_KEY = "_type"
-#: Backward-compat key: old snapshots used ``{"table": ..., "data": ...}``.
+#: Alternative key: a snapshot line may use ``{"table": ..., "data": ...}``.
 _LEGACY_TYPE_KEY = "table"
 _DATA_KEY = "data"
 _EMBEDDING_MODEL_KEY = "embedding_model_name"
@@ -639,8 +639,8 @@ def _decode_embedding_blob(
 def parse_snapshot_record(raw_line: str, *, line_number: int) -> SnapshotRecord:
     """Parse and validate one snapshot line into a typed record.
 
-    Supports both the current ``{_type, data}`` form and the legacy
-    ``{table, data}`` form. A core-table record is validated against its
+    Supports both the ``{_type, data}`` form and the ``{table, data}``
+    form. A core-table record is validated against its
     :class:`TableSpec` before it is returned, so a returned :class:`TableRecord`
     is always safe to insert via fixed SQL, and its timestamp columns are put
     into the canonical UTC form (:meth:`TableSpec.canonicalise_timestamps`). A metadata header and a

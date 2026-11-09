@@ -348,7 +348,7 @@ class TestAFreshBootstrapInstallsTheCounters:
             ]
             for name, _, sql in triggers:
                 event = name.rsplit("_", 1)[1].upper()
-                # Counted before the change, and the whole body made it through the split.
+                # Counted before the change, and the whole body survives the whitespace split.
                 assert f"BEFORE {event} ON embedding BEGIN" in sql
                 assert sql.endswith("END")
             assert await generations(store._db) == (0, -1)

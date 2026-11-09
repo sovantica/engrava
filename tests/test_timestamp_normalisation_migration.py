@@ -1,10 +1,9 @@
 """The v20 -> v21 upgrade rewrites stored timestamps into the canonical UTC form.
 
-Before 0.7.0 the shared timestamp validator stored a naive value exactly as the
-caller wrote it, so a v20 database can hold ``2026-01-02 03:04:05``,
-``20260102T030405`` or ``2026-W01-5`` in a column the store compares as TEXT.
-The upgrade step rewrites every such value, once, into the form the validator
-now produces (``T`` separator, extended format, ``+00:00`` offset) and leaves
+A v20 database can hold a naive timestamp exactly as the caller wrote it, such as
+``2026-01-02 03:04:05``, ``20260102T030405`` or ``2026-W01-5``, in a column the store
+compares as TEXT. The upgrade step rewrites every such value, once, into the form the
+validator produces (``T`` separator, extended format, ``+00:00`` offset) and leaves
 the instant unchanged.
 
 What these tests pin, on a real-shape v20 database with values planted directly

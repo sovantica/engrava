@@ -1,10 +1,11 @@
-"""The new search filters are ANDed with every existing filter, validated, and forwarded.
+"""The valid-time and visibility filters are ANDed with every other filter, validated, forwarded.
 
 * **Conjunction.** On a fixture holding every combination of the predicates (rows
-  matching both, only the new one, only the existing one, neither), each new
-  predicate combined with each kind of existing filter returns exactly the rows
-  matching both, on every arm. A new predicate that replaced the compiled existing
-  one, or the reverse, returns a superset.
+  matching both, only the valid-time or visibility one, only the other filter,
+  neither), each valid-time or visibility predicate combined with each kind of other
+  filter returns exactly the rows matching both, on every arm. A valid-time or
+  visibility predicate that replaced the compiled other filter, or the reverse,
+  returns a superset.
 * **Validation.** An unknown visibility string is refused at argument time, before
   any query.
 * **Parity.** ``search_hybrid`` and ``recall`` declare the keywords on the store, the
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 
 NEAR = [1.0, 0.0, 0.0, 0.0]
 TOP_K = 64
-#: The new predicates, with the factorial coordinates a row needs to pass each.
+#: The valid-time and visibility predicates, with the factorial coordinates a row needs to pass.
 NEW: dict[str, tuple[dict[str, Any], dict[str, str]]] = {
     "valid_time": ({"valid_time": ValidTime.at(FACTORIAL_AT)}, {"valid": "in"}),
     "thought_visibility": ({"thought_visibility": "public"}, {"visibility": "public"}),
@@ -115,7 +116,7 @@ def _ids(result: HybridSearchResult) -> set[str]:
 
 @pytest.mark.parametrize("arm", ARMS)
 class TestConjunctionOnEveryArm:
-    """Rows matching both predicates, only the new one and only the existing one."""
+    """Rows matching both predicates, only the valid-time or visibility one, only the other."""
 
     @pytest.mark.parametrize("existing", EXISTING)
     @pytest.mark.parametrize("new", NEW)
@@ -149,7 +150,7 @@ class TestConjunctionOnEveryArm:
 
         assert _ids(await ARMS[arm](store, call)) == expected
 
-    async def test_none_leaves_the_results_as_they_were(
+    async def test_none_gives_the_same_results_as_omitting_the_arguments(
         self, store: SqliteEngravaCore, arm: str
     ) -> None:
         run = ARMS[arm]

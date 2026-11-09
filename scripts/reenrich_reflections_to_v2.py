@@ -243,9 +243,9 @@ async def _reenrich_all_batches(
 ) -> int:
     """Paginate through every legacy v1 REFLECTION batch and enrich it.
 
-    Split out of :func:`reenrich` so the connection's open/close pair
-    around this loop is the only thing left in that function's own
-    ``try`` — keeping this loop's branching (fetch, per-row enrich,
+    Separate from :func:`reenrich` so the connection's open/close pair
+    around this loop is the only thing in that function's own
+    ``try`` -- keeping this loop's branching (fetch, per-row enrich,
     cursor advance, commit, termination) out of the same block that
     decides how to close the connection.
 

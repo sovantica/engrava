@@ -1,11 +1,11 @@
-"""``OpenAICompatibleProvider.embed_batch`` keeps every request inside the API's caps.
+"""``OpenAICompatibleProvider.embed_batch`` keeps each request inside the caps if each text fits.
 
-OpenAI accepts at most 2,048 inputs and 300,000 tokens in one embeddings
-request. The provider cuts a longer batch into consecutive requests, counting a
-text as its UTF-8 byte length (never fewer than its tokens), and returns the
-vectors in input order. These tests drive the provider through a fake transport
-that records every request and, when asked, refuses one over the caps the way
-the real API does. No network is used.
+The OpenAI embeddings endpoint documents limits of 2,048 inputs and 300,000
+tokens per request. The provider cuts a longer batch into consecutive requests,
+counting a text as its UTF-8 byte length (never fewer than its tokens), sends a
+single text over the token limit alone, and returns the vectors in input
+order. These tests drive the provider through a fake transport that records
+every request and, when asked, refuses one over the caps. No network is used.
 """
 
 from __future__ import annotations
@@ -299,7 +299,7 @@ async def store_with_the_api(tmp_path: Path) -> AsyncIterator[tuple[SqliteEngrav
 
 
 class TestBulkStoreOfLongTexts:
-    """A ``bulk_store`` whose texts together exceed the token cap now succeeds."""
+    """A ``bulk_store`` whose texts together exceed the token cap succeeds."""
 
     async def test_a_batch_over_the_token_cap_is_stored_with_every_vector(
         self, store_with_the_api: tuple[SqliteEngravaCore, _FakeApi]

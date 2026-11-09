@@ -1,4 +1,4 @@
-"""Tests for reflection_topk_cap + SearchConfig default retune.
+"""Tests for reflection_topk_cap + SearchConfig defaults.
 
 Covers:
 - SearchConfig defaults: reflection_boost=1.0, default_graph_weight=0.0, reflection_topk_cap=0.3
@@ -196,7 +196,7 @@ class TestSearchConfigDefaults:
         assert SearchConfig().reflection_topk_cap == pytest.approx(0.3)
 
     def test_parse_search_none_matches_defaults(self) -> None:
-        """_parse_search(None) returns SearchConfig with new defaults."""
+        """_parse_search(None) returns SearchConfig with the documented defaults."""
         cfg = _parse_search(None)
         assert cfg.reflection_boost == pytest.approx(1.0)
         assert cfg.default_graph_weight == pytest.approx(0.0)
@@ -209,7 +209,7 @@ class TestSearchConfigDefaults:
 
 
 class TestParseSearchReflectionCap:
-    """Config parsing tests for the new reflection_topk_cap field."""
+    """Config parsing tests for the reflection_topk_cap field."""
 
     def test_parse_explicit_cap(self) -> None:
         """Explicit reflection_topk_cap is wired through."""
@@ -517,8 +517,8 @@ class TestReflectionsEvictedField:
     async def test_field_defaults_zero_for_existing_consumers(self) -> None:
         """A default-constructed result exposes ``reflections_evicted == 0``.
 
-        Guards the additive, backward-compatible contract: every existing
-        constructor that omits the field sees the neutral default.
+        Guards the contract that a constructor that omits the field sees
+        the neutral default.
         """
         from engrava.domain.models.search import HybridSearchResult
 

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: Hygiene GC is left out: a pass reads every ACTIVE thought and REFLECTION first and refuses a
-#: damaged one with ``CorruptRecordError`` before it deletes anything, with or without this change.
+#: damaged one with ``CorruptRecordError`` before it deletes anything.
 _PATHS = [path for path in DELETE_PATHS if path != "hygiene_gc"]
 
 #: The damages a payload can carry that are cheap to build (not the deep-nesting ones).

@@ -83,9 +83,9 @@ def _violations_in_line(line: str) -> list[tuple[int, str]]:
 def _tracked_markdown_files() -> list[Path]:
     """Return every ``git``-tracked ``*.md`` file, in-scope ones only, sorted.
 
-    Uses ``git ls-files`` rather than a filesystem walk, so an untracked or
-    ignored local file (a draft, a scratch note) cannot fail this gate, and a
-    file ``git`` does not see cannot silently escape it either.
+    Uses ``git ls-files`` rather than a filesystem walk, so only tracked files
+    are scanned: an untracked or ignored local file (a draft, a scratch note)
+    is not, and a tracked one is.
 
     Raises:
         RuntimeError: If ``git`` reports no tracked ``*.md`` file at all, or if

@@ -322,8 +322,8 @@ class EngravaReadProtocol(Protocol):
         Returns:
             List of ``(thought_id, bm25_score)`` tuples sorted by
             relevance (higher score = more relevant).  Returns an empty
-            list when the FTS5 index is not available (backward compat
-            with databases that have not been migrated).
+            list when the FTS5 index is not available (a database that has
+            not been migrated has none).
 
         """
         ...

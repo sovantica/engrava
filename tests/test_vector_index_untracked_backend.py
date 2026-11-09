@@ -1,8 +1,8 @@
-"""A store that cannot promise a current index keeps the sqlite-vec backend it always had.
+"""A store that cannot promise a current index leaves the sqlite-vec backend untracked.
 
 Tracking the index (counting what the backend mirrors, rebuilding a stale index, binding
 sqlite-vec on a read-only open) needs a store class whose write paths all keep the index current
-and a database that carries both counters. Without either, the backend runs in legacy mode:
+and a database that carries both counters. Without either, the backend runs untracked:
 no counting, no rebuild beyond the incremental sync, NumPy on a read-only open, and searches
 that are still right. Two databases are used: one whose ladder never reached the counters, and a
 fresh one that has them, opened by a class that does not declare the capability, the way a
@@ -98,7 +98,7 @@ async def legacy_path(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[P
     return path, request.param
 
 
-class TestLegacyMode:
+class TestUntrackedBackend:
     async def test_the_backend_is_not_tracked(self, legacy_path: tuple[Path, str]) -> None:
         path, kind = legacy_path
         store = await _OPENERS[kind][1](path)
@@ -167,7 +167,7 @@ class TestLegacyMode:
     async def test_a_search_never_defers_to_numpy_on_the_counts(
         self, legacy_path: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The counts are not consulted: a behind index is still served, as before."""
+        """The counts are not consulted: a behind index is served."""
         path, kind = legacy_path
         store = await _OPENERS[kind][1](path)
         try:
@@ -226,7 +226,7 @@ class TestTrackingNeedsBothConditions:
 
 
 class TestTheIncrementalSyncIsBatched:
-    """The sync that legacy mode keeps adds the missing rows a batch at a time."""
+    """The sync an untracked backend keeps adds the missing rows a batch at a time."""
 
     async def test_rows_missing_from_the_index_are_added_in_batches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -12,7 +12,7 @@ Three stages, matching where a refusal can happen:
 * (b) a refusal by the guarded write itself is covered next to the epoch cases
   in ``test_expected_revision_epoch.py``;
 * (c) an exception escaping a ``suspend_auto_commit()`` window rolls the window
-  back as it always did, and one the caller catches keeps its earlier writes.
+  back, and one the caller catches keeps its earlier writes.
 """
 
 from __future__ import annotations

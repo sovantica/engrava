@@ -15,7 +15,7 @@ Covers:
 - Auto-cleanup cadence (check_every_n_operations)
 - ReadOnlyEngrava.cleanup_expired() blocked
 - Edge cases: None TTL, past expires_at on create, concurrent cleanup
-- Backward compat: no ttl config = identical behavior
+- No ttl config: the defaults apply
 """
 
 from __future__ import annotations
@@ -1102,12 +1102,12 @@ class TestEdgeCases:
 
 
 # =====================================================================
-# 13. Backward compatibility
+# 13. Without TTL config
 # =====================================================================
 
 
-class TestBackwardCompat:
-    """Without TTL config, behavior should be identical to pre-TTL."""
+class TestWithoutTtlConfig:
+    """Without TTL config, the defaults apply and the store works."""
 
     async def test_no_ttl_config_defaults(self) -> None:
         cfg = _parse_ttl(None)
@@ -1361,10 +1361,8 @@ class TestSqliteVecExpiredFilter:
         """The all-unresolvable case: dropping every id must not fall back to keeping them.
 
         A degenerate empty-eligible-set result must not be read as "nothing
-        to exclude, return the input unchanged" — the earlier exclusion-form
-        query had exactly that shortcut, and inverting the polarity without
-        also dropping it would silently keep every phantom hit whenever none
-        of them happened to resolve.
+        to exclude, return the input unchanged": that shortcut would silently
+        keep every phantom hit whenever none of them happened to resolve.
         """
         filtered = await store._retrieval._filter_expired_results([("t-a", 0.9), ("t-b", 0.5)])
         assert filtered == []

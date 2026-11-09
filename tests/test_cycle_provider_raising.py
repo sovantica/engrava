@@ -1,11 +1,11 @@
 """A cycle provider whose ``current_cycle()`` raises surfaces as ``CycleProviderError``.
 
-A configured provider that returns a bad value has always been refused with the typed
-``CycleProviderError``. A provider that *raises* used to send its own exception straight out
-of ``search_hybrid``, ``recall``, ``run_hygiene`` and ``consolidate``. The store now wraps an
-``Exception`` the provider raises in ``CycleProviderError`` chained to it, names only the
-provider's type in the message, and lets a ``BaseException`` that is not an ``Exception``
-(a cancellation, ``KeyboardInterrupt``, ``SystemExit``), a ``CycleProviderError`` and a
+A configured provider that returns a bad value is refused with the typed
+``CycleProviderError``, and so is one that *raises*, in ``search_hybrid``, ``recall``,
+``run_hygiene`` and ``consolidate``. The store wraps an ``Exception`` the provider
+raises in ``CycleProviderError`` chained to it, names only the provider's type in the
+message, and lets a ``BaseException`` that is not an ``Exception`` (a cancellation,
+``KeyboardInterrupt``, ``SystemExit``), a ``CycleProviderError`` and a
 ``CorruptRecordError`` the provider raised itself through unchanged.
 """
 
@@ -393,7 +393,9 @@ class TestTheProviderTypeNameIsReadSafely:
         assert type_name in str(error)
         assert _ORIGINAL_TEXT not in str(error)
 
-    async def test_an_ordinary_providers_message_is_unchanged(self, make_store: MakeStore) -> None:
+    async def test_an_ordinary_providers_message_carries_the_fixed_reason(
+        self, make_store: MakeStore
+    ) -> None:
         store = await make_store(RaisingCycleProvider(RuntimeError(_ORIGINAL_TEXT)))
 
         with pytest.raises(CycleProviderError) as raised:

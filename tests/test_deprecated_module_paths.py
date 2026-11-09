@@ -1,7 +1,8 @@
-"""The relocated modules keep their old import paths, deprecated.
+"""A module with a deprecated alias keeps resolving through that import path.
 
-Two modules left ``engrava.extensions`` for ``engrava.infrastructure``: the
-manifest discovery helper and the sqlite-vec backend.  Each old path is a
+Two modules live in ``engrava.infrastructure`` and stay importable from
+``engrava.extensions``: the manifest discovery helper and the sqlite-vec backend.
+Each old path is a
 ``sys.modules`` alias -- the very same module object, so a patch applied through
 either path is observed through the other -- and importing it emits one
 ``DeprecationWarning`` naming the new path.  ``import engrava`` itself must not
@@ -27,7 +28,7 @@ import pytest
 if TYPE_CHECKING:
     from types import ModuleType
 
-#: ``(old path, new path, a public attribute to patch)`` of every relocated module.
+#: ``(old path, new path, a public attribute to patch)`` of every module with an alias.
 _RELOCATED = {
     "discovery": (
         "engrava.extensions.discovery",

@@ -1,14 +1,12 @@
 """LifecycleService -- TTL expiry, archive and restore, invalidation and hygiene.
 
-Moved out of ``SqliteEngravaCore`` as its fourth and last first-stage
-collaborator, after the metrics collector, the schema migrator and the
-retrieval engine: the six entry points that end or reopen a record's life
+Holds the six entry points that end or reopen a record's life
 (``cleanup_expired``, ``restore_thought``, ``invalidate_thought``,
 ``invalidate_edge``, ``run_hygiene`` and ``retire_orphan_reflections``) and the
-private methods only they call. The facade keeps each entry point's exact
-signature and docstring, with a one-line body that delegates here (see
-``engrava_core.py``'s stubs) -- a caller, and an ``SqliteEngravaCore`` subclass
-overriding one of the public methods this code reaches, sees no change.
+private methods only they call. The facade keeps each entry point's signature
+and docstring, with a one-line body that delegates here (see
+``engrava_core.py``'s stubs); an ``SqliteEngravaCore`` subclass that overrides
+one of the public methods this code reaches still has its override used.
 
 These are write paths, but none of them begins, commits or rolls back a
 transaction itself: each runs inside the facade's own write-unit helpers
@@ -212,7 +210,7 @@ def _hygiene_inactive_enough(
     Fails **closed**: when all three timestamps are ``None`` (a legacy row with
     no transaction times) the age is indeterminate and the thought is protected.
     A ``min_inactivity_age_seconds`` of ``0`` disables the gate — every thought
-    passes, restoring the pre-gate behaviour.
+    passes.
 
     Args:
         thought: The candidate thought.
@@ -687,7 +685,7 @@ class LifecycleService:
                 finally:
                     # Reset before the exception (if any) leaves this block,
                     # so a nested write made by the *unwind* itself (there is
-                    # none today, but the invariant is the unit's, not this
+                    # none, but the invariant is the unit's, not this
                     # call's) never sees a stale suppression left behind.
                     _SUPPRESS_NESTED_AUTO_COMMIT.reset(suppress_token)
 
@@ -725,8 +723,8 @@ class LifecycleService:
         the *considered* set, so that the coldest thoughts (not an arbitrary
         page) are the ones selected.
         Both eligible lifecycles are walked one page at a time (mirroring the
-        orphan-reflection sweep) so no candidate is missed regardless of store
-        size. The frequency signal is not fed by these internal scans (access
+        orphan-reflection sweep), so the pool is not capped by store size. The
+        frequency signal is not fed by these internal scans (access
         tracking is suppressed for hygiene's own reads by the caller when
         appropriate).
 
@@ -736,8 +734,7 @@ class LifecycleService:
         and counted once per pass.
 
         Returns:
-            The candidate thoughts (ACTIVE then CREATED), each pool fully
-            enumerated, each thought once.
+            The candidate thoughts (ACTIVE then CREATED), each thought once.
 
         """
         candidates: list[ThoughtRecord] = []
@@ -845,8 +842,7 @@ class LifecycleService:
         and keeps those strictly below ``eviction_threshold``. The survivors are
         ordered ``eviction_score ASC, updated_cycle ASC, thought_id ASC``
         (lowest-value, oldest, id tiebreak) and truncated to
-        ``max_evictions_per_run`` — a stable set for a given store + config +
-        cycle.
+        ``max_evictions_per_run``.
 
         Protected thoughts (``pinned`` or a priority in ``protected_priorities``)
         and thoughts inside the minimum-inactivity-age window
@@ -936,7 +932,7 @@ class LifecycleService:
         ``revision`` achieves both at once.
 
         The mutation is recorded as an ordinary ``UPDATE_THOUGHT`` journal entry
-        — **no new mutation type** — with the forgetting rationale nested in the
+        -- **not a mutation type of its own** -- with the forgetting rationale nested in the
         delta under ``eviction_reason`` so the decision is reconstructable and
         stays ``verify_journal``-covered. The journal ``after`` is reconstructed
         with :meth:`ThoughtRecord._evolve_unchecked` (as TTL archival does),
@@ -1207,7 +1203,7 @@ class LifecycleService:
           ``archived_at IS NULL`` (archived before the column existed): its
           real-time age is unknowable, so the irreversible stage never reaps it.
           Setting ``gc_restore_window_seconds = 0`` omits this predicate entirely
-          (cycle-only, backward-compatible with the pre-wall-clock behaviour).
+          (cycle-only).
 
         Requiring the **additional** window can only ever *shrink* the eligible
         **candidate** pool (the monotone-safe property): before the cap, the set
@@ -1217,8 +1213,8 @@ class LifecycleService:
         deterministic ``ORDER BY … LIMIT`` top-N may instead reap a *different*
         genuinely-eligible row (one that a freed young/legacy slot lets surface) —
         a benign rate-limit reshuffle, never a row that fails either window. The
-        per-candidate safety invariant (nothing is reaped that is not past both
-        windows) always holds; the whole-set subset relation holds when the cap is
+        per-candidate safety invariant (nothing is reaped that is not past each active
+        window) holds; the whole-set subset relation holds when the cap is
         non-binding, exactly mirroring the archive-stage minimum-inactivity gate.
 
         Args:
@@ -1249,7 +1245,7 @@ class LifecycleService:
         # Wall-clock restore window (in addition to the cycle window). When
         # disabled (``gc_restore_window_seconds == 0``) the predicate is omitted,
         # so a hygiene-archived row with ``archived_at IS NULL`` stays cycle-only
-        # eligible (the pre-wall-clock behaviour the operator opted back into);
+        # eligible (the operator opted back into the cycle-only rule);
         # when active, ``archived_at IS NOT NULL`` makes a NULL-stamped legacy row
         # fail closed.
         wall_clock_clause = ""
@@ -1347,9 +1343,9 @@ class LifecycleService:
     async def _is_retirable_orphan(self, reflection_id: str, policy: HygienePolicyConfig) -> bool:
         """Decide whether one candidate REFLECTION should be retired right now.
 
-        Split out of :meth:`retire_orphan_reflections` to keep that method's
-        own branch count within the linter's complexity budget while
-        preserving every check it documents: the 100%-no-live-source rule, the
+        Called by :meth:`retire_orphan_reflections`, which stays within the
+        linter's complexity budget this way; it carries every check that
+        method documents: the 100%-no-live-source rule, the
         dreaming-sourced deleted-edges rule, and the protection check -- see
         that method's docstring for the full rationale of each.
 

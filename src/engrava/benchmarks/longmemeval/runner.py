@@ -17,7 +17,7 @@ Semantics:
 * **Dreaming** — one consolidation cycle after ingestion when
   ``dreaming_enabled=True``; the configuration comes from
   :func:`_build_longmemeval_config` (the binding values are pinned in
-  this module; calibration runs may refine them).
+  this module).
 * **Hygiene (forgetting)** — one Memory Hygiene pass after ingestion (and
   after dreaming, when both are on) when ``hygiene_enabled=True``, so cold
   thoughts are *archived* before the question is answered. The pass is
@@ -29,8 +29,8 @@ Semantics:
 * **Retrieval** — single ``search_hybrid`` query with the natural-
   language question; ``top_k`` defaults to 5 (matches the synthetic
   benchmark).
-* **Scoring** — substring (default) or cosine via the
-  :mod:`evaluate` module. The LLM mode is wired in C3.
+* **Scoring** -- substring (default), cosine, or ``llm`` with a caller-supplied
+  judge client, via the :mod:`evaluate` module.
 
 The asynchronous core is :func:`run_longmemeval`; the synchronous
 convenience wrapper :func:`run_longmemeval_sync` mirrors the synthetic
@@ -106,8 +106,8 @@ DEFAULT_HYGIENE_EVICTION_THRESHOLD = 0.20
 #: make the forgetting arm an unconditional no-op on a synthetic same-time,
 #: never-queried ingest. ``action_outcome`` is deliberately chosen because it is
 #: *not* one of the hygiene keep-score signals, so opening the access-gate with it
-#: leaves every keep-score (and therefore the archived set) byte-identical to the
-#: pre-guard cycle-driven ranking the benchmark is designed to probe.
+#: leaves every keep-score (and therefore the archived set) as the cycle-driven
+#: ranking the benchmark is designed to probe produces it.
 _BENCHMARK_TURN_OUTCOME_SCORE = 1.0
 
 EvalMode = Literal["substring", "cosine", "llm"]
@@ -180,10 +180,7 @@ class LongMemEvalResults:
 def _build_longmemeval_config() -> tuple[DreamingConfig, SearchConfig]:
     """Return the binding (DreamingConfig, SearchConfig) pair for the harness.
 
-    These defaults are smaller than the synthetic benchmark's tune —
-    each LongMemEval question has a self-contained haystack of roughly
-    50-200 turns, well below the synthetic corpus size of ~2k thoughts.
-    Final values will be re-calibrated after the first real-data run.
+    The binding values are the ones set below.
     """
     dreaming = DreamingConfig(
         enabled=True,
@@ -438,19 +435,18 @@ def _db_uri_for_question(
     question_id: str,
     db_dir: Path | None,
 ) -> str:
-    """Return a fresh per-question database name.
+    """Return a per-question database name.
 
-    LongMemEval forbids cross-question state. When ``db_dir`` is
-    ``None`` every question runs in its own ``:memory:`` database. When
-    ``db_dir`` is set, each question gets its own file inside that
-    directory (one DB file per question) so on-disk runs cannot leak
-    haystack content across questions either.
+    When ``db_dir`` is ``None`` every question runs in its own ``:memory:``
+    database. When ``db_dir`` is set, each question gets its own file inside
+    that directory, named from the question id.
 
-    Filenames combine a human-readable sanitised prefix with a short
-    SHA-256 hash of the original ``question_id``. The hash guarantees
-    bijective mapping even when the sanitiser collapses distinct IDs
-    to the same readable prefix (e.g. ``"a/b"`` and ``"a:b"`` would
-    both sanitise to ``a_b`` but their hashes differ).
+    Filenames combine a human-readable sanitised prefix with the first 12
+    hexadecimal characters of the SHA-256 hash of the original
+    ``question_id``. The hash tells apart IDs that the sanitiser maps to the
+    same readable prefix (e.g. ``"a/b"`` and ``"a:b"`` both sanitise to
+    ``a_b`` but their hashes differ) and makes a collision unlikely; the
+    function does not check for one.
 
     Args:
         question_id: Stable identifier from the dataset.

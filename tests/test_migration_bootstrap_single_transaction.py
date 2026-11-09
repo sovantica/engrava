@@ -1,8 +1,8 @@
 """A fresh bootstrap is one write transaction built from the statements of the script.
 
-``schema_core.sql`` used to run through ``executescript``, which commits before
+``schema_core.sql`` is not run through ``executescript``, which commits before
 it runs and as it goes, so it could not join a transaction taken to decide
-whether to bootstrap at all. The bootstrap now splits the script into its
+whether to bootstrap at all. The bootstrap splits the script into its
 statements and runs them in a single ``BEGIN IMMEDIATE`` transaction whose last
 statement is the version stamp. These tests pin what that must keep: the schema
 is the one the script declares, everything lands in one transaction, and a

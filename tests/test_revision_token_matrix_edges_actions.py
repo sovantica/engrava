@@ -10,7 +10,7 @@ with the token it holds. Whether that write is accepted is the contract:
   (in any accepted spelling) leave it valid: no ``UPDATE`` runs, though the
   edge calls still append a journal entry when journaling is on;
 * deleting the thought an edge or action hangs on (a cascade) removes the row,
-  so the next write raises today's not-found error, or ``StaleDataError`` if
+  so the next write raises the not-found error, or ``StaleDataError`` if
   the delete lands after the write's own read;
 * ``engrava restore`` into the same database makes the token stale through the
   epoch. That row is pinned in ``test_expected_revision_edges_actions_epoch.py``,

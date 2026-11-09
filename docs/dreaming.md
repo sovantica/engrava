@@ -309,8 +309,8 @@ The remaining caps operate at different stages:
   [scope partition](#one-scope-at-a-time);
 - `max_promoted_per_run` (default `20`) limits writes in one promotion phase, in
   each scope partition;
-- `max_p1_fraction` (default `0.05`) limits the P1 population of each scope
-  partition (the whole corpus when only the default scope is used);
+- `max_p1_fraction` (default `0.05`) caps P1 promotions per scope partition at that fraction
+  of its size (at least one) less its existing P1 count, and never demotes a P1;
 - `min_cluster_size` / `max_cluster_size` (defaults `3` / `200`) reject clusters
   that are too small or too broad, but not symmetrically: `max_cluster_size`
   is applied once, to the **raw** cluster, before eligibility filtering; only

@@ -1,14 +1,13 @@
-"""Schema-fingerprint baseline, captured at the base before any collaborator move.
+"""Schema-fingerprint baseline for every core schema version.
 
 For every historical core schema version (2 through 21) plus a fresh bootstrap
 at head, ``ensure_schema`` is run to completion and the resulting
 ``PRAGMA user_version`` and the sorted, whitespace-normalised ``sqlite_master``
 rows are recorded. This does not assert fresh-equals-migrated structural
 parity -- ``tests/test_migration_upgrade_chains.py`` already owns that
-property -- it is a pure regression baseline: the collaborator extractions in
-this programme touch retrieval, lifecycle and metrics code, never schema DDL
-or the migration registry, so this fingerprint must come out identical before
-and after every one of them.
+property -- it is a pure regression baseline: a change to retrieval, lifecycle or
+metrics code must not touch schema DDL or the migration registry, so this
+fingerprint stays identical.
 """
 
 from __future__ import annotations
@@ -53,8 +52,8 @@ async def _fingerprint_for(seed: int | None) -> dict[str, object]:
 
 
 @pytest.mark.parametrize("seed", _SEED_VERSIONS, ids=lambda s: "fresh" if s is None else str(s))
-async def test_schema_fingerprint_matches_the_base_baseline(seed: int | None) -> None:
-    """``ensure_schema``'s resulting shape at this seed matches the base baseline.
+async def test_schema_fingerprint_matches_the_recorded_baseline(seed: int | None) -> None:
+    """``ensure_schema``'s resulting shape at this seed matches the recorded baseline.
 
     A planted mutation this test must catch: change one
     index definition in a migration step -- the normalised ``sqlite_master``
@@ -64,7 +63,7 @@ async def test_schema_fingerprint_matches_the_base_baseline(seed: int | None) ->
     checked_in = json.loads(_DATA_PATH.read_text(encoding="utf-8"))
     live = await _fingerprint_for(seed)
     assert live == checked_in[str(seed)], (
-        f"schema fingerprint at seed={seed!r} drifted from the base baseline; "
+        f"schema fingerprint at seed={seed!r} drifted from the recorded baseline; "
         "if this is an intended schema/migration change, regenerate "
         "tests/core_split/data/schema_fingerprint.json"
     )

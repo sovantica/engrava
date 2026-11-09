@@ -56,16 +56,16 @@ class OpenAICompatibleProvider:
         max_inputs_per_request: The most texts ``embed_batch`` sends in one
             request; a longer batch is split into several requests and the
             vectors come back in input order. Keyword-only; at least ``1``;
-            defaults to ``2048``, the OpenAI limit.
+            defaults to ``2048``, the limit OpenAI documents.
         max_tokens_per_request: The most tokens ``embed_batch`` sends in one
             request. A text counts as its UTF-8 byte length, which is never
             fewer than its tokens for a byte-level tokenizer (every token
             covers at least one byte), so a request built from texts that each
             fit stays under the endpoint's cap. The price is more requests
-            than a tokenizer-exact count would make: about four times as many
-            for English text. A single text above the cap is sent alone, and
-            the endpoint's own error surfaces. Keyword-only; at least ``1``;
-            defaults to ``300000``, the OpenAI limit.
+            than a tokenizer-exact count would make. A single text above the
+            cap is sent alone, and the endpoint's own error surfaces.
+            Keyword-only; at least ``1``; defaults to ``300000``, the limit
+            OpenAI documents.
         timeout: The ``httpx`` timeout, in seconds, of the client this provider
             builds. Keyword-only; defaults to ``60.0``. It is a *phase*
             timeout (connect, read, write and pool each; the read timeout
@@ -210,7 +210,8 @@ class OpenAICompatibleProvider:
         A batch that exceeds ``max_inputs_per_request`` texts or
         ``max_tokens_per_request`` tokens (see the class docstring for how a
         text is counted) is split into consecutive requests, each within both
-        limits and each retried on its own. The vectors come back in input
+        limits and each retried on its own; a single text over the token limit
+        is the exception and is sent alone. The vectors come back in input
         order. An empty batch sends no request.
 
         Args:
@@ -230,8 +231,9 @@ class OpenAICompatibleProvider:
         return vectors
 
     def _split_into_requests(self, texts: list[str]) -> list[list[str]]:
-        """Cut a batch into consecutive requests that each fit both limits.
+        """Cut a batch into consecutive requests, each within both limits.
 
+        A single text over the token limit is the exception: it is sent alone.
         Packs the texts in order, closing a request when the next text would
         take it over ``max_inputs_per_request`` texts or
         ``max_tokens_per_request`` tokens. A text above the token limit on its

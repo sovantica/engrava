@@ -7,7 +7,7 @@ Pins, beyond the semantics (``tests/test_valid_time_oracle.py``):
   offsets count in the filtered sequence, and the count equals the length of that
   sequence;
 * it combines with every existing listing filter by ``AND``: rows matching both, only
-  the new predicate and only the existing one are told apart;
+  the valid-time predicate and only the other one are told apart;
 * the read-only view and the read protocol carry the keyword, and the view forwards it.
 """
 

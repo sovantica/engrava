@@ -372,7 +372,7 @@ class TestStoreEmbeddingRefusesAWrongWidth:
     async def test_a_centroid_of_the_declared_width_is_stored_without_an_identity(
         self, tmp_path: Path, opened: list[SqliteEngravaCore], backend: str
     ) -> None:
-        """Control: a full-width centroid is stored and, as before, locks nothing."""
+        """Control: a full-width centroid is stored and locks nothing."""
         store = await _open(tmp_path, backend=backend, provider=_Provider())
         opened.append(store)
         await store.create_thought(_thought("reflection-1"))
@@ -948,7 +948,7 @@ class TestAWrongSizedBatchIsAProviderContractFailure:
 
         assert vectors == [[0.5] * _DECLARED] * 3
 
-    def test_the_absent_member_form_of_the_error_is_unchanged(self) -> None:
+    def test_the_absent_member_form_of_the_error_names_the_member(self) -> None:
         error = EmbeddingProviderContractError(provider_class="MyProvider", member="dimension")
 
         assert (error.expected_count, error.returned_count) == (None, None)
@@ -956,7 +956,7 @@ class TestAWrongSizedBatchIsAProviderContractFailure:
             error
         )
 
-    def test_the_query_form_of_the_dimension_error_is_unchanged(self) -> None:
+    def test_the_query_form_of_the_dimension_error_has_no_thought_id(self) -> None:
         error = VectorDimensionMismatchError(expected=384, actual=383)
 
         assert error.thought_id is None

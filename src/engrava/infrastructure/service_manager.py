@@ -127,8 +127,8 @@ class EngravaManager:
             ``base_config.database_path``) and the embedding config is
             resolved per service (see ``_resolve_embedding_config``) rather
             than taken from ``base_config.embeddings`` directly. ``None``
-            (the default) keeps a service's store exactly as before —
-            PRAGMAs, embeddings and the vector backend only.
+            (the default) builds a service's store from PRAGMAs, embeddings
+            and the vector backend only.
         embedding_provider_factory: Optional factory called with a service
             name to supply that service's embedding provider object
             directly, instead of one resolved from configuration. Takes
@@ -338,7 +338,7 @@ class EngravaManager:
         """Read a service database's stamped ``user_version`` without migrating it.
 
         Returns ``None`` when the service has no database file yet — there is
-        nothing to peek, and a fresh service is always bootstrapped to head by
+        nothing to peek, and a fresh service is bootstrapped to head by
         the ordinary :meth:`get_store` path. A plain ``PRAGMA`` read on a
         throwaway connection, never routed through ``ensure_schema``, so a
         caller applying its own schema-version gate can decide whether to
@@ -555,12 +555,13 @@ class EngravaManager:
         inserting into ``_stores`` mid-loop cannot raise
         ``RuntimeError: dictionary changed size during iteration``.
 
-        A cancellation while closing one store must not abandon the rest:
+        A ``CancelledError`` from ``store.close()`` does not stop the loop:
         ``store.close()`` waits for its physical close, up to its own bound,
         before it re-raises a ``CancelledError`` from an in-flight
-        cancellation (see its own docstring). The loop catches a
-        ``CancelledError`` from ``store.close()``, keeps the last one it
-        caught, and raises it after the loop.
+        cancellation (see its own docstring). The loop catches it, keeps the
+        last one it caught, and raises it after the loop. A
+        ``KeyboardInterrupt`` or ``SystemExit`` from ``store.close()`` is not
+        caught and ends the loop.
 
         A cancellation while this method waits on a creation from its
         snapshot is handled the same way. It keeps waiting until that
@@ -622,8 +623,8 @@ class EngravaManager:
         """Create a manager from a ``ServicesConfig`` or a full ``EngravaConfig``.
 
         Args:
-            config: Either a ``ServicesConfig`` (today's behaviour, unchanged:
-                only per-service embedding overrides reach a built store), or
+            config: Either a ``ServicesConfig`` (only per-service embedding
+                overrides reach a built store), or
                 a full ``EngravaConfig`` whose ``services`` is set. The latter
                 is passed through as this manager's ``base_config``, so every
                 store it builds gets the same wiring
@@ -733,8 +734,8 @@ class EngravaManager:
         embedding provider. When ``base_config`` is set on this manager, the
         store is instead built with that configuration's full wiring — see
         :meth:`_create_configured_store`; everything below this point is the
-        unchanged, PRAGMAs-and-embeddings-only path a manager without
-        ``base_config`` has always used.
+        PRAGMAs-and-embeddings-only path a manager without ``base_config``
+        uses.
 
         Args:
             service_name: Service identifier.
@@ -828,7 +829,7 @@ class EngravaManager:
             # from ``BaseException``, and a cancellation during any await
             # above (most likely at shutdown, exactly when things get
             # cancelled) must close ``db`` exactly like an ordinary failure
-            # does — otherwise it leaks aiosqlite's non-daemon connection
+            # does -- otherwise it leaks aiosqlite's connection
             # worker thread just as an uncaught ``DatabaseError`` would.
             # Routed through ``_close_quietly`` rather than a direct
             # ``await db.close()`` so a failure in the close itself cannot
@@ -978,7 +979,7 @@ class EngravaManager:
         not wait for ``self._lock``, since that wait would be a suspension
         point. It does not need the lock either. The lock keeps one holder's
         check-and-update of the two dicts from interleaving with another's,
-        and a step with no await in it cannot interleave with anything. The
+        and a step with no await in it cannot interleave with another task of the same loop. The
         one holder that suspends under the lock, ``delete_service`` across
         its close and unlink, has already found no creation of its name
         registered and keeps any from registering, so it has no entry for

@@ -1,8 +1,7 @@
 """``--top-k`` of the two benchmark command lines is a positive integer.
 
-A zero or negative value used to pass argparse's plain ``int`` and travel into
-the retrieval call, where it ended as a library traceback (or, before the store
-refused such values, as a silently wrong result). It is now a usage error: a
+A zero or negative value is a usage error, not a value that argparse's plain ``int``
+passes on into the retrieval call, where it would end as a library traceback: a
 one-line message on stderr and exit code 2.
 """
 
@@ -69,7 +68,7 @@ class TestTopKIsAPositiveInteger:
     ) -> None:
         assert parse(["--top-k", str(value)]).top_k == value
 
-    def test_the_default_is_unchanged(self, parse: Callable[[list[str]], Any]) -> None:
+    def test_the_default_top_k_is_five(self, parse: Callable[[list[str]], Any]) -> None:
         assert parse([]).top_k == 5
 
 

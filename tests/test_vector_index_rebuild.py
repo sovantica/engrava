@@ -393,7 +393,7 @@ class TestNoPrematurePublication:
         first = await open_core(path, backend="numpy")
         await store_vectors(first, {"t1": AXIS_X, "t2": AXIS_Y, "t3": AXIS_Z})
         await first._db.execute("PRAGMA journal_mode=WAL")
-        # The round-one failure state: the counts agree and the table is missing.
+        # The counts agree and the table is missing.
         await first._db.execute(
             "UPDATE _metadata SET value = (SELECT value FROM _metadata "
             "WHERE key = 'embedding_generation') WHERE key = 'vector_index_generation'"
@@ -433,7 +433,7 @@ class TestADatabaseMigratedFromTheOldHeadRebuildsOnce:
         await _seed_legacy_rows(legacy)  # thought t-1 owns a vector at (0.1, 0.2, 0.3)
         assert await load_sqlite_vec(legacy)
         # An index written by an older build: a vector at the carrier's rowid that is not the
-        # carrier's own, which the old sync, comparing rowids only, would have kept.
+        # carrier's own, which a sync comparing rowids only would keep.
         await legacy.execute(
             "CREATE VIRTUAL TABLE embedding_vec USING vec0(embedding float[3] "
             "distance_metric=cosine)"

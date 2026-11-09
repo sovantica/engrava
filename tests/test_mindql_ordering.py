@@ -1,8 +1,8 @@
 """MindQL ``FIND`` ordering: the id tiebreak and the wall-time columns.
 
-A ``FIND`` without ``ORDER BY`` used to return rows in whatever order SQLite
-chose, and a ``FIND`` over rows tied on its sort key could not be paged
-deterministically. This module pins, for every table MindQL can read:
+A ``FIND`` without ``ORDER BY`` must not return rows in whatever order SQLite
+chose, and a ``FIND`` over rows tied on its sort key must page deterministically.
+This module pins, for every table MindQL can read:
 
 * a ``FIND`` with no ``ORDER BY`` returns its rows by id, descending;
 * a ``FIND`` over rows tied on its ``ORDER BY`` key pages with ``LIMIT`` and
@@ -414,7 +414,7 @@ class TestWallTimeColumns:
         assert second == ["w-q", "w-m"]
         assert third == ["w-a"]
 
-    async def test_a_count_over_the_new_columns_runs(self, store: SqliteEngravaCore) -> None:
+    async def test_a_count_over_the_wall_time_columns_runs(self, store: SqliteEngravaCore) -> None:
         await _seed_wall_times(store)
 
         result = await store.execute_mindql(

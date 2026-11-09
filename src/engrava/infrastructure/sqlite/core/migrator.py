@@ -1,12 +1,10 @@
 """CoreSchemaMigrator -- schema bootstrap and the ordered core-migration ladder.
 
-Moved out of ``SqliteEngravaCore`` as its second collaborator: creating the
-core schema on a fresh database, upgrading an existing one through the
-ordered migration registry, and every postcondition check and DDL helper
-those steps use. The migrator has no outbound call into the rest of the
-facade beyond reading ``core._db`` and the open's contention budget
-(``core._open_budget``), which is what let this whole block move in one piece
-with the least risk.
+Creates the core schema on a fresh database, upgrades an existing one through
+the ordered migration registry, and holds every postcondition check and DDL
+helper those steps use. The migrator makes no outbound call into the rest of
+the facade beyond reading ``core._db`` and the open's contention budget
+(``core._open_budget``).
 
 Unlike every other collaborator, it keeps its own DDL transactions rather
 than going through the facade's write-lock machinery -- schema creation and
@@ -147,8 +145,8 @@ class CoreSchemaMigrator:
     async def ensure_core(self) -> None:
         """Create the core schema on a fresh database, or upgrade an existing one.
 
-        The version-dispatch half of what ``SqliteEngravaCore.ensure_schema``
-        used to do in one body: read the stamped ``user_version``, bootstrap a
+        The version-dispatch half of ``SqliteEngravaCore.ensure_schema``: read the
+        stamped ``user_version``, bootstrap a
         sub-floor database from ``schema_core.sql`` (refusing a populated one
         or one whose existing tables predate this build's shape), refuse a
         database stamped newer than this build's head version, or otherwise
@@ -309,9 +307,9 @@ class CoreSchemaMigrator:
         This is the **single source of truth** for the core upgrade order:
         each entry maps the ``user_version`` a step reaches to the coroutine
         that applies it. :meth:`_run_pending_core_migrations` walks it from the
-        database's current version, so adding a future migration is one new
-        entry here plus its ``_migrate_core_*`` method — never an edit to every
-        historical path.
+        database's current version, so adding a migration is one new entry
+        here plus its ``_migrate_core_*`` method, never an edit to every
+        upgrade path.
 
         The registry is rebuilt per call from bound method references so a
         monkeypatched migration (used by the schema-drift regression test)
@@ -478,7 +476,7 @@ class CoreSchemaMigrator:
         see :class:`SchemaVersionError`). Checked as row presence, not mere
         table existence. This build's bootstrap runs in one write transaction
         with the version stamp last, so a failure leaves nothing behind; its
-        script is no longer pure DDL either, since it seeds the two vector index
+        script is not pure DDL either, since it seeds the two vector index
         counters in ``_metadata``. The row check still matters for a file an
         **older** build left behind: that build's bootstrap committed as it went,
         so one interrupted partway through kept empty table / index / trigger
@@ -1078,8 +1076,8 @@ class CoreSchemaMigrator:
         """Roll back the (normally no-op) transaction and restore the pragma.
 
         The cleanup half of the ``else`` (success) branch of
-        :meth:`_run_foreign_key_step`, split out to keep that method's branch
-        count down. Issued UNCONDITIONALLY: the caller
+        :meth:`_run_foreign_key_step`, kept separate to hold that method's
+        branch count down. Issued UNCONDITIONALLY: the caller
         does not gate this on ``in_transaction``, since that flag is read
         straight off the connection and can be stale relative to a statement
         still queued in aiosqlite's worker, which could skip a rollback that
@@ -1104,9 +1102,9 @@ class CoreSchemaMigrator:
         principle escape the helper) so the ``finally`` beneath it still runs
         either way.
 
-        Both steps are attempted no matter what either one raises -- that
-        much holds unconditionally, guaranteed by the ``finally`` above, not
-        merely by ``_run_cleanup_step_quietly``'s own convention. What
+        Both steps are attempted whatever either one raises: the ``finally``
+        above does not depend on ``_run_cleanup_step_quietly``'s own
+        convention. What
         happens to the two exceptions differs by case, and not every case
         gets the same treatment:
 
@@ -1671,7 +1669,7 @@ class CoreSchemaMigrator:
         Second, the stored values in the timestamp columns the shared validator
         covers that are not already in the canonical shape are read once, and
         each one that can be read as an instant is rewritten into the canonical
-        UTC form that validator now returns — see
+        UTC form that validator returns -- see
         :meth:`_normalise_stored_timestamps`. That second part
         changes row values only, never a table's shape, so it does not need a
         schema version of its own.
@@ -1749,15 +1747,15 @@ class CoreSchemaMigrator:
         ids in the direction of the tiebreak and a backward scan serves the
         ascending orders. ``lifecycle_status`` and ``expires_at`` follow the id:
         a listing applies the expiry predicate by default and often a status, and
-        SQLite tests both on the index entry, so a row it rejects costs no lookup
+        SQLite can test both on the index entry, so a row it rejects costs no lookup
         in the table. The two single-column indexes stay: a count over a
         cycle range, the type metrics and the scan for a source within a type read
-        them, narrower and in row order, several times faster than they would read
-        the wider composite indexes (a count over a type is covered by a composite
-        index and reads no table row at all). ``idx_thought_type`` is dropped and
+        them, narrower and in row order, where the wider composite indexes are not
+        (a count over a type is covered by a composite index and reads no table
+        row at all). ``idx_thought_type`` is dropped and
         created again after the composite ones as a safeguard: SQLite takes the
         index created last when two cost the same, and the scan of a source within
-        a type is several times slower through a composite index. The composite
+        a type reads the table in id order through a composite index. The composite
         indexes are wider, so the narrow one costs less whatever the order on the
         builds tested, and the order covers a build whose estimate ties. A migrated
         database then plans like a fresh one, whose schema creates it last. The
@@ -1771,17 +1769,17 @@ class CoreSchemaMigrator:
 
         **Edge type.** Changes no table or row. ``edge.edge_type`` is free text
         with no list of values in the schema, so a database written at core-21
-        already stores the new type; the version is what vouches for it. It
+        already stores ``SUPERSEDES`` edges; the version is what vouches for it. It
         exists for the older builds: a 0.7.x build reads an edge's type as one of
         the seven members it knows and fails on the first edge it reads with
         another, so stamping 22 makes such a build refuse the database up front
         (``SchemaVersionError``, reason ``newer_than_head``) instead.
 
-        What the stamp vouches for is that this database can store the new type,
+        What the stamp vouches for is that this database can store ``SUPERSEDES``,
         so the postcondition checks the one thing in a declaration that could
         stop it: a ``CHECK`` constraint on ``edge_type``. No build has shipped
         one. A database that carries one is refused, with the version left at
-        21, rather than stamped over a table the new verb could not write to.
+        21, rather than stamped over a table a ``SUPERSEDES`` write could not use.
 
         An ``edge`` table absent in a partial bootstrap (a thought-only
         database) is skipped, as every earlier edge step skips it: the base DDL
@@ -1923,15 +1921,14 @@ class CoreSchemaMigrator:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
         """Rewrite stored timestamps without the canonical shape into the canonical UTC form.
 
-        Before core-21 the shared validator returned a naive timestamp exactly
-        as the caller wrote it, so a v20 database can hold values such as
-        ``2026-01-02 03:04:05``, ``20260102T030405`` or ``2026-W01-5`` in a
+        A v20 database can hold naive timestamps as the caller wrote them, such as
+        ``2026-01-02 03:04:05``, ``20260102T030405`` or ``2026-W01-5``, in a
         column the store compares as TEXT — against
         ``datetime.now(UTC).isoformat()`` for expiry, against MindQL literals for
         valid time. Such a value sorts in the wrong place: a space separator
         makes a still-live row read as expired, basic format or a week date
         makes an expired one read as live. This rewrites each of them that can
-        be read as an instant into the form the validator returns now (a naive
+        be read as an instant into the form the validator returns (a naive
         value is read as UTC), so it orders by its instant.
 
         Covers the columns in :data:`_CANONICAL_TIMESTAMP_COLUMNS`. Only rows
@@ -2498,7 +2495,7 @@ class CoreSchemaMigrator:
         Runs before FK enablement so the constraint can be added
         without rejecting existing-but-invalid data. Counts of removed
         rows are intentionally not surfaced: orphans are bugs by
-        definition and the migration runs once in pre-publish. Tables
+        definition and the migration runs once. Tables
         absent from a partial bootstrap are skipped.
         """
         if await self._table_exists("edge"):

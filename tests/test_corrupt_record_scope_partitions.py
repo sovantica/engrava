@@ -5,7 +5,7 @@ in Python to learn a scope: discovery (``scope_partitions``) for the rows SQL do
 certify, the orphan sweep for each reflection and each source it was consolidated from,
 and the centroid rebind for the same. A document that cannot become metadata is a damaged
 record, not a scope: each of them raises ``CorruptRecordError`` naming the thought, never
-the stored text, where they used to give it the malformed key and skip it in silence.
+the stored text, rather than giving it the malformed key and skipping it in silence.
 
 * Discovery: a malformed document and an undecodable one, stored as TEXT that SQL does not
   certify and as a BLOB, in a UTF-8 and a UTF-16 database. A decodable scope outside the

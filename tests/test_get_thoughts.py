@@ -806,10 +806,10 @@ class TestProtocolAndView:
             stored.parameters["thought_ids"].annotation
         )
 
-    def test_a_structural_implementer_without_the_read_no_longer_satisfies_the_protocol(
+    def test_a_structural_implementer_without_the_read_does_not_satisfy_the_protocol(
         self,
     ) -> None:
-        """The cost the addition carries: ``runtime_checkable`` matches on member names."""
+        """A ``runtime_checkable`` protocol requires every declared member."""
         members = {
             name: (lambda _self, *_args, **_kwargs: None)
             for name in dir(EngravaReadProtocol)
@@ -861,7 +861,7 @@ _REPO = Path(__file__).resolve().parent.parent
 
 
 class TestDocs:
-    """The documentation shows the batch read where the loop used to be, and states its contract."""
+    """The documentation shows the batch read in place of a loop, and states its contract."""
 
     def test_the_readme_example_hydrates_its_hits_with_get_thoughts(self) -> None:
         readme = (_REPO / "README.md").read_text(encoding="utf-8")

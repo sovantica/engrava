@@ -29,21 +29,20 @@ started its bound at ``holding`` could commit before the contender ever called,
 and the contender's elapsed time, measured from its own ``t0``, would then fall
 short of the bound for a reason that has nothing to do with the code under
 test. The contender sets ``t0`` before it sets ``about_to_call``, and its delete
-cannot finish before the holder commits, so its elapsed time is at least
-``_READ_DONE_TIMEOUT_SECONDS`` whatever the host does. If the holder's wait for
+waits for the holder's commit, so its elapsed time is at least
+``_READ_DONE_TIMEOUT_SECONDS``. If the holder's wait for
 ``about_to_call`` times out, it sets ``rendezvous_failed`` and commits, and the
 test fails on that event instead of trusting a result the rendezvous never
 guaranteed.
 
-The contender's ``BEGIN IMMEDIATE`` cannot succeed until the holder's own
-commit releases the write lock, and that same read cannot run until
-``BEGIN IMMEDIATE`` has succeeded. ``read_done`` can therefore *never* arrive
-before the holder commits: not "is unlikely to", structurally cannot, since
-the read it guards is provably downstream of the lock release. The holder's
-bounded wait always elapses in full, the before-image the contender then
-captures is the holder's own edit, and the holder's own recorded "did it
-arrive" answer is always ``False`` -- and the fact of that ``False`` is
-itself part of what the test below pins, not an incidental side effect.
+The contender's ``BEGIN IMMEDIATE`` waits for the write lock the holder
+holds, and the read it guards runs only after ``BEGIN IMMEDIATE`` has
+succeeded, so ``read_done`` is expected to arrive after the holder commits.
+The holder's bounded wait therefore elapses in full, the before-image the
+contender then captures is the holder's own edit, and the holder's own
+recorded "did it arrive" answer is ``False`` -- and the fact of that
+``False`` is itself part of what the test below pins, not an incidental side
+effect.
 
 **The read's order is also asserted directly.** ``read_done_arrived`` only
 catches an early read that happens during the holder's wait; a contender that
@@ -81,15 +80,14 @@ if TYPE_CHECKING:
     from engrava import SqliteEngravaCore
 
 #: Bound on the holder's own wait for ``read_done`` before it commits
-#: regardless of whether it arrived -- see :func:`_holder`. This always
-#: elapses in full: the contender's own ``BEGIN IMMEDIATE`` cannot even begin
-#: its read until this commit releases the write lock, so ``read_done``
-#: cannot arrive first -- see the module docstring.
+#: regardless of whether it arrived -- see :func:`_holder`. It is expected to
+#: elapse in full: the contender's own ``BEGIN IMMEDIATE`` waits for the write
+#: lock this commit releases before its read runs -- see the module docstring.
 _READ_DONE_TIMEOUT_SECONDS = 1.0
 
 #: The contender's own ``PRAGMA busy_timeout``, comfortably above
-#: ``_READ_DONE_TIMEOUT_SECONDS`` so a correctly-waiting contender always
-#: has margin left.
+#: ``_READ_DONE_TIMEOUT_SECONDS``, to leave a correctly-waiting contender
+#: margin.
 _CONTENDER_BUSY_TIMEOUT_MS = 5000
 
 #: Floor on a successful contender's elapsed time -- comfortably below
@@ -218,10 +216,10 @@ def _holder(  # noqa: PLR0917 - multiprocessing.Process passes `args` positional
     wait ends, whether ``read_done`` arrived or not. The lock is taken well
     before the contender has spawned, imported and connected, so a bound
     that started at ``holding`` could end before the contender calls. See
-    the module docstring for why the second bound always elapses in full: the
-    contender's read this signal guards cannot run before this very commit
-    releases the write lock it is waiting on, so there is nothing racy about
-    always using the whole budget.
+    the module docstring for why the second bound is expected to elapse in
+    full: the contender's read this signal guards runs after the write lock it
+    is waiting on is released by this very commit, so using the whole budget
+    is not racy.
 
     If the wait for ``about_to_call`` times out, this sets
     ``rendezvous_failed`` and commits at once, without the second wait: the
@@ -621,9 +619,8 @@ def test_delete_journals_the_row_the_holder_left_not_a_stale_snapshot(
     carries the holder's edit, not the seed value. Second -- and this is what
     makes the first assertion trustworthy rather than assumed -- whether the
     holder's own wait for ``read_done`` actually saw it arrive before
-    committing. Structurally it cannot: the read that sets ``read_done`` is
-    downstream of the very commit the holder is waiting to make, so
-    ``read_done_arrived`` is always ``False``. A ``True`` there would mean the
+    committing. It is expected to be ``False``: the read that sets ``read_done``
+    runs after the very commit the holder is waiting to make. A ``True`` there would mean the
     before-image read ran while the holder still held the lock. Third, the
     read's order itself: the connection is inside a transaction when the
     first matching read starts, so a read moved before ``BEGIN IMMEDIATE`` is

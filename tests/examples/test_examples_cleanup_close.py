@@ -34,8 +34,8 @@ def _install_failing_close_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, int
     Returns a mutable counter dict so the caller can assert the close was
     actually attempted (a regression that drops the cleanup close entirely
     would also let the original exception escape untouched, so that alone
-    would not be enough to trust). Goes through ``monkeypatch`` so the patch
-    cannot leak into another test.
+    would not be enough to trust). Goes through ``monkeypatch``, which undoes
+    the patch when the test ends.
     """
     close_calls = {"n": 0}
     real_close = SqliteEngravaCore.close
@@ -69,9 +69,9 @@ def _install_never_releasing_close_spy(monkeypatch: pytest.MonkeyPatch) -> _Conn
     """Record every connection as it is created, and make every close raise before releasing.
 
     The store's physical close reaches the connection through ``close``, so after the
-    failure the connection and its non-daemon worker thread stay alive. Returns the log
+    failure the connection and its worker thread stay alive. Returns the log
     the caller checks, and uses in a ``finally`` to stop every worker. Goes through
-    ``monkeypatch`` so the patches cannot leak into another test.
+    ``monkeypatch``, which undoes the patches when the test ends.
     """
     log = _ConnectionLog()
     real_init = aiosqlite.Connection.__init__

@@ -1,10 +1,10 @@
 """A lifecycle or action status given by name is checked like the enum member.
 
 ``ThoughtRecord.evolve`` and ``ActionRecord.evolve`` (and, through them,
-``update_thought`` and ``update_action``) used to run the state-machine check
-only when the target was an enum member. A target in any other spelling the
-status field accepts (``str``, ``bytes``, ``bytearray``, a ``UserString``, a
-foreign enum member with a matching value) skipped the check and was stored.
+``update_thought`` and ``update_action``) run the state-machine check for every
+spelling the status field accepts (``str``, ``bytes``, ``bytearray``, a
+``UserString``, a foreign enum member with a matching value), not only for an enum
+member.
 
 These tests pin the rule through the public entry points:
 
@@ -16,7 +16,7 @@ These tests pin the rule through the public entry points:
 * values the field rejects still raise the field's ``ValidationError``;
 * the two archival journal-image constructions (TTL expiry and memory
   hygiene) still archive rows the transition table does not allow to move,
-  such as CREATED, now through the private unchecked variant of ``evolve``.
+  such as CREATED, through the private unchecked variant of ``evolve``.
 """
 
 from __future__ import annotations
@@ -477,7 +477,7 @@ class TestUpdateAction:
 
 
 # ---------------------------------------------------------------------------
-# Archival keeps working without the string bypass
+# Archival without the string bypass
 # ---------------------------------------------------------------------------
 
 

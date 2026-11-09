@@ -115,7 +115,7 @@ async def _seed_mixed_store(store: SqliteEngravaCore) -> tuple[list[str], list[s
 
 
 # ---------------------------------------------------------------------------
-# Item 2 — numpy-arm batch decode is bit-identical to per-row struct.unpack
+# numpy-arm batch decode is bit-identical to per-row struct.unpack
 # ---------------------------------------------------------------------------
 
 
@@ -181,7 +181,7 @@ class TestNumpyBatchDecode:
 
         The batch fast path is only taken when every blob has the expected
         length; a short/corrupt row abandons it for the original per-row decode,
-        which raises exactly as before (``struct.error``) — the point is that
+        which raises ``struct.error`` -- the point is that
         the fast path never silently changes that behaviour.
         """
         t = await store.create_thought(_thought("short-1", essence="alpha"))
@@ -198,7 +198,7 @@ class TestNumpyBatchDecode:
 
 
 # ---------------------------------------------------------------------------
-# Item 1 — search_reflections_only batches its embedding fetch (O(1) queries)
+# search_reflections_only batches its embedding fetch (O(1) queries)
 # ---------------------------------------------------------------------------
 
 
@@ -286,10 +286,10 @@ class TestReflectionsOnlyBatchFetch:
         assert blob == single.vector_blob
 
     async def test_missing_embedding_scored_zero(self, store: SqliteEngravaCore) -> None:
-        """A REFLECTION with no embedding row is scored 0.0, as before.
+        """A REFLECTION with no embedding row is scored 0.0.
 
         The batched fetch omits ids with no embedding row; the scoring loop
-        maps those to 0.0 exactly as the per-row ``emb is None`` branch did.
+        maps those to 0.0.
         """
         r_scored = await store.create_thought(
             _thought("r-scored", thought_type=ThoughtType.REFLECTION, essence="alpha yes")
@@ -313,7 +313,7 @@ class TestReflectionsOnlyBatchFetch:
 # ---------------------------------------------------------------------------
 
 
-class TestRankingRegression:
+class TestRankingStability:
     """The full retrieval surface produces stable, deterministic rankings."""
 
     async def test_recall_and_hybrid_deterministic(self, store: SqliteEngravaCore) -> None:
@@ -340,7 +340,7 @@ class TestRankingRegression:
 
 
 # ---------------------------------------------------------------------------
-# Item 3 — composite (edge_type, to_thought_id) index + idempotent migration
+# composite (edge_type, to_thought_id) index + idempotent migration
 # ---------------------------------------------------------------------------
 
 
@@ -370,7 +370,7 @@ class TestCompositeEdgeIndex:
     ) -> None:
         """``to_thought_id = ? AND edge_type = ?`` seeks ``idx_edge_type_to``.
 
-        This is the ``reflections_consolidated_from`` scan shape. Before the
+        This is the ``reflections_consolidated_from`` scan shape. Without the
         composite index it could only seek ``to_thought_id`` (single-column
         ``idx_edge_to_thought``) and test ``edge_type`` as a residual; the
         composite lets one seek satisfy both predicates.
@@ -505,7 +505,7 @@ class TestCompositeEdgeIndex:
             await conn.close()
 
     async def test_reflections_consolidated_from_correct(self, store: SqliteEngravaCore) -> None:
-        """The optimised query still returns the right rows (results unchanged)."""
+        """The query returns the right rows."""
         await self._seed_edges(store)
         # ``child-0`` was consolidated by the REFLECTION ``parent``.
         parents = await store.reflections_consolidated_from("child-0")
@@ -513,7 +513,7 @@ class TestCompositeEdgeIndex:
 
 
 # ---------------------------------------------------------------------------
-# Item 6 — hyphen preservation in the FTS bare-fragment formatter
+# hyphen preservation in the FTS bare-fragment formatter
 # ---------------------------------------------------------------------------
 
 

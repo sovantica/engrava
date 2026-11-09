@@ -59,7 +59,7 @@ async def loop_errors() -> AsyncIterator[_LoopErrors]:
 class _GatedClose:
     """A stand-in for the connection's ``close`` that waits for a release.
 
-    It performs the real close once released, so the worker thread always
+    It performs the real close once released, so the worker thread
     stops, and then optionally fails the way a close that went wrong would.
     """
 
@@ -190,7 +190,7 @@ async def test_a_close_failure_under_a_drain_cancellation_is_logged_not_raised(
     loop_errors: _LoopErrors,
     cancellations: int,
 ) -> None:
-    """The reviewer's sequence: cancel during the drain, then the close fails.
+    """The sequence: cancel during the drain, then the close fails.
 
     The cancellation is what ``close()`` raises; the failure is retrieved from
     the task, so asyncio has nothing to report, and it is logged with its
@@ -273,7 +273,7 @@ async def test_a_close_failure_under_a_flush_and_a_drain_cancellation_is_logged_
 
 
 # ---------------------------------------------------------------------------
-# Controls: the paths that already observed the task keep doing so
+# Controls: close-task observation without cancellation
 # ---------------------------------------------------------------------------
 
 

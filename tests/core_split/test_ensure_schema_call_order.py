@@ -1,7 +1,7 @@
-"""Call-order gate for ``SqliteEngravaCore.ensure_schema`` after the D1-1 split.
+"""Call-order gate for ``SqliteEngravaCore.ensure_schema``.
 
-``ensure_schema``'s body is now a single delegating call into
-``CoreSchemaMigrator.ensure_core``, followed by its unchanged tail:
+``ensure_schema``'s body is a single delegating call into
+``CoreSchemaMigrator.ensure_core``, followed by its tail:
 re-enabling foreign-key enforcement, probing for ``thought_fts``, then
 applying any pending extension migrations. The migrator must run first --
 foreign-key enforcement and the FTS probe both assume the core schema
@@ -82,7 +82,7 @@ async def test_ensure_schema_runs_the_migrator_before_foreign_keys_fts_probe_and
 
 
 async def test_embedding_model_lock_reaches_the_migrator_without_ensure_schema() -> None:
-    """The facade's one outside call into the migrator still creates ``_metadata``.
+    """The facade's one outside call into the migrator creates ``_metadata``.
 
     ``_ensure_embedding_model_lock`` runs the v4 -> v5 step itself, so a store
     used before ``ensure_schema`` can still lock its embedding model. Without

@@ -4,9 +4,8 @@
 ``BEGIN`` of their own: the driver opens a write transaction when the ``UPDATE`` or ``INSERT``
 runs. When the call then fails with no cancellation involved (``record_access`` on an id that does
 not exist raises after its ``UPDATE`` matched nothing; a batch whose second update a trigger aborts
-raises with the first already applied), that transaction used to stay open on the connection. It
-held the write reservation until the store's next commit, which also published the part of the
-batch that had been applied.
+raises with the first already applied), that transaction must not stay open on the
+connection.
 
 A transaction the call owns (none was open before it, and no caller window is) is rolled back
 before the error propagates. Inside a caller's window it is the window's, and is left to it.

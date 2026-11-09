@@ -1,10 +1,10 @@
-"""The NumPy vector arm returns what it always returned, ties included.
+"""The NumPy vector arm returns the recorded results, ties included.
 
 The fixture holds thoughts whose stored vectors are small whole numbers, so every
 cosine is computed from exact dot products and is the same float on every platform.
 Several thoughts share a score, the cut at ``top_k`` falls inside a tie, and one
-threshold equals a score that thoughts hold. The expected results below were
-captured before the arm selected its top results in NumPy.
+threshold equals a score that thoughts hold. The expected results below are
+recorded results.
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ _GOLDEN: dict[str, list[tuple[str, float]]] = {
 
 
 @pytest.mark.parametrize("case", list(_CASES))
-async def test_the_arm_returns_what_it_always_returned(store: SqliteEngravaCore, case: str) -> None:
+async def test_the_arm_returns_the_recorded_results(store: SqliteEngravaCore, case: str) -> None:
     top_k, threshold = _CASES[case]
 
     got = await store.search_similar(_QUERY, top_k=top_k, threshold=threshold)
@@ -154,7 +154,7 @@ def test_every_case_has_a_golden() -> None:
 
 
 async def test_a_numpy_scalar_threshold_is_judged_in_its_own_precision(tmp_path: Path) -> None:
-    """A narrow NumPy threshold meets the score at its own width, as it always did.
+    """A narrow NumPy threshold meets the score at its own width.
 
     The cosine of ``[1, 0, 0, 0]`` with ``[1, 1, 0, 0]`` is 0.7071067811865475. Against a
     ``float32`` (or ``float16``) threshold that rounds to the same value, the comparison

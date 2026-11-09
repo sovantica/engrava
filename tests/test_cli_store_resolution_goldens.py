@@ -1,18 +1,14 @@
-"""Golden stdout/exit-code coverage for the shared store-resolution refactor.
+"""Golden stdout/exit-code coverage for the bare ``info``, ``verify``, ``query`` and ``gc``.
 
 ``remember`` / ``recall`` / ``link`` (see ``engrava.cli.memory_commands``) are
-built on a new shared store-resolution helper
-(:mod:`engrava.cli.store_resolution`). The refactor that introduced it must
-not change what ``info``, ``verify``, ``query``, or ``gc`` do — those four
-commands' own code was not touched by this change, but "I didn't touch the
-code" is a claim about the diff, not about behaviour. This test makes it an
-empirical one: the exact invocation matrix below was run against the
-pre-refactor code via the identical ``CliRunner`` harness, its stdout and
-exit codes captured into ``tests/data/bare_command_goldens.json`` after
-normalizing the two sources of incidental noise (the per-run temp directory path, and the
-wall-clock timestamps ``info``'s metrics snapshot embeds). Running the same
-matrix here, against the current code, and normalizing the same way, must
-reproduce that file byte-for-byte.
+built on a shared store-resolution helper (:mod:`engrava.cli.store_resolution`).
+This test holds what ``info``, ``verify``, ``query``, or ``gc`` do to a recorded
+result: the exact invocation matrix below runs through the ``CliRunner``
+harness, and its stdout and exit codes are compared with
+``tests/data/bare_command_goldens.json`` after normalizing the two sources of
+incidental noise (the per-run temp directory path, and the wall-clock timestamps
+``info``'s metrics snapshot embeds). Running the matrix, normalizing the same
+way, must reproduce that file byte-for-byte.
 
 The two ``info`` entries are the deliberate exception: ``info`` names the
 metrics snapshot's own shape version and the database's schema version apart
@@ -20,7 +16,7 @@ metrics snapshot's own shape version and the database's schema version apart
 spelled out in the text line), and both entries capture that. They also capture the
 storage size, which follows the page count of the schema: a schema change that adds an
 index re-records those two figures, and nothing else. This does not loosen the guarantee
-against an *unintended* change from the store-resolution refactor itself.
+against an *unintended* change to store resolution.
 """
 
 from __future__ import annotations
@@ -135,8 +131,8 @@ def _invocation_matrix(db: Path, missing: Path) -> list[list[str]]:
     ]
 
 
-def test_bare_commands_unchanged_by_the_store_resolution_refactor(tmp_path: Path) -> None:
-    """``info`` / ``verify`` / ``query`` / ``gc`` reproduce the pre-refactor goldens exactly."""
+def test_bare_commands_reproduce_the_recorded_goldens(tmp_path: Path) -> None:
+    """``info`` / ``verify`` / ``query`` / ``gc`` reproduce the recorded goldens exactly."""
     golden = json.loads(_GOLDEN_PATH.read_text(encoding="utf-8"))
 
     db = tmp_path / "populated.db"
@@ -154,10 +150,10 @@ def test_bare_commands_unchanged_by_the_store_resolution_refactor(tmp_path: Path
 
 
 #: ``_invocation_matrix()`` entries this class's invariant does not cover.
-#: ``gc`` is a deliberate, narrower exception: it now reads ``--config`` for
+#: ``gc`` is a deliberate, narrower exception: it reads ``--config`` for
 #: its hygiene-protection set (``hygiene_policy.protected_priorities``) and
 #: its journal setting (``journal.enabled``) -- see the next paragraph -- so
-#: a ``--config`` is no longer a no-op for it in general. It stays out of this
+#: a ``--config`` is not a no-op for it in general. It stays out of this
 #: class's matrix rather than being asserted byte-identical to "no --config".
 _NOT_CONFIG_INVARIANT = "gc"
 
@@ -173,9 +169,8 @@ class TestConfigNeverReachesTheBareBuiltins:
     ``resolve_store_target`` as well, but every invocation here names ``--db``, which
     that function answers before it reads ``--config``; without ``--db``, ``query``
     reads the database the config names (``test_cli_query_mutations.py``). The
-    golden-replay matrix above
-    proves these commands are unchanged by the *store-resolution refactor*,
-    but its own invocation matrix never supplies ``--config`` at all -- so it
+    golden-replay matrix above holds these commands to recorded output, but its
+    own invocation matrix never supplies ``--config`` at all -- so it
     says nothing about the config-loading gate specifically. A future change
     that mistakenly wired ``info`` or ``verify`` into that same gate (routing its
     target through ``resolve_store_target`` instead of ``cfg.db_path``
@@ -185,17 +180,16 @@ class TestConfigNeverReachesTheBareBuiltins:
     parse must still leave each command's behaviour on its ``--db`` target
     byte-identical to not having named ``--config`` at all.
 
-    ``gc`` is **not** included here. It used to share this invariant, but it
-    now deliberately reads ``--config`` for two things a plain ``--db`` run
-    cannot express: the hygiene policy's protected-priority set (default
-    ``gc`` protection) and whether the journal is enabled (``gc``'s own
-    journaling of what it deletes). A broken or missing ``--config`` is still
-    handled the same way the config-loading gate always has -- it surfaces as
-    an error once ``gc`` actually has something to act on -- but asserting
-    "byte-identical to no ``--config``" would now be asserting the opposite of
-    the behaviour this adds. The golden-replay matrix above still exercises
-    ``gc --dry-run`` and a missing-database ``gc`` with no ``--config`` at
-    all, which is unaffected by this and stays covered there.
+    ``gc`` is **not** included here. It reads ``--config`` for two things a
+    plain ``--db`` run cannot express: the hygiene policy's protected-priority
+    set (default ``gc`` protection) and whether the journal is enabled
+    (``gc``'s own journaling of what it deletes). A broken or missing
+    ``--config`` is handled the same way the config-loading gate handles it --
+    it surfaces as an error once ``gc`` actually has something to act on --
+    but asserting "byte-identical to no ``--config``" would assert the
+    opposite of the behaviour ``gc`` has. The golden-replay matrix above
+    still exercises ``gc --dry-run`` and a missing-database ``gc`` with no
+    ``--config`` at all, which is unaffected by this and stays covered there.
     """
 
     def test_a_broken_config_does_not_change_info_verify_query(self, tmp_path: Path) -> None:

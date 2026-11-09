@@ -4,7 +4,7 @@ A damaged stored record is a store-integrity error: it propagates to the caller,
 every path that can meet one. A handler that catches ``Exception`` around a callback (a
 provider, a hook, a seam, a producer, an extension entry point, a ``close`` or ``flush`` that a
 subclass overrides) would turn it into a failure of that callback, log it away or count it.
-Each review round found one more such handler, so this test walks the syntax tree of every
+Such a handler is easy to add anywhere, so this test walks the syntax tree of every
 module under ``src/engrava`` and checks all of them at once.
 
 **The class rule.** A broad handler may stand without a ``CorruptRecordError`` re-raise only if

@@ -284,7 +284,7 @@ class TestClusterCohesion:
     def test_zero_length_vector_is_refused_not_scored(self) -> None:
         # A zero vector has no direction, so its cosine with anything is
         # undefined; the gate refuses the cluster (a nan score) instead of
-        # scoring the pair 0.0 as it did before.
+        # scoring the pair 0.0.
         zero = [0.0, 0.0, 0.0]
         nonzero = [1.0, 2.0, 3.0]
         assert math.isnan(cluster_cohesion_score([zero, nonzero]))
@@ -313,15 +313,13 @@ class TestClusterCohesion:
         # the score by one representable bit relative to the raw dot
         # product. A pytest.approx comparison cannot see a one-ULP
         # difference (its default tolerance is far coarser); exact equality
-        # can, so a future change to the normalisation arithmetic that
-        # widens, removes, or reintroduces this difference is visible here
-        # instead of silently absorbed.
+        # can, so a change to the normalisation arithmetic that adds or alters such
+        # a difference is visible here instead of silently absorbed.
         #
-        # The cosine now divides each vector by its largest component before
+        # The cosine divides each vector by its largest component before
         # the norms: this pair becomes [1, 1] and [1, 0], whose norms are
         # sqrt(2) and 1, and the score is exactly 1 / sqrt(2), the same bits as
-        # the raw dot product. The one-bit difference the earlier arithmetic
-        # showed on this pair is gone, and this pin moved with it.
+        # the raw dot product.
         unit_a = [0.7071067811865475, 0.7071067811865475]
         unit_b = [1.0, 0.0]
         raw_dot_product = sum(x * y for x, y in zip(unit_a, unit_b, strict=False))
@@ -399,7 +397,7 @@ class TestIsLowCohesion:
 
     def test_overflowing_antiparallel_pair_scores_minus_one_and_rejects(self) -> None:
         # An anti-parallel pair whose magnitudes would overflow float64 if
-        # squared now scores its true cosine, -1.0, and is rejected: the
+        # squared scores its true cosine, -1.0, and is rejected: the
         # vectors are scaled by their largest component before the norms.
         is_loose, score = is_low_cohesion([[1e200], [-1e200]], cohesion_threshold=0.40)
         assert score == pytest.approx(-1.0, abs=1e-12)

@@ -214,7 +214,7 @@ class TestMindQL:
         assert (caught.value.record_kind, caught.value.columns) == (None, ())
         _assert_clean(caught.value, forbidden=("essence",))
 
-    async def test_a_query_over_decodable_rows_is_unchanged(self, store: SqliteEngravaCore) -> None:
+    async def test_a_query_over_decodable_rows_returns_them(self, store: SqliteEngravaCore) -> None:
         await store.create_thought(thought("a", metadata={"k": "v"}))
         await store.create_thought(thought("b"))
 

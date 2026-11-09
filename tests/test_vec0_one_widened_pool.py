@@ -4,9 +4,8 @@
 sqlite-vec branch of ``search_similar`` over-fetches that pool by ``vec0_overfetch_factor``.
 Those are two ways to widen one pull, so the pull is the larger of them (the over-fetch of the
 pool as it was before the collapse widening, or the collapsed pool itself), never their
-product. It is also never below ``top_k``, whatever the cap, and a pull above the ``k`` that
-sqlite-vec itself accepts (4096, in every release from 0.1.0) is answered by the exact NumPy
-arm instead of failing.
+product. It is also never below ``top_k``, whatever the cap, and a pull above 4096, the
+largest ``k`` the engine sends to sqlite-vec, is answered by the exact NumPy arm instead.
 
 The ``k`` is read where the engine hands it to the backend: a spy on the backend's ``search``.
 """
@@ -135,7 +134,7 @@ class TestTheFetchIsNeverBelowTopK:
     async def test_the_cap_still_bounds_the_over_fetch_below_top_k(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Up to 500 the cap bounds the fetch as before; above it the fetch is top_k."""
+        """Up to 500 the cap bounds the fetch; above it the fetch is top_k."""
         store = await _clean_store(tmp_path, "cap", rows=12)
         try:
             seen = watch(monkeypatch, store)

@@ -384,7 +384,7 @@ class TestTheTableNamesBothSources:
         row = _row(out, AC9A)
         assert "runner >= 0.80 PASS" in row
         assert "gate >= 1.01 FAIL" in row
-        # The verdict and the exit code are the gate's, as before.
+        # The verdict and the exit code are the gate's.
         assert "Synthetic gate: FAIL" in out
         assert "SMOKE GATE: FAIL" in out
         assert "0.800 < floor 1.01" in out
@@ -433,8 +433,8 @@ class TestTheTableNamesBothSources:
         assert "slack = questions that can still go wrong" in out
 
 
-class TestExitCodesAreUnchanged:
-    """The slack and the second verdict are display only; the exit code is what it was."""
+class TestExitCodes:
+    """The slack and the second verdict are display only; the exit code follows the verdict."""
 
     @pytest.mark.parametrize(
         ("name", "payload_args", "floors", "runner_exit", "expected"),

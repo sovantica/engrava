@@ -2,7 +2,7 @@
 
 ``CREATE``, ``UPDATE``, ``DELETE`` and ``INVALIDATE`` are reserved: the parser recognises them
 ahead of any extension. ``execute_mindql`` and the executor (for a direct user) refuse a map that
-registers one, whatever the query, before anything runs. An ordinary extension still works.
+registers one, whatever the query, before anything runs. An ordinary extension runs.
 """
 
 from __future__ import annotations

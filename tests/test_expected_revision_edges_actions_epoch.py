@@ -238,7 +238,7 @@ class TestTheGuardHoldsTheEpochToo:
     async def test_control_without_a_token_the_guard_does_not_look_at_the_epoch(
         self, stores: Stores, method: str
     ) -> None:
-        """Control: no expectation, no epoch term; the call behaves exactly as it always did."""
+        """Control: no expectation, no epoch term; the call goes through."""
         store, db, other = stores
         await set_epoch(db, "5")
         fired = intrude_before(store, "_execute_revision_guarded_write", _write_epoch(other, "6"))

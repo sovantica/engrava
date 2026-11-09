@@ -46,7 +46,7 @@ MAKERS = [
 
 @pytest.mark.parametrize(("make", "default"), MAKERS)
 class TestARemoteProviderBuildsItsClientWithATimeout:
-    async def test_the_default_is_what_the_provider_always_used(
+    async def test_the_default_timeout_is_the_providers_default(
         self, make: Callable[..., Any], default: float, http: Http
     ) -> None:
         provider = make()

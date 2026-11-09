@@ -2,13 +2,13 @@
 
 ``_create_reflections`` runs inside the store's ``suspend_auto_commit()``
 window. A failed ``create_thought`` for the reflection is undone with
-``delete_thought`` and the cluster is skipped. A failed centroid write used to
-be logged and ignored: the reflection stayed without the centroid its ranking
-and staleness checks expect, got its lineage edges, was counted, and its source
-hash made every later pass skip the cluster. It is now undone the same way: the
-one thought is deleted (never the enclosing transaction, which would undo
-earlier clusters and the caller's own writes), no edge is written, nothing is
-counted, and the next pass tries the cluster again.
+``delete_thought`` and the cluster is skipped. A failed centroid write is undone the
+same way: the one thought is deleted (never the enclosing transaction, which would
+undo earlier clusters and the caller's own writes), no edge is written, nothing is
+counted, and the next pass tries the cluster again. Ignoring the failure would leave
+the reflection without the centroid its ranking and staleness checks expect, give it
+its lineage edges, count it, and make its source hash skip the cluster in every
+later pass.
 """
 
 from __future__ import annotations
@@ -277,7 +277,7 @@ class TestAFailingDeleteIsLoggedNotRaised:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Control: the existing create_thought path, now sharing the helper."""
+        """Control: the existing create_thought path, which shares the helper."""
         first = await _cluster(store, "a", _FIRST_CLUSTER, axis=0)
         real_create = store.create_thought
 

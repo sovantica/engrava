@@ -286,7 +286,7 @@ _EMBED_BATCH_LINE = "    async def embed_batch(self, texts: list[str]) -> list[l
 def test_a_protocol_block_that_omits_a_shipped_member_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The page as it stood before ``embed_batch`` was documented fails the check."""
+    """A protocol block that omits ``embed_batch`` fails the check."""
     row = _edited_copy(
         tmp_path,
         monkeypatch,

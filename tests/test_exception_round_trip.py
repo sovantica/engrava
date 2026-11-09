@@ -104,7 +104,7 @@ def _exported_exceptions(modules: list[ModuleType]) -> set[type[BaseException]]:
     """Return the exception classes that the root or any module lists in ``__all__``."""
     found: set[type[BaseException]] = set()
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)  # the old names resolve with a warning
+        warnings.simplefilter("ignore", DeprecationWarning)  # the deprecated names warn on use
         for module in modules:
             for name in getattr(module, "__all__", ()):
                 member = getattr(module, name, None)

@@ -301,8 +301,10 @@ class TestRecallReflectsCurrentState:
         hybrid = await store.search_hybrid("python", _PYTHON_VEC, top_k=10)
         assert rid in {tid for tid, _ in hybrid.results}
 
-    async def test_reflection_boost_semantics_untouched(self, store: SqliteEngravaCore) -> None:
-        """The freshness floor adds no scoring axis: boost still multiplies fresh scores."""
+    async def test_the_reflection_boost_increases_a_fresh_score(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """The freshness floor adds no scoring axis: the boost raises a fresh score."""
         rid, _ = await _seed_python_reflection(store)
 
         plain = await store.search_hybrid("python", _PYTHON_VEC, top_k=10, reflection_boost=1.0)

@@ -1,15 +1,11 @@
 """Scanner that derives documented-default claims from Markdown, not a hand-kept list.
 
-``test_docs_config_defaults.py`` used to carry a hand-picked list of five
-``(config class, field)`` pairs and check each against the field it names in
-the docs. That list only ever grew by someone remembering to add a row after
-an incident — the five entries were exactly the fields involved in the
-incidents that prompted the check. This module inverts the direction: it
-reads the documentation and finds every place it states a default for one of
-the fields on ``SearchConfig``, ``DreamingGates``, ``HygienePolicyConfig`` or
-``TTLConfig``, then resolves each claim against the shipped dataclass. The
-set of fields checked is a function of what the docs say, not of what a
-maintainer remembered to list.
+``test_docs_config_defaults.py`` checks the documentation against the shipped defaults,
+and this module derives what to check from the documentation itself: it reads the
+documentation and finds every place it states a default for one of the fields on
+``SearchConfig``, ``DreamingGates``, ``HygienePolicyConfig`` or ``TTLConfig``, then
+resolves each claim against the shipped dataclass. The set of fields checked is a
+function of what the docs say, not of what a maintainer remembered to list.
 
 Two recognised forms
 =====================

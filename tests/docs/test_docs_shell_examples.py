@@ -1534,7 +1534,7 @@ def test_checker_strips_a_dangling_continuation_on_the_last_line() -> None:
 
 
 def test_checker_still_joins_and_fails_the_no_space_mirror() -> None:
-    """Control: the ordinary, reconstructable case must still work."""
+    """Control: the ordinary, reconstructable case must work."""
     block = _synthetic_block("engra\\\nva reindex\n")
     errors = block_invocation_errors(block)
     assert len(errors) == 1

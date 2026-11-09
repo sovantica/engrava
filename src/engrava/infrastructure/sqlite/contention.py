@@ -29,7 +29,7 @@ each budgeted attempt the connection's ``PRAGMA busy_timeout`` is therefore cut
 to what is left of the budget, never above the value the connection had when
 the budget first met it. Once the budget is spent the next attempt runs with a
 timeout of zero, so contention fails at once and the open raises. A step body
-is not an attempt: it runs with the connection's own timeout, as it always did.
+is not an attempt: it runs with the connection's own timeout.
 The open puts the original timeout back when it ends, whatever way that is
 (:meth:`ContentionBudget.restore`).
 
@@ -63,8 +63,7 @@ _T = TypeVar("_T")
 #: ``BEGIN IMMEDIATE`` and ``COMMIT`` of the sqlite-vec index preparation that
 #: follows it, and the reads that decide it. The time a step body spends doing
 #: its own work is not counted, nor is a wait SQLite makes inside it while the
-#: lock is held (in rollback-journal mode, for readers when it spills its cache);
-#: that wait is bounded by the connection's own busy timeout.
+#: lock is held.
 MIGRATION_CONTENTION_BUDGET_SECONDS: Final = 60.0
 
 #: Names the connection pragmas of a migrating open in the error raised when the

@@ -146,7 +146,7 @@ class TestMemberExcerpts:
 
     def test_excerpt_truncated_at_word_boundary(self) -> None:
         # Long enough that ``DreamingConfig().member_excerpt_max_chars``
-        # (150 by default post-amendment) actually truncates the
+        # (150 by default) actually truncates the
         # source content — we want to exercise the truncation path,
         # not just confirm pass-through.
         long_content = (

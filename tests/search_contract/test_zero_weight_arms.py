@@ -1,11 +1,10 @@
 """A zero FTS or vector weight skips that arm; the query-less fallback weighs
 recency like the main path.
 
-Before this suite's change, a zero ``fts_weight`` or ``vector_weight`` still
-ran its arm: the query (and, for the vector arm, the embedding call) executed,
-the arm's hits entered the candidate set at a zero contribution, and
-``backends_used`` still listed the arm. Only the *score* contribution was
-redistributed away. This suite pins the corrected contract:
+A zero ``fts_weight`` or ``vector_weight`` skips its arm: the query (and, for the vector
+arm, the embedding call) does not execute, the arm's hits do not enter the candidate
+set, and ``backends_used`` does not list the arm. Redistributing only the *score*
+contribution would leave all of that running. This suite pins that contract:
 
 * a zero ``fts_weight`` means ``search_fts`` is never called and ``"fts5"``
   never appears in ``backends_used``;
@@ -14,9 +13,9 @@ redistributed away. This suite pins the corrected contract:
   check), ``search_similar`` is never called, and ``"vector"`` never appears;
 * with neither arm left active (both weights zero, or one zero and the other
   unavailable), ``search_hybrid`` serves the same query-less window it serves
-  today for a store with no FTS and no embedding provider — not the remaining
+  for a store with no FTS and no embedding provider -- not the remaining
   arm's hits, and not an empty result;
-* on that query-less window, the recency term is now multiplied by the same
+* on that query-less window, the recency term is multiplied by the same
   redistributed recency weight the main (FTS/vector-active) path applies,
   before priority is added, on both recency axes — so a query-less row scores
   what a main-path candidate with no arm contribution and no graph boost would
@@ -431,7 +430,7 @@ class TestVectorZeroIgnoresExplicitVectorChecks:
 
 
 class TestBothZeroUseQuerylessWindow:
-    """Both arm weights at zero reaches the same query-less window as today's
+    """Both arm weights at zero reaches the same query-less window as the
     no-FTS/no-provider fallback -- not the main path with empty arms (which
     would return no rows), and not an empty result.
     """
@@ -549,7 +548,7 @@ class TestQuerylessWindowWeighsRecencyLikeMainPath:
     """The fallback's recency term is multiplied by ``eff_rec_w`` before priority."""
 
     async def test_pinned_score_matches_main_path_formula(self) -> None:
-        """The defect's own example: both arms out, recency and (default) priority active."""
+        """Both arms out, recency and (default) priority active."""
         async with _store_with_provider() as store:
             await store.create_thought(_thought("t-1", priority=Priority.P2, updated_cycle=50))
 
@@ -570,7 +569,7 @@ class TestQuerylessWindowWeighsRecencyLikeMainPath:
             decay = _cycle_decay(age=50, half_life=50)
             expected = decay * (1.0 / 1.05) + 0.6 * (0.05 / 1.05)
             assert score == pytest.approx(expected, abs=1e-9)
-            # The old (defective) value this WS corrects: the raw decay plus
+            # The score is not the value without redistribution: the raw decay plus
             # the weighted priority, with no redistribution on the decay term.
             old_defective_value = decay + 0.6 * (0.05 / 1.05)
             assert score != pytest.approx(old_defective_value, abs=1e-6)
@@ -649,8 +648,8 @@ class TestQuerylessWindowWeighsRecencyLikeMainPath:
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultWeightsUnchanged:
-    """With no weight overrides, both arms still run exactly as before."""
+class TestDefaultWeightsRunBothArms:
+    """With no weight overrides, both arms run."""
 
     async def test_default_weights_run_both_arms(self) -> None:
         """A default-weight call still activates FTS, vector, recency and priority."""

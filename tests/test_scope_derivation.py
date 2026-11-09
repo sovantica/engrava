@@ -1,7 +1,7 @@
 """A derived record inherits its source's scope, and its identity includes it.
 
 A derived child takes its **source's** scope. In the default scope its id is the
-plain content address, exactly as before; in any other scope it is a scoped
+plain content address; in any other scope it is a scoped
 content address in a namespace of its own, so identical derived content in two
 scopes is two rows and an edge joins two rows of one scope. A derive record that
 names another scope, or a source holding an off-grammar scope, is a
@@ -630,7 +630,7 @@ class TestAForeignScopeRowIsNotTouched:
     async def test_an_unembedded_row_of_the_same_scope_is_embedded_on_reuse(
         self, db: aiosqlite.Connection
     ) -> None:
-        """Control: enrichment of a reused same-scope row is unchanged."""
+        """Control: a reused same-scope row is enriched."""
         seed = SqliteEngravaCore(db)
         child_id = _scoped_derived_thought_id("team-a", "X [d]")
         await seed.create_thought(_thought(child_id, "X [d]", scope="team-a"))
@@ -758,7 +758,7 @@ class TestAChildAPreviousReleaseWroteStays:
         store = _store(db, _Producer())
         await store.create_thought(_thought("src", "X", scope="team-a"))
         old_id = _derived_thought_id("X [d]")
-        # The previous release's child: the plain content address, in the source's scope.
+        # A child at the plain content address, in the source's scope.
         await store.create_thought(_thought(old_id, "X [d]", scope="team-a"))
         await db.execute(
             "INSERT INTO edge (edge_id, from_thought_id, to_thought_id, edge_type, weight, "

@@ -1,9 +1,9 @@
 """Schema head 22: the version that keeps older builds away from a ``SUPERSEDES`` edge.
 
-``SUPERSEDES`` is a new member of ``EdgeType``. An edge row stores its type as
-plain text, so a database written at 21 already holds the new type; what 22 adds
-is the stamp, which makes a build that predates the type refuse the database
-instead of failing on the first edge it reads. This module covers the stamp and
+``SUPERSEDES`` is a member of ``EdgeType`` that a build at head 21 does not know.
+An edge row stores its type as plain text, so a database written at 21 can already
+hold it; what 22 adds is the stamp, which makes a build that does not know the type
+refuse the database instead of failing on the first edge it reads. This module covers the stamp and
 each place that reads it, each tested on the name it imports the head under:
 
 * a fresh database is created at 22, and a 21 database is migrated to 22 without

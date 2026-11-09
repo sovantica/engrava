@@ -1,9 +1,9 @@
 """Negative, boolean and non-integer ``limit``, ``offset`` and ``top_k`` are refused.
 
 SQLite reads a negative ``LIMIT`` as "no limit", and a slice with a negative
-bound drops items from the end of a list, so a negative bound used to return
+bound drops items from the end of a list, so a negative bound would return
 the wrong rows without failing. Every public read method that takes one of
-these parameters now raises before it builds or runs any SQL:
+these parameters raises before it builds or runs any SQL:
 
 * ``ValueError`` for a negative value, or one above SQLite's largest INTEGER
   (9223372036854775807), which could not be bound to a statement at all;
@@ -400,7 +400,7 @@ class TestSearchHybridPoolSizes:
     async def test_none_is_still_not_accepted(
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, param: str
     ) -> None:
-        """``None`` was never a valid pool size; it stays a ``TypeError``."""
+        """``None`` is not a valid pool size; it raises a ``TypeError``."""
         reached = _forbid_sql(store._db, monkeypatch)
 
         with pytest.raises(TypeError, match=_refusal(param, None)):

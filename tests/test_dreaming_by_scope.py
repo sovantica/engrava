@@ -640,10 +640,8 @@ class TestResultOfAMultiPartitionRun:
         assert result.active_signal_weights
         assert "confirmation" in result.flat_signals
 
-    async def test_a_run_with_no_candidate_is_what_it_always_returned(
-        self, store: SqliteEngravaCore
-    ) -> None:
-        """Control, green before and after: the empty pool's weights, no counts."""
+    async def test_a_run_with_no_candidate_reports_no_work(self, store: SqliteEngravaCore) -> None:
+        """Control: the empty pool's weights, no counts."""
         result = await _promoting().run_consolidation(store, current_cycle=10)
 
         assert result.candidates_evaluated == 0
@@ -1230,7 +1228,7 @@ class TestReflectionsBelongToTheirPartition:
     async def test_a_legacy_default_reflection_over_the_same_members_does_not_suppress_it(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Before, the store-wide lookup found the default reflection and created nothing."""
+        """The suppression lookup is scoped: a default-scope reflection does not suppress it."""
         members = await _cluster_of(store, "a", "a")
         await store.create_thought(
             _hand_made_reflection("legacy", f"dreaming:{_hash_of(members)}", None)

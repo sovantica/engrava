@@ -132,7 +132,7 @@ def test_simple_agent_runs_to_completion() -> None:
 
 
 # Shipped scripts that cannot run unattended, mapped to why. Each is skipped by
-# ``test_every_shipped_example_script_exits_zero``. Empty today: every script
+# ``test_every_shipped_example_script_exits_zero``. Empty: every script
 # runs without a terminal, a network or credentials.
 _CANNOT_RUN_UNATTENDED: dict[str, str] = {}
 
@@ -191,8 +191,7 @@ def test_dreaming_benefit_script_not_shipped() -> None:
     ``test_quickstart_does_not_promise_a_reflection``.
     """
     assert not (EXAMPLES_DIR / "dreaming_benefit.py").exists(), (
-        "examples/dreaming_benefit.py must not be shipped — "
-        "the fresh-store dreaming walkthrough was dropped"
+        "examples/dreaming_benefit.py must not be shipped"
     )
 
 

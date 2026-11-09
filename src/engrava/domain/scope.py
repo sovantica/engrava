@@ -214,7 +214,7 @@ class ScopeKey:
         Returns:
             ``$.scope`` ``EQ None`` for the default key and ``$.scope`` ``EQ
             <name>`` for a valid string key; ``None`` for an off-grammar key and
-            for the malformed key, which today's filter grammar cannot select.
+            for the malformed key, which the filter grammar cannot select.
 
         """
         if not self.is_valid:
@@ -291,7 +291,8 @@ def first_pair_wins(pairs: list[tuple[str, object]]) -> dict[str, object]:
     a hydrated record agrees with every ``json_extract``-based filter and lookup.
     Python's own decoder keeps the **last** value of a repeated key, SQLite the
     first. Only hand-written SQL can store a repeated key (a Python ``dict`` has
-    none), so a document without one decodes exactly as before.
+    none), so a document without one decodes to the same dict as Python's own
+    decoder returns.
 
     Args:
         pairs: The key and value pairs of one object, in document order.

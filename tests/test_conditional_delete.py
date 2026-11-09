@@ -5,7 +5,7 @@ With one, the delete removes the row only if it is still the version the token
 names: the row and the stored restore epoch are read in one statement inside the
 call's own transaction, an absent row, another epoch or another revision is
 ``StaleDataError``, and the ``DELETE`` itself repeats the revision and epoch in
-its ``WHERE`` clause. Without one, both deletes behave as they always did.
+its ``WHERE`` clause. Without one, both deletes are unconditional.
 
 Every case here runs against each delete through a ``Target`` (see
 ``tests/_conditional_delete_support.py``). The cases that need a store's own

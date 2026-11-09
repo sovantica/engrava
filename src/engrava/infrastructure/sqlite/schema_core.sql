@@ -8,7 +8,7 @@
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
 --          incremented atomically by every guarded UPDATE as part of the same
 --          statement that checks it (revision = revision + 1 WHERE id = ? AND
---          revision = ?), replacing updated_cycle as the concurrency guard;
+--          revision = ?);
 --          appended last for column-order parity with the in-place ALTER ...
 --          ADD COLUMN; not added to embedding, which is a carrier owned by its
 --          thought rather than an independently updatable entity;
@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS edge (
 -- (``owner_type='THOUGHT'`` on every insert). The polymorphic-looking
 -- ``owner_type`` column is reserved for forward-compatibility but is not
 -- currently exercised by any non-thought owner; the FK + CASCADE assumption
--- here is safe today and any future non-thought owner would have to revisit
+-- here is safe, and any future non-thought owner would have to revisit
 -- this constraint.
 CREATE TABLE IF NOT EXISTS embedding (
     embedding_id TEXT PRIMARY KEY,
@@ -362,7 +362,7 @@ CREATE INDEX IF NOT EXISTS idx_edge_valid_range ON edge(valid_from, valid_until)
 --     less for it.
 --   * idx_thought_type      - the scan for a source within a type reads this
 --     narrow index in row order; the composite indexes below visit the table
---     in id order, which is several times slower when most rows have the type.
+--     in id order, not in row order.
 --   * idx_thought_cycle_id  - list_thoughts orders by updated_cycle, then
 --     thought_id, both descending, on every call; this index is read in that
 --     order with no sort, and its updated_cycle prefix serves a cycle range.
@@ -397,8 +397,8 @@ CREATE INDEX IF NOT EXISTS idx_thought_type_id
     ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at);
 -- idx_thought_type is created after the composite ones as a safeguard. When two
 -- indexes cost the same, SQLite takes the one created last, and the scan for a source
--- within a type reads the table in row order through the narrow index and in id order,
--- several times slower, through a composite one. The composite indexes are wider, so
+-- within a type reads the table in row order through the narrow index and in id order
+-- through a composite one. The composite indexes are wider, so
 -- SQLite costs the narrow one lower whatever the order on the builds tested; the order
 -- covers a build whose estimate ties. The core-22 step creates it again after the
 -- composite ones for the same reason, so a migrated database plans like a fresh one.

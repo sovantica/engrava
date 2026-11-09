@@ -8,8 +8,7 @@ imported by a test. Two classes of flakiness are addressed:
   a worker pool sized to the host CPU. Across a full suite run, many tests
   load a sentence-transformer model in-process; their pools contend for the
   same cores and, under enough accumulated pressure, a later model load can
-  wedge (observed as a hang at low wall-clock progress with CPU far above
-  wall time — classic thread thrashing). Pinning every native pool to a
+  stall. Pinning every native pool to a
   single thread removes the contention; the suite's model loads are one-shot
   encodes where extra threads buy nothing.
 * **Tokenizer fork parallelism.** ``tokenizers`` warns about — and can
@@ -18,7 +17,7 @@ imported by a test. Two classes of flakiness are addressed:
 
 The offline flags are set **only when every in-process embedding model is
 already cached**, so a warm developer/CI machine never reaches for the network
-(the real cause of the intermittent full-suite hangs), while a cold-cache
+(which can stall), while a cold-cache
 environment that is *meant* to download is left untouched.
 
 These overrides are deliberately conservative: every one of them only

@@ -42,18 +42,10 @@ Why there is no ``< 5%`` wall-clock overhead assertion
 ------------------------------------------------------
 A naive wall-clock comparison of ``FIND thoughts`` vs ``FIND thoughts WHERE
 valid_now`` is meaningless here: the predicate *filters rows out*, so the
-temporal query materialises fewer Python row dicts and measures **faster**
-than the unfiltered baseline (observed median ratio around ``-50%``). Removing
-that row-materialisation confound by comparing ``COUNT(*)`` instead isolates
-the predicate's raw CPU cost — and that cost is genuinely large in *relative*
-terms (observed best-of-5 median ``~245us`` plain vs ``~1.2ms`` with the
-predicate, i.e. roughly ``+400%``), because a bare ``COUNT(*)`` is a
-near-free optimised count while the predicate forces a row-by-row scan with
-two compound boolean tests each. Neither figure supports a ``< 5%`` bound,
-and asserting one would be false. Absolute per-query cost stays sub-2ms at
-this corpus size, but it is too small and too noisy to gate on reliably.
-The structural plan-shape assertions above are therefore the contract; the
-timing here is recorded for context only and not asserted on.
+temporal query materialises fewer Python row dicts than the unfiltered
+baseline. Absolute per-query cost is too small and too noisy to gate on
+reliably. The structural plan-shape assertions above are therefore the
+contract.
 """
 
 from __future__ import annotations

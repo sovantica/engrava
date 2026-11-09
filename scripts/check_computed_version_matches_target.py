@@ -118,7 +118,7 @@ def _assert_is_a_regular_declaration_file(path: Path) -> None:
     in the release pipeline, by a different caller
     (``@semantic-release/exec``'s ``prepareCmd`` here,
     ``release.yml`` directly there) -- neither imports the other or any
-    third module today. Introducing one for two call sites this small would
+    third module. Introducing one for two call sites this small would
     add an import edge between two scripts that currently have none, for a
     ten-line guard neither is likely to change independently of the other;
     the existing duplication in this file is the precedent for keeping it

@@ -95,7 +95,7 @@ class TestAnUnusableConfigIsReportedByName:
         assert result.stderr == f"Error: Config file not found: {config}\n"
 
 
-class TestTheOtherCommandsAreUnchanged:
+class TestTheOtherCommandsHandleTheConfigThemselves:
     def test_remember_still_reports_a_directory_config_through_its_own_boundary(
         self, tmp_path: Path
     ) -> None:

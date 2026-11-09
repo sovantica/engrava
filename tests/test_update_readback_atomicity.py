@@ -154,7 +154,7 @@ class TestALaterCommitCannotPublishAFailedWrite:
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
     ) -> None:
-        """The defect this closes: a failed op's write riding along on a later commit."""
+        """A failed op's write must not ride along on a later commit."""
         await store.create_thought(_thought("t-1", essence="original essence"))
         await store.create_thought(_thought("t-2", essence="unrelated"))
 

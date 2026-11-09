@@ -139,7 +139,7 @@ async def test_create_thought_default_deduplicate_false_creates_duplicates(
     store: SqliteEngravaCore,
     db: aiosqlite.Connection,
 ) -> None:
-    """Default ``deduplicate=False`` creates a row per call (legacy behaviour)."""
+    """Default ``deduplicate=False`` creates a row per call."""
     content = "An identical observation repeated by an old caller."
     for i in range(5):
         await store.create_thought(_thought(f"t-default-{i}", content=content))
@@ -236,8 +236,8 @@ async def test_dedup_collapses_across_thought_types(
 ) -> None:
     """content_hash collision across thought_types collapses to 1 thought.
 
-    Content-hash deduplication discriminates by ``content`` alone (per
-    spec §3.5: "exact same content").  When the same string is ingested
+    Content-hash deduplication discriminates by ``content`` alone: the exact same
+    content.  When the same string is ingested
     once as OBSERVATION and once as REFLECTION with ``deduplicate=True``,
     the second call hits the existing row and bumps its
     ``confirmation_count`` rather than inserting a second one.  Callers
@@ -347,7 +347,7 @@ async def test_dedup_concurrent_safety(
 
 
 # ---------------------------------------------------------------------------
-# content_hash NOT in Pydantic model (§3.4)
+# content_hash NOT in Pydantic model
 # ---------------------------------------------------------------------------
 
 
@@ -407,7 +407,7 @@ async def test_readonly_create_thought_signature_parity_and_violation() -> None:
         with pytest.raises(ReadOnlyViolationError):
             await ro.create_thought(record)
 
-        # New ``deduplicate`` kwarg must be accepted (signature parity)
+        # The ``deduplicate`` kwarg must be accepted (signature parity)
         # AND still translate to ReadOnlyViolationError, not TypeError.
         with pytest.raises(ReadOnlyViolationError):
             await ro.create_thought(record, deduplicate=True)

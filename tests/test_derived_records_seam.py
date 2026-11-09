@@ -647,7 +647,7 @@ async def test_lazy_sequence_is_bounded_to_cap_plus_one(
 
 
 # ---------------------------------------------------------------------------
-# Surface hygiene (no extension import in core; zero new deps)
+# Surface hygiene (no extension import in core; only the top-level modules listed below)
 # ---------------------------------------------------------------------------
 
 _ALLOWED_TOP_MODULES = frozenset(
@@ -1183,9 +1183,9 @@ async def test_foreign_window_does_not_skip_derivation(db: aiosqlite.Connection)
             await asyncio.wait_for(entered.wait(), timeout=5.0)
 
             producer.release.set()
-            # RED (today's code): the producer is never called while a
-            # foreign window is open, so this times out -- that timeout IS
-            # the failure, not a hang.
+            # A dispatch that skipped a foreign window would never call the
+            # producer, so this would time out -- that timeout IS the
+            # failure, not a hang.
             await asyncio.wait_for(producer.derive_called.wait(), timeout=5.0)
 
             # Proves the call happened while B's window was still open, not
@@ -1489,7 +1489,7 @@ def test_essence_all_combining_short_content_is_verbatim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# R4 — per-child transaction isolation: a post-insert failure leaves no orphan
+# Per-child transaction isolation: a post-insert failure leaves no orphan
 # ---------------------------------------------------------------------------
 
 _THREE_PARAS = "P1 alpha.\n\nP2 beta.\n\nP3 gamma."
@@ -2121,7 +2121,7 @@ async def test_quarantine_returns_promptly_when_close_hangs(
 
     monkeypatch.setattr(store._db, "close", _hung_close)
 
-    # Must return promptly despite the hung close (base-fail: awaiting it hangs).
+    # Must return promptly despite the hung close: awaiting it would hang.
     await asyncio.wait_for(store._quarantine_connection("indeterminate"), timeout=2.0)
     assert store._connection_quarantined is True
     with pytest.raises(ConnectionQuarantinedError):
@@ -2638,12 +2638,13 @@ async def test_close_bound_expires_on_a_genuinely_unresponsive_worker() -> None:
 async def test_close_bound_expires_again_on_a_second_call_without_a_second_physical_close() -> None:
     """A second close() on the same wedge is bounded too, and starts nothing new.
 
-    The first close() expiring is the easy half. This covers the amendment's
-    harder requirement: a caller that calls close() again after the first
+    The first close() expiring is the easy half. This covers the harder
+    requirement: a caller that calls close() again after the first
     one gave up must not trigger a second physical close on the pinned
     connection (two concurrent closes can each enqueue their own stop
-    sentinel, and the worker only ever answers the first -- see close()'s
-    own docstring), and must still get its own call bounded rather than
+    sentinel, and the worker, which exits on the first, can leave the other
+    waiting forever -- see close()'s own docstring), and must still get its own
+    call bounded rather than
     inheriting an unbounded wait on whatever the first call started.
     """
     conn = await aiosqlite.connect(":memory:")

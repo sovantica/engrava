@@ -1,4 +1,4 @@
-"""The CLI's messages read an exception through the guarded helper, and read as before.
+"""The CLI's messages read an exception through the guarded helper and match a plain f-string.
 
 Each case raises the same kind of exception at one site twice: an ordinary one, whose
 message must be exactly what an f-string interpolation gave, and one whose ``__str__``
@@ -164,7 +164,7 @@ def site(request: pytest.FixtureRequest) -> _Site:
 
 
 class TestEachSiteReadsTheExceptionThroughTheHelper:
-    def test_an_ordinary_exception_reads_exactly_as_before(
+    def test_an_ordinary_exception_reads_as_its_plain_text(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: _Site
     ) -> None:
         result = site.trigger(tmp_path, monkeypatch, site.exception_with("the message"))
@@ -191,7 +191,7 @@ class TestTheRestoreEpochMessage:
             asyncio.run(cli_main._read_restore_epoch(None))
         return caught.value.message
 
-    def test_an_ordinary_exception_reads_exactly_as_before(
+    def test_an_ordinary_exception_reads_as_its_plain_text(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         exc = MalformedRestoreEpochError("restore epoch is not an int")
@@ -218,7 +218,7 @@ def _embedding_snapshot(tmp_path: Path) -> tuple[Path, str]:
 
 
 class TestTheInvalidEmbeddingRecordMessage:
-    def test_a_known_validation_error_reads_exactly_as_before(
+    def test_a_known_validation_error_reads_as_its_plain_text(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         known = ValidationError.from_exception_data(
@@ -312,7 +312,7 @@ def _stored_record_error() -> CorruptRecordError:
 
 
 class TestTheCorruptRecordReporters:
-    def test_the_command_reporter_reads_the_fixed_text_as_before(
+    def test_the_command_reporter_reads_the_fixed_text(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         exc = _stored_record_error()
@@ -322,7 +322,7 @@ class TestTheCorruptRecordReporters:
 
         assert capsys.readouterr().err == f"info: {tmp_path / 'a.db'}: corrupt_record: {exc}\n"
 
-    def test_the_discovery_handler_reads_the_fixed_text_as_before(
+    def test_the_discovery_handler_reads_the_fixed_text(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         exc = _stored_record_error()
@@ -335,7 +335,7 @@ class TestTheCorruptRecordReporters:
         assert caught.value.message == f"corrupt_record: {exc}"
 
     @pytest.mark.parametrize("named", [False, True], ids=["no-database", "database"])
-    def test_the_memory_verb_reporter_reads_the_fixed_text_as_before(
+    def test_the_memory_verb_reporter_reads_the_fixed_text(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], *, named: bool
     ) -> None:
         exc = _stored_record_error()

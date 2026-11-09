@@ -13,9 +13,8 @@ implementation:
   instead of passing ``exc_info=True``.
 
 :mod:`engrava.cli.exception_reporting` re-exports every name here, so the
-CLI modules and their tests import them from the same place as before. A
-duplicated copy could drift: a change applied to one copy would leave the
-other behind.
+CLI modules and their tests import them from there. A duplicated copy could
+drift: a change applied to one copy would leave the other behind.
 
 Both functions below read attributes off an exception they did not raise and
 cannot trust, so both are written to survive one that fights back: a
@@ -93,8 +92,8 @@ def _describe_exception(exc: BaseException) -> str:
     endless hostile ``__str__`` can. Normalization cannot bound a read
     that already happened; what protects the user is that a
     ``KeyboardInterrupt`` or ``SystemExit`` raised anywhere in that read
-    now re-raises immediately instead of being converted, so a deliberate
-    Ctrl-C still escapes even out of a call already in flight.
+    re-raises immediately instead of being converted, so a deliberate
+    Ctrl-C escapes even out of a call already in flight.
     For a value that already *is* an exact ``str`` this is the identity and
     costs nothing. If the raw value is not string-like at all,
     ``str.__str__`` itself raises ``TypeError``, and the *same*

@@ -223,7 +223,7 @@ class TestSingleCallWrites:
     async def test_a_terminal_action_on_a_healthy_source_still_recomputes(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
-        """Control: the check names damage only; a healthy source is recomputed as before."""
+        """Control: the check names damage only; a healthy source is recomputed."""
         await damage_thought(conn, "damaged", _DAMAGES[0])
 
         await store.create_action(_action("a-ok", "healthy", ActionStatus.CONFIRMED))

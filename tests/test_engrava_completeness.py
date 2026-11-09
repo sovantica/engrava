@@ -84,7 +84,7 @@ def _make(
 
 
 # ===================================================================
-# ThoughtRecord — new fields + validators
+# ThoughtRecord -- fields + validators
 # ===================================================================
 
 
@@ -515,7 +515,7 @@ class TestFrequencySignal:
 
 class TestMigrationCoreV3ToV4:
     async def test_migration_adds_columns(self) -> None:
-        """Migration from core-3 should add all 4 new columns."""
+        """Migration from core-3 should add all 4 columns."""
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode = WAL")

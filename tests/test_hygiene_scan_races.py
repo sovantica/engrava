@@ -1,15 +1,15 @@
 """Hygiene's candidate scan and the orphan sweep, when another writer changes rows meanwhile.
 
 Both scans page through ``list_thoughts`` with ``OFFSET``, so a write between two pages
-can move a row onto a page already read. Two defects followed, and are closed here:
+can move a row onto a page already read. Two consequences are pinned here:
 
 * ``_hygiene_candidates`` could hand the same thought over twice, counting it twice in
-  ``candidates_evaluated`` and in the pool-relative signal weights. It now keeps the
+  ``candidates_evaluated`` and in the pool-relative signal weights. It keeps the
   first occurrence of each id, in order. A row a write moves out of the unread pages is
-  still missed by that pass, as the docs say; a later pass over a stable store sees it.
+  missed by that pass, as the docs say; a later pass over a stable store sees it.
 * ``retire_orphan_reflections`` collects the ids of ACTIVE reflections first and retires
   the orphans after. A reflection another writer archived (or moved off ACTIVE) in
-  between made the sweep raise ``InvalidTransitionError``. It now skips a reflection whose
+  between would make the sweep raise ``InvalidTransitionError``. It skips a reflection whose
   re-read row is no longer ACTIVE, in both branches of the orphan decision (with sources
   and without), on both calling paths (called directly, where each retirement commits on
   its own, and inside ``run_hygiene``, where the pass is one unit).
@@ -383,7 +383,7 @@ def _fail_nth_journal_append(store: SqliteEngravaCore, exc: BaseException, *, n:
 
 
 @pytest.mark.parametrize("branch", _BRANCHES)
-class TestTheSweepsAtomicityBoundariesAreUnchanged:
+class TestTheSweepsAtomicityBoundaries:
     async def test_a_failure_at_the_second_retirement_keeps_the_first_on_the_direct_path(
         self, branch: str
     ) -> None:

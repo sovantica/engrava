@@ -149,7 +149,7 @@ def _thought_columns(target: int) -> list[str]:
     """Return the ``thought`` column definitions present at ``target``.
 
     Column order matches the historical fresh DDL: ``content_hash`` sits at
-    position five (as it has since the first public release, v12), while every
+    position five, while every
     later column is appended in introduction order.
     """
     cols = [
@@ -1376,7 +1376,7 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
     fresh_db: aiosqlite.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The new ``revision`` rung is atomic: a step that raises partway leaves nothing behind.
+    """The ``revision`` rung is atomic: a step that raises partway leaves nothing behind.
 
     ``_migrate_core_v20_to_v21`` adds ``revision`` to ``thought``, then
     ``edge``, then ``action``, each via ``_add_column_if_absent``, all inside
@@ -1548,8 +1548,8 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
 
     The commit is retried on the same transaction under the open's contention
     budget, shortened here so the reader outlasts it; once the budget is spent
-    ``ensure_schema`` raises ``WriteContentionError`` naming the step, where it
-    used to raise the driver's ``OperationalError`` at the first busy commit
+    ``ensure_schema`` raises ``WriteContentionError`` naming the step, not the
+    driver's ``OperationalError`` at the first busy commit
     (a transient reader that goes away in time is covered by
     ``test_migration_contention.py``). The migrating connection must be left
     with no open transaction (not stuck mid-commit) and its own
@@ -1696,8 +1696,7 @@ async def test_fk_recreate_step_is_one_atomic_unit_and_converges() -> None:
     off before the write transaction begins and back on after it ends. The
     swap, the edge-index repair, the postcondition checks and the version
     stamp all run inside that one transaction, so a failure anywhere in it
-    undoes the swaps too. (The tip left the swaps durable at version 11, with
-    only the version stamp missing.)
+    undoes the swaps too.
 
     The scenario: a database that already carries the FK on ``edge`` (as if an
     earlier attempt already completed that part) but is missing

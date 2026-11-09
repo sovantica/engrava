@@ -500,8 +500,8 @@ def _spy_forwarder(name: str) -> Callable[..., Awaitable[object]]:
 
 # Installed from the effective capability sets, so the spy presents exactly the
 # surface the contract declares plus the view module's named additions. A
-# hand-written set of forwarders here would be the same defect this file exists
-# to remove, and would additionally make the spy fail the view's structural check
+# hand-written set of forwarders here would repeat the drift this file exists
+# to catch, and would additionally make the spy fail the view's structural check
 # the moment the contract grew.
 for _capability in (*_EFFECTIVE_READ_IDS, *_EFFECTIVE_WRITE_IDS):
     setattr(_StoreSpy, _capability, _spy_forwarder(_capability))
@@ -927,12 +927,12 @@ class TestReadOnlyEngravaRead:
 
 
 # ---------------------------------------------------------------------------
-# Newly-forwarded reads — recall / search_fts / search_hybrid + provenance
+# Forwarded reads -- recall / search_fts / search_hybrid + provenance
 # ---------------------------------------------------------------------------
 
 
-class TestReadOnlyEngravaNewReads:
-    """Reads added to the protocol are forwarded, not raised as AttributeError."""
+class TestReadOnlyEngravaForwardedReads:
+    """The protocol reads recall, search_fts and search_hybrid are forwarded, not raised."""
 
     async def test_search_fts_delegates(
         self,
@@ -1144,7 +1144,7 @@ class TestReadOnlyEngravaAccessTracking:
         """Every delegated read reaches the wrapped store with suppression active.
 
         This is the guarantee as the view states it, and it is checkable for
-        *every* read: only three of them stage an access write today, so an
+        *every* read: only three of them stage an access write, so an
         "it staged nothing" assertion is evidence for three cases and vacuous
         for the other nine.  A read that starts buffering later is already
         covered here, before anyone notices it changed.  Every recorded call is

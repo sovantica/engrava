@@ -107,10 +107,10 @@ class TestDeclarations:
         assert isinstance(ReadOnlyEngrava(store), EngravaReadProtocol)
 
     @pytest.mark.parametrize("missing", VERSIONED_READS)
-    def test_a_structural_implementer_without_a_read_no_longer_satisfies_the_read_protocol(
+    def test_a_structural_implementer_without_a_read_does_not_satisfy_the_read_protocol(
         self, missing: str
     ) -> None:
-        """The cost the addition carries: ``runtime_checkable`` matches on member names."""
+        """A ``runtime_checkable`` protocol requires every declared member."""
         members = {
             name: (lambda _self, *_args, **_kwargs: None)
             for name in dir(EngravaReadProtocol)

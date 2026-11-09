@@ -1,13 +1,12 @@
 """A derived child stays derived, with or without its provenance edge.
 
 ``derive_existing`` never runs a producer over a source that is itself a derived
-record. It used to recognise one by an outgoing ``DERIVED_FROM`` edge only, so a
-child persisted with ``DerivedRecord.attach_provenance_edge=False`` looked like an
-ordinary source and every backfill ran the producer over it again. A derived
-child's id is the content address of its content, so a thought whose id equals
-``_derived_thought_id(content)`` is now skipped too, at no query cost. The check
-holds for a child as the seam wrote it: after its content is edited the id no
-longer matches, and the thought is a source again.
+record. It recognises one by an outgoing ``DERIVED_FROM`` edge, and also by its id:
+a derived child's id is the content address of its content, so a thought whose id
+equals ``_derived_thought_id(content)`` is skipped too, at no query cost. A child
+persisted with ``DerivedRecord.attach_provenance_edge=False`` has no edge, and only
+its id marks it. The check holds for a child as the seam wrote it: after its content
+is edited the id no longer matches, and the thought is a source again.
 """
 
 from __future__ import annotations

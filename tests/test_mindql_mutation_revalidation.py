@@ -281,7 +281,7 @@ class TestAMalformedPlanIsRefusedBeforeAnyCall:
         assert {method: recorded for method, recorded in calls.items() if recorded} == {}, name
         assert await _state(conn) == before, name
 
-    async def test_the_table_has_a_case_for_every_rule_the_spec_lists(self) -> None:
+    async def test_the_table_has_a_case_for_every_failure_mode_it_lists(self) -> None:
         """A guard on the table above: each listed failure mode appears in it."""
         required = {
             "delete action",

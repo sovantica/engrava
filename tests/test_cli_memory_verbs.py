@@ -682,7 +682,7 @@ class TestOptionShapedValueIsRejected:
         assert result.exit_code == 2
         assert "Traceback" not in result.output
 
-    def test_dot_slash_prefixed_dash_path_still_works(
+    def test_dot_slash_prefixed_dash_path_is_accepted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The documented escape hatch (a leading ``./``) is not itself rejected."""

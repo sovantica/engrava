@@ -132,27 +132,26 @@ class EngravaMetrics:
 
             Deliberately declared **after the first six**, not grouped with
             ``schema_version``/``snapshot_timestamp`` above despite
-            describing the same thing: this field was added after the other
-            six shipped, and a dataclass's field order is also its
+            describing the same thing: a dataclass's field order is also its
             positional-constructor order. Inserting it earlier would
             silently repurpose whatever a caller's existing positional
             argument in that slot meant — for instance a six-argument
-            positional call's third argument, previously ``thoughts``,
+            positional call's third argument, ``thoughts``,
             would silently become ``measured`` instead, producing a
             wrong-but-valid object with no error at all. Appending it keeps
-            every *direct* ``EngravaMetrics(...)`` positional call meaning
-            what it always meant.
+            the meaning of every *direct* ``EngravaMetrics(...)`` positional
+            argument.
 
             This guarantee covers direct construction only, not a subclass.
             A frozen subclass that appends its own field (e.g.
             ``cached: bool = False`` on a hypothetical ``CachedMetrics``)
             gets that field placed after ``measured`` in *its* positional
-            order, so a positional call built against the subclass's
-            previous (pre-``measured``) field count has its last argument
-            silently rebound from the subclass's own field to ``measured``
-            instead. No position for a new base-class field would avoid
-            this for a subclass that appends its own — inserting anywhere
-            else would additionally break direct base-class callers too, so
+            order, so a positional ``CachedMetrics`` call that supplies a value
+            right after the fields that precede ``measured`` silently binds
+            that value to ``measured`` instead of ``cached``. No position
+            for a new base-class field would avoid this for a subclass that
+            appends its own -- inserting anywhere else would additionally
+            break direct base-class callers too, so
             appended-last remains the least-bad choice. Do not move it
             earlier to "tidy up" the grouping, and do not treat this
             docstring as claiming subclass positional safety it cannot
@@ -161,9 +160,8 @@ class EngravaMetrics:
             model recorded for them; ``None`` when the store has no embedding
             provider and holds no embedding rows, and in an unmeasured
             snapshot. Appended after ``measured`` for the same positional
-            reason ``measured`` follows the first six: it was added later,
-            and a field inserted earlier would rebind an existing
-            positional argument.
+            reason ``measured`` follows the first six: a field inserted earlier
+            would rebind an existing positional argument.
 
     """
 

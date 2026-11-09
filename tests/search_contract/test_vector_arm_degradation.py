@@ -434,7 +434,7 @@ class TestVectorArmDiscriminatingPower:
         vector_store: SqliteEngravaCore,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """With the declared dimension hidden, a wrong-length all-zero vector no longer raises.
+        """With the declared dimension hidden, a wrong-length all-zero vector does not raise.
 
         Baseline: a wrong-length all-zero vector raises the typed dimension error
         (dimension is checked *before* degeneracy, so magnitude is irrelevant).

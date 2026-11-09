@@ -394,7 +394,7 @@ class TestWhitespaceInTheSeparatorClass:
     ) -> None:
         assert not long.search(spelling)  # type: ignore[attr-defined]
 
-    def test_the_outer_boundaries_are_unchanged(self, long: object) -> None:
+    def test_the_outer_boundaries_reject_an_attached_word_character(self, long: object) -> None:
         assert not long.search("xzorblax\nquuxnode")  # type: ignore[attr-defined]
         assert not long.search("zorblax\nquuxnodex")  # type: ignore[attr-defined]
         assert long.search("x\nzorblax\nquuxnode\ny")  # type: ignore[attr-defined]

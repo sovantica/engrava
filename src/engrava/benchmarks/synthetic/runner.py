@@ -11,12 +11,12 @@ surface for one acceptance criterion:
 * AC-8  sanity tolerance     (<= 0.05 delta ON vs OFF)
 * AC-8b sanity with explicit ``SearchConfig(reflection_boost=1.0)``
   (<= 0.05 delta ON vs OFF) — re-runs the sanity subset to pin
-  the search config the benchmark commits to at v0.3.0.
+  the search config the benchmark commits to.
 
 Exit code is ``0`` iff all four binding ACs pass, ``1`` if any
 binding AC fails, ``2`` if the embeddings extras are missing.
-Reference-hardware walltime is ~5 minutes (the opt-in walltime test,
-enabled with ``BENCH_SLOW=1``, asserts at most 360 seconds).
+The opt-in walltime test, enabled with ``BENCH_SLOW=1``, asserts at most
+360 seconds.
 
 Pass ``--with-reproducibility`` to additionally print a
 **reproducibility snapshot** on the bundled frozen
@@ -92,8 +92,7 @@ _DEFAULT_TOP_K = 5
 
 _AC9A_FLOOR = 0.80
 # AC-9b direct-neutrality ceiling.  REFLECTIONs displace direct-retrieval
-# OBS at ``reflection_boost=1.0`` (multiplier, not toggle).  Measured 0.033
-# on the curated direct subset; 0.05 carries a 34 % safety margin.
+# OBS at ``reflection_boost=1.0`` (multiplier, not toggle).
 _AC9B_CEILING = 0.05
 _AC8_CEILING = 0.05
 

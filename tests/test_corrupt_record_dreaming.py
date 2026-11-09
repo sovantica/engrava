@@ -1,16 +1,15 @@
-"""Dreaming no longer swallows a damaged record; the unit that meets it writes nothing.
+"""Dreaming does not swallow a damaged record; the unit that meets it writes nothing.
 
 The reflections stage reads every cluster member once (a pre-pass for phrase
 frequencies, whose records the write loop then uses) and checks each member for a link
 to an active reflection (an edge read, then a read of the reflection). The dream-edge
 stage reads each promoted thought's edges once, before its first edge. The member
-reads used to catch every exception and log at DEBUG; they now let
-``CorruptRecordError`` through. Each site is reached with a spy on the read, the error
+reads let ``CorruptRecordError`` through. Each site is reached with a spy on the read, the error
 propagates, and the stage has run no record write. Where an earlier read would meet
 the stored row first, the test damages the row once that earlier read returns. The
 write loops read no record again, so damage that appears after the single read is
 never met: the injection tests damage a member or an edge just before the n-th read of
-a method, for every n a former re-read could have had, and the stage either refuses
+a method, for every n up to twice the member count, and the stage either refuses
 with no record write or completes.
 """
 
@@ -609,7 +608,7 @@ class TestTheReflectionLoopReadsNothingAgain:
 
         Each member is read once (``get_thought`` and ``get_edges`` six times, in the
         pre-pass; ``get_embedding`` six times, in the loop), so a position past six is
-        a read that used to be a second one and no longer exists. The stage refuses
+        a read the stage never makes. The stage refuses
         with no record write when the damage precedes the one read of E (the fifth
         ``get_thought``), and otherwise completes: the records it holds were healthy
         when it read them.
@@ -730,7 +729,7 @@ class TestTheEdgeLoopReadsNothingAgain:
     async def test_damage_before_any_edge_read_refuses_unwritten_or_is_never_met(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection, position: int
     ) -> None:
-        """Positions four to six are the reads that used to be the loop's second ones."""
+        """Only three edge reads happen, so a position from four to six is never reached."""
         extension = await self._prepare(store)
         spy = StatementSpy(conn)
         reads = _ReadSpy(store, "get_edges")

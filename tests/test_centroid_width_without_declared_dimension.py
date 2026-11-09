@@ -3,12 +3,12 @@
 A store with no vector backend and no provider that knows its dimension declares
 no width, so ``store_embedding`` has nothing to compare a vector with. An
 ordinary embedding is held to the identity lock, but the centroid tag is exempt
-from that lock, so a width-4 centroid used to land beside width-3 embeddings
-(a corpus ``restore`` then refuses). On such a store the centroid is now
-compared with the width the store holds: the ``embedding_dimension`` lock, else
-one stored embedding row of any kind, and refused with
+from that lock, so without a width check a width-4 centroid would land beside
+width-3 embeddings (a corpus ``restore`` then refuses). On such a store the
+centroid is compared with the width the store holds: the ``embedding_dimension``
+lock, else one stored embedding row of any kind, and refused with
 ``VectorDimensionMismatchError`` when it differs. A store with neither takes any
-width, as before.
+width.
 """
 
 from __future__ import annotations
@@ -199,7 +199,7 @@ class TestWhatStaysAccepted:
     async def test_an_ordinary_embedding_is_still_held_to_the_identity_lock(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Control: the ordinary path is unchanged and refuses through the lock, not the width."""
+        """Control: the ordinary path refuses through the lock, not the width."""
         from engrava import EmbeddingModelMismatchError
 
         await _ordinary_width_three(store)
@@ -254,7 +254,7 @@ class TestWhatTheRefusalReads:
     async def test_an_ordinary_embedding_reads_neither_for_the_width(
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Control: the new read is the centroid's alone."""
+        """Control: the width lookup is the centroid's alone."""
         await _thought(store, "t-1")
         statements = _Statements(store, monkeypatch)
 

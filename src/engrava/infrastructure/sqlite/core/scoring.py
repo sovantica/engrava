@@ -113,7 +113,7 @@ def _scores_above(scores: npt.NDArray[np.float64], threshold: float) -> npt.NDAr
     ``float``, or an ``int`` a float64 holds exactly. Any other threshold (a NumPy
     scalar of any width, a ``bool``, a larger ``int``, a ``Decimal``, a
     ``Fraction``) is compared per score with that very expression, so it is judged
-    in its own precision and range as it always was.
+    in its own precision and range.
     """
     kind = type(threshold)
     if kind is float or (kind is int and abs(threshold) <= _EXACT_INT_THRESHOLD):

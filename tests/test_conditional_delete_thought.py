@@ -3,8 +3,8 @@
 ``delete_thought`` hands the delete to ``_delete_thought_atomic``, which also
 sweeps orphaned edge, embedding and action rows when the parent row is absent.
 A conditional delete must never reach that sweep on a refusal, and the other
-callers of the helper (the TTL ``delete`` strategy, hygiene GC) must keep
-calling it exactly as before.
+callers of the helper (the TTL ``delete`` strategy, hygiene GC) must call
+it with the id alone.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ class TestAnAbsentRowIsNeverSwept:
     async def test_without_an_expectation_the_sweep_still_runs_for_an_absent_id(
         self, target: ThoughtTarget
     ) -> None:
-        """Control: today's behaviour, the one the conditional form must not inherit."""
+        """Control: an unconditional delete sweeps the orphans; the conditional form must not."""
         embeddings = await _orphans_left_under_a_deleted_thought(target)
         sweep = spy_on(target.store, "_delete_thought_children_explicit")
 
@@ -145,7 +145,7 @@ class TestTheVectorEntry:
         assert await count(db, "embedding_vec") == 1
 
 
-class TestTheOtherCallersOfTheHelperAreUnchanged:
+class TestTheOtherCallersOfTheHelperPassOnlyTheId:
     def test_no_caller_other_than_delete_thought_passes_anything_but_the_id(self) -> None:
         callers: dict[str, list[ast.Call]] = {}
         # The TTL strategy and hygiene GC bodies live in the lifecycle collaborator.
@@ -170,7 +170,7 @@ class TestTheOtherCallersOfTheHelperAreUnchanged:
                 assert len(call.args) == 1, name
                 assert call.keywords == [], name
 
-    async def test_the_ttl_delete_strategy_deletes_as_before(
+    async def test_the_ttl_delete_strategy_calls_the_helper_with_the_id_alone(
         self, db: aiosqlite.Connection
     ) -> None:
         store = SqliteEngravaCore(db, ttl_strategy="delete")

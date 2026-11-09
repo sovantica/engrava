@@ -585,7 +585,7 @@ async def _embedding_rowid(store: SqliteEngravaCore, thought_id: str) -> int | N
 
 
 # ------------------------------------------------------------------
-# R4 — vec0 delete leaves no ghost vector
+# vec0 delete leaves no ghost vector
 # ------------------------------------------------------------------
 
 
@@ -841,7 +841,7 @@ class TestVec0DeleteRemovesVector(TestSqliteVecRealConnection):
             await store.close()
 
     async def test_delete_thought_numpy_backend_unaffected(self, tmp_path: Path) -> None:
-        """On the numpy backend delete_thought behaves exactly as before.
+        """On the numpy backend delete_thought deletes the thought and its embedding row.
 
         Guards the ``_vector_backend is None`` path: no ``embedding_vec`` table
         exists, and the purge helper must no-op rather than raise.
@@ -987,7 +987,7 @@ class TestVectorOwnershipIsTheThoughtNotTheEmbeddingRow(TestSqliteVecRealConnect
             assert orphaned_rowid is not None
 
             # The embedding row is left in place; only its owning thought is
-            # removed. The old, embedding-row-only orphan predicate would see
+            # removed. A predicate that looked only at the embedding row would see
             # nothing wrong here at all. This store is on a head schema, whose
             # FK would otherwise cascade the embedding row away too, so the
             # cascade is disabled for this one manual delete.
@@ -1046,7 +1046,7 @@ class TestVectorOwnershipIsTheThoughtNotTheEmbeddingRow(TestSqliteVecRealConnect
 
 
 # ------------------------------------------------------------------
-# R3 — vec0 over-fetch fills the top-k live window
+# vec0 over-fetch fills the top-k live window
 # ------------------------------------------------------------------
 
 
@@ -1061,7 +1061,7 @@ class TestVec0OverfetchFillsTopK(TestSqliteVecRealConnection):
 
         The expired/retired rows are placed *closer* to the query than the
         live rows, so a naive top-k fetch would surface them first and the
-        post-filter would then drop them — the exact under-fill R3 fixes.
+        post-filter would then drop them -- the exact under-fill the over-fetch prevents.
 
         Returns the query vector to use.
         """

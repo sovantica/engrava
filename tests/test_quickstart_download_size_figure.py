@@ -7,9 +7,8 @@ second mention later in ``docs/quickstart.md`` itself, once in
 ``examples/README.md``, and once in ``examples/quickstart.py``'s module
 docstring. Each restatement is read back from the source of truth and
 compared, rather than encoded as a separate literal -- a figure written
-independently in four places is wrong in three of them within a milestone
-of the real number changing, and this test exists to make that impossible
-to miss.
+independently in four places is wrong in three of them once the real number
+changes, and this test exists to make that impossible to miss.
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
-"""The hook a thought delete calls to purge the vector is reached where it always was.
+"""The hook a thought delete calls to purge the vector is reached at a fixed point.
 
 ``_purge_orphan_vector`` is overridden outside this package (a crash harness intercepts it to
 stop a run at the point a delete has executed and its vector is purged, before anything
 commits). It must be called once per deleted thought, right after the delete, with the one
 rowid ``_embedding_rowid_for_thought`` returned or ``None``, on the three paths that delete a
 thought. These tests record the hook's calls on a subclass and also arm it to raise, the way
-such a harness does; the same file passes on the release tip.
+such a harness does.
 """
 
 from __future__ import annotations

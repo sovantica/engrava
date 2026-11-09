@@ -1,15 +1,14 @@
 """``cleanup_expired`` journals only the rows it archived.
 
 A ``BEFORE UPDATE`` trigger can veto an archive with ``RAISE(IGNORE)``: the UPDATE
-changes no row and the thought stays ``ACTIVE``. The archive loop used to append an
-``UPDATE_THOUGHT`` journal entry for such a row anyway, recording an archive that did
-not happen; ``run_hygiene``'s archive stage never did. The loop now journals a row
-only when its UPDATE changed one, and changes nothing else:
+changes no row and the thought stays ``ACTIVE``. The archive loop journals a row
+only when its UPDATE changed one, so no ``UPDATE_THOUGHT`` entry records an archive
+that did not happen (``run_hygiene``'s archive stage follows the same rule):
 
 * ``expired_count`` still counts the expired candidates, vetoed ones included, under
   both strategies;
 * a write a vetoing trigger made before it vetoed (an audit row) is a surviving write
-  and is committed, as before;
+  and is committed;
 * a pure veto commits nothing, leaves no transaction open, and does not commit a
   caller's pending work along with it;
 * the ``delete`` strategy is untouched.
@@ -252,7 +251,7 @@ class TestAVetoThatWritesAnAuditRow:
             await store._db.close()
 
 
-class TestTheDeleteStrategyIsUntouched:
+class TestTheDeleteStrategyWithAVeto:
     async def test_a_vetoed_delete_is_counted_and_not_journaled(self, tmp_path: Path) -> None:
         store = await _open(tmp_path / "delete-veto.db", strategy="delete")
         try:

@@ -1,15 +1,13 @@
 """Rebalance excess P1 thoughts back to P2 to meet the ``max_p1_fraction`` cap.
 
-The configurable ``DreamingConfig.max_p1_fraction`` cap (default 5 %) prevents
-``dreaming.promote`` from flooding the corpus with P1 thoughts. Existing
-databases populated before this cap was in place may contain many more P1
-thoughts than the target fraction allows.
+``DreamingConfig.max_p1_fraction`` (default 5 %) is a promotion budget:
+``dreaming.promote`` stops promoting at it but never demotes an existing P1
+thought. A database may therefore hold many more P1 thoughts than the target
+fraction allows.
 
 This utility performs a one-off rebalance: it counts the current P1 total,
 computes the excess against the requested cap, and demotes the **oldest**
-P1 thoughts (by ``created_at`` ascending) back to P2.  Demoting the oldest
-first preserves the ranking signal for the most recently promoted thoughts,
-which are likely to be the most relevant.
+P1 thoughts (by ``created_at`` ascending) back to P2.
 
 The script is **fully idempotent** — running it multiple times on the same
 database converges to the same final state.

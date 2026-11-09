@@ -3,13 +3,12 @@
 Exercises both the ``_migrate_core_v9_to_v10`` helper directly (the
 unit-level invariants — idempotence, ALTER + INDEX presence) and the
 full ``ensure_schema`` cascade so that DBs at every supported source
-version converge on the current user_version with the new column
-populated by fresh inserts.
+version converge on the current user_version with the ``content_hash``
+column populated by fresh inserts.
 
 Final-state user_version assertions track the latest core schema
-revision (currently 11 — see ``_migrate_core_v10_to_v11``); the
-``content_hash`` invariants pinned by this module remain valid because
-the cascade always walks through v9->v10 before reaching the head.
+revision; the ``content_hash`` invariants pinned by this module remain
+valid because the cascade always walks through v9->v10 before reaching the head.
 """
 
 from __future__ import annotations

@@ -473,9 +473,9 @@ def _run_target_text(
     member can contribute its *target* piece (generated docstring plus real
     body) instead of its raw text. The text strictly between two consecutive
     members (blank lines, or an inline comment) is reused unchanged either
-    way -- which is what makes a run with no stub in it reduce to exactly the
-    old contiguous-slice behaviour: the per-member pieces plus the unchanged
-    gaps between them reconstruct the same bytes a single slice would.
+    way -- which is what makes a run with no stub in it reduce to one
+    contiguous slice: the per-member pieces plus the unchanged gaps between
+    them reconstruct the same bytes a single slice would.
     """
     pieces: list[str] = []
     members = run.members
@@ -503,12 +503,12 @@ def _source_replacement_for_run(
     """Return the lines that replace this run's span in the source, or ``None`` to delete it.
 
     ``None`` means the whole run disappears (no member of it is a stub): the
-    caller deletes its span outright, consuming its own leading blank line,
-    exactly as before stub mode existed. Otherwise, every non-stubbed member
+    caller deletes its span outright, consuming its own leading blank line.
+    Otherwise, every non-stubbed member
     contributes nothing (fully removed) and every stubbed member contributes
     its reduced source form, joined by a single blank line -- the same
-    one-blank-line convention the rest of this tool already keeps wherever
-    moved content disappears.
+    one-blank-line convention this tool uses wherever moved content
+    disappears.
     """
     stub_members = [m for m in run.members if m.name in stub_names]
     if not stub_members:
@@ -529,13 +529,12 @@ def _apply_runs_to_source(
     """Return *lines* with every run either deleted or replaced by its stub remainder.
 
     A run with no stubbed member is deleted outright, together with its own
-    leading blank line (when the line right before it is blank) -- unchanged
-    from this tool's pre-stub-mode behaviour, so the surviving members on
-    either side of it end up separated by exactly the one blank line
+    leading blank line (when the line right before it is blank), so the surviving
+    members on either side of it end up separated by exactly the one blank line
     convention this project's formatting already uses. A run with at least
     one stubbed member is *replaced* in place by its reduced remainder
     instead: no leading blank line is consumed, since the replacement text
-    itself starts exactly where the run used to.
+    itself starts exactly where the run starts.
     """
     replacements: list[tuple[int, int, list[str]]] = []
     for run in runs:

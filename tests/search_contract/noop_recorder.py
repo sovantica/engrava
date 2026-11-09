@@ -1,9 +1,9 @@
-"""Record the SQL and the results of the read calls a change must leave as they are.
+"""Record the SQL and the results of the read calls that omit the optional filter arguments.
 
 Run as ``python -m tests.search_contract.noop_recorder`` from the repository root with
 ``PYTHONPATH`` naming the tree to record. It builds the same small store every time (fixed
-ids, fixed cycles, a frozen clock), makes each read call without any of the newer
-optional arguments, and prints one JSON document on standard output:
+ids, fixed cycles, a frozen clock), makes each read call without any of the
+optional filter arguments, and prints one JSON document on standard output:
 
 * ``templates``: every distinct SQL text the calls ran, in order of first use;
 * ``calls``: for each call, the ordered statements it ran as ``[template index, bound
@@ -14,9 +14,8 @@ comparison (``1`` and ``1.0`` differ) and floats keep every digit. Search builds
 bound parameters from sets, whose order follows string hashing, so a recording is only
 comparable with another made in a process started with the same ``PYTHONHASHSEED``.
 
-The checked-in golden (``goldens/noop_sql_and_results.json``) was recorded from the code as
-it stood before the valid-time and visibility-column filters were added;
-``test_noop_against_frozen_baseline.py`` records the current tree and compares.
+The checked-in golden (``goldens/noop_sql_and_results.json``) is a frozen recording of these
+calls; ``test_noop_against_frozen_baseline.py`` records the current tree and compares.
 """
 
 from __future__ import annotations
@@ -306,7 +305,7 @@ Call = Callable[[SqliteEngravaCore], Awaitable[Any]]
 
 
 def _calls(*, with_vec: bool) -> dict[str, Call]:
-    """The read calls to record, by name. None of them passes a newer optional argument."""
+    """The read calls to record, by name. None of them passes an optional filter argument."""
     scope_a = MetadataFilter([FieldPredicate("$.scope", FieldOp.EQ, "a")])
     public = VisibilityQueryFilter(allowed={"public"}, owner="u1")
 

@@ -2,12 +2,12 @@
 
 A row a metadata filter excludes is never selected, never displaces a result,
 never takes a slot in a bounded window and adds no score term through its own
-membership. Two windows used to count such a row before the filter was applied:
+membership. Two windows must not count such a row before the filter is applied:
 
-* the graph signal's neighbour fetch, which kept each candidate's best
-  ``max_neighbors`` edges and dropped the excluded neighbours afterwards, so a
-  neighbour in another scope could take a slot from an included one;
-* the REFLECTION seed ceiling, which counted every ``CONSOLIDATED_FROM`` edge of
+* the graph signal's neighbour fetch, which must not keep each candidate's best
+  ``max_neighbors`` edges and drop the excluded neighbours afterwards, since a
+  neighbour in another scope would then take a slot from an included one;
+* the REFLECTION seed ceiling, which must not count every ``CONSOLIDATED_FROM`` edge of
   a REFLECTION, members the filter excludes included.
 
 The remaining windows of a ranked search (the FTS and vector arms, the query-less
@@ -303,7 +303,7 @@ class TestSeedCeilingCountsOnlyIncludedMembers:
 
 
 class TestExpansionCapCountsOnlyIncludedMembers:
-    """Audit control: the per-REFLECTION source cap already runs after the filter."""
+    """The per-REFLECTION source cap runs after the filter, so it counts only included members."""
 
     async def test_foreign_heavier_members_do_not_use_the_cap(self, make_store: MakeStore) -> None:
         store = await make_store(

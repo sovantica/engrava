@@ -1,23 +1,22 @@
 """The five facade stubs delegate completely and correctly to ``RetrievalEngine``.
 
 Three checks. The first two read signatures and parse source with ``ast``
-without running any of the moved bodies themselves (the AST tool and the
-search-contract suite already prove those unchanged); the third does run
-one of them, ``recall``, through a real subclass, to prove reachability
-rather than shape:
+without running any of the engine bodies (the search-contract suite covers
+what they do); the third does run one of them, ``recall``, through a real
+subclass, to prove reachability rather than shape:
 
 1. **Signature parity.** Each engine method's ``inspect.signature``, with
    ``self`` dropped, equals the facade stub's: same parameter names, kinds,
    defaults and annotations, in the same order. A drifted default or a
    dropped parameter on either side shows up here before it reaches a caller.
 2. **Full keyword forwarding.** Each stub's body, read with ``ast`` rather
-   than run, is its original docstring followed by exactly one statement:
+   than run, is its docstring followed by exactly one statement:
    ``return await self._retrieval.<name>(p1=p1, ..., pn=pn)``, every
    parameter forwarded by keyword, in signature order, with no stray
    ``*args``/``**kwargs`` and no parameter silently dropped.
-3. **Override reachability (A3).** A subclass of ``SqliteEngravaCore`` that
-   overrides ``search_hybrid`` must still see a call ``recall`` makes --
-   ``recall``'s own body lives on ``RetrievalEngine`` now, and it must reach
+3. **Override reachability.** A subclass of ``SqliteEngravaCore`` that
+   overrides ``search_hybrid`` must see a call ``recall`` makes --
+   ``recall``'s own body lives on ``RetrievalEngine``, and it must reach
    the override through ``self._core.search_hybrid(...)``, never through a
    direct sibling call that would bypass it -- the shape a downstream
    subclass that wraps ``search_hybrid`` (for observability, say) relies on.
@@ -40,7 +39,7 @@ from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-#: The five public methods whose body moved to ``RetrievalEngine`` behind a
+#: The five public methods whose body lives in ``RetrievalEngine``, behind a
 #: delegating stub.
 _STUB_NAMES: tuple[str, ...] = (
     "recall",
@@ -203,7 +202,7 @@ async def observing_store() -> AsyncIterator[_ObservingStore]:
 
 
 async def test_recall_reaches_a_search_hybrid_override(observing_store: _ObservingStore) -> None:
-    """``recall``, whose body now lives on ``RetrievalEngine``, still reaches the override.
+    """``recall``, whose body lives on ``RetrievalEngine``, reaches the override.
 
     A planted mutation this test (and architecture rule 7) must catch:
     ``recall`` calling ``self.search_hybrid(...)`` instead of

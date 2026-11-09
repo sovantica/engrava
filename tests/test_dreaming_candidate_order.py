@@ -3,7 +3,7 @@
 ``run_consolidation`` and its clustering read ``list_thoughts`` with a
 ``candidates_limit`` bound. When more candidates are eligible than the bound,
 which of the rows tied on ``updated_cycle`` fall inside it decides the
-promotions, the clusters and the reflections stored from them. The listing now
+promotions, the clusters and the reflections stored from them. The listing
 breaks such ties by ``thought_id`` descending, so the pool is the same on every
 run and does not depend on insertion order. This module pins that: on a store
 whose candidates all tie on the cycle and whose pool exceeds the bound, the

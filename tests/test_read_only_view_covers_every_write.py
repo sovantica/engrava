@@ -5,12 +5,11 @@
 (``invalidate_thought``, ``invalidate_edge``, ``run_hygiene``,
 ``backfill_embeddings``, ``consolidate``, ``retire_orphan_reflections``,
 ``flush_access_buffer``) and one, ``execute_mindql``, is a read unless an
-extension handler writes.  Before the
-view handled them, calling one on a ``ReadOnlyEngrava`` raised an opaque
-``AttributeError`` instead of ``ReadOnlyViolationError``.
+extension handler writes.  Calling one on a ``ReadOnlyEngrava`` must raise
+``ReadOnlyViolationError``, not an opaque ``AttributeError``.
 
-This file is the behavioural proof, written against the names the work item
-lists, so it stands on its own:
+This file is the behavioural proof, written against the explicit lists of names
+in this file, so it stands on its own:
 
 * each write is refused for every calling style, never reaches the wrapped
   store, and leaves a journal-enabled store's compared state as it was: the
@@ -20,7 +19,7 @@ lists, so it stands on its own:
 * ``execute_mindql`` is forwarded without extensions, inside the wrapped store's
   suppression block, with the caller's own objects; with a non-empty extension
   map it is refused before the store or the handler is touched;
-* a store that only meets the constructor's requirement still works.
+* a store that only meets the constructor's requirement works.
 
 ``tests/test_read_only_store.py`` holds the classification side: it derives the
 read and write sets from the protocols and reads the wrapper's two declared
@@ -65,7 +64,7 @@ from tests.test_read_only_store import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
-# The work item's own list.  ``test_the_wrapper_declares_exactly_these_names``
+# The list of names.  ``test_the_wrapper_declares_exactly_these_names``
 # ties it to the sets the wrapper module declares, so it cannot drift from them.
 _BLOCKED_WRITES = (
     "invalidate_thought",
@@ -369,7 +368,7 @@ for _name in sorted(_public_members(EngravaCoreProtocol) | {*_BLOCKED_WRITES, _G
 
 
 def test_the_wrapper_declares_exactly_these_names() -> None:
-    """The wrapper's two declared sets equal the work item's list."""
+    """The wrapper's two declared sets equal the list of names above."""
     from engrava.infrastructure.read_only_store import (
         _READS_BEYOND_THE_READ_PROTOCOL,
         _WRITES_BEYOND_THE_CORE_PROTOCOL,
@@ -686,10 +685,10 @@ for _read_name in _public_members(EngravaReadProtocol):
 
 
 class TestStoreWithoutExecuteMindql:
-    """The constructor's requirement is unchanged by the new method."""
+    """The constructor accepts a store that has no ``execute_mindql``."""
 
     def test_the_constructor_still_accepts_it_and_the_view_keeps_both_protocols(self) -> None:
-        """Accepted as before; the view still matches the read and the core protocol."""
+        """Accepted; the view matches the read protocol and the core protocol."""
         view = ReadOnlyEngrava(_MinimalReadStore())  # type: ignore[arg-type]  # a stand-in that meets the requirement only through attributes set at import time
 
         assert isinstance(view, EngravaReadProtocol)

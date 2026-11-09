@@ -1,11 +1,10 @@
 """Query-text embedding, dispatched by embedding-provider role.
 
-Moved out of ``SqliteEngravaCore`` as the one member of its role-dispatch
-family retrieval needs directly. The rest of that family --
-``_role_prefixes``, ``_document_prefix_fingerprint``, ``_embed_document`` and
-``_embed_documents_batch`` -- stays in ``engrava_core``, where facade
-embedding code and ``cli/main.py`` use it, and joins this module with the
-EmbeddingIndex step, a later change.
+Holds ``_embed_query``, the one member of the role-dispatch family that
+retrieval calls directly. The rest of that family -- ``_role_prefixes``,
+``_document_prefix_fingerprint``, ``_embed_document`` and
+``_embed_documents_batch`` -- lives in ``engrava_core``, where the facade's
+embedding code and ``cli/main.py`` use it.
 """
 
 from __future__ import annotations
@@ -19,10 +18,9 @@ async def _embed_query(provider: object, text: str) -> list[float]:
     Dispatches by the full :class:`RoleAwareEmbeddingProvider` capability: a
     provider that satisfies it encodes ``text`` with its query-role prefix;
     any other provider (including one that implements the capability only
-    partially) falls back to plain ``embed`` — byte-identical to before this
-    capability existed. Using the whole-capability check keeps dispatch
-    consistent with :func:`_role_prefixes` and the recorded query-prefix
-    pairing.
+    partially) falls back to plain ``embed`` with ``text`` unchanged. Using the
+    whole-capability check keeps dispatch consistent with
+    :func:`_role_prefixes` and the recorded query-prefix pairing.
 
     Args:
         provider: The embedding provider.

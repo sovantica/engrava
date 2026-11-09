@@ -3,13 +3,12 @@
 ``create_thought(deduplicate=True)``, ``get_or_create``, ``upsert_by_hash`` and
 ``confirm_thought`` take the cross-connection write lock with a ``BEGIN
 IMMEDIATE`` when no transaction is open. Outside a ``suspend_auto_commit()``
-window a failure rolls that transaction back. Inside an empty window it used to
-be left to the window's exit, so a caller who caught the refusal held the write
-reservation, and every other connection waited, until the window ended.
+window a failure rolls that transaction back. Inside an empty window it must not
+be left to the window's exit.
 
 The rule these tests pin: a failure that wrote nothing closes the transaction the
 call itself opened, inside a window too; a failure after a write, a cancellation,
-and a store that replaces ``update_thought`` keep today's behaviour.
+and a store that replaces ``update_thought`` keep the ordinary rules.
 """
 
 from __future__ import annotations
@@ -221,7 +220,7 @@ def case(request: pytest.FixtureRequest) -> Case:
 def assert_refused_where_expected(
     env: Env, case: Case, caught: pytest.ExceptionInfo[Exception]
 ) -> None:
-    """The exception is the one raised today, from the place the case aims at."""
+    """The exception is the ordinary one, raised from the place the case aims at."""
     assert caught.value.__cause__ is None
     assert (
         any(entry.name == "_upsert_matched_row" for entry in caught.traceback) == case.matched_row
@@ -479,7 +478,7 @@ class TestTheLimitsHold:
         assert await table_exists(env.other, "gate_marker")
 
     @pytest.mark.parametrize("kind", ["subclass", "instance", "class"])
-    async def test_a_store_that_replaces_update_thought_keeps_todays_rule_for_a_write_free_refusal(
+    async def test_a_store_that_replaces_update_thought_keeps_the_write_free_refusal_rule(
         self, env: Env, kind: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         store = await overridden_store(env, kind, writes=False, monkeypatch=monkeypatch)

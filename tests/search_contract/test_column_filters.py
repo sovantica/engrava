@@ -599,7 +599,7 @@ class TestArchivedLifecycleStatusFilter:
 
 
 # ---------------------------------------------------------------------------
-# recall forwards the three new arguments
+# recall forwards thought_type, lifecycle_status and priority
 # ---------------------------------------------------------------------------
 
 
@@ -620,7 +620,7 @@ class TestRecallForwardsColumnFilters:
 
 
 # ---------------------------------------------------------------------------
-# ReadOnlyEngrava forwards the three new arguments
+# ReadOnlyEngrava forwards thought_type, lifecycle_status and priority
 # ---------------------------------------------------------------------------
 
 
@@ -680,10 +680,9 @@ class TestReadOnlyEngravaForwardsColumnFilters:
 # TestRecallForwardsColumnFilters) call both sides of a boundary with the
 # SAME arguments and compare results -- which cannot tell a dropped
 # forwarding from a correct one whenever the omitted argument is left at its
-# default on both sides (a real regression: a reviewer dropped
-# lifecycle_status/priority forwarding from RetrievalEngine.recall,
-# ReadOnlyEngrava.recall and ReadOnlyEngrava.search_hybrid, and the suite
-# still passed). Each spy below checks exactly one named keyword, with a
+# default on both sides (a dropped lifecycle_status/priority forwarding in
+# RetrievalEngine.recall, ReadOnlyEngrava.recall or ReadOnlyEngrava.search_hybrid
+# would still pass). Each spy below checks exactly one named keyword, with a
 # non-default value distinct per parameter, at exactly one forwarding
 # boundary.
 

@@ -1,11 +1,10 @@
-"""The sentence-transformers provider reads the embedding dimension through the new method name.
+"""The sentence-transformers provider reads the dimension through ``get_embedding_dimension``.
 
-Newer sentence-transformers renamed ``get_sentence_embedding_dimension`` to
-``get_embedding_dimension`` and warn with a ``FutureWarning`` on the old name.
-The extra still declares ``sentence-transformers>=3.0.0``, which only has the old
-name, so the provider uses the new one when the model has it and the old one
-otherwise. The models here are small stand-ins for each release, loaded through
-the provider's own lazy loader.
+Newer sentence-transformers releases name the method ``get_embedding_dimension`` and warn with
+a ``FutureWarning`` on ``get_sentence_embedding_dimension``. The extra declares
+``sentence-transformers>=3.0.0``, whose models have only the latter name, so the provider uses
+``get_embedding_dimension`` when the model has it and the other one otherwise. The models here
+are small stand-ins for each release, loaded through the provider's own lazy loader.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ _DIMENSION = 7
 
 
 class _ModelWithOldNameOnly:
-    """A release from before the rename."""
+    """A release with only ``get_sentence_embedding_dimension``."""
 
     def __init__(self, model_name: str, device: str | None = None) -> None:
         self.old_name_calls = 0
@@ -34,7 +33,7 @@ class _ModelWithOldNameOnly:
 
 
 class _ModelWithBothNames:
-    """A release that has the new name and warns on the old one."""
+    """A release with ``get_embedding_dimension`` that warns on the other name."""
 
     def __init__(self, model_name: str, device: str | None = None) -> None:
         self.old_name_calls = 0
@@ -55,7 +54,7 @@ class _ModelWithBothNames:
 
 
 class _ModelWithNewNameOnly:
-    """A release that dropped the old name."""
+    """A release with only ``get_embedding_dimension``."""
 
     def __init__(self, model_name: str, device: str | None = None) -> None:
         self.new_name_calls = 0
@@ -73,7 +72,7 @@ def _load(model_class: type) -> tuple[SentenceTransformerProvider, Any]:
     return provider, model
 
 
-def test_a_model_with_only_the_old_name_reports_its_dimension() -> None:
+def test_a_model_with_only_get_sentence_embedding_dimension_reports_its_dimension() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         provider, model = _load(_ModelWithOldNameOnly)
@@ -83,7 +82,7 @@ def test_a_model_with_only_the_old_name_reports_its_dimension() -> None:
     assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
 
 
-def test_a_model_with_both_names_is_asked_through_the_new_one_and_raises_no_warning() -> None:
+def test_both_names_present_get_embedding_dimension_is_used_without_a_warning() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         provider, model = _load(_ModelWithBothNames)
@@ -94,14 +93,14 @@ def test_a_model_with_both_names_is_asked_through_the_new_one_and_raises_no_warn
     assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
 
 
-def test_the_old_name_would_have_raised_the_warning_the_new_one_avoids() -> None:
+def test_get_sentence_embedding_dimension_raises_a_future_warning() -> None:
     model = _ModelWithBothNames("stand-in")
 
     with pytest.warns(FutureWarning, match="renamed to get_embedding_dimension"):
         assert model.get_sentence_embedding_dimension() == _DIMENSION
 
 
-def test_a_model_with_only_the_new_name_reports_its_dimension() -> None:
+def test_a_model_with_only_get_embedding_dimension_reports_its_dimension() -> None:
     provider, model = _load(_ModelWithNewNameOnly)
 
     assert provider.dimension == _DIMENSION

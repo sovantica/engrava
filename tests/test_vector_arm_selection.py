@@ -1,9 +1,9 @@
 """The vector arm's selection equals thresholding, sorting every survivor and cutting.
 
-``_reference`` is the selection the arm used before it chose its top results in
-NumPy: keep a pair when ``score > threshold`` (strict), sort all the survivors by
-score descending then ``thought_id`` ascending, cut to ``top_k``. The cases here
-compare the new selection with it on ids, scores and order, over many exact ties,
+``_reference`` is the plain computation of the selection: keep a pair when
+``score > threshold`` (strict), sort all the survivors by score descending then
+``thought_id`` ascending, cut to ``top_k``. The cases here compare the arm's NumPy
+selection with it on ids, scores and order, over many exact ties,
 every threshold position, every ``top_k`` boundary, an empty input, and ``NaN`` and
 infinite scores.
 """
@@ -243,7 +243,7 @@ def _scores_around(threshold: object) -> npt.NDArray[np.float64]:
 
 class TestEveryKindOfThreshold:
     # Comparing a large score with a narrow NumPy threshold warns about the cast, as the
-    # per-score comparison always did; the warning is not what these cases are about.
+    # per-score comparison does; the warning is not what these cases are about.
     @pytest.mark.filterwarnings("ignore:overflow encountered in cast:RuntimeWarning")
     @pytest.mark.parametrize("name", list(_THRESHOLDS))
     def test_matches_the_per_score_comparison(self, name: str) -> None:
@@ -256,7 +256,7 @@ class TestEveryKindOfThreshold:
             expected = _reference(owner_ids, scores, threshold, top_k)
             assert _same(got, expected), (name, top_k)
 
-    def test_a_decimal_threshold_refuses_a_nan_score_as_it_did(self) -> None:
+    def test_a_decimal_threshold_refuses_a_nan_score(self) -> None:
         scores = np.array([0.5, _NAN])
 
         with pytest.raises(InvalidOperation):
@@ -290,7 +290,7 @@ class TestEveryKindOfThreshold:
 
         assert _select_top_scored(["a"], scores, 2**53 + 3, 5) == [("a", 2.0**53 + 4)]
 
-    def test_a_threshold_nothing_can_be_compared_with_raises_as_it_did(self) -> None:
+    def test_a_threshold_nothing_can_be_compared_with_raises(self) -> None:
         scores = np.array([0.5])
 
         with pytest.raises(TypeError):

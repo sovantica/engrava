@@ -20,9 +20,9 @@ this module closes the other half, the step itself:
   ``_EQUIVALENT`` with the reason the statement is redundant, and the list is held
   exact in both directions.
 
-The ``v21 -> v22`` step also vouches, by its stamp, that ``edge.edge_type`` can hold a new
-value; the check it runs for that has to refuse a database the stamp would misdescribe,
-and the tests at the end of this module hold it to that.
+The ``v21 -> v22`` step also vouches, by its stamp, that ``edge.edge_type`` can hold
+``SUPERSEDES``; the check it runs for that has to refuse a database the stamp would
+misdescribe, and the tests at the end of this module hold it to that.
 
 The databases (``_Fixture``) are chosen so every conditional effect fires: rows in
 every table a step copies, backfills or rebuilds, the partial states a step is
@@ -332,12 +332,12 @@ async def _edge_with_a_check(db: aiosqlite.Connection, step: int, expression: st
 
 
 async def _edge_with_an_unrelated_check(db: aiosqlite.Connection, step: int) -> None:
-    """``v22``: a ``CHECK`` on another column, which the new edge type does not meet."""
+    """``v22``: a ``CHECK`` on another column, which a ``SUPERSEDES`` edge does not meet."""
     await _edge_with_a_check(db, step, "weight BETWEEN 0 AND 1")
 
 
 async def _edge_type_restricted(db: aiosqlite.Connection, step: int) -> None:
-    """``v22``: a ``CHECK`` that lists the old edge types only, so a new one is refused."""
+    """``v22``: a ``CHECK`` that lists only the other edge types, so ``SUPERSEDES`` is refused."""
     await _edge_with_a_check(db, step, _OLD_EDGE_TYPES)
 
 
@@ -994,8 +994,8 @@ _NARROW_INDEX_REDUNDANT = (
 )
 
 #: Statements whose removal changes nothing on any fixture, with the reason. The list is
-#: held exact: a statement that is not redundant, or a justification for one that is now
-#: noticed, fails the mutation test.
+#: held exact: a statement that is not redundant, or a justification for one that a
+#: fixture does notice, fails the mutation test.
 _EQUIVALENT: dict[tuple[int, str], str] = {
     (
         3,
@@ -1267,7 +1267,7 @@ async def test_removing_a_rewrite_fails_the_steps_data_check(removal: _Removal) 
     assert run.after.user_version == removal.step - 1, "the failed step must not be stamped"
 
 
-async def test_v21_still_accepts_the_legacy_values_it_cannot_read() -> None:
+async def test_v21_leaves_a_value_that_is_no_instant_as_written() -> None:
     """The rewrite keeps its allowance: a value that is no instant stays exactly as written."""
     fixture = next(f for f in _fixtures_for(21) if f.name == "non_canonical_timestamps")
 

@@ -156,8 +156,8 @@ class _MindQLStore(Protocol):
     Private and narrower than the constructor's requirement on purpose: the
     constructor accepts any :class:`_SuppressibleReadStore`, which does not
     declare ``execute_mindql``, so :meth:`ReadOnlyEngrava.execute_mindql`
-    narrows the wrapped store to this protocol at the call.  Every store accepted
-    before is still accepted; an extension-free read on one without
+    narrows the wrapped store to this protocol at the call.  Every store the
+    constructor accepts passes through here; an extension-free read on one without
     ``execute_mindql`` raises the ``AttributeError`` a direct call would, while a
     mutation is refused before the store is looked at.
     """
@@ -180,8 +180,8 @@ class _StoreReadsBeyondTheProtocol(Protocol):
     constructor's requirement on purpose, for the same reason as
     :class:`_MindQLStore`: the constructor accepts any
     :class:`_SuppressibleReadStore`, so each such call narrows the wrapped store
-    to this protocol.  Every store accepted before is still accepted; a call on
-    one without the method or keyword raises the error a direct call would.
+    to this protocol.  Every store the constructor accepts passes through here; a
+    call on one without the method or keyword raises the error a direct call would.
     """
 
     @property

@@ -2,15 +2,15 @@
 
 The index tokenizer (``unicode61 tokenchars '-_'``) keeps ``-`` and ``_`` inside
 a token, so ``metrics-router`` is one index token and a phrase-quoted query for
-it used to miss text written ``metrics router``. A bare query (and the bare
-execution-time fallback) now emits the exact form first and then the parts
+it alone would miss text written ``metrics router``. A bare query (and the bare
+execution-time fallback) emits the exact form first and then the parts
 between the ``-``/``_`` runs as extra ``OR`` terms. This suite locks:
 
 * the exact MATCH expressions, wildcard shapes across a split boundary
   included, on the bare path and on the fallback path;
 * the de-duplication rule: only an *added* part is de-duplicated, the caller's
   own terms stay exactly as typed, repeats included;
-* expert syntax staying byte-for-byte as it was;
+* expert syntax passing through byte-for-byte;
 * that every expression the normalizer emits is accepted by FTS5 on a table
   built with the index's own tokenizer;
 * the same shapes as real ``search_fts`` calls, once on the primary path and
@@ -65,8 +65,8 @@ class Shape(NamedTuple):
     expression: str
 
 
-#: Queries whose expression gains parts. Each is a failing case before the
-#: change: the expression used to be the exact fragment alone.
+#: Queries whose expression gains parts: without the parts the expression would be
+#: the exact fragment alone.
 _EXPANDING_SHAPES: tuple[Shape, ...] = (
     Shape("metrics-router cutover", '"metrics-router" OR metrics OR router OR cutover'),
     Shape("metrics-rout*", '"metrics-rout"* OR metrics OR rout*'),
@@ -129,7 +129,7 @@ _UNCHANGED_SHAPES: tuple[Shape, ...] = (
     Shape("neur*", "neur*"),
 )
 
-#: Expert queries: each normalizes exactly as it did before the change.
+#: Expert queries: each normalizes without the extra parts.
 _EXPERT_SHAPES: tuple[Shape, ...] = (
     Shape('"x" REQ-FUNC*', '"x" "REQ-FUNC"*'),
     Shape('"metrics-router"', '"metrics-router"'),
@@ -149,12 +149,12 @@ class TestBareQueryExpression:
         assert _normalize_fts_query(shape.query) == shape.expression
 
     @pytest.mark.parametrize("shape", _UNCHANGED_SHAPES, ids=lambda shape: shape.query)
-    def test_unchanged_shape(self, shape: Shape) -> None:
-        """A query with no separator, or only separators, normalizes as before."""
+    def test_a_query_without_hyphenated_words_gains_no_parts(self, shape: Shape) -> None:
+        """A query with no separator, or only separators, gains no parts."""
         assert _normalize_fts_query(shape.query) == shape.expression
 
     @pytest.mark.parametrize("shape", _EXPERT_SHAPES, ids=lambda shape: shape.query)
-    def test_expert_syntax_is_unchanged(self, shape: Shape) -> None:
+    def test_expert_syntax_gains_no_parts(self, shape: Shape) -> None:
         """Expert syntax keeps exact matching: no part is ever added to it."""
         assert _normalize_fts_query(shape.query) == shape.expression
 

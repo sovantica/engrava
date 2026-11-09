@@ -1,8 +1,7 @@
 """A positive ``reflection_topk_cap`` always leaves one REFLECTION slot.
 
-``int(top_k * cap)`` is zero for ``top_k <= 3`` at the default cap of ``0.3``, so
-the best-matching REFLECTION used to be evicted from every small window. A cap
-above ``0.0`` now keeps at least one slot; a cap of exactly ``0.0`` still means
+``int(top_k * cap)`` is zero for ``top_k <= 3`` at the default cap of ``0.3``.
+A cap above ``0.0`` keeps at least one slot; a cap of exactly ``0.0`` means
 no slot.
 """
 

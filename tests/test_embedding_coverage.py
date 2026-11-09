@@ -104,7 +104,7 @@ async def _coverage(store: SqliteEngravaCore) -> EmbeddingCoverage:
 
 
 class TestCountsAreExact:
-    """Criterion 1: the counts match the database, thought by thought."""
+    """The counts match the database, thought by thought."""
 
     async def test_eligible_embedded_and_missing_match_the_population(
         self, population: Population
@@ -380,7 +380,7 @@ class TestDisabledAndViewedMetrics:
 
 
 class TestTheSnapshotShape:
-    """The new field is appended and the shape version moved by one."""
+    """``embeddings`` follows ``measured`` in positional order; the schema version is ``3``."""
 
     def test_the_schema_version_is_three(self) -> None:
         assert EngravaMetrics().schema_version == 3

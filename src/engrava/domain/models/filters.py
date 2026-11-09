@@ -85,8 +85,7 @@ _INT64_MAX: Final = 2**63 - 1
 #: predicate. ``json_each`` removes the per-element bind-variable cost of
 #: ``IN``, but it does not lift SQLite's statement-variable / expression
 #: limits, so a pathologically large conjunction is rejected at
-#: construction against this documented maximum (never mid-query). Well
-#: above any realistic hand-written filter.
+#: construction against this documented maximum (never mid-query).
 MAX_PREDICATE_COUNT: Final = 250
 
 
@@ -672,7 +671,7 @@ class ValidTime:
 
     The predicate is taken by ``search_hybrid``, ``recall``, ``list_thoughts``
     and ``count_thoughts`` as ``valid_time=``. A query that passes ``None``
-    behaves as it did before.
+    applies no valid-time filter.
 
     Args:
         kind: The predicate shape.

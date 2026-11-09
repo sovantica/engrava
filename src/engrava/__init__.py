@@ -319,7 +319,7 @@ __all__ = [
 
 
 # ------------------------------------------------------------------
-# Backward-compatibility aliases for the pre-rename (MindStore-era) names.
+# Aliases that keep the former MindStore-era names importable.
 #
 # Policy: kept, not scheduled for removal. A caller may keep using these
 # names — removing them would be a breaking change, and under this
@@ -333,7 +333,7 @@ __all__ = [
 # ------------------------------------------------------------------
 import warnings as _warnings
 
-# The source of truth for every pre-rename alias this module still serves.
+# The source of truth for every alias this module serves.
 # Tests reach into this constant (rather than hand-copying it) so that an
 # alias added here without test coverage fails loudly instead of shipping
 # silently.

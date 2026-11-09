@@ -1,13 +1,11 @@
 """RetrievalEngine -- hybrid, vector and full-text search for ``SqliteEngravaCore``.
 
-Moved out of ``SqliteEngravaCore`` as its third collaborator, after the
-metrics collector and the schema migrator: every search entry point
-(``recall``, ``search_similar``, ``search_fts``, ``search_hybrid``,
-``search_reflections_only``) and the private methods only they call. The
-facade keeps each entry point's exact signature and docstring, with a
-one-line body that delegates here (see ``engrava_core.py``'s stubs) -- a
-caller, and an ``SqliteEngravaCore`` subclass overriding one of the five,
-sees no change.
+Holds every search entry point (``recall``, ``search_similar``,
+``search_fts``, ``search_hybrid``, ``search_reflections_only``) and the private
+methods only they call. The facade keeps each entry point's signature and
+docstring, with a one-line body that delegates here (see ``engrava_core.py``'s
+stubs), so a caller, and an ``SqliteEngravaCore`` subclass overriding one of
+the five, work with the facade's methods.
 
 Retrieval is read-only: no method here opens, commits or rolls back a
 transaction, so none is on the architecture test's allow-list, unlike the
@@ -321,21 +319,15 @@ _MIN_RECENCY_SCORE = 0.0
 #: those are two ways to widen one pull, so the pull is the larger of the two
 #: (see ``search_similar``), never their product. The cap bounds the over-fetch
 #: term only: a caller that asks for more than the cap still gets that many
-#: neighbours fetched, never fewer. 500 comfortably exceeds realistic ``top_k``
-#: values while capping the extra scan/join work of an over-fetch.
+#: neighbours fetched, never fewer.
 _VEC0_OVERFETCH_CAP = 500
-#: The largest ``k`` the sqlite-vec ``vec0`` virtual table accepts in a nearest-
-#: neighbour query. A larger ``k`` fails in sqlite-vec ("k value in knn query too
-#: large"), so a pull above it is answered by the exact NumPy arm instead. The
-#: limit is 4096 in every release this package accepts (``sqlite-vec>=0.1.0``):
-#: the same constant is in the source of v0.1.0, v0.1.1 and v0.1.9, and the
-#: v0.1.0 and v0.1.9 builds reject 4097 and accept 4096.
+#: The largest ``k`` this code sends to the sqlite-vec ``vec0`` virtual table in
+#: a nearest-neighbour query. A pull above it is answered by the exact NumPy arm
+#: instead.
 _VEC0_K_LIMIT = 4096
 #: Maximum host parameters bound into a single ``... IN (?, ?, …)`` statement.
 #: SQLite's historical compile-time default for ``SQLITE_MAX_VARIABLE_NUMBER``
-#: is 999; batched ``IN`` fetches chunk their id lists to this size so a large
-#: input set never exceeds the limit (newer SQLite raises the default, but
-#: staying at 999 is safe on every supported build).
+#: is 999; batched ``IN`` fetches chunk their id lists to this size.
 _SQLITE_MAX_VARS = 999
 
 
@@ -395,8 +387,7 @@ class RetrievalEngine:
         # explicit cycle, no configured provider, AND no transaction-time
         # ``recency_now``. With any of those set, recency is (or can be) active
         # via ``search_hybrid``, so the "you forgot current_cycle" breadcrumb
-        # would mislead. With none of them (the default), this condition is
-        # byte-identical to before.
+        # would mislead. With none of them (the default), the nudge can fire.
         if (
             current_cycle is None
             and recency_now is None
@@ -824,7 +815,7 @@ class RetrievalEngine:
             # for real queries; it is a designed, surfaced recovery, not a
             # "never happens" guard. Surface the failure via the counter, then
             # recover instead of silently degrading: re-normalize the *original*
-            # query through the bare (sanitizing) path — whose output is always
+            # query through the bare (sanitizing) path -- whose output is
             # a syntactically valid MATCH (unsafe characters dropped, wildcards
             # collapsed to legal prefix markers, and any exposed uppercase
             # AND/OR/NOT phrase-quoted so FTS5 cannot read it as an operator) —
@@ -863,9 +854,8 @@ class RetrievalEngine:
                 # Effectively unreachable for real input — unlike the primary
                 # failure above, which is a designed, counted recovery. The bare
                 # path emits only sanitized, wildcard-collapsed, operator-quoted
-                # OR-terms, so its MATCH is always valid FTS5 (an 80k-string
-                # star-dense + punctuation/quote/operator fuzz finds no input
-                # that reaches here). This is defense-in-depth against an
+                # OR-terms, so its MATCH is expected to be valid FTS5. This is
+                # defense-in-depth against an
                 # unforeseen residual only: degrade to no FTS hits rather than
                 # propagate.
                 #
@@ -1152,9 +1142,9 @@ class RetrievalEngine:
     ) -> dict[str, list[tuple[str, float]]]:
         """Fetch each candidate's top-``max_neighbors`` 1-hop neighbours, bounded in SQL.
 
-        The candidate-ID list is queried in 450-wide chunks (SQLite's bound
-        parameter ceiling makes one query per chunk necessary once the
-        candidate pool is large). Each chunk's query:
+        The candidate-ID list is queried in chunks of 450 ids, this method's own
+        size, so that one query binds a bounded number of parameters when the
+        candidate pool is large. Each chunk's query:
 
         1. Builds every ``(candidate, neighbour, weight)`` triple touching a
            candidate in that chunk, from either edge direction, leaving out
@@ -1304,7 +1294,7 @@ class RetrievalEngine:
 
         Only content signals (FTS and vector) propagate
         through the graph.  Priority, recency, and graph scores are
-        excluded to prevent hub-cascade effects.
+        excluded.
 
         Args:
             candidate_scores: Semantic-only base scores
@@ -1858,7 +1848,6 @@ class RetrievalEngine:
         # not valid UTF-8, with an error that quotes it. A text component is
         # therefore fetched as bytes and decoded here, where the failure can be
         # named; other types keep their SQL type, as the unit key compares them.
-        # A UTF-16 database converts text for the driver and cannot fail.
         as_bytes = await self._core._database_codec() == "utf-8"
         outer = ", ".join(
             f"CASE WHEN typeof(k{i}) = 'text' THEN CAST(k{i} AS BLOB) ELSE k{i} END"
@@ -2144,7 +2133,7 @@ class RetrievalEngine:
         #     NOT consulted and current_cycle stays None;
         #   * explicit current_cycle -> cognitive-cycle recency;
         #   * neither explicit reference -> a configured provider supplies the
-        #     cycle (else None, recency off — unchanged).
+        #     cycle (else None, recency off).
         # Supplying BOTH explicit references is a conflicting request rejected
         # with a stable typed error — the axes measure age against incomparable
         # clocks and are never silently combined. The conflict is checked on the
@@ -2187,8 +2176,8 @@ class RetrievalEngine:
         # Compile the effective metadata predicate once per column alias:
         # the arms join ``thought t`` (t.metadata_json); the expansion stage
         # queries ``thought`` unaliased (metadata_json). ``None`` when neither
-        # argument constrains anything, so the unfiltered query path is
-        # unchanged (apart from the always-on deterministic tie-break).
+        # argument constrains anything, so the unfiltered query path has
+        # no extra predicate.
         # thought_type / lifecycle_status / priority compile to a column
         # predicate combined into the SAME tuple -- see
         # ``_compile_scoped_search_predicate`` -- so every site below that
@@ -2234,19 +2223,18 @@ class RetrievalEngine:
             raise InvalidFilterError(msg)
 
         # Per-arm floor: each arm's candidate pool is at least ``top_k``, so a
-        # ``top_k`` above the default (or caller-supplied) pool size no longer
-        # silently caps the merged result below what actually matches. Applied
+        # ``top_k`` above the default (or caller-supplied) pool size does not
+        # silently cap the merged result below what actually matches. Applied
         # here, before any collapse-pool widening below — that widening then
         # multiplies the already-floored value, same as it multiplies a
         # caller-supplied pool larger than ``top_k``. A ``top_k`` at or below
-        # the pool leaves both ``max()`` calls a no-op, so this is byte-
-        # identical to before for the common (small ``top_k``) case.
+        # the pool leaves both ``max()`` calls a no-op.
         fts_top_k = max(fts_top_k, top_k)
         vector_top_k = max(vector_top_k, top_k)
 
         # Validate the de-fragmentation unit key (if any) at argument time —
         # never mid-query (reuses the shared metadata path grammar). ``None``
-        # keeps the entire candidate/score/order path byte-identical to today's.
+        # takes the plain candidate/score/order path.
         collapse_paths: tuple[str, ...] | None = None
         collapse_pool_factor = (
             self._core._search_config.collapse_pool_factor
@@ -2294,8 +2282,7 @@ class RetrievalEngine:
         # both need — both draw replacement candidates from beyond ``top_k``.
         # Only widen when finalization can actually use the extra depth: with
         # ``collapse_key=None`` and the cap disabled (``>= 1.0``) the fallback
-        # still fetches exactly ``top_k`` rows, byte-identical to before this
-        # widening existed.
+        # fetches exactly ``top_k`` rows.
         fallback_fetch_top_k = top_k
         if collapse_paths is not None or resolved_reflection_topk_cap < 1.0:
             fallback_fetch_top_k = top_k * collapse_pool_factor
@@ -2484,10 +2471,8 @@ class RetrievalEngine:
         # arms are deliberately NOT put on a common scale here: min-maxing the
         # vector arm too would be a per-query re-scale that destroys the
         # cross-query comparability of cosine (a strong 0.92 and a weak 0.40
-        # would both stretch to span [0, 1] within their own result set), and a
-        # global arm-weight recalibration was measured to move end-to-end
-        # accuracy by noise (and to regress multi-session). Symmetric re-scaling
-        # is therefore a deferred, separately-gated change, not done here.
+        # would both stretch to span [0, 1] within their own result set).
+        # Symmetric re-scaling is therefore not done here.
         fts_normalized = _normalize_min_max(fts_results)
 
         # Semantic-only base scores for graph signal (max(fts, vector))
@@ -2620,20 +2605,18 @@ class RetrievalEngine:
     ) -> dict[str, tuple[int, bytes]]:
         """Fetch ``(dimension, vector_blob)`` for many thoughts in one pass.
 
-        Replaces a per-id ``get_embedding`` loop with a single ``... IN (…)``
-        query per chunk. SQLite caps host parameters at ``_SQLITE_MAX_VARS`` per
-        statement, so the id list is chunked to stay within that limit for large
-        inputs. Ids with no embedding row are simply absent from the result —
-        the caller maps them to a zero score exactly as the per-row ``None``
-        branch did.
+        Fetches the rows with a single ``... IN (...)`` query per chunk. This
+        helper's own limit, ``_SQLITE_MAX_VARS`` (999), caps the ids bound into
+        one statement, so a longer id list is chunked. Ids with
+        no embedding row are simply absent from the result -- the caller maps
+        them to a zero score.
 
         The default ``embedding_id`` is a deterministic function of the owner
-        (``uuid5(thought_id)``), so a thought has at most one embedding row and
-        the mapping is exact. To stay faithful even to the pathological case of
-        a caller writing several rows for one owner under explicit distinct
-        ``embedding_id`` values, rows are ordered by ``rowid`` and the first per
-        owner is kept — the same lowest-``rowid`` row a bare ``get_embedding``
-        ``fetchone()`` returns.
+        (``uuid5(thought_id)``), so a thought normally has one embedding row. To
+        stay faithful even to the pathological case of a caller writing several
+        rows for one owner under explicit distinct ``embedding_id`` values, rows
+        are ordered by ``rowid`` and the first per owner is kept -- the same
+        lowest-``rowid`` row a bare ``get_embedding`` ``fetchone()`` returns.
 
         Args:
             thought_ids: Thought ids whose embeddings to fetch.
@@ -2738,10 +2721,8 @@ class RetrievalEngine:
             )
 
         backends_used_set: set[str] = {"vector"}
-        # Batch-fetch every REFLECTION embedding in one pass instead of a
-        # per-id ``get_embedding`` round trip (was O(N) queries). The result is
-        # identical: an id with no embedding row is scored 0.0 exactly as the
-        # per-row ``emb is None`` branch did.
+        # Batch-fetch every REFLECTION embedding in one pass; an id with no
+        # embedding row is scored 0.0.
         embeddings_by_id = await self._batch_fetch_embedding_blobs(reflection_ids)
 
         scores = self._cosine_score_reflections(

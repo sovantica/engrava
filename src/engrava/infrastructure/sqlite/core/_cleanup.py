@@ -1,6 +1,6 @@
 """Shared "run one cleanup step quietly" helpers for the core collaborators.
 
-:func:`_run_cleanup_step_quietly` was moved out of ``engrava_core.py``. Used by
+:func:`_run_cleanup_step_quietly` is used by
 :class:`~engrava.infrastructure.sqlite.core.migrator.CoreSchemaMigrator`'s
 FK-recreate and post-recreate-cleanup steps, and by the CLI layer, each of
 which must run a rollback or a pragma restore without letting an ordinary
@@ -88,13 +88,13 @@ async def _close_quietly(
     ``try/except Exception`` around it has the identical gap this whole
     helper exists to close: a cancellation arriving while the close is
     in flight is a ``BaseException``, skips that handler, and can leave
-    the close abandoned mid-way with aiosqlite's non-daemon worker thread
+    the close abandoned mid-way with aiosqlite's worker thread
     still alive. The close is run as its own task and shielded so that
     cancelling *this* coroutine does not also cancel the close itself;
     the shield alone would not be enough, though, since it only stops the
     cancellation from reaching the close, not from being re-thrown into
     this coroutine before the close finishes running. So on cancellation
-    this explicitly awaits the same task again -- now cancellation-proof,
+    this explicitly awaits the same task again -- cancellation-proof,
     since a second throw only happens on an explicit second
     ``cancel()`` -- to hold this coroutine (and so whatever awaits it,
     keeping the event loop alive) open until the real close has actually

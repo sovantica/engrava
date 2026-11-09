@@ -18,11 +18,9 @@ lines later -- is entirely outside what this module checks. A block can
 import only real symbols and still call a method that has never existed on
 any of them; this module reports that block as clean, because it is, by the
 one question this module asks. Verifying attribute access against the type a
-name is bound to is a different, considerably harder problem -- an earlier
-attempt at it (see the version-controlled history this module's sibling
-replaced) kept finding a real Python binding/scoping rule it had not
-modelled, including cases where it stayed silent about a genuine dead
-symbol. That problem is deliberately out of scope here. Nothing in this
+name is bound to is a different, considerably harder problem -- it needs a model of
+Python's binding and scoping rules, and a checker that misses one stays silent about a
+genuine dead symbol. That problem is deliberately out of scope here. Nothing in this
 module infers a name's type from a constructor call, an annotation, or
 anything else -- it looks at import statements and nothing else.
 

@@ -369,7 +369,7 @@ class TestBooleanFieldParity:
 
 
 class TestConfigErrorIsValueError:
-    """``ConfigError`` is a ``ValueError`` so the historical catch still works."""
+    """``ConfigError`` is a ``ValueError``, so ``except ValueError`` catches it."""
 
     def test_subclass(self) -> None:
         assert issubclass(ConfigError, ValueError)
@@ -531,7 +531,7 @@ class TestNonConfigErrorEscapes:
             DreamingConfig(signals=123)  # type: ignore[arg-type]
 
 
-class TestNewlyValidatedDataclasses:
+class TestDirectConstructionValidation:
     """Dataclasses with direct-construction validation reject bad values.
 
     The nested-type and ``Path`` checks have no YAML analogue — the loader
@@ -840,9 +840,8 @@ class TestDecodedValuesAreOwned:
     def test_string_collection_fields_hold_exact_strings(self, case: CollectionCase) -> None:
         """The container type each of these fields normalises to, entry by entry.
 
-        This shares the hand-written matrix used by the shape checks above, and
-        a hand-written matrix cannot be trusted to be complete — it omitted two
-        string-collection fields when it was written. Completeness is the job of
+        This uses the hand-written matrix of the shape checks above, and a
+        hand-written matrix can omit fields. Completeness is the job of
         ``TestEveryConfigFieldIsOwned`` below, which enumerates the dataclasses
         themselves; what this adds on top is the *declared container type*,
         which that test deliberately does not assert.
@@ -1184,11 +1183,10 @@ class TestEveryConfigFieldIsOwned:
     """Every field of every config object holds a value the caller cannot redefine.
 
     Enumerated from ``dataclasses.fields()`` rather than from a hand-written
-    list, because a hand-written list is exactly what fails silently: the
-    string-collection matrix in this file omitted two fields for as long as it
-    existed, and nothing said so. A field added to any configuration in future
-    joins this test automatically and fails until it is either decoded or
-    recorded in ``_NON_BUILTIN_FIELDS`` with a reason.
+    list, because a hand-written list fails silently when a field is left off
+    it. A field added to any configuration joins this test automatically and
+    fails until it is either decoded or recorded in ``_NON_BUILTIN_FIELDS``
+    with a reason.
     """
 
     def test_every_dataclass_in_the_package_is_classified(self) -> None:
@@ -1215,7 +1213,7 @@ class TestEveryConfigFieldIsOwned:
         assert sorted(unclassified) == []
 
     def test_the_classification_has_no_stale_or_overlapping_entries(self) -> None:
-        """A class named on both sides, or on neither list any more, is a defect."""
+        """A class named on both sides, or on neither list, is a defect."""
         assert set(_DISCOVERED) >= _CONFIG_CLASS_NAMES
         assert set(_NON_CONFIG_CLASSES) <= set(_DISCOVERED)
         both = sorted(name for name in _CONFIG_CLASS_NAMES if _classified_non_config(name))
@@ -1482,8 +1480,8 @@ class TestHostileContainersAreRefusedNotObeyed:
         """``getattr`` would run a caller-defined ``__getattribute__``; the sweep does not.
 
         The sweep is exercised directly, on a dataclass that is not a
-        configuration class — configuration classes refuse to be subclassed at
-        all now, which is what removes this attack from the product rather than
+        configuration class -- configuration classes refuse to be subclassed at
+        all, which is what removes this attack from the product rather than
         merely surviving it. The behaviour of the sweep itself is still worth
         pinning, because it is what any future caller of it inherits.
         """
@@ -1539,7 +1537,7 @@ class TestConfigClassesRefuseSubclassing:
         with pytest.raises(TypeError, match="HygienePolicyConfig may not be subclassed"):
             type("_WhateverTheAttackerCalledIt", (HygienePolicyConfig,), {})
 
-    def test_a_stateful_descriptor_can_no_longer_be_installed(self) -> None:
+    def test_a_stateful_descriptor_cannot_be_installed(self) -> None:
         """The concrete attack, refused where it has to start."""
 
         class _Sneaky:
@@ -1572,7 +1570,7 @@ def _look_alike_of(config: object) -> object:
 class TestConfigObjectsAcceptedAtABoundaryMustBeExactlyTheirClass:
     """Being an instance is not being the thing, and neither is looking like it.
 
-    Subclassing is refused at the source now, so the object that reaches a
+    Subclassing is refused at the source, so the object that reaches a
     boundary pretending to be a configuration arrives another way: with its
     ``__class__`` reassigned to a look-alike, or as something that was never a
     configuration at all. Only a check on the exact type at the point of

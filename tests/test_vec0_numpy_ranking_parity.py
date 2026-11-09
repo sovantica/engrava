@@ -52,10 +52,9 @@ sqlite_vec_required = pytest.mark.skipif(
 
 _PARITY_MODEL = "test-fixture-model"
 _DIMENSION = 3
-#: Measured max vec0-vs-numpy score divergence on this corpus is ~1.2e-8
-#: (float32 cosine distance vs float64 dot/norm). ``1e-6`` keeps a wide margin
-#: while staying tight enough to catch a real conversion regression. Never
-#: bitwise — the two cosine paths are numerically distinct.
+#: Tolerance between the vec0 score (float32 cosine distance) and the numpy
+#: score (float64 dot/norm): tight enough to catch a real conversion
+#: regression. Never bitwise -- the two cosine paths are numerically distinct.
 _SCORE_ATOL = 1e-6
 
 

@@ -53,7 +53,7 @@ PAYLOAD_INDEX_EXPRESSIONS: Final[dict[str, tuple[str, ...]]] = {
 #: or a repair would meet the second as a raw error from inside SQLite on an older engine.
 _UNEVALUABLE_JSON: Final = frozenset({"malformed JSON", "JSON cannot hold BLOB values"})
 
-#: Ids checked per statement, below SQLite's lowest host-parameter limit.
+#: Ids checked per statement, below 999, SQLite's historical default limit on host parameters.
 _CHUNK: Final = 500
 
 

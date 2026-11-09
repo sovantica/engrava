@@ -1,9 +1,8 @@
 """Listing order on ``list_thoughts``: ``order_by`` and the ``thought_id`` tiebreak.
 
-``list_thoughts`` could only order by cognitive cycle, and nothing broke ties, so
-a store whose rows all carry cycle 0 could not list "most recent first" and
-offset paging over tied rows was not guaranteed to partition the set. This
-module pins:
+A store whose rows all carry cycle 0 lists "most recent first" only through
+``order_by``, and offset paging over tied rows partitions the set only through the
+tiebreak. This module pins:
 
 * ``order_by`` -- ``"updated_cycle"`` (the default), ``"updated_at"`` or
   ``"created_at"``, always newest first;
@@ -372,7 +371,7 @@ class TestOrderWithFilters:
         assert paged == expected
 
     async def test_expired_rows_stay_out_unless_asked_for(self, store: SqliteEngravaCore) -> None:
-        """Control: the expiry filter itself is unchanged by an order."""
+        """Control: an order does not change which rows the expiry filter admits."""
         for row in _filter_rows():
             await store.create_thought(row)
 

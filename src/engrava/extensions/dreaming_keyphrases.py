@@ -4,10 +4,8 @@ Two pure functions land here, both used by the v2 REFLECTION content
 builder in :mod:`engrava.extensions.dreaming_reflection_content`:
 
 * :func:`extract_simple_keywords` — frequency-ranked single tokens.
-  This is the migrated body of the previously-private ``_extract_keywords``
-  helper in :mod:`engrava.extensions.dreaming` (renamed and made public
-  so the v2 content builder can call it without crossing private-API
-  boundaries).
+  Public so the v2 content builder can call it without crossing private-API
+  boundaries.
 * :func:`top_keyphrases_tfidf` — TF-IDF-scored 2-3 word n-grams over
   a cluster's content with the corpus baseline coming from a caller-
   supplied list of all corpus content strings.  Produces richer
@@ -23,13 +21,12 @@ guard test at ``tests/test_tier_boundary_guard.py`` — they rely only on
 stopword list is an inline English ``frozenset``; no ``nltk`` / ``spaCy``
 dependency is required.
 
-Determinism guarantees:
+Determinism:
 
-* Identical input ``cluster`` produces byte-identical output across
-  process invocations, Python versions, and operating systems.
-* No randomness, no system-time inputs, no hash-randomisation
-  exposure.  ``re.split`` and ``str.lower`` are deterministic; tie-
-  breaking uses lexicographic order on the phrase string itself.
+* For the same arguments each function returns the same result: no randomness
+  and no system-time inputs.  :func:`top_keyphrases_tfidf` breaks score ties by
+  lexicographic order on the phrase; :func:`extract_simple_keywords` breaks
+  frequency ties by first occurrence in the supplied texts.
 """
 
 from __future__ import annotations
@@ -60,9 +57,8 @@ __all__ = (
 # builder can apply the same blocklist when filtering its
 # ``named_entities`` field.
 #
-# Empirically derived from cluster-content sampling — extend
-# conservatively (prefer false negatives over false positives so real
-# proper nouns survive).
+# Extend conservatively (prefer false negatives over false positives so
+# real proper nouns survive).
 SENTENCE_STARTER_BLOCKLIST: frozenset[str] = frozenset(
     {
         # Sentence-starter adverbs / connectives / determiners.
@@ -212,10 +208,8 @@ SENTENCE_STARTER_BLOCKLIST: frozenset[str] = frozenset(
         "Yet",
         "You",
         "Your",
-        # Empirical additions from short07 NE top-15 audit (2026-05-04).
-        # These words appeared among the 15 most common named_entities in 47
-        # REFLECTION thoughts; 11 of 15 were sentence-starters absent from the
-        # Blocklist.
+        # Sentence-starters (adverbs, auxiliaries, prepositions, gerunds) that are
+        # capitalised only because they open a sentence.
         "Also",
         "Did",
         "Embracing",
@@ -227,8 +221,7 @@ SENTENCE_STARTER_BLOCKLIST: frozenset[str] = frozenset(
         "Not",
         "Reflecting",
         "Ultimately",
-        # Preventive gerund coverage — common gerund/participle
-        # sentence-starters not yet in the base list.
+        # Gerund/participle sentence-starters.
         "Conducting",
         "Connecting",
         "Continuing",
@@ -262,8 +255,7 @@ SENTENCE_STARTER_BLOCKLIST: frozenset[str] = frozenset(
 # ``[SYSTEM] You are ...``).  ``_strip_role_markers`` substitutes them
 # with a single space *before* tokenisation so n-gram extraction does
 # not produce the ``"user user"`` / ``"assistant assistant"``
-# artifacts that earlier deep-analysis flagged as
-# high-TF-IDF noise.
+# artifacts, which score as high-TF-IDF noise.
 #
 # Order matters: the longer ``[USER] User:`` / ``[ASSISTANT] Assistant:``
 # patterns must match before the bare ``[USER]`` / ``[ASSISTANT]``
@@ -412,14 +404,11 @@ def extract_simple_keywords(
     top_n: int = 10,
     corpus_index: KeyphraseCorpusIndex | None = None,
 ) -> list[str]:
-    """Extract the top-N tokens by frequency over *texts* (legacy v1 producer).
+    """Extract the top-N tokens by frequency over *texts*.
 
-    Migrated verbatim from the former ``_extract_keywords`` helper in
-    :mod:`engrava.extensions.dreaming` so the v2 REFLECTION content
-    builder can keep producing the legacy ``keywords`` field while
-    living in a sibling module.  Behaviourally identical: lowercase,
-    split on non-word characters, drop tokens shorter than three
-    characters, return the top-N tokens sorted by frequency
+    Produces the ``keywords`` field of the v2 REFLECTION content
+    builder: lowercase, split on non-word characters, drop tokens shorter
+    than three characters, return the top-N tokens sorted by frequency
     descending.
 
     The implementation is intentionally LLM-free — pure
@@ -429,16 +418,16 @@ def extract_simple_keywords(
     Args:
         texts: List of raw content strings (one per cluster member).
         top_n: Maximum number of keywords to return.  Defaults to
-            ``10`` to match the legacy callsite contract.
+            ``10``.
         corpus_index: Optional run-local index that remembers each text's
             tokens, so a text shared with other calls of the run is
             tokenised once.  The result is the same with or without it.
 
     Returns:
         List of keywords sorted by frequency descending and trimmed
-        to *top_n*.  Ties are broken by insertion order (Python dicts
-        preserve insertion order), so the output is fully
-        deterministic for a given input.
+        to *top_n*.  Ties are broken by first occurrence in *texts* (Python
+        dicts preserve insertion order), so the output is the same for the
+        same *texts* and *top_n*.
 
     """
     index = corpus_index if corpus_index is not None else KeyphraseCorpusIndex()
@@ -544,13 +533,13 @@ def top_keyphrases_tfidf(
     document frequency (IDF) is computed over the supplied *corpus*,
     treating every corpus entry as a separate document.  The score is
     ``tf * log((1 + N) / (1 + df))`` with ``+1`` smoothing on both
-    numerator and denominator so that an n-gram appearing in every
-    corpus document still receives a small positive score (avoids
-    NaN / log(0)).
+    numerator and denominator, which keeps the logarithm finite.  An
+    n-gram that appears in every corpus document scores ``0``, and so does
+    every n-gram when the corpus is empty.
 
-    The function is fully deterministic: identical *cluster* + *corpus*
-    produces byte-identical output across runs.  Tie-breaking on the
-    score uses lexicographic order on the phrase string.
+    For the same *cluster*, *corpus* and *top_n* the result is the same.
+    Ties on the score are broken by lexicographic order on the phrase
+    string.
 
     Args:
         cluster: Member ``ThoughtRecord`` instances (post-clustering).
@@ -558,9 +547,8 @@ def top_keyphrases_tfidf(
         corpus: Flat list of all content strings in the parent
             thought corpus (the broader collection from which
             *cluster* was drawn).  Used as the IDF document set.
-            Empty corpus is allowed and degenerates to a TF-only
-            ranking with all IDFs equal to ``log(1.0)`` after
-            smoothing.
+            Empty corpus is allowed: every IDF is ``log(1.0)``, so every
+            score is ``0`` and the order is lexicographic.
         top_n: Maximum number of keyphrases to return.  Defaults to
             ``3`` to match ``DreamingConfig.top_keyphrases_count``.
         corpus_index: Optional run-local :class:`KeyphraseCorpusIndex`.

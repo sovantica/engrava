@@ -548,11 +548,7 @@ class TestTheQueryRoutesByStorage:
 
 
 class TestTheScopeIsReadOnceForEachRow:
-    """SQLite must not flatten the projection and copy the scope reader into every use.
-
-    Flattened, the reader ran 19 times per row and discovery on 100 000 documents with a
-    named scope and a 1 500-byte sibling took 1.7 s; read once it takes about 0.5 s.
-    """
+    """SQLite must not flatten the projection and copy the scope reader into every use."""
 
     @staticmethod
     def _explain() -> str:

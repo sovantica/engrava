@@ -45,7 +45,7 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 EXAMPLES_README = EXAMPLES_DIR / "README.md"
 
 # A markdown inline link: `[text](target)`. Good enough for this page's own
-# authoring style (no reference-style `[text][ref]` links today); this module
+# authoring style (no reference-style `[text][ref]` links); this module
 # is not a general markdown parser, just this one page's link structure.
 _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 

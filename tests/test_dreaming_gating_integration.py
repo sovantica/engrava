@@ -10,9 +10,8 @@ membership) just permissive enough to reach the gating loop, so a test
 that asserts "no REFLECTION created" really does pin the gate's
 decision rather than some upstream filter.
 
-Backward-compat: flipping ``cluster_quality_gating_enabled=False``
-must restore the pre-gating behaviour — clusters that the gates would
-reject still produce a REFLECTION.
+Flipping ``cluster_quality_gating_enabled=False`` turns the gates off: the persona-only
+cluster that the gates otherwise reject then produces a REFLECTION.
 """
 
 from __future__ import annotations
@@ -536,12 +535,12 @@ class TestSafeFallback:
 
 
 # ---------------------------------------------------------------------------
-# Backward compatibility — disabling the gates restores legacy behaviour
+# Disabling the gates lets a cluster they would reject through
 # ---------------------------------------------------------------------------
 
 
-class TestBackwardCompat:
-    """``cluster_quality_gating_enabled=False`` reverts to pre-gating behaviour."""
+class TestGatesDisabled:
+    """``cluster_quality_gating_enabled=False`` switches the gates off."""
 
     async def test_disabling_gates_allows_rejected_cluster_through(
         self,

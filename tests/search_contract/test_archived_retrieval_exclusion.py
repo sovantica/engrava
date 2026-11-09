@@ -537,7 +537,7 @@ class TestArchivedExclusionDefaultOff:
 class TestTtlArchivedRowExcluded:
     """A TTL-``archive`` sweep produces the same exclusion as the hygiene loop.
 
-    Consistent semantics (the ADR C4 caveat, intended): a row archived by
+    Intended semantics: a row archived by
     ``cleanup_expired`` under ``ttl_strategy="archive"`` — whose ``expires_at``
     is then cleared — is excluded from the default path by the archived clause,
     not the (now-absent) expiry clause.

@@ -11,17 +11,17 @@ helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py``,
 ``embedding_roles.py``, ``embedding_coverage.py``, ``_task_flags.py`` and
 ``update_sql.py`` -- which every collaborator may import.
 
-Seven rules are enforced, each tied to one of the mechanics the staged
-collaborator-decomposition programme relies on for every extraction after
-this one:
+Eight rules are enforced:
 
 1. No transaction-control SQL literal (``BEGIN``/``COMMIT``/``ROLLBACK``/
    ``SAVEPOINT``/``RELEASE``, whole word, case-insensitive) outside a
    docstring.
 2. No reference to an attribute named ``commit``, ``rollback`` or
    ``executescript`` (a call or a bare reference).
-3. Rules 1 and 2 are both exempted by a qualified-name allow-list, empty in
-   this change.
+3. Rules 1 and 2 are both exempted by a qualified-name allow-list: six
+   ``CoreSchemaMigrator`` methods (the foreign-key recreate step and its two
+   helpers, the FTS index rebuild, the embedding-counter addition, and the
+   bootstrap-shape check), each with its own reason.
 4. A collaborator class's ``__init__`` assigns only the facade reference
    (``self._core``) and its own declared owned-state attributes --
    checked in **every method** of the class, not only ``__init__``, by one
@@ -33,7 +33,7 @@ this one:
    and annotated assignment, a ``for``/``async for`` target, a
    ``with ... as`` binding, a comprehension target and ``del`` -- state
    smuggled in outside the constructor is exactly as undeclared as state
-   smuggled in through a target shape the rule used to miss. ``self._core``
+   smuggled in through any other target shape. ``self._core``
    itself is only ever allowed in ``__init__``; reassigning it from any
    other method is undeclared state too. The walk is scoped by binding, not
    by node type: it skips the **body** of a nested ``FunctionDef``,
@@ -64,7 +64,7 @@ this one:
    ``CORE_LOGGER_NAME``.
 
 A ninth, separate check runs over the *helper* modules instead (every
-``_HELPER_STEMS`` stem, including the pre-existing seven): a helper may
+``_HELPER_STEMS`` stem): a helper may
 import another helper, but never ``engrava_core``, the ``SqliteEngravaCore``
 class or a collaborator module -- unlike rule 6, with no ``TYPE_CHECKING``
 exception, since a pure-function helper never holds a facade reference to
@@ -124,8 +124,7 @@ _OWNED_STATE: dict[str, frozenset[str]] = {
 #: commit/rollback/executescript rules. The schema migrator keeps its own DDL
 #: transactions, unlike every other collaborator, which goes through the
 #: facade's write-lock machinery instead: these six hold every
-#: transaction-control site that survived the move unchanged, each with its
-#: own reason.
+#: transaction-control site, each with its own reason.
 _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
     {
         # Commits anything a caller left open and rolls back around the FK
@@ -538,7 +537,7 @@ def _self_attribute_writes(
 ) -> dict[str, int]:
     """Return ``{attr: first-seen lineno}`` for every ``self.<attr>`` write in a method.
 
-    One universal check replaces the four-node-type scan this used to be: a
+    One universal check, not a scan of node types: a
     write is any ``ast.Attribute`` on ``self`` used as a ``Store`` or ``Del``
     target. Python's own parser already marks every assignment-like site
     this way -- plain assignment, tuple/list/starred unpacking, augmented
@@ -665,7 +664,7 @@ def test_the_allow_listed_trigger_creator_controls_no_transaction() -> None:
 
 
 def test_collaborator_modules_are_discovered() -> None:
-    """Sanity check: the walk actually finds the collaborator(s) this change adds.
+    """Sanity check: the walk actually finds the collaborator modules.
 
     Guards against a path-resolution mistake that would make
     ``test_every_collaborator_module_is_clean`` pass vacuously because it
@@ -680,7 +679,7 @@ def test_collaborator_modules_are_discovered() -> None:
     assert "schema_constants" not in stems
     # The pure retrieval helpers are helper modules, not collaborators: they
     # hold no facade reference and are excluded from the eight-rule audit
-    # above, same as the pre-existing four.
+    # above, like the other helper modules.
     assert "fts_query" not in stems
     assert "scoring" not in stems
     assert "collapse" not in stems
@@ -908,11 +907,10 @@ def test_owned_state_rule_ignores_a_nested_classs_own_self() -> None:
     ``Inner.__init__`` binds its own ``self`` parameter, so the walk skips
     its body; if that skip were ever lost, ``self._y = y`` would be flagged
     as undeclared state on ``Collaborator`` instead -- it belongs to
-    ``Inner``, a distinct ``self``. Expectation unchanged from before this
-    was generalised from "skip a nested ``ClassDef`` outright" to "skip the
-    body of a nested function or lambda that binds its own ``self``": this
-    case still resolves the same way, since the write sits inside a method
-    that binds its own ``self``, not directly in ``Inner``'s class body.
+    ``Inner``, a distinct ``self``. The rule skips the body of a nested
+    function or lambda that binds its own ``self``: this case resolves that
+    way, since the write sits inside a method that binds its own ``self``,
+    not directly in ``Inner``'s class body.
     """
     source = """
         class Collaborator:

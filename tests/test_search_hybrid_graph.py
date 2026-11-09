@@ -8,7 +8,7 @@ Covers:
 - interaction with existing _load_graph_signal (both active)
 - giant-cluster-aware guard: skips REFLECTIONs above source_ceiling
 - backends_used reports "graph_expansion" when expansion is active
-- _parse_search wires new graph_expansion_* fields from YAML
+- _parse_search wires the graph_expansion_* fields from YAML
 """
 
 from __future__ import annotations
@@ -365,12 +365,12 @@ class TestSearchHybridExpansion:
 
 
 # ---------------------------------------------------------------------------
-# _parse_search — new graph_expansion_* fields
+# _parse_search -- graph_expansion_* fields
 # ---------------------------------------------------------------------------
 
 
 class TestParseSearchGraphExpansion:
-    """Config parsing tests for the new graph_expansion_* fields."""
+    """Config parsing tests for the graph_expansion_* fields."""
 
     def test_defaults_match_searchconfig(self) -> None:
         """Parsing None returns SearchConfig with correct expansion defaults."""

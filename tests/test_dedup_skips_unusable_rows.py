@@ -394,7 +394,7 @@ class TestOnlyUnusableRows:
 
 
 class TestAnUnusableRowAfterAUsableMatch:
-    """Control: a usable row first is taken as before, and the broken one is never read."""
+    """Control: a usable row first is taken, and the broken one is never read."""
 
     @pytest.mark.parametrize("case", _CASES)
     async def test_the_usable_row_still_wins(

@@ -28,7 +28,7 @@ coverage.json
 coverage.xml
 htmlcov/
 
-# Legacy benchmark output directory — should not reappear in this repo.
+# Benchmark output directory.
 /benchmarks/
 
 # Type checking
@@ -53,16 +53,13 @@ package-lock.json
 # never be tracked.
 .uv-cache/
 
-# uv.lock is deliberately NOT tracked, and this is the reason rather than a
-# pointer to one. It was tracked until 2026-09-10 for a reproducible developer
-# and CI environment; nothing here builds that environment any more. No
-# workflow invokes uv; every job that installs Python packages does so with
-# pip, and `uv sync` survives only inside a Makefile error string. What the
-# file did do was carry pinned transitive versions that nobody installs —
-# `pip install engrava` ignores a lock entirely — so every security advisory
-# this repository received named uv.lock as its manifest and none named
-# pyproject.toml. Alerts about versions no user can resolve are not signal,
-# and they crowd out the ones that are.
+# uv.lock is deliberately NOT tracked. No workflow invokes uv; every job that
+# installs Python packages does so with pip, and `uv sync` appears only inside
+# a Makefile error string. A lock would carry pinned transitive versions that
+# nobody installs -- `pip install engrava` ignores a lock entirely -- so every
+# security advisory raised against it would name uv.lock as its manifest and
+# none would name pyproject.toml. Alerts about versions no user can resolve are
+# not signal, and they crowd out the ones that are.
 # Dependency ranges are declared in pyproject.toml; that is the surface a user
 # actually resolves and the one worth alerting on. Developers using uv still
 # generate this file locally — it is simply not committed. Reinstating it is
@@ -104,7 +101,7 @@ pytest-out.txt
 *.tmpl
 *.template.md
 
-# Legacy private agent files (pre-generator era).
+# Private agent files.
 .agent/
 *.private.md
 *-internal.md

@@ -152,7 +152,7 @@ class TestAScoreTieStraddlingTheCap:
         ]
 
 
-class TestDistinctScoresAreUnchanged:
+class TestDistinctScores:
     async def test_the_lowest_scoring_excess_reflections_are_evicted(self, tmp_path: Path) -> None:
         """With a recency reference every reflection scores differently; the freshest three stay."""
         store = await _open(tmp_path)

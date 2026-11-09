@@ -10,7 +10,7 @@ fetched candidates to draw from.
 Each arm's effective pool is ``max(fts_top_k, top_k)`` / ``max(vector_top_k,
 top_k)``, applied **before** any collapse-pool widening. For ``top_k`` at or
 below the default pool (the common case) both ``max()`` calls are a no-op,
-so this is byte-identical to the prior behaviour there.
+so the floor changes nothing there.
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ async def _build_backend_store(
 
 
 class TestFloorFillsAFullPage:
-    """``top_k`` above the per-arm pool no longer caps the result below it."""
+    """``top_k`` above the per-arm pool does not cap the result below it."""
 
     async def test_top_k_above_default_pool_returns_full_page(
         self, store: SqliteEngravaCore
@@ -137,7 +137,9 @@ class TestFloorFillsAFullPage:
 
         assert len(result.results) == 100
 
-    async def test_top_k_at_default_pool_unchanged(self, store: SqliteEngravaCore) -> None:
+    async def test_top_k_at_the_default_pool_is_capped_by_top_k(
+        self, store: SqliteEngravaCore
+    ) -> None:
         """At top_k <= 50 (the default pool), the floor is a no-op: still capped by top_k."""
         for i in range(120):
             await store.create_thought(_make(f"t-{i:03d}", content="keyword content"))
@@ -168,8 +170,8 @@ class TestFloorFillsAFullPage:
 
 
 # ---------------------------------------------------------------------------
-# The floor is applied before collapse widening, so backfill still gets the
-# same bounded headroom beyond top_k that it always did.
+# The floor is applied before collapse widening, so backfill gets the
+# same bounded headroom beyond top_k.
 # ---------------------------------------------------------------------------
 
 
@@ -321,12 +323,12 @@ class TestVectorOnlyFloorFillsAFullPage:
 
 
 # ---------------------------------------------------------------------------
-# Small top_k (at or below the default pool) is unchanged: the floor's
+# Small top_k (at or below the default pool) keeps the default pool: the floor's
 # max() must use the *default*, not top_k itself, as the pool.
 # ---------------------------------------------------------------------------
 
 
-class TestSmallTopKUnchanged:
+class TestSmallTopKFetchesTheFullPool:
     """At top_k below the default pool, the arm must still fetch the full pool.
 
     A candidate ranked near the bottom of the FTS pool by keyword score, but
@@ -405,28 +407,25 @@ class TestExplicitPoolIsHonoured:
 
 # ---------------------------------------------------------------------------
 # The vec0 double-widening (search_similar's own over-fetch factor, under
-# _VEC0_OVERFETCH_CAP) is untouched: at top_k=10 the request is identical to
-# before the floor existed, and at top_k=100 the change is exactly the
-# floor's effect, nothing else.
+# _VEC0_OVERFETCH_CAP): with the default pool and factor, top_k=10 requests
+# 200 rows and top_k=100 requests 400.
 # ---------------------------------------------------------------------------
 
 
 @sqlite_vec_required
-class TestVec0WideningsAreUntouched:
+class TestVec0RequestSize:
     async def test_vec0_request_size_at_top_k_10_and_100(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """At top_k=10 the request is unchanged; at top_k=100 only the floor moves it.
+        """At top_k=10 the request is 200 rows; at top_k=100 only the floor moves it to 400.
 
         Default ``vector_top_k`` (50) and ``vec0_overfetch_factor`` (4), no
         ``SearchConfig``:
 
         - top_k=10: effective pool stays 50 (the floor is a no-op there), so
-          the vec0 request is ``min(50 * 4, 500) = 200`` -- identical to
-          before this WS.
+          the vec0 request is ``min(50 * 4, 500) = 200``.
         - top_k=100: the floor raises the pool to 100, so the request is
-          ``min(100 * 4, 500) = 400`` -- exactly what the floor predicts, with
-          no other change to the over-fetch formula or its cap.
+          ``min(100 * 4, 500) = 400``.
         """
         calls: list[int] = []
         real_search = SqliteVecSearchBackend.search

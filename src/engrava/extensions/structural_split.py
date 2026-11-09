@@ -11,7 +11,7 @@ one per *distinct* segment content (see :class:`StructuralSplitProducer`).
 Two zero-dependency split modes ship (:class:`SplitMode`):
 
 * :attr:`SplitMode.PARAGRAPH` (the default) — split on a configurable blank-line
-  boundary. This is the byte-identical original behaviour.
+  boundary.
 * :attr:`SplitMode.FIXED_WINDOW` — fixed-size windows measured in characters or
   words, with an optional overlap. Bounds chunk size for embedding robustness on
   long content, with no dependence on natural boundaries.
@@ -146,7 +146,7 @@ class StructuralSplitProducer(DefaultEngravaHooks):
         priority: Priority assigned to every derived child. Defaults to
             :attr:`~engrava.domain.enums.Priority.P3`.
         split_mode: The segmentation strategy. Defaults to
-            :attr:`SplitMode.PARAGRAPH` (the byte-identical original behaviour).
+            :attr:`SplitMode.PARAGRAPH`.
         window_size: For :attr:`SplitMode.FIXED_WINDOW`, the window length in
             ``window_unit`` units (characters or words). Must be ``>= 1``.
             Ignored for :attr:`SplitMode.PARAGRAPH`. Defaults to ``1000``.
@@ -287,7 +287,7 @@ class StructuralSplitProducer(DefaultEngravaHooks):
     def _paragraph_segments(self, content: str) -> list[_Segment]:
         """Split on the configured ``boundary`` and record each segment's span.
 
-        Emits the same segments as the shipped ``[p.strip() for p in
+        Emits the same segments as ``[p.strip() for p in
         boundary.split(content)]`` — including, for a custom ``boundary`` carrying
         capturing groups, the captured delimiters (``re.split`` keeps them) — while
         taking each segment's offsets **structurally from the match spans** (not by

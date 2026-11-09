@@ -9,8 +9,8 @@ Covers the typed, bounded ``ProvenanceContext`` sub-model captured at
 * the full round trip (all five fields, including the id list) through
   ``create_thought`` -> ``get_thought``;
 * the byte-identical guarantee: ``provenance=None`` writes a NULL column, the
-  stored row and search behaviour are identical to a pre-feature store, and
-  ``_row_to_thought`` yields ``provenance=None``;
+  stored row and search behaviour are identical to a store that never sets
+  provenance, and ``_row_to_thought`` yields ``provenance=None``;
 * the queryable + indexed surface: ``list_thoughts(provenance_filter=...)``
   returns the matching set, ``EXPLAIN QUERY PLAN`` shows the session / actor
   expression index is used, and MindQL ``FIND`` / ``SELECT`` read provenance;
@@ -412,7 +412,7 @@ class TestRoundTrip:
 # ---------------------------------------------------------------------------
 
 
-class TestByteIdenticalDefault:
+class TestNoProvenanceStoresNull:
     async def test_none_writes_null_column(self, store: SqliteEngravaCore) -> None:
         """``provenance=None`` stores a SQL NULL, not the string ``"null"``."""
         await store.create_thought(_thought("t-null"))
@@ -430,12 +430,11 @@ class TestByteIdenticalDefault:
         assert fetched is not None
         assert fetched.provenance is None
 
-    async def test_stored_row_identical_to_pre_feature(self) -> None:
-        """The full stored row for a no-provenance thought equals the pre-feature row.
+    async def test_stored_row_of_a_no_provenance_thought_has_a_null_column_only(self) -> None:
+        """The stored row of a no-provenance thought has a NULL ``provenance`` column.
 
-        The write path is byte-identical: every persisted column except the new
-        (NULL) ``provenance`` column matches what a store that never knew about
-        provenance would have written for the same thought.
+        Every other persisted column holds its ordinary stored value: the
+        provenance column is the only one provenance adds.
         """
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
@@ -451,7 +450,7 @@ class TestByteIdenticalDefault:
             # The provenance column is present and NULL...
             assert "provenance" in row_map
             assert row_map["provenance"] is None
-            # ...and every other column is exactly what the pre-feature schema held.
+            # ...and every other column holds its ordinary stored value.
             del row_map["provenance"]
             assert row_map["thought_id"] == "t-cmp"
             assert row_map["metadata_json"] == "{}"
@@ -462,7 +461,7 @@ class TestByteIdenticalDefault:
     async def test_search_behaviour_identical_without_provenance(
         self, store: SqliteEngravaCore
     ) -> None:
-        """A no-provenance store searches exactly as before the feature existed."""
+        """A no-provenance store searches normally: every seeded thought is found."""
         for i in range(5):
             await store.create_thought(_thought(f"t-s{i}", content=f"alpha beta gamma {i}"))
         result = await store.search_hybrid(query_text="alpha beta", top_k=5)
@@ -636,7 +635,7 @@ class TestUntrustedHint:
         A structural guard: the engine exposes no ``authorize`` / ``can_access``
         style hook, and the provenance field is never read by one. If such a
         path is ever added it must not key on provenance — this asserts none
-        exists today.
+        exists.
         """
         from engrava.infrastructure.sqlite import engrava_core
 

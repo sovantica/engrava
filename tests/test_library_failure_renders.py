@@ -1,10 +1,10 @@
 """The library logs a failure as a description and a frame-only stack, never through ``exc_info``.
 
 Fourteen library log calls sit in a handler that has decided not to raise (one logs and then
-re-raises). Each used to pass ``exc_info=True`` (or call ``logger.exception``), which asks the
+re-raises). None passes ``exc_info=True`` (or calls ``logger.exception``), which would ask the
 standard traceback formatter to render the exception and its chain a second time through the
 exception's own ``__str__``. That formatter wraps each render in a bare ``except``, so a
-``KeyboardInterrupt`` raised there is absorbed. Each call now carries the guarded description
+``KeyboardInterrupt`` raised there is absorbed. Each call carries the guarded description
 and a frame-only stack, in one message shape.
 
 Every site is driven through its own handler. A few handlers are static or private functions

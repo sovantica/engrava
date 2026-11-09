@@ -106,7 +106,7 @@ Grammar (simplified BNF)::
 A WHERE that uses **only** simple comparisons and/or temporal predicates joined
 by ``AND`` (no ``OR``, no parentheses, no ``IN``) populates the flat
 ``conditions`` + ``temporal_predicates`` lists and leaves ``where`` as ``None``,
-so execution follows the historical path byte-for-byte. Any use of ``OR``,
+so execution takes the flat path. Any use of ``OR``,
 parentheses, or ``IN`` instead populates the ``where`` boolean-expression tree.
 """
 
@@ -240,7 +240,7 @@ class Comparison:
     """A ``field op value`` operand in a WHERE boolean-expression tree.
 
     This mirrors :class:`Condition` but is a distinct node type so the flat
-    ``conditions`` list (historical path) and the ``where`` tree (new path)
+    ``conditions`` list (flat path) and the ``where`` tree (tree path)
     never share mutable state.
 
     Attributes:
@@ -336,17 +336,17 @@ class MindQLQuery:
         table: Target table (canonical name, e.g. ``"thought"``). For a
             mutation, the canonical entity: ``"thought"``, ``"edge"`` or
             ``"action"``.
-        conditions: Flat WHERE conditions. Populated only on the historical
+        conditions: Flat WHERE conditions. Populated only on the flat
             pure-``AND`` path (``where`` is ``None``); empty when the query
             uses the boolean-expression tree.
         temporal_predicates: Valid-time predicates parsed from the WHERE
-            clause. Populated only on the historical pure-``AND`` path
+            clause. Populated only on the flat pure-``AND`` path
             (``where`` is ``None``); empty when the query uses the tree.
         where: The WHERE boolean-expression tree, or ``None``. It is ``None``
             whenever the WHERE uses only simple comparisons and/or temporal
-            predicates joined by ``AND`` (the historical grammar), in which
+            predicates joined by ``AND`` (the flat grammar), in which
             case ``conditions`` + ``temporal_predicates`` are populated instead
-            and execution follows the byte-identical historical path. It is a
+            and execution follows the flat path. It is a
             tree only when the WHERE contains ``OR``, parentheses, or ``IN``.
         order_by: Ordered ``(field, direction)`` sort keys where direction is
             ``"ASC"`` or ``"DESC"``. FIND only; empty when absent.
@@ -357,8 +357,7 @@ class MindQLQuery:
         raw_sql: Original SQL for SELECT passthrough.
         select_params: Optional bound parameters for a SELECT passthrough. Set
             programmatically by the caller (never parsed from MQL text). When
-            ``None`` the SELECT runs with no bound parameters, exactly as
-            before this field existed.
+            ``None`` the SELECT runs with no bound parameters.
         extension_name: Extension command name (for EXTENSION type).
         extension_args: Extension command arguments.
         entity_id: The id of the thought, edge or action a mutation names.
@@ -663,7 +662,7 @@ def _parse_clauses(text: str, *, command: MindQLCommand) -> _ParsedClauses:
     """Parse the WHERE / ORDER BY / LIMIT / OFFSET tail of a FIND/COUNT query.
 
     ORDER BY and OFFSET are FIND-only; COUNT returns a scalar and rejects both.
-    The WHERE clause takes the historical flat path (populating ``conditions`` +
+    The WHERE clause takes the flat path (populating ``conditions`` +
     ``temporal_predicates`` with ``where`` left ``None``) when it uses only
     simple comparisons and/or temporal predicates joined by ``AND``; any use of
     ``OR``, parentheses, or ``IN`` instead produces a boolean-expression
@@ -776,7 +775,7 @@ def _strip_trailing_clauses(
         masked = masked[: limit_match.start()].strip()
 
     order_by: tuple[tuple[str, str], ...] = ()
-    # DOTALL: the sort-item list is now the verbatim source text, so a
+    # DOTALL: the sort-item list is the verbatim source text, so a
     # newline used as a separator (outside any literal) must stay part of
     # ``.`` instead of stopping the match, exactly as a space or tab would.
     order_match = re.search(r"\bORDER\s+BY\s+(.+?)\s*$", masked, re.IGNORECASE | re.DOTALL)
@@ -795,12 +794,12 @@ def _parse_flat_where(
 ) -> tuple[list[Condition], list[TemporalPredicate]]:
     """Parse a pure-``AND`` WHERE into flat condition + temporal-predicate lists.
 
-    This is the historical path: each ``AND``-separated fragment is tried as a
-    temporal predicate first, then as an ordinary condition, and execution of
-    the result is unchanged. Splitting on ``AND`` itself is quote-aware (see
-    :func:`_split_unquoted_and`) and rejects a dangling or doubled ``AND``
-    rather than silently dropping it. Reached only when the WHERE contains no
-    ``OR``, parentheses, or ``IN`` outside a literal.
+    This is the flat path: each ``AND``-separated fragment is tried as a
+    temporal predicate first, then as an ordinary condition. Splitting on
+    ``AND`` itself is quote-aware (see :func:`_split_unquoted_and`) and rejects
+    a dangling or doubled ``AND`` rather than silently dropping it. Reached
+    only when the WHERE contains no ``OR``, parentheses, or ``IN`` outside a
+    literal.
 
     Args:
         where_text: The WHERE clause body (``WHERE`` keyword already stripped).
@@ -835,10 +834,9 @@ _AND_KEYWORD_RE = re.compile(r"\bAND\b", re.IGNORECASE)
 def _split_unquoted_and(where_text: str) -> list[str]:
     r"""Split a pure-``AND`` WHERE body on ``AND`` outside any quoted literal.
 
-    Unlike the historical ``re.split(r"\bAND\b", ...)``, this never splits
-    inside a single-quoted value — ``essence = 'a AND b'`` stays one fragment
-    — and a leading, trailing, or doubled ``AND``, which used to produce (and
-    silently drop) an empty fragment, is rejected instead.
+    This never splits inside a single-quoted value -- ``essence = 'a AND b'``
+    stays one fragment -- and a leading, trailing, or doubled ``AND`` is rejected
+    rather than producing an empty fragment.
 
     Args:
         where_text: The WHERE clause body. Reached only once the caller has
@@ -1013,7 +1011,7 @@ def _needs_tree(where_text: str) -> bool:
     a quoted string literal**, or contains an **unterminated** string literal
     (which the tree tokeniser rejects with a precise error). A WHERE that uses
     only simple comparisons and/or temporal predicates joined by ``AND`` takes
-    the historical flat path instead — including when a string value happens to
+    the flat path instead -- including when a string value happens to
     contain the text ``OR`` / ``IN`` / parentheses (those live inside a literal
     and are ignored).
 
@@ -1129,11 +1127,8 @@ _IN_VALUE_RE = re.compile(r"\s*(?:'((?:[^']|'')*)'|([^,()'\s]+))\s*")
 # mistaken for the operator when it is scanned mid-word.
 _BOOL_KEYWORD_RE = re.compile(r"\b(AND|OR)\b", re.IGNORECASE)
 
-# Maximum parenthesis nesting depth a WHERE boolean expression may use. Below
-# Python's default recursion limit (1000) with comfortable headroom — at that
-# default limit this recursive-descent parser hits RecursionError at 330
-# levels deep (measured), so 256 both matches no plausible real query and
-# leaves the explicit check below well clear of the interpreter's own ceiling.
+# Maximum parenthesis nesting depth a WHERE boolean expression may use; deeper
+# nesting is rejected with a ``MindQLParseError`` by the explicit check below.
 _MAX_WHERE_NESTING_DEPTH = 256
 
 

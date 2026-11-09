@@ -379,7 +379,7 @@ async def test_api_reference_provenance_write_and_filter() -> None:
 
     A thought written with a ``ProvenanceContext`` is retrievable by a
     ``provenance_filter`` predicate on ``$.session_id``; provenance is an
-    untrusted, read-only hint (no new verb).
+    untrusted, read-only hint.
     """
     async with aiosqlite.connect(":memory:") as conn:
         store = await _fresh_store(conn)
@@ -1386,7 +1386,7 @@ async def test_migration_guide_edges_do_not_feed_ranking_at_defaults() -> None:
 
     Both stores are exercised, because the two resolve ``default_graph_weight``
     from different places: one from ``SearchConfig.default_graph_weight``, which
-    the page names, and one from the core's config-less fallback — now the same
+    the page names, and one from the core's config-less fallback -- the same
     single source, so both must also produce the identical frozen order below,
     not merely agree on the graph signal's absence.
 
@@ -1433,8 +1433,8 @@ async def test_migration_guide_edges_do_not_feed_ranking_at_defaults() -> None:
 
     # ...and on the config-less path the opted-in signal actually moves the order.
     # (0.8, not the 0.4 used above merely to show the signal switches on: with
-    # the recency signal now also contributing on this path, 0.4 of graph
-    # is not yet enough to outweigh it and flip the order — 0.8 is.)
+    # the recency signal also contributing on this path, 0.4 of graph
+    # is not enough to outweigh it and flip the order -- 0.8 is.)
     baseline, _ = await _rank_with_optional_edge(edge=False, graph_weight=None, with_config=False)
     opted_in, _ = await _rank_with_optional_edge(edge=True, graph_weight=0.8, with_config=False)
     assert opted_in != baseline

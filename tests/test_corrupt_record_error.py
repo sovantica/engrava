@@ -3,7 +3,7 @@
 A thought or edge whose ``metadata_json`` or ``provenance`` SQLite accepts but no record
 can hold is *damaged*. This module pins the error (its fields, its fixed message, its
 pickling, its export), the classification that decides what is damaged (the check the
-by-hash lookup already made, now with one cause per column), and the two row mappers that
+by-hash lookup makes, with one cause per column), and the two row mappers that
 raise the error with neither the stored text nor the original exception attached.
 """
 
@@ -268,7 +268,7 @@ class TestTheThoughtMapper:
         assert error.repair_blocked is False
         _assert_no_text(error)
 
-    async def test_a_healthy_row_hydrates_as_before(
+    async def test_a_healthy_row_hydrates(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
         written = thought(
@@ -287,7 +287,7 @@ class TestTheThoughtMapper:
     async def test_an_error_that_is_not_a_payloads_own_is_left_alone(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
-        """An enum column that holds nothing valid is not a payload; it keeps failing as before."""
+        """An enum column holding nothing valid is not a payload; it raises a plain ValueError."""
         await store.create_thought(thought("t-1"))
         await conn.execute("UPDATE thought SET thought_type = 'NOT-A-TYPE' WHERE thought_id='t-1'")
         await conn.commit()
@@ -321,7 +321,7 @@ class TestTheEdgeMapper:
         assert error.cause_types == damage.cause_types
         _assert_no_text(error)
 
-    async def test_a_healthy_edge_hydrates_as_before(
+    async def test_a_healthy_edge_hydrates(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
         await store.create_thought(thought("a"))
@@ -337,7 +337,7 @@ class TestTheEdgeMapper:
 
 
 class TestASubclassOverrideOfTheMapper:
-    """``_row_to_thought`` is an override seam and holds the check, so an override keeps working."""
+    """``_row_to_thought`` is an override seam and holds the check."""
 
     @pytest.fixture
     async def extended(self, conn: aiosqlite.Connection) -> tuple[SqliteEngravaCore, list[object]]:

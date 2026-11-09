@@ -155,7 +155,7 @@ class ThoughtRecord(BaseModel):
             linked action reaches (or is verified in) a terminal state.
         last_accessed_at: ISO-8601 datetime of last explicit access (nullable).
         created_at: ISO-8601 datetime when the thought was persisted (nullable
-            for thoughts created before timestamp tracking was added).
+            for legacy rows).
             This is transaction time — when the fact was *recorded*.
         updated_at: ISO-8601 datetime of last mutation (nullable for legacy).
         valid_from: ISO-8601 datetime marking the start of the interval
@@ -179,8 +179,8 @@ class ThoughtRecord(BaseModel):
             once the thought is stored (the retrieval query / instruction
             context that shaped a synthesis, the retrieved source-thought ids,
             and the session / actor the thought was produced under).  ``None``
-            by default; when ``None`` the thought is byte-identical to one
-            created before provenance existed.  **Provenance is an untrusted
+            by default; when ``None`` the thought carries no provenance and its
+            column is NULL.  **Provenance is an untrusted
             hint, never identity, authentication, or authorization** — the
             engine grants it zero authority and consults it for no access,
             ranking, or consolidation decision.

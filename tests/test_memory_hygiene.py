@@ -12,14 +12,14 @@ and, separately opt-in, garbage-collects them after a restore window:
 * protection: pinned is never touched, ``P1`` is protected by default,
   ``confidence`` is not protection;
 * archive is reversible and restore clears ``archived_at_cycle``;
-* deterministic capped selection (same store + config + cycle ⇒ same set);
+* capped selection in a fixed order (two identical stores evict the same set);
 * the all-flat-signals fail-safe (zero evictions);
 * the decay clamp (a hook returning >1 / <0 / NaN / inf never over-evicts);
 * two-stage GC: only hygiene-archived rows reaped, both restore windows enforced
   (cycle + wall-clock, BOTH required; legacy NULL fails closed; monotone-safe),
   orphan-reflection sweep before delete, vec0 purge, hash-chain still valid;
 * ``dry_run`` mutates nothing;
-* the journal ``eviction_reason`` with no new mutation type;
+* the journal ``eviction_reason``, not a mutation type of its own;
 * the ``consolidate()`` convenience invocation + cadence.
 """
 
@@ -225,8 +225,8 @@ def _forgetful_policy(**overrides: object) -> HygienePolicyConfig:
     """An enabled hygiene policy with the minimum-inactivity-age gate disabled.
 
     The two cold-start guards (the per-thought minimum-inactivity-age gate and
-    the run-level access-gate) were added after most of the scoring / archive /
-    GC scenarios below were written. Setting ``min_inactivity_age_seconds=0``
+    the run-level access-gate) would otherwise decide most of the scoring /
+    archive / GC scenarios below. Setting ``min_inactivity_age_seconds=0``
     turns off the *age* gate so those tests stay focused on the behaviour they
     actually exercise on a freshly-created pool. The *access-gate* is not a
     config knob, so each such test still seeds one usage-history signal in its
@@ -724,7 +724,7 @@ class TestDefaultOff:
     async def test_write_read_path_identical_without_hygiene(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Creating + reading a thought is unchanged with no hygiene policy."""
+        """Creating and reading a thought works with no hygiene policy."""
         await store.create_thought(_thought("t1", priority=Priority.P2))
         fetched = await store.get_thought("t1")
         assert fetched is not None
@@ -2149,7 +2149,7 @@ class TestDryRun:
 
 
 # ---------------------------------------------------------------------------
-# Journal eviction_reason + no new mutation type
+# Journal eviction_reason, not a mutation type of its own
 # ---------------------------------------------------------------------------
 
 
@@ -2204,7 +2204,7 @@ class TestJournalEvictionReason:
         finally:
             await s._db.close()
 
-    async def test_no_new_mutation_type_introduced(self) -> None:
+    async def test_every_hygiene_journal_entry_uses_an_existing_mutation_type(self) -> None:
         """Every hygiene journal entry uses an existing mutation-type value."""
         from engrava.domain.models.mutation_type import MutationType
 
@@ -2509,11 +2509,11 @@ class TestUsageSignalHelper:
 
 
 class TestMinimumInactivityAgeGate:
-    """The per-thought age gate via ``run_hygiene`` (the E35 cold-start fix)."""
+    """The per-thought age gate via ``run_hygiene`` (the cold-start guard)."""
 
     async def test_fresh_store_archives_nothing_then_gate_off_reveals_footgun(self) -> None:
         """A fresh bulk-ingested store archives nothing; disabling the gate archives
-        the earliest-ingested rows (the pre-gate footgun), proving the gate.
+        the earliest-ingested rows, proving the gate.
         """
         # Fresh store: created_at/updated_at stamped ~now, last_accessed_at NULL.
         # A usage signal on every row keeps the *access-gate* open so the *age*
@@ -2531,7 +2531,7 @@ class TestMinimumInactivityAgeGate:
             assert on.archived_count == 0
 
             # Gate OFF: the earliest-ingested (coldest-cycle) rows are archived
-            # again under the cap — exactly the E35 artifact the gate suppresses.
+            # again under the cap -- exactly the cold-start artifact the gate suppresses.
             s._hygiene_policy = HygienePolicyConfig(
                 enabled=True,
                 eviction_threshold=1.0,
@@ -2967,7 +2967,7 @@ class TestGarbageCollectionWallClockWindow:
     async def test_wall_clock_window_protects_then_zero_reveals_footgun(self) -> None:
         """A recently-archived row survives the elapsed cycle window; disabling the
         wall-clock window (``gc_restore_window_seconds=0``) GC's it — the
-        discriminating revert that reproduces the pre-window footgun.
+        discriminating revert that shows what the window protects.
         """
         policy = _forgetful_policy(
             eviction_threshold=1.0,
@@ -2989,7 +2989,7 @@ class TestGarbageCollectionWallClockWindow:
             assert await s.get_thought("cold") is not None
 
             # Disable the wall-clock window -> cycle-only -> the row is now GC'd
-            # (the pre-window behaviour the wall-clock window guards against).
+            # (what the wall-clock window guards against).
             s._hygiene_policy = _forgetful_policy(
                 eviction_threshold=1.0,
                 auto_gc_enabled=True,

@@ -167,7 +167,9 @@ class TestARepeatedKeyIsReadFirstWins:
         assert await store.count_thoughts(filters=_eq("k", "first")) == 1
         assert await store.count_thoughts(filters=_eq("k", "second")) == 0
 
-    async def test_a_row_without_a_repeat_decodes_as_before(self, db: aiosqlite.Connection) -> None:
+    async def test_a_row_without_a_repeat_decodes_as_python_decodes_it(
+        self, db: aiosqlite.Connection
+    ) -> None:
         store = SqliteEngravaCore(db)
         metadata = {"a": 1, "b": {"c": {"z": 0}, "d": None}, "e": "text", "f": 1.5, "g": True}
         await store.create_thought(_thought("t-1"))

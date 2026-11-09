@@ -1,9 +1,9 @@
 """A hard delete retires the REFLECTIONs the deleted thought fed.
 
-Hard-deleting one member of a dreaming cluster used to leave its text in the ACTIVE
+Hard-deleting one member of a dreaming cluster must not leave its text in the ACTIVE
 REFLECTION that summarises the cluster, ranked first for the deleted text. Every hard
 delete (``delete_thought``, the TTL ``delete`` strategy, hygiene garbage collection and
-``engrava gc``) now retires each ACTIVE REFLECTION that has a ``CONSOLIDATED_FROM`` edge
+``engrava gc``) retires each ACTIVE REFLECTION that has a ``CONSOLIDATED_FROM`` edge
 to the deleted thought, unless the REFLECTION is pinned or of a protected priority. The
 retirement is not erasure: the row keeps the text, and search never returns it.
 """
@@ -98,7 +98,7 @@ async def _reflections(store: SqliteEngravaCore) -> list[tuple[str, str, str, in
     return [tuple(r) for r in await cursor.fetchall()]  # type: ignore[misc]
 
 
-class TestTheProbeAsARegression:
+class TestTheFourMemberProbe:
     """The four-member cluster with a marker in one member, deleted through the API."""
 
     async def test_delete_retires_the_reflection_and_the_cluster_can_re_form(

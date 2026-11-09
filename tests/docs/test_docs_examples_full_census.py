@@ -68,7 +68,7 @@ from tests.docs.test_docs_config_examples import (
     _exempt_locations as _yaml_exempt_locations,
 )
 
-# The only fence info strings the docs are known to use today. A block whose
+# The only fence info strings the docs are known to use. A block whose
 # exact info string is not in this set is not routed to any partition below --
 # see test_no_fence_uses_an_unrecognised_info_string. Extend this set
 # deliberately when a genuinely new fenced language is added to the docs.

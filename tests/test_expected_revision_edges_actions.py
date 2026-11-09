@@ -6,7 +6,7 @@ pin the round trip and the order of refusals, the same one thoughts have:
 
 1. argument errors (pinned in ``test_expected_revision_edges_actions_arguments.py``);
 2. the row read: an absent edge is ``ValueError``, an absent action
-   ``ActionNotFoundError``, as today;
+   ``ActionNotFoundError``;
 3. the early check: a stale token is ``StaleDataError``;
 4. everything the call validates on its own: the field and metadata checks of
    ``update_edge``, the transition check of ``update_action`` and the interval
@@ -134,11 +134,11 @@ class TestTheRoundTrip:
         assert caught.value.expected_version == decode_revision_token(stale).revision
 
 
-class TestUpdateEdgeNoLongerIgnoresTheKeyword:
-    """``update_edge`` used to take ``expected_revision=`` as a free field and ignore it.
+class TestUpdateEdgeChecksTheKeyword:
+    """``update_edge`` checks ``expected_revision=`` as a revision token.
 
     The two cases build their token with the private codec, so they need no
-    versioned read and pin the behaviour change on its own.
+    versioned read and pin the behaviour on their own.
     """
 
     async def test_a_stale_token_is_refused_not_ignored(
@@ -166,9 +166,9 @@ class TestUpdateEdgeNoLongerIgnoresTheKeyword:
 
 
 class TestAbsentRows:
-    """The row read comes before the early check, with today's error for an absent row."""
+    """The row read comes before the early check, with the not-found error for an absent row."""
 
-    async def test_a_deleted_edge_reports_the_not_found_error_it_always_did(
+    async def test_a_deleted_edge_reports_the_not_found_error(
         self, store: SqliteEngravaCore
     ) -> None:
         stale = await token_for_method(store, "update_edge")
@@ -179,7 +179,7 @@ class TestAbsentRows:
         with pytest.raises(ValueError, match="Edge not found"):
             await store.invalidate_edge("e-1", NEW_VALID_UNTIL, expected_revision=stale)
 
-    async def test_a_deleted_action_reports_the_not_found_error_it_always_did(
+    async def test_a_deleted_action_reports_the_not_found_error(
         self, store: SqliteEngravaCore
     ) -> None:
         stale = await token_for_method(store, "update_action")

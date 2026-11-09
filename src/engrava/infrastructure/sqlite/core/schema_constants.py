@@ -1,10 +1,10 @@
 """Module-level constants the schema migrator and its bootstrap step use.
 
-Moved out of ``engrava_core.py`` unchanged, alongside the methods that read
-them (:class:`~engrava.infrastructure.sqlite.core.migrator.CoreSchemaMigrator`
-and its ``ensure_core`` version dispatch). Kept in their own module rather
-than ``migrator.py`` itself, so a future collaborator that needs one of them
-too imports a plain data module, not the migrator class.
+Holds the constants that the methods of
+:class:`~engrava.infrastructure.sqlite.core.migrator.CoreSchemaMigrator` and
+its ``ensure_core`` version dispatch read. Kept in their own module rather
+than ``migrator.py`` itself, so another collaborator that needs one of them
+imports a plain data module, not the migrator class.
 """
 
 from __future__ import annotations
@@ -34,10 +34,9 @@ CORE_SCHEMA_HEAD_VERSION = 22
 #: :meth:`CoreSchemaMigrator._recreate_child_tables_with_fk_atomically`).
 #: ``PRAGMA foreign_keys`` is a documented no-op while a transaction is open —
 #: this step must toggle it to rebuild ``edge`` / ``embedding`` / ``action``
-#: with their foreign keys — and that no-op behaviour was verified empirically
-#: against SQLite 3.31.1 (2020, compiled from the upstream amalgamation) and
-#: 3.53.1 (current) before writing this constant: it is a stable, long-standing
-#: engine constraint, not a stale assumption inherited without checking.
+#: with their foreign keys -- and that is a stable, long-standing engine
+#: constraint (SQLite 3.46.1 and 3.53.1 both leave the setting unchanged inside a
+#: transaction).
 _FK_RECREATE_TARGET_VERSION: Final = 12
 
 #: Core tables whose presence on a sub-floor database means it is a real,
@@ -57,8 +56,8 @@ _CORE_TABLE_NAMES = (
 #: covers, per table, as they stand at core-21: the ones the ``v20 -> v21`` step
 #: rewrites once into the canonical UTC form (see
 #: :meth:`CoreSchemaMigrator._normalise_stored_timestamps`). Pinned to that
-#: schema version on purpose — a migration must keep doing what it did when it
-#: shipped, so a column validated in some later version is not added here.
+#: schema version on purpose -- a migration's behaviour is fixed, so a column
+#: validated in some later version is not added here.
 _CANONICAL_TIMESTAMP_COLUMNS: Final = (
     (
         "thought",

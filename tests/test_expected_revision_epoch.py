@@ -216,7 +216,7 @@ class TestTheGuardHoldsTheEpochToo:
     async def test_without_a_token_the_guard_does_not_look_at_the_epoch(
         self, stores: Stores
     ) -> None:
-        """Control: no expectation, no epoch term; the call behaves exactly as it always did."""
+        """Control: no expectation, no epoch term; the call goes through."""
         store, db, other = stores
         await seed(store, "update_thought")
         await set_epoch(db, "5")

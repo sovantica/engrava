@@ -256,8 +256,7 @@ def _fail_nth_journal_append(store: SqliteEngravaCore, exc: BaseException, *, n:
 
     Counts from the moment this is installed, not from the store's lifetime —
     identical helper to the one in ``test_create_delete_journal_append_atomicity.py``,
-    duplicated here rather than imported since that file is explicitly off limits
-    for this work item.
+    duplicated here rather than imported from that file.
     """
     journal = store._journal
     assert journal is not None
@@ -630,7 +629,7 @@ class TestFailureInsideSuspendAutoCommitWindow:
         undoes everything the window wrote -- the caller's own earlier
         "marker" create is not something the hygiene pass's own failure
         atomicity is responsible for preserving here; that is
-        ``suspend_auto_commit``'s existing, unchanged contract, exercised
+        ``suspend_auto_commit``'s own contract, exercised
         with a hygiene-shaped failure that nothing catches.
         """
         db_path = tmp_path / "window-fail-uncaught.db"

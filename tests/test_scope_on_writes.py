@@ -104,7 +104,7 @@ async def _legacy_scope(db: aiosqlite.Connection, thought_id: str, raw_json: str
     await db.commit()
 
 
-#: The shapes the grammar newly refuses, with one string per rule it breaks.
+#: The shapes the grammar refuses, with one string per rule it breaks.
 REFUSED = [
     pytest.param(7, id="int"),
     pytest.param(0, id="zero"),
@@ -277,8 +277,8 @@ class TestAnAcceptedScope:
         assert await _stored_metadata(db, "t-1") == {"nested": {"scope": 7}, "tags": "A"}
 
 
-class TestAListInMetadataIsStillRefused:
-    """Control: a list was refused everywhere in metadata before, and still is."""
+class TestAListInMetadataIsRefused:
+    """Control: a list is refused everywhere in metadata."""
 
     async def test_a_list_valued_scope_is_refused_on_create(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection

@@ -4,7 +4,7 @@ Setuptools deprecates ``license = {text = ...}`` and the ``License ::``
 classifier and stops supporting them after 2027-02-18. The metadata is the SPDX
 string ``license = "MIT"`` with ``license-files`` so the wheel still carries
 ``LICENSE``. An SPDX string needs setuptools 77.0.3 or later, so the build
-requirement is raised to that and an older setuptools in the old range cannot
+requirement is ``setuptools>=77.0.3`` and an older setuptools cannot
 be asked to read a field it rejects.
 
 The structure tests read ``pyproject.toml``. The build test builds a wheel from a

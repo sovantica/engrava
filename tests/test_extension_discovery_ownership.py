@@ -1,8 +1,6 @@
 """The store builder owns manifest discovery.
 
-Discovery used to run inside ``engrava.config`` (``resolve_manifests`` imported
-and called it), so configuration reached for an infrastructure concern.  Now
-configuration only declares (``extension_discover``) and the store builder
+Configuration only declares (``extension_discover``) and the store builder
 resolves: with the flag set it calls ``discover_manifests(strict=True)`` itself,
 once, and a broken installed extension fails the build.
 
@@ -223,7 +221,7 @@ def test_building_a_config_with_discovery_enabled_scans_no_entry_point(
 # ------------------------------------------------------------------
 
 
-def test_the_deprecated_adapter_warns_once_and_discovers_as_before(
+def test_the_deprecated_adapter_warns_once_and_discovers(
     install_distribution: Callable[..., None], caplog: pytest.LogCaptureFixture
 ) -> None:
     install_distribution(

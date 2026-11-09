@@ -478,7 +478,7 @@ class TestJournalWriterRestart:
 async def _wait_until_reclaimed(ref: weakref.ref[aiosqlite.Connection]) -> None:
     """Poll, with a bounded positive-time budget, until a connection is reclaimed.
 
-    aiosqlite runs the connection on a background worker thread, but that thread
+    aiosqlite 0.22 runs the connection on a background worker thread that
     holds no reference back to the ``Connection`` object, so a single
     ``gc.collect()`` after the last strong reference is dropped reclaims it in
     practice. This helper adds a bounded, real-time-spaced retry so the assertion
@@ -685,7 +685,7 @@ class TestStoreJournalIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Journal disabled (backward compat)
+# Journal disabled
 # ---------------------------------------------------------------------------
 
 

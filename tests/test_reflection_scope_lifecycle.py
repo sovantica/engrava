@@ -227,9 +227,7 @@ class TestTheOrphanSweepCountsOnlyMembersInTheReflectionsScope:
         assert await store.retire_orphan_reflections() == 0
         assert await _status(store, "r") == "ACTIVE"
 
-    async def test_members_that_left_active_still_retire_it_as_before(
-        self, store: SqliteEngravaCore
-    ) -> None:
+    async def test_members_that_left_active_retire_it(self, store: SqliteEngravaCore) -> None:
         await _consolidate(store, _reflection("r", "a"), [_member("m1", "a")])
         await store.update_thought("m1", lifecycle_status=LifecycleStatus.ARCHIVED)
 
@@ -282,7 +280,7 @@ class TestTheCentroidIsReboundFromMembersInScopeOnly:
         )
         assert await _centroid(store, "r") == pytest.approx([0.7071068, 0.7071068])
 
-    async def test_a_member_moved_away_and_re_embedded_no_longer_moves_the_centroid(
+    async def test_a_member_moved_away_and_re_embedded_does_not_move_the_centroid(
         self, store: SqliteEngravaCore
     ) -> None:
         await self._two_member_reflection(store)
@@ -365,7 +363,7 @@ class TestAMembersKeyComesFromItsDecodedDocument:
     """The sweep and the rebinding read a member's scope in Python, never from SQLite's value."""
 
     @pytest.mark.parametrize(("reflection_scope", "member_scope"), _NUMERIC_SCOPES)
-    async def test_a_member_whose_number_differs_by_a_digit_no_longer_keeps_the_reflection(
+    async def test_a_member_whose_number_differs_by_a_digit_does_not_keep_the_reflection(
         self, store: SqliteEngravaCore, reflection_scope: str, member_scope: str
     ) -> None:
         await _consolidate(store, _reflection("r", None), [_member("m", None)])
@@ -394,8 +392,8 @@ class TestAMembersKeyComesFromItsDecodedDocument:
     ) -> None:
         """SQLite reads scope ``a`` in the TEXT form; the document is a damaged record.
 
-        The sweep used to count the member as another scope's and retire the reflection. It
-        raises instead, naming the member, and archives nothing.
+        The sweep does not count the member as another scope's and retire the reflection. It
+        raises, naming the member, and archives nothing.
         """
         await _consolidate(store, _reflection("r", "a"), [_member("m", "a")])
         await _set_document(store, "m", document, as_blob=as_blob)
@@ -430,8 +428,8 @@ class TestAMembersKeyComesFromItsDecodedDocument:
         document: str,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The centroid used to leave the member out. The update has succeeded, so the rebind
-        that follows it writes no centroid and logs one WARNING naming the member."""
+        """The update has succeeded, so the rebind that follows it writes no centroid
+        and logs one WARNING naming the member."""
         await _consolidate(
             store,
             _reflection("r", "a"),

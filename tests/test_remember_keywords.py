@@ -504,7 +504,7 @@ class TestCommandLine:
             defaults["priority"],
         )
 
-    def test_type_and_priority_can_ask_for_the_old_values(self, tmp_path: Path) -> None:
+    def test_type_and_priority_can_be_set_to_note_and_p3(self, tmp_path: Path) -> None:
         row = _remember_from_the_shell(
             tmp_path / "m.db", "The deploy window is Friday", "--type", "NOTE", "--priority", "P3"
         )

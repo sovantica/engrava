@@ -6,7 +6,7 @@ opening it: these four carry a documented contract that a caller retries on
 ``WriteContentionError``.
 
 **The four do not all fail the same way, and this module is deliberately
-built so that difference cannot leak into a false pass.** ``update_thought``
+built to keep that difference from producing a false pass.** ``update_thought``
 has an extra, narrower mechanism on top: a content-changing update fires the
 FTS5 sync trigger, which reads its own config as part of the same ``UPDATE``
 statement; that makes the deferred transaction's write-lock upgrade fail at
@@ -24,7 +24,7 @@ point these three would re-discover a genuinely changed ``revision`` and
 raise ``StaleDataError`` -- correctly, not falsely, but not the typed,
 promptly-retryable shape this module pins. This module closes that
 ambiguity by giving the contender a ``busy_timeout`` **shorter than the
-holder's own hold**, so every one of the four is guaranteed to settle -- by
+holder's own hold**, so every one of the four is expected to settle -- by
 whichever mechanism actually applies to it -- while the holder still holds
 the lock: never in the race window where a real ``StaleDataError`` could
 occur instead.
@@ -508,7 +508,7 @@ def test_contention_fails_fast_typed_then_a_retry_lands_both_edits(db_path: str,
     ceiling rather than a fixed sleep. **This describes the ordinary path,
     not a guarantee that holds on every path.** When the contender does
     report in time, the holder commits exactly once that outcome is known, so
-    the guarded call is guaranteed to have settled *while the lock was still
+    the guarded call has settled *while the lock was still
     held*, not merely likely to have -- closing the flake a fixed-sleep hold
     would otherwise leave open, and removing any dependence on the two waits
     happening to race a particular way (see the module docstring for why that
@@ -523,7 +523,7 @@ def test_contention_fails_fast_typed_then_a_retry_lands_both_edits(db_path: str,
     rather than a run that trusts an outcome the timeout path never actually
     guaranteed.
 
-    Because the call is guaranteed to settle under the lock, it must settle
+    On the ordinary path the call settles under the lock, so it must settle
     within ``_MAX_FAIL_SECONDS`` -- well under any plausible hold -- as
     ``WriteContentionError``, never ``StaleDataError`` and never a raw driver
     error.

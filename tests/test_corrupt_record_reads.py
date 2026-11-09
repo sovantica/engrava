@@ -5,7 +5,7 @@ object, a nested array, a provenance that is not a provenance object, both colum
 once) is named by the row's kind, id, columns and cause types. The error, its traceback
 and every log record carry none of the stored text, and the original failure is attached
 neither as cause nor as context. ``get_thought`` and ``get_thought_versioned`` stage no
-access for a record they refuse. Decodable rows read as before, in each database encoding.
+access for a record they refuse. Decodable rows read normally, in each database encoding.
 """
 
 from __future__ import annotations
@@ -221,14 +221,14 @@ class TestEdgeReads:
 
 @pytest.mark.parametrize("pragma", ["UTF-8", "UTF-16le", "UTF-16be"])
 class TestEveryDatabaseEncoding:
-    """A decodable row reads as before, and a damaged one is named, whatever the encoding."""
+    """A decodable row reads normally, and a damaged one is named, whatever the encoding."""
 
     async def _store(self, pragma: str) -> tuple[aiosqlite.Connection, SqliteEngravaCore]:
         connection = await open_connection()
         await connection.execute(f'PRAGMA encoding = "{pragma}"')
         return connection, await new_store(connection)
 
-    async def test_a_healthy_thought_and_edge_read_as_before(self, pragma: str) -> None:
+    async def test_a_healthy_thought_and_edge_are_read(self, pragma: str) -> None:
         connection, store = await self._store(pragma)
         try:
             await store.create_thought(thought("a", metadata={"k": "v"}))

@@ -20,8 +20,8 @@ Exit codes:
 The floors live in this file deliberately. They mirror the binding
 values the benchmark already enforces (a second guard against the
 runner's thresholds being relaxed silently). Raising them is allowed by
-PR; lowering requires a governance amendment with empirical
-justification.
+PR; lowering requires a governance amendment with a justification
+from measurement.
 """
 
 from __future__ import annotations
@@ -51,25 +51,17 @@ SYNTHETIC_FLOORS: Mapping[str, dict[str, float | str]] = {
     "AC-8b sanity (boost=1.0)": {"comparator": "<=", "floor": 0.05},
 }
 
-# LongMemEval recall@5 floor — calibrated against ``release/v0.3.0``'s
-# behaviour on the upstream LongMemEval oracle variant in substring mode
-# (``top_k=5``, dreaming ON, encoder
+# LongMemEval recall@5 floor, for the upstream LongMemEval oracle variant
+# in substring mode (``top_k=5``, dreaming ON, encoder
 # ``sentence-transformers/all-MiniLM-L6-v2``, the harness default that
-# ``resolve_embedding_provider_or_exit`` returns). The aggregate score
-# the harness reported under those conditions was ``0.384`` on 498/500
-# questions (two questions excluded — see
-# ``LONGMEMEVAL_EXCLUDED_QUESTION_IDS``). The floor sits well below that
-# aggregate to absorb the natural variation the dependent stack
-# introduces between releases (encoder version, torch float ordering,
-# SQLite tokenizer) without flagging non-regressions. Raising the floor
-# in a future release is allowed by PR; lowering it requires governance
-# approval and empirical justification.
+# ``resolve_embedding_provider_or_exit`` returns), over its questions except
+# the ids in ``LONGMEMEVAL_EXCLUDED_QUESTION_IDS``. The floor sits below the
+# maintainer calibration value ``0.3835`` that ``tests/test_smoke_gate.py``
+# pins as its ceiling. Raising the floor is allowed by PR; lowering it
+# requires governance approval and a justification from measurement.
 LONGMEMEVAL_RECALL_AT_5_FLOOR: float | None = 0.30
 
-# Questions that the upstream LongMemEval oracle variant ships with text
-# that the engrava-core FTS5 query normaliser cannot serialise into a
-# valid ``MATCH`` expression. The harness crashes mid-sweep when it
-# reaches one of them, so the probe filters them out by id.
+# The ids of the questions the probe filters out.
 LONGMEMEVAL_EXCLUDED_QUESTION_IDS: frozenset[str] = frozenset(
     {
         "352ab8bd",
@@ -273,7 +265,7 @@ def evaluate_longmemeval_recall(
     does not emit machine-readable output. ``aggregate_score`` at
     ``top_k=5`` in substring mode is the recall@5 number. Questions in
     :data:`LONGMEMEVAL_EXCLUDED_QUESTION_IDS` are filtered out before the
-    run because the FTS5 query normaliser crashes on their text.
+    run.
     """
     if floor is None:
         return False, [

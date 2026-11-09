@@ -1,12 +1,12 @@
-"""The keyphrase functions as they were before a run shared one corpus index.
+"""Reference versions of the keyphrase functions, with no shared corpus index.
 
-``top_keyphrases_tfidf`` and ``extract_simple_keywords`` tokenised every text on every
-call and counted a corpus's document frequencies with a nested loop. The copies below
-are those bodies, kept so a test can compare what the functions return now, with or
-without an index, against what they returned then. They call the module's own
-``_tokenize``, ``_strip_role_markers`` and ``_build_ngrams`` by attribute (the tokenising
-itself did not change), so a change to the tokenising moves both sides together and a
-test that spies on ``_tokenize`` sees the reference's calls too.
+``top_keyphrases_tfidf`` and ``extract_simple_keywords`` are reproduced below as plain
+algorithms: they tokenise every text on every call and count a corpus's document
+frequencies with a nested loop. A test compares what the real functions return, with or
+without a shared index, against what these return. They call the module's own
+``_tokenize``, ``_strip_role_markers`` and ``_build_ngrams`` by attribute, so a change
+to the tokenising moves both sides together and a test that spies on ``_tokenize`` sees
+the reference's calls too.
 """
 
 from __future__ import annotations

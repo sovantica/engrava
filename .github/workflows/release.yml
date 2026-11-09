@@ -227,12 +227,11 @@ jobs:
       # tag and the GitHub Release above were created. The publish job
       # consumes this artifact rather than rebuilding.
       #
-      # retention-days is 90 (the GitHub maximum), not the default 90-day-or-
-      # less shorter window some teams pick for build scratch: by the time
-      # this artifact exists, the tag and the GitHub Release already exist
-      # too, so if `publish` needs to be re-run after the artifact has
-      # expired, the release is permanently half-finished — announced, with
-      # no way to complete it without a second build the gates never saw.
+      # retention-days is 90: by the time this artifact exists, the tag and
+      # the GitHub Release already exist too, so if `publish` needs to be
+      # re-run after the artifact has expired, the release is permanently
+      # half-finished -- announced, with no way to complete it without a second
+      # build the gates never saw.
       # Failing closed (no artifact, no re-run) is correct; making that
       # failure unlikely is worth the retention budget.
       - name: Upload verified release artifacts

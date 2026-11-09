@@ -16,8 +16,8 @@ Three things are pinned here:
   rolls back, what it leaves alone, which connection it reads, and that every
   failure and cancellation reaches the caller as the same exception object;
 * the shape of the eight call sites, with an ``ast`` check over
-  ``engrava_core.py`` (six sites) and ``core/lifecycle.py`` (the two moved
-  ones) that rejects a partial extraction or a restored inline copy, and a set
+  ``engrava_core.py`` (six sites) and ``core/lifecycle.py`` (the two in
+  ``LifecycleService``) that rejects a site that finalizes inline or only on some paths, and a set
   of synthetic sources that shows the checker accepts a reformatting and
   rejects each of those;
 * two behaviours of SQLite itself that the "did this call write anything"
@@ -412,7 +412,7 @@ _SERVICE_CLASS = "LifecycleService"
 
 #: The eight finalization sites, each with the expression it passes as
 #: ``wrote_anything``. The expression is the site's own computation of whether
-#: the call wrote, so the check pins that extraction did not change it.
+#: the call wrote, so the check pins each site's own computation.
 _SITES: dict[str, str] = {
     "_insert_derived_row": "inserted",
     "_insert_derived_edge": "inserted",
@@ -424,12 +424,12 @@ _SITES: dict[str, str] = {
     "run_hygiene": "wrote_anything",
 }
 
-#: The two sites whose body moved to ``LifecycleService``. The facade keeps a
+#: The two sites whose body lives in ``LifecycleService``. The facade keeps a
 #: delegating stub for each, so the helper call is read from the service, where
 #: the receiver is ``self._core``.
 _MOVED_SITES = frozenset({"cleanup_expired", "run_hygiene"})
 
-#: Attribute names a finalization site must not use directly any more.
+#: Attribute names a finalization site must not use directly.
 _FORBIDDEN_AT_A_SITE = frozenset({"_maybe_commit", "rollback", "commit"})
 
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -538,7 +538,7 @@ def _placement_violations(
     The call must be an awaited expression statement, and any enclosing node
     between it and the method must be a ``with`` block (the write lock): a
     helper reached only through a branch, a loop or a ``try`` is a partial
-    extraction.
+    finalization.
     """
     ancestors: list[ast.AST] = []
     node: ast.AST = call
@@ -642,7 +642,9 @@ class TestEverySiteCallsTheHelper:
             == []
         )
 
-    def test_the_facade_stubs_of_the_moved_sites_hold_no_finalization_of_their_own(self) -> None:
+    def test_the_facade_stubs_of_the_lifecycle_sites_hold_no_finalization_of_their_own(
+        self,
+    ) -> None:
         """A stub that kept an inline commit or its own helper call would finalize twice."""
         for name in sorted(_MOVED_SITES):
             violations = _site_violations(_core_source(), {name: _SITES[name]})
@@ -816,7 +818,7 @@ _REJECTED_FOR = {
 
 
 class TestTheSiteCheckerDiscriminates:
-    """The static check accepts a reformatting and rejects each way to undo the extraction."""
+    """The static check accepts a reformatting and rejects each way to bypass the helper."""
 
     @pytest.mark.parametrize("body", _ACCEPTED_BODIES.values(), ids=_ACCEPTED_BODIES.keys())
     def test_accepts_a_reformatting(self, body: str) -> None:

@@ -342,7 +342,7 @@ def test_no_documented_default_names_a_nonexistent_field() -> None:
     ]
 
 
-def test_original_five_fields_remain_covered() -> None:
+def test_the_hand_picked_five_fields_are_covered() -> None:
     """The derived scan must resolve a default for each of the five ``_ORIGINAL_FIVE`` fields."""
     reached = {(r.claim.cls.__name__, r.claim.field) for r in _RESULT.resolved}
     missing = _ORIGINAL_FIVE - reached
@@ -446,7 +446,7 @@ def test_min_and_max_cluster_size_defaults_match_docs() -> None:
     )
 
 
-def test_scan_reach_is_wider_than_the_old_five_field_registry() -> None:
+def test_scan_reach_is_wider_than_the_five_hand_picked_fields() -> None:
     """Sanity floor: the derived scan checks far more than the five ``_ORIGINAL_FIVE`` entries.
 
     Not an exact count — the docs will keep changing wording — just a floor,
@@ -454,7 +454,7 @@ def test_scan_reach_is_wider_than_the_old_five_field_registry() -> None:
     """
     assert len(_RESULT.resolved) >= 40, (
         f"only {len(_RESULT.resolved)} documented defaults resolved; expected the derived "
-        f"scan to reach well beyond the old hand-kept registry of 5"
+        f"scan to reach well beyond the five ``_ORIGINAL_FIVE`` entries"
     )
 
 

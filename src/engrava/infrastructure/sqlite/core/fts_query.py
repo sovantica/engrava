@@ -155,19 +155,19 @@ def _normalize_fts_query_bare(query: str) -> str:
     dropped and wildcards are reduced to valid prefix markers
     (:func:`_collapse_fts_wildcards`) -- and the fragments are OR-joined, a
     fragment holding ``-`` or ``_`` being followed by its parts exactly as in a
-    bare query. For any input this yields a syntactically valid FTS5 MATCH
-    expression (or the empty string when no indexable term remains). This is the
+    bare query. It yields an FTS5 MATCH expression, or the empty string when no
+    indexable term remains. This is the
     execution-time fallback :meth:`SqliteEngravaCore.search_fts` retries with
     when the primary — possibly expert — normalization produced an expression
     that FTS5 rejected, so a stray hazardous character in an expert-looking
-    query degrades to a valid bare match instead of silently returning nothing.
+    query degrades to a bare match instead of silently returning nothing.
 
     Args:
         query: The raw user-facing query string.
 
     Returns:
-        An always-valid FTS5 MATCH expression, or the empty string when the
-        query holds no indexable term.
+        An FTS5 MATCH expression built from sanitized terms, or the empty
+        string when the query holds no indexable term.
 
     """
     return " OR ".join(_normalize_fts_bare_terms(query))
@@ -200,8 +200,8 @@ def _collapse_fts_wildcards(fragment: str) -> str:
     character (``foo*``, ``x*y*z``). A leading ``*``, a standalone ``*``, or a
     run of consecutive ``*`` (``foo**``, ``foo***bar``) is a syntax error. This
     keeps a ``*`` only when it directly follows a non-``*`` character and
-    collapses each run to a single marker, so the fragment is always a
-    syntactically valid FTS5 term while genuine prefix search (``foo*``) is
+    collapses each run to a single marker: no leading, standalone or
+    consecutive ``*`` is left, and genuine prefix search (``foo*``) is
     preserved.
 
     Args:
@@ -209,7 +209,7 @@ def _collapse_fts_wildcards(fragment: str) -> str:
             ``*`` (as produced by the unsafe-character split).
 
     Returns:
-        The fragment with every ``*`` reduced to a valid single prefix marker.
+        The fragment with every ``*`` reduced to a single prefix marker.
         May be the empty string when the fragment was nothing but wildcards.
 
     """
@@ -255,8 +255,8 @@ class _BareFtsTerm(NamedTuple):
     """One bare fragment's term and the extra terms for its parts.
 
     Attributes:
-        term: The fragment formatted as an FTS5 term, exactly as a bare query
-            has always emitted it.
+        term: The fragment formatted as an FTS5 term, as a bare query emits
+            it.
         parts: The formatted parts of a fragment holding ``-`` or ``_`` (empty
             for any other fragment), in order, before any de-duplication.
 
@@ -324,17 +324,13 @@ def _bare_fts_token_terms(token: str) -> list[_BareFtsTerm]:
 def _fts_term_identity(term: str) -> str:
     """Return the key under which two emitted terms count as one term.
 
-    The index folds case, so a part that differs from a query term only by case
-    (``Router`` beside a typed ``router``) is the same term to FTS5, and adding
-    it would make BM25 weight that term twice. Only ASCII capitals are folded,
-    because a wider fold can merge two terms the tokenizer keeps apart, and a
-    merged term is a lost match. Full case folding turns a German sharp s into
-    ``ss``, so a word spelled with it and its ``SS`` capitals become one key,
-    though the tokenizer keeps them distinct; ``str.lower()`` on non-ASCII text
-    merges letters (Cherokee and Georgian capitals, for one) that the
-    tokenizer's older case table does not. Leaving a non-ASCII case or
-    diacritic variant distinct (an accented capital beside its lowercase)
-    costs at most a duplicate term, never a match.
+    The index uses the ``unicode61`` tokenizer, which folds case, so a part
+    that differs from a query term only by case (``Router`` beside a typed
+    ``router``) is the same term to FTS5, and adding it would make BM25 weight
+    that term twice. Only ASCII capitals are folded here: a wider fold can
+    merge two terms the tokenizer keeps apart, and a merged term is a lost
+    match. Leaving a non-ASCII case or diacritic variant distinct (an accented
+    capital beside its lowercase) costs a duplicate term at most.
 
     Args:
         term: A term as emitted into the expression, quotes and ``*`` included.
@@ -349,7 +345,7 @@ def _fts_term_identity(term: str) -> str:
 def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
     """Flatten bare terms and their parts into the terms of one query.
 
-    Every term is emitted, in order, exactly as it always was, repeats and case
+    Every term is emitted, in order, repeats and case
     included. A part follows its term, but only when the same complete term
     (``a`` and ``a*`` differ; ``a`` and ``A`` do not, see
     :func:`_fts_term_identity`) is not already one of the query's own terms or

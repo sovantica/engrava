@@ -1,9 +1,9 @@
-"""The CLI pages state what the failure path now does, and what it still cannot promise.
+"""The CLI pages state what the failure path does, and what it cannot promise.
 
 ``snapshot`` and ``restore`` report an unusable ``--config`` as a one-line message, so the
-page no longer promises a raw traceback there. "Never a hang" is qualified by the one case
-the CLI cannot bound, and the deployment page says why. The data-lifecycle page no longer
-lists the ``gc --expired --dry-run`` stop condition as a known mismatch.
+page promises no raw traceback there. "Never a hang" is qualified by the one case
+the CLI cannot bound, and the deployment page says why. The data-lifecycle page does not
+list the ``gc --expired --dry-run`` stop condition as a known mismatch.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ def _text(name: str) -> str:
 
 
 class TestTheCliPage:
-    def test_it_no_longer_promises_a_traceback_for_an_unreadable_config(self) -> None:
+    def test_it_promises_no_traceback_for_an_unreadable_config(self) -> None:
         text = _text("cli.md")
 
         assert "raw traceback" not in text

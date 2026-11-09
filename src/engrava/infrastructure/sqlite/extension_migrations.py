@@ -519,10 +519,9 @@ class ExtensionMigrationRunner:
         peer past the contention budget raises ``WriteContentionError`` naming
         the migration, with nothing left open.
 
-        **With a transaction already open on *db*** behaviour is unchanged:
-        the migrations run inside it, each in its own savepoint, and each
-        commits the caller's transaction as it completes. Normal opens pass
-        none.
+        **With a transaction already open on *db*** the migrations run inside
+        it, each in its own savepoint, and each commits the caller's
+        transaction as it completes. Normal opens pass none.
 
         Args:
             manifest: Extension manifest with ``schema_migrations`` paths.
@@ -1131,7 +1130,7 @@ class ExtensionMigrationRunner:
         Trust boundary — this is an explicit, understood limitation, not a silent
         gap: the already-applied files are **trusted** at adoption because no
         historical checksum exists to retro-verify them against.  Drift detection
-        for those pre-existing migrations is therefore **prospective** — it
+        for those already-applied migrations is therefore **prospective** -- it
         catches any change made *after* this upgrade point, but cannot detect an
         edit that predates the adoption.  Migrations applied under this build
         (and every later one) are checksum-verified from the moment they run.

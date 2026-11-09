@@ -3,8 +3,8 @@
 Each test focuses on a single filter axis from the self-anchored metadata
 schema (perspective / source.is_self / source.confidence / content_type)
 and verifies that the helper honours the corresponding ``DreamingConfig``
-opt-in semantics.  Backward-compatibility (legacy thoughts without
-metadata, default config) is covered explicitly.
+opt-in semantics.  Thoughts without metadata and the default config are
+covered explicitly.
 
 Domain-level only — no SQLite involved.
 """
@@ -46,14 +46,14 @@ def _make_thought(
 
 
 # ---------------------------------------------------------------------------
-# DreamingConfig new fields — defaults + validation
+# DreamingConfig filter fields -- defaults + validation
 # ---------------------------------------------------------------------------
 
 
 class TestDreamingConfigFilterFields:
-    """New filter fields land with backward-compatible defaults."""
+    """The filter fields have documented defaults and validate their values."""
 
-    def test_defaults_preserve_legacy_behaviour(self) -> None:
+    def test_the_filter_fields_have_their_documented_defaults(self) -> None:
         config = DreamingConfig()
         assert config.eligible_perspectives is None
         assert config.self_filter_mode == "any"
@@ -143,7 +143,7 @@ class TestSelfFilterMode:
         assert _is_eligible_for_dreaming(external, config) is False
 
     def test_is_self_missing_treated_as_eligible(self) -> None:
-        """Backward compat: thoughts without is_self pass the filter."""
+        """Thoughts without is_self pass the filter."""
         config = DreamingConfig(self_filter_mode="external_only")
         thought = _make_thought(metadata={"source": {"confidence": "high"}})
         assert _is_eligible_for_dreaming(thought, config) is True
@@ -174,7 +174,7 @@ class TestSelfFilterMode:
         ``external_only`` callers in subtle ways.  Such payloads are
         treated as unclassified, exactly like a thought that never
         carried the annotation, and therefore remain eligible under
-        both modes per the backward-compat policy.
+        both modes per the missing-key policy.
         """
         ext_config = DreamingConfig(self_filter_mode="external_only")
         self_config = DreamingConfig(self_filter_mode="self_only")
@@ -225,7 +225,7 @@ class TestPerspectiveFilter:
         assert _is_eligible_for_dreaming(internal, config) is False
 
     def test_perspective_missing_treated_as_eligible(self) -> None:
-        """No perspective annotation -> backward-compat eligible."""
+        """No perspective annotation -> eligible."""
         config = DreamingConfig(eligible_perspectives=frozenset({"percept"}))
         thought = _make_thought(metadata={"source": {"is_self": False}})
         assert _is_eligible_for_dreaming(thought, config) is True
@@ -305,13 +305,13 @@ class TestContentTypeFilters:
         assert _is_eligible_for_dreaming(speech, config) is False
 
     def test_missing_content_type_eligible_under_positive_list(self) -> None:
-        """Caller omitted ``content_type`` — backward-compat eligible.
+        """Caller omitted ``content_type`` -- eligible.
 
         Matches the docstring contract on
         ``DreamingConfig.eligible_content_types`` — a thought that
         declares no ``content_type`` is unaffected by the positive
         list, mirroring the missing-key semantics of every other
-        filter axis and the documented backward-compat policy.
+        filter axis and the documented missing-key policy.
         Callers that require an explicit annotation must enforce
         that at ingest time rather than expecting the positive
         filter to fail-close on unannotated records.
@@ -476,7 +476,7 @@ class TestPromotionFilterIntegration:
     async def test_default_config_does_not_change_promotion_behaviour(
         self,
     ) -> None:
-        """Backward compat: default filter knobs leave the legacy decision intact."""
+        """Default filter knobs leave the promotion decision intact."""
         import aiosqlite
 
         from engrava.config import DreamingGates
@@ -536,7 +536,7 @@ def _make_clusterable_thought(
 
 
 class TestReflectionFilterIntegration:
-    """End-to-end: ``_create_reflections`` honours the C2a contract."""
+    """End-to-end: ``_create_reflections`` honours the metadata eligibility filter."""
 
     @staticmethod
     async def _seed_cluster(
@@ -559,7 +559,7 @@ class TestReflectionFilterIntegration:
     async def test_cluster_filter_drops_ineligible_members_from_lineage(
         self,
     ) -> None:
-        """Only eligible members appear in ``CONSOLIDATED_FROM`` edges (C2a)."""
+        """Only eligible members appear in ``CONSOLIDATED_FROM`` edges."""
         import aiosqlite
 
         from engrava.config import DreamingGates
@@ -689,7 +689,7 @@ class TestReflectionFilterIntegration:
     async def test_filter_aware_idempotence_hash(
         self,
     ) -> None:
-        """Same cluster + different filter -> legitimately distinct REFLECTIONs (C2a)."""
+        """Same cluster + different filter -> legitimately distinct REFLECTIONs."""
         import aiosqlite
 
         from engrava.config import DreamingGates

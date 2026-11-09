@@ -273,7 +273,7 @@ _CONSTANT_22 = "CORE_SCHEMA_HEAD_VERSION = 22\n"
 _CONSTANT_21 = "CORE_SCHEMA_HEAD_VERSION = 21\n"
 _STAMP_22 = "PRAGMA user_version = 22;\n"
 _STAMP_21 = "PRAGMA user_version = 21;\n"
-#: What ``engrava_core.py`` holds today: the name is imported, not defined.
+#: What ``engrava_core.py`` holds: the name is imported, not defined.
 _CORE_IMPORTING_THE_NAME = (
     "from engrava.infrastructure.sqlite.core.schema_constants import (\n"
     "    CORE_SCHEMA_HEAD_VERSION as CORE_SCHEMA_HEAD_VERSION,\n"
@@ -343,7 +343,7 @@ class TestTheConstantIsReadWhereItIsDefined:
 
         assert gate_module.read_core_constant("HEAD") is None  # type: ignore[attr-defined]
 
-    def test_the_old_location_is_still_read_for_releases_from_before_the_move(
+    def test_the_constant_is_read_from_engrava_core_when_schema_constants_lacks_it(
         self, repo: Path, gate_module: object
     ) -> None:
         _constants, core, sql = self._paths(gate_module)
@@ -376,7 +376,7 @@ class TestTheConstantIsReadWhereItIsDefined:
             ["--old-tag", "v0.7.2", "--new-version", version]
         )
 
-    def test_a_minor_release_that_moved_the_schema_passes_across_the_move_of_the_constant(
+    def test_a_minor_release_that_moved_the_schema_passes_when_the_constant_changes_files(
         self, repo: Path, gate_module: object, capsys: pytest.CaptureFixture[str]
     ) -> None:
         constants, core, sql = self._paths(gate_module)
@@ -432,7 +432,7 @@ class TestTheConstantIsReadWhereItIsDefined:
         assert "CORE_SCHEMA_HEAD_VERSION = 22" in out
         assert "user_version = 21" in out
 
-    def test_a_patch_release_that_moved_the_schema_still_fails_on_a_tree_with_the_new_layout(
+    def test_a_patch_release_that_moved_the_schema_fails_when_the_constant_is_in_schema_constants(
         self, repo: Path, gate_module: object, capsys: pytest.CaptureFixture[str]
     ) -> None:
         constants, core, sql = self._paths(gate_module)

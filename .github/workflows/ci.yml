@@ -118,11 +118,10 @@ jobs:
   # default model (all-MiniLM-L12-v2) for the same reason — a mock would only
   # prove the CLI can call a mock. If the matrix legs each populated the cache
   # themselves, a cold cache means all matrix legs miss and download models
-  # concurrently — tripping HF rate limiting (HTTP 429), and if every leg fails
-  # the cache is never saved. This single upstream job does at most one
-  # download per model per cold workflow run, saves the shared cache, and the
-  # matrix (which `needs` it) then restores a warm cache and runs fully
-  # offline.
+  # concurrently, which can trip HF rate limiting (HTTP 429), and if every leg
+  # fails the cache is never saved. This single upstream job populates and
+  # saves the shared cache, and the matrix (which `needs` it) then restores
+  # it.
   warm-hf-cache:
     runs-on: ubuntu-latest
     steps:
@@ -154,7 +153,7 @@ jobs:
 
   # End-to-end pip-install upgrade validation: install the last released
   # engrava from PyPI, populate a database with it, then upgrade in place to
-  # a wheel built from HEAD and assert data + core CLI commands still work.
+  # a wheel built from HEAD and assert data + core CLI commands work.
   # That wheel still carries HEAD's own pyproject.toml version — the release
   # pipeline bumps the version later, in its own separate build — so it is
   # not the exact wheel that gets published, only the same source tree.
@@ -164,9 +163,9 @@ jobs:
   # for local runs.
   #
   # ENGRAVA_UPGRADE_FROM_SPEC pins the previous release; bump it on every
-  # release so the job always exercises the real previous-release -> HEAD path
-  # (e.g. 0.6.0 ships schema 20, HEAD ships schema 21, so this run drives the
-  # v20 -> v21 migration through a genuine reinstall). The upgrade target is
+  # release so the job always exercises the real previous-release -> HEAD path,
+  # which drives the migration from the previous release's schema version to
+  # HEAD's through a genuine reinstall. The upgrade target is
   # the wheel built below, not an editable checkout -- an editable install
   # imports straight from the source tree, so a packaging-only defect (a
   # missing data file, a broken entry point) would be invisible to it.
@@ -176,16 +175,8 @@ jobs:
     # This job's regression mode is a hang rather than a red run: it drives
     # aiosqlite connections, whose worker runs on a non-daemon thread, so a
     # failure escaping before close() blocks the interpreter at shutdown and an
-    # uncapped job would burn the six-hour default.
-    #
-    # The fixture's own connections close in finally: blocks, but that does not
-    # cover everything this job runs. It also invokes the engrava CLI, which
-    # opens connections on paths that are not equally guarded: a corrupt or
-    # unreadable database can still hang the `snapshot`, `gc` and `migrate`
-    # commands this job runs. Repairing that is a source change, tracked
-    # separately and deliberately not made here. Until it lands, this cap is the
-    # backstop, and it is what turns such a hang into a failure instead of a
-    # stalled run.
+    # uncapped job would burn the six-hour default. This cap turns such a hang
+    # into a failure instead of a stalled run.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

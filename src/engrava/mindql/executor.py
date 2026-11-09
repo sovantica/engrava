@@ -281,8 +281,7 @@ def _guard_column(table: str, field: object) -> str:
     something else from ``__format__``.
 
     The scan is linear rather than a set lookup because it must return the
-    matching member, not just a yes/no: the allowlists hold at most a dozen
-    entries each, and the cost is invisible beside the query it builds.
+    matching member, not just a yes/no.
 
     Args:
         table: Target table name, already validated by :func:`_guard_table`.
@@ -930,7 +929,7 @@ class MindQLExecutor:
 
         When ``query.select_params`` is set, the statement runs with those
         bound parameters; when it is ``None`` the statement runs with no bound
-        parameters, exactly as before this argument existed.
+        parameters.
 
         Args:
             query: Parsed query with ``raw_sql`` set.
@@ -1143,8 +1142,8 @@ class MindQLExecutor:
 
         When ``query.where`` is set (the query uses ``OR``, parentheses, or
         ``IN``) the boolean-expression tree is compiled to a single
-        parenthesised clause with bound parameters. Otherwise the historical
-        flat path runs byte-for-byte: ordinary ``field op value`` conditions
+        parenthesised clause with bound parameters. Otherwise the flat path
+        runs: ordinary ``field op value`` conditions
         and opt-in valid-time temporal predicates are emitted in source order
         (conditions first, then temporal predicates), so every code path that
         builds a query body (FIND and COUNT) gets temporal filtering for free.

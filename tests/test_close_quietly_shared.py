@@ -1,10 +1,10 @@
 """One ``_close_quietly`` serves the store, the service manager and the CLI.
 
-The shield-and-redraw close lives once, in ``core/_cleanup.py``. The store and the CLI keep
-the old name importable (the CLI's is a delegate that only supplies its own log call), and a
-close failure is logged as a description plus a frame-only stack, never through ``exc_info``,
-so an exception whose ``__str__`` raises cannot break the line, and an interrupt raised while
-describing it is not absorbed.
+The shield-and-redraw close lives once, in ``core/_cleanup.py``. The store and the service
+manager bind that function under the name ``_close_quietly``; the CLI's ``_close_quietly`` is a
+delegate that only supplies its own log call. A close failure is logged as a description plus a
+frame-only stack, never through ``exc_info``, so an exception whose ``__str__`` raises cannot
+break the line, and an interrupt raised while describing it is not absorbed.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def _records(caplog: pytest.LogCaptureFixture, logger_name: str) -> list[logging
 
 
 class TestOneImplementation:
-    """There is one close implementation; the old names stay importable."""
+    """There is one close implementation, bound under the same name in each caller module."""
 
     def test_the_core_name_is_the_shared_function(self) -> None:
         assert core_module._close_quietly is _cleanup._close_quietly

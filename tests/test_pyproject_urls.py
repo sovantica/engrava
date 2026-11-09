@@ -3,7 +3,7 @@
 This is a pinned-value test only: it catches an accidental revert of the
 URL string (e.g. back to a stale, redirecting address) between releases. It
 does **not** confirm the URL resolves or that the redirect chain behind an
-old value still works -- that needs a person running ``curl`` by hand
+old value works -- that needs a person running ``curl`` by hand
 whenever the value is deliberately changed. No network call belongs in this
 suite.
 """

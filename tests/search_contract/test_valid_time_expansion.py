@@ -1,4 +1,4 @@
-"""The new predicates reach the ``CONSOLIDATED_FROM`` expansion and the graph signal.
+"""Valid-time and visibility predicates reach the ``CONSOLIDATED_FROM`` expansion and graph signal.
 
 A matched REFLECTION pulls in its source OBSERVATIONs. Each source has to pass the
 predicates too, and eligibility is judged before the two limits the expansion has:
@@ -47,7 +47,7 @@ OUT_OF_WINDOW = {"valid_from": T3, "valid_until": T4}
 PUBLIC = {"visibility": ThoughtVisibility.PUBLIC}
 PRIVATE = {"visibility": ThoughtVisibility.PRIVATE}
 
-#: Both new predicates together, and each alone.
+#: The valid-time and visibility predicates together, and each alone.
 VALID_ONLY: dict[str, Any] = {"valid_time": ValidTime.at(MID)}
 PUBLIC_ONLY: dict[str, Any] = {"thought_visibility": "public"}
 NOT_PRIVATE_ONLY: dict[str, Any] = {"exclude_thought_visibility": ThoughtVisibility.PRIVATE}

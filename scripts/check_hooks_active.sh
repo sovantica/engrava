@@ -3,11 +3,10 @@
 # repository's own hooks, and does the commit-msg hook's grammar check
 # actually resolve from here?
 #
-# core.hooksPath has gone silently unset in this repository family before,
-# and a hook that has quietly stopped running is worse than no hook: the
-# absence of failures reads as a pass. This runs from `make gate` so a
-# contributor sees it before that can happen unnoticed, rather than
-# discovering it the day a bad commit message goes through.
+# A hook that has quietly stopped running is worse than no hook: the absence
+# of failures reads as a pass. This runs from `make gate` so a contributor
+# sees it before that can happen unnoticed, rather than discovering it the
+# day a bad commit message goes through.
 #
 # Wiring is not enough, and neither is "some hook is wired". A value that
 # merely points at SOME absolute directory containing an executable named
@@ -85,8 +84,7 @@ fi
 # thing the hook does for every commit here. --print-config exercises the
 # same "extends" resolution that fails silently-from-nowhere when the
 # linter's own dependencies (e.g. @commitlint/config-conventional) are not
-# reachable from this directory, which is exactly the failure mode that let
-# a bad commit through with a green activity check.
+# reachable from this directory.
 if ! CONFIG_OUTPUT="$(NODE_PATH="$PRIMARY_ROOT/node_modules" "$COMMITLINT_BIN" --print-config json 2>&1)"; then
   echo "✗ commitlint does not resolve its configuration from this checkout:" >&2
   echo "$CONFIG_OUTPUT" | sed 's/^/  /' >&2

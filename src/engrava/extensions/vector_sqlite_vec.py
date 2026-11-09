@@ -1,8 +1,8 @@
-"""Deprecated alias for the relocated SQLite vector-search backend.
+"""Deprecated alias for the SQLite vector-search backend.
 
-``engrava.extensions.vector_sqlite_vec`` was never an extension in the
+``engrava.extensions.vector_sqlite_vec`` is not an extension in the
 architectural sense used by this package: it is a SQLite adapter, not an
-optional consolidation capability, and it now lives at
+optional consolidation capability, and it lives at
 :mod:`engrava.infrastructure.sqlite.vector_sqlite_vec`.
 
 This module is an **alias**, not a re-export. It installs the *same* module

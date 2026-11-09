@@ -5,7 +5,7 @@ Each returns the record the existing list read (``get_edges``, ``get_actions``)
 returns for it, plus a token built from the stored row and the database's
 restore epoch. Pinned here: the token's contents (read back through the private
 codec), where its inputs come from (one statement, so one snapshot), the epoch
-inputs, and that, like every edge and action read today, neither read runs a
+inputs, and that, like every edge and action read, neither read runs a
 retrieval hook or buffers an access.
 """
 

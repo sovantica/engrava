@@ -5,7 +5,7 @@ Covers:
 - _parse_services YAML parser
 - EngravaManager (multi-service isolation, lazy init, close_all)
 - Export/import JSONL with --re-embed, --skip-embeddings, --service
-- Backward compatibility with single-service mode
+- Single-service mode
 """
 
 from __future__ import annotations
@@ -657,8 +657,7 @@ class TestEngravaManager:
 
             assert not worker_is_alive(conn), (
                 "aiosqlite's non-daemon connection worker thread survived the "
-                "cancellation -- it will block interpreter shutdown exactly "
-                "like the corrupt-file hang this fix addresses"
+                "cancellation -- it will block interpreter shutdown"
             )
         finally:
             # However the assertion above turns out, never leave a leaked
@@ -670,7 +669,7 @@ class TestEngravaManager:
     async def test_close_all_continues_past_a_cancelled_store_and_reraises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A cancellation while closing one store must not abandon the rest.
+        """A ``CancelledError`` from one store's close does not stop the rest from closing.
 
         ``store.close()`` re-raises a ``CancelledError`` from an in-flight
         cancellation (see its own docstring). A loop that exited early on
@@ -1093,8 +1092,7 @@ class TestEngravaManagerBaseConfig:
     ``SqliteEngravaCore.from_config`` wires one — journal, hygiene policy,
     TTL, hooks, dreaming and ``require_embedding``, none of which a manager
     without ``base_config`` ever configures (see
-    ``TestEngravaManager`` above, whose stores keep behaving exactly as
-    before this feature existed).
+    ``TestEngravaManager`` above, whose stores get none of them).
     """
 
     async def test_base_config_enables_the_journal_through_the_manager(
@@ -1216,7 +1214,7 @@ class TestEngravaManagerBaseConfig:
 
             monkeypatch.setattr(SqliteEngravaCore, "_configure_vector_backend", _spy_configure)
 
-            # The manager's own, legacy constructor knob -- deliberately
+            # The manager's own constructor knob -- deliberately
             # different from base_config.embedding_dimension, so a value
             # reaching _configure_vector_backend proves it came from
             # base_config, not from this (otherwise-ignored) kwarg.
@@ -1408,7 +1406,7 @@ class TestEngravaManagerBaseConfig:
         assert asyncio.run(_open_without_migrating()) == CORE_SCHEMA_HEAD_VERSION - 1
 
         # The CLI's service snapshot path depends on this same migrate=False
-        # behaviour (see service.py's `snapshot` command) and must still work
+        # behaviour (see service.py's `snapshot` command) and must work
         # against this same behind-schema database.
         runner = CliRunner()
         config_path = tmp_path / "snapshot.yaml"
@@ -1439,12 +1437,10 @@ class TestEngravaManagerBaseConfig:
     ) -> None:
         """A manager-built store's construction matches ``from_config``'s own, step for step.
 
-        The one documented difference -- dreaming attached through
-        ``attach_dreaming_extension`` rather than the private attribute
-        write -- is not a difference here any more: ``from_config`` itself
-        now goes through that same seam (see ``_build_configured_store``),
-        so both traces below are expected to be identical, not merely
-        compatible.
+        Dreaming is attached through ``attach_dreaming_extension`` on both
+        paths: ``from_config`` itself goes through that same seam (see
+        ``_build_configured_store``), so both traces below are expected to be
+        identical, not merely compatible.
         """
         data_dir = tmp_path / "services"
         direct_db = tmp_path / "direct.db"
@@ -1583,9 +1579,8 @@ class _FakeConnection:
     cancellation -- no wall-clock sleep needed to land the race. ``may_finish``
     then holds the close from completing until the test says so, which is
     what makes the outcome deterministic rather than sleep-tuned: the
-    cancellation is guaranteed to land strictly before the close resolves,
-    and the close is guaranteed not to resolve on its own before the test
-    permits it.
+    cancellation lands before the close resolves, and the close does not
+    resolve on its own before the test permits it.
     """
 
     def __init__(self) -> None:
@@ -1878,7 +1873,7 @@ class TestAexitPreservesBodyException:
 
 
 # ------------------------------------------------------------------
-# Export/Import JSONL (snapshot/restore with new flags)
+# Export/Import JSONL (snapshot/restore with their flags)
 # ------------------------------------------------------------------
 
 
@@ -1939,7 +1934,7 @@ def ms11_populated_db(tmp_path: Path) -> Path:
     return db_path
 
 
-class TestSnapshotNewFormat:
+class TestSnapshotTypeKeyFormat:
     def test_snapshot_includes_metadata_header(
         self,
         ms11_runner: CliRunner,
@@ -2026,12 +2021,12 @@ class TestRestoreWithFlags:
         assert result.exit_code != 0
         assert "mutually exclusive" in result.output
 
-    def test_restore_backward_compat_legacy_format(
+    def test_restore_reads_the_table_key_format(
         self,
         ms11_runner: CliRunner,
         tmp_path: Path,
     ) -> None:
-        """Ensure old-format snapshots ({"table": ...}) still import."""
+        """Snapshots in the {"table": ...} form import."""
         snap = tmp_path / "legacy.jsonl"
         snap.write_text(
             json.dumps(
@@ -2069,7 +2064,7 @@ class TestRestoreWithFlags:
 
         assert asyncio.run(_check()) == 1
 
-    def test_snapshot_restore_roundtrip_new_format(
+    def test_snapshot_restore_roundtrip_in_the_type_key_format(
         self,
         ms11_runner: CliRunner,
         ms11_populated_db: Path,
@@ -2393,11 +2388,11 @@ class TestReEmbedRequiresProvider:
                 return None
             return _RestoreEmbeddingProvider(config.model or config.provider)
 
-        # A restore into a named service now applies the manager's full
+        # A restore into a named service applies the manager's full
         # configuration wiring, so the provider is resolved inside
         # SqliteEngravaCore._build_configured_store's own deferred import of
-        # engrava.config.resolve_embedding_provider — not through the
-        # manager module's own (now-unused for this path) import of it.
+        # engrava.config.resolve_embedding_provider -- not through the
+        # manager module's own import of it.
         monkeypatch.setattr(
             "engrava.config.resolve_embedding_provider",
             _resolve,
@@ -2546,7 +2541,7 @@ class TestSnapshotServiceGuard:
         # Must NOT have created the ghost DB.
         assert not (data_dir / "ghost.db").exists()
 
-    def test_snapshot_existing_service_still_works(
+    def test_snapshot_existing_service_succeeds(
         self,
         ms11_runner: CliRunner,
         tmp_path: Path,
@@ -3097,7 +3092,7 @@ class TestConfigObjectsMustBeExactlyTheirClass:
 
     Each is a public entry point, so each requires the exact class at its own
     boundary rather than assuming the other did. Subclassing a configuration is
-    refused at the class now, so what still has to be caught here is a
+    refused at the class, so what has to be caught here is a
     ``__class__`` reassigned to a look-alike that was never a subclass, and
     anything that was never a configuration at all.
     """

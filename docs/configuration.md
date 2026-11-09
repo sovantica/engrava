@@ -437,7 +437,7 @@ operations.
 | `top_keyphrases_count` | `int` | `3` | Number of TF-IDF keyphrases written to each v2 REFLECTION payload. |
 | `top_member_excerpts_count` | `int` | `5` | Number of priority/recency-ordered member excerpts written to a REFLECTION. |
 | `member_excerpt_max_chars` | `int` | `150` | Per-excerpt character cap, including a truncation suffix. |
-| `max_p1_fraction` | `float` | `0.05` | Population cap for P1 thoughts after promotion. `1.0` disables the cap; at least one P1 slot is retained for a non-empty corpus. Applied per scope partition, to its size against its own P1 count. |
+| `max_p1_fraction` | `float` | `0.05` | Promotion budget for P1: a run promotes at most `max(1, int(size * max_p1_fraction))` minus the existing P1 count, never fewer than zero. Existing P1 thoughts are never demoted, so this does not bound a P1 population that is already larger. `1.0` disables the budget. Applied per scope partition, to its size against its own P1 count. |
 | `promote_targets` | `"OBS_ONLY" \| "REFL_ONLY" \| "ALL"` | `"OBS_ONLY"` | Thought types eligible for P1 promotion. It does not control the clustering pool. |
 | `reflection_default_priority` | `"P1" \| "P2" \| "P3"` | `"P2"` | Priority assigned to newly created REFLECTION thoughts. |
 | `eligible_perspectives` | `list[str] \| null` | `null` | Optional allow-list over `metadata.perspective`: `percept`, `utterance`, and/or `thought`. Missing annotations remain eligible. |

@@ -1,8 +1,7 @@
 """``expires_after_seconds`` must be a positive ``int`` whose expiry fits a ``datetime``.
 
-``0`` and negative values used to store an already-expired thought, ``True`` was read
-as ``1`` second, and ``10**12`` raised a raw ``OverflowError``. Every entry point that
-takes the argument now refuses those with a ``ValueError`` naming it, before any lookup
+``0``, negative values, ``True`` and ``10**12`` are refused: every entry point that
+takes the argument raises a ``ValueError`` naming it, before any lookup
 or write, on the hit path and the miss path alike. A dedup hit keeps its own TTL.
 """
 
@@ -131,7 +130,7 @@ class TestTheTokenGuardedUpsertChecksTheArgumentToo:
         assert await _snapshot(store) == before
 
 
-class TestAValidTtlStillWorks:
+class TestAValidTtlIsAccepted:
     @pytest.mark.parametrize("entry", _ENTRY_POINTS)
     async def test_sixty_seconds_stores_an_expiry_on_a_new_row(
         self, store: SqliteEngravaCore, entry: Entry
@@ -184,7 +183,7 @@ class TestADedupHitKeepsItsOwnTtl:
         assert [row["expires_at"] for row in await cursor.fetchall()] == [_FAR_FUTURE]
 
 
-class TestTheHitStillCountsAsAConfirmation:
+class TestTheHitCountsAsAConfirmation:
     async def test_create_thought_deduplicate_bumps_the_count_once(
         self, store: SqliteEngravaCore
     ) -> None:

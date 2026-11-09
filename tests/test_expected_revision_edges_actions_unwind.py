@@ -9,7 +9,7 @@ Three stages, matching where a refusal can happen, for an edge and an action:
   in ``test_expected_revision_edges_actions_epoch.py``; here, the part only an
   action has: a refusal recomputes nothing;
 * (c) an exception escaping a ``suspend_auto_commit()`` window rolls the window
-  back as it always did, and one the caller catches keeps its earlier writes.
+  back, and one the caller catches keeps its earlier writes.
 """
 
 from __future__ import annotations

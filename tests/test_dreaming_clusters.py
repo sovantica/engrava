@@ -111,9 +111,9 @@ def _reflection_cfg(
             min_cluster_size=min_cluster_size,
             cluster_algorithm=algorithm,  # type: ignore[arg-type]
             enable_reflections=enable_reflections,
-            # The legacy clustering tests build synthetic clusters whose
+            # The clustering tests build synthetic clusters whose
             # member content is identical and whose TF-IDF keyphrases
-            # end up empty — patterns that the new content-quality
+            # end up empty -- patterns that the content-quality
             # gates correctly flag.  Disabling the gates here keeps
             # this test module focused on the cluster-construction
             # contract; the gating logic is covered separately by
@@ -374,11 +374,7 @@ class TestColdStartFallback:
         assert len(reflections) >= 1
 
     async def test_flag_off_is_byte_identical_noop(self, store: SqliteEngravaCore) -> None:
-        """Default (flag OFF): eligible candidates exist, no edges → still [].
-
-        Proves the shipped default surface is unchanged — the fallback never
-        fires unless explicitly enabled.
-        """
+        """Default (flag OFF): eligible candidates exist, no edges, so no clusters."""
         await _seed_similar_observations(store, count=3, prefix="t-off")
 
         ext = DreamingExtension(config=_cold_start_cfg(cold_start_clustering=False))
@@ -975,7 +971,7 @@ class TestDreamingGatesConfigParsing:
         assert gates.enable_reflections is True
 
     def test_explicit_values(self) -> None:
-        """All new fields accepted at construction."""
+        """Every ``DreamingGates`` cluster field is accepted at construction."""
         gates = DreamingGates(
             min_cluster_size=5,
             cluster_similarity_threshold=0.8,
@@ -1065,7 +1061,7 @@ class TestThoughtExistsBySource:
 
 
 class TestSearchReflectionsOnlyEdgeCases:
-    """Edge-case coverage for the new search_reflections_only implementation."""
+    """Edge-case coverage for the search_reflections_only implementation."""
 
     async def test_empty_store_returns_empty(self, store: SqliteEngravaCore) -> None:
         """No reflections → empty result, no errors."""
@@ -1233,9 +1229,7 @@ class TestAgglomerativeSeparatesAndJoinsAtTheThreshold:
 class TestClusteringObservationFilter:
     """REFLECTIONs must not re-enter the clustering candidate pool.
 
-    This eliminates the meta-reflection cascade: REFLECTIONs created in cycle N being clustered
-    with OBSERVATIONs in cycle N+1 → meta-REFLECTIONs whose centroids
-    drift further from the source facts each cycle.
+    A REFLECTION created in cycle N is not clustered with OBSERVATIONs in cycle N+1.
     """
 
     async def test_clustering_excludes_reflections(self, store: SqliteEngravaCore) -> None:
@@ -1334,7 +1328,7 @@ class TestClusteringObservationFilter:
 class TestVectorizedClusteringParity:
     """numpy-vectorized _agglomerative_clusters produces the same
     clusters (modulo ~1e-7 float32 accumulation noise) as the pure-Python
-    legacy implementation on representative inputs.
+    implementation on representative inputs.
     """
 
     @staticmethod
@@ -1342,10 +1336,9 @@ class TestVectorizedClusteringParity:
         vectors: dict[str, list[float]],
         threshold: float,
     ) -> list[frozenset[str]]:
-        """Mirror of the pre-optimization pure-Python implementation.
+        """A pure-Python reference implementation.
 
-        Kept inline so the parity test is self-contained — i.e. it still
-        works after the legacy code is removed from production.
+        Kept inline so the parity test is self-contained.
         """
         import math
 
@@ -1390,7 +1383,7 @@ class TestVectorizedClusteringParity:
         return sorted([sorted(c) for c in clusters])
 
     async def test_parity_small_random(self, store: SqliteEngravaCore) -> None:
-        """50 random float32 embeddings: numpy path == python legacy."""
+        """50 random float32 embeddings: numpy path == python path."""
         import random
         import struct
 
@@ -1425,7 +1418,7 @@ class TestVectorizedClusteringParity:
         assert self._canon(legacy) == self._canon(modern)
 
     async def test_parity_handles_zero_vectors(self, store: SqliteEngravaCore) -> None:
-        """All-zero vectors are dropped, matching the legacy norm==0 guard."""
+        """All-zero vectors are dropped, matching the pure-Python norm==0 guard."""
         import struct
 
         node_ids = ["z-1", "z-2", "z-3", "z-4"]
@@ -1514,12 +1507,9 @@ class TestVectorizedClusteringParity:
         assert result == []
 
     async def test_parity_medium_random(self, store: SqliteEngravaCore) -> None:
-        """1000 random float32 embeddings: numpy path == python legacy.
+        """1000 random float32 embeddings: numpy path == python path.
 
-        > 99.5% of clusters must be
-        identical.  In practice, with threshold=0.65 and dim=32, results
-        are 100% identical (float32 accumulation differences are ~1e-7,
-        well below the threshold gap).
+        At least 99.5% of clusters must be identical.
         """
         import random
         import struct
@@ -1635,7 +1625,7 @@ class TestClusteringBackendConfig:
         assert _canon(numpy_clusters) == _canon(python_clusters)
 
     async def test_python_backend_dispatches_via_config(self, store: SqliteEngravaCore) -> None:
-        """DreamingExtension with clustering_backend='python' calls legacy path."""
+        """DreamingExtension with clustering_backend='python' calls the pure-Python path."""
         from engrava.config import DreamingConfig, DreamingGates, EdgeCreationConfig
         from engrava.extensions.dreaming import DreamingExtension
 

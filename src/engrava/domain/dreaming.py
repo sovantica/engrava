@@ -95,7 +95,7 @@ class PartitionOutcome:
         candidates_evaluated: Number of thoughts assessed in this partition.
         promoted_ids: Thought IDs promoted in this partition.
         promotion_capped: Whether promotion in this partition stopped at the
-            P1 fraction cap.
+            P1 promotion budget.
         p1_fraction_after: Fraction of this partition's thoughts at P1 after
             the run.
         active_signal_weights: Effective per-signal weights over this
@@ -137,7 +137,7 @@ class ConsolidationResult:
         edges_created: Number of edges created during this run.
         reflections_created: Number of reflection thoughts created from
             clusters during this run.
-        promotion_capped: Whether promotion stopped at the P1 fraction cap in
+        promotion_capped: Whether promotion stopped at the P1 promotion budget in
             any partition.
         p1_fraction_after: Fraction of the whole store at P1 after this run.
         orphans_retired: Number of orphaned reflections retired this run.

@@ -1,4 +1,4 @@
-"""Journal hash-chain golden, captured at the base before any collaborator move.
+"""Journal hash-chain golden for one deterministic scripted sequence.
 
 Runs one deterministic scripted sequence -- create, update, a TTL expiry
 through ``cleanup_expired``, ``run_hygiene`` under a fixed policy, an update that
@@ -123,8 +123,8 @@ async def _run_scripted_sequence() -> list[dict[str, object]]:
     return result
 
 
-async def test_journal_chain_matches_the_base_golden(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The scripted run's mutation types and chain hashes match the base golden.
+async def test_journal_chain_matches_the_recorded_golden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scripted run's mutation types and chain hashes match the recorded golden.
 
     A planted mutation this test must catch: swap two
     appends in the scripted run's write path -- the sequence of
@@ -139,6 +139,6 @@ async def test_journal_chain_matches_the_base_golden(monkeypatch: pytest.MonkeyP
 
     assert live == checked_in, (
         "the journal hash chain produced by the scripted run drifted from the "
-        "base golden; if this is an intended behaviour change, regenerate "
+        "recorded golden; if this is an intended behaviour change, regenerate "
         "tests/core_split/data/journal_chain_golden.json"
     )

@@ -176,7 +176,7 @@ class SqliteVecSearchBackend:
     second is left behind; if by less (a mirrored change the table never took), the
     second is set to -1. The second is never written above the first. A backend that
     is not tracked, which is what a direct construction gives, counts nothing and
-    behaves as it always has. The store class that keeps every one of its write
+    writes no counter. The store class that keeps every one of its write
     paths mirrored turns tracking on; nothing else should.
 
     Args:
@@ -233,7 +233,7 @@ class SqliteVecSearchBackend:
         one is open, and the call commits nothing then; otherwise the call opens
         one and commits it itself, with both statements inside. A table that
         already exists is left as it is. An untracked backend creates the table
-        and commits, as it always has.
+        and commits.
 
         Args:
             db: Active database connection with sqlite-vec loaded.
@@ -490,14 +490,14 @@ class SqliteVecSearchBackend:
         returns ``None``, and the caller answers with the NumPy search, which reads
         the ``embedding`` table itself and is right whatever the index holds. A
         table that does not exist counts as not current. An untracked backend does
-        not look at the counts and returns a list, as it always has; its statement
+        not look at the counts and returns a list; its statement
         reads no ``_metadata`` table, so it also runs on a schema that has none.
 
         The rowid-to-owner resolution **requires** the owning
         ``thought`` row to exist: a vec0 hit is only resolved through an
         ``embedding`` row whose ``owner_id`` still
         joins to a live thought, so a dangling ``embedding`` row left behind
-        by a pre-core-12 delete (no cascade to remove it) can no longer be
+        by a pre-core-12 delete (no cascade to remove it) cannot be
         resolved to an id this method returns. This is defense in depth
         alongside the reconciliation join in :meth:`sync_embeddings` and the
         post-filter in ``RetrievalEngine._filter_expired_results`` — any

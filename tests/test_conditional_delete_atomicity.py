@@ -134,7 +134,7 @@ class TestContention:
     async def test_it_cannot_move_the_row_in_that_window(
         self, target: Target, stores: Stores, conditional: bool
     ) -> None:
-        """The unconditional delete is the control: it passes on the baseline too."""
+        """The unconditional delete is the control for the same scenario, without a token."""
         _, _, other = stores
         await other.execute("PRAGMA busy_timeout = 50")
         keywords = {"expected_revision": await target.token()} if conditional else {}

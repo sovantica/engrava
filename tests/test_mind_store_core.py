@@ -317,7 +317,7 @@ class TestSqliteEngravaCoreEdge:
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """``limit=None`` (the default) is unchanged: every matching edge is returned."""
+        """``limit=None`` (the default) returns every matching edge."""
         await store.create_thought(_make_thought("t-a"))
         async with store.suspend_auto_commit():
             for i in range(5):
@@ -423,7 +423,7 @@ class TestSqliteEngravaCoreEdge:
         negative value would silently return every edge instead of raising.
         The message must name both the argument and the offending value — an
         unanchored search for the value's ``repr`` is not enough: ``-1`` is a
-        substring of ``-1000000``, so a fix that always reported
+        substring of ``-1000000``, so an implementation that always reported
         ``-1000000`` would still satisfy a bare ``match`` on ``-1``'s
         ``repr``. Anchoring the pattern at the end of the message (the value
         is always the last thing in it) rules that out.
@@ -1025,7 +1025,7 @@ class TestSearchFTSNaturalLanguage:
     function words must not block a match, contractions/clitics must not
     silently miss, and pasted URLs/timestamps must never raise. Expert
     syntax (quoted phrases, uppercase boolean operators, column filters)
-    is preserved unchanged by the no-regression class below.
+    is preserved by the expert-syntax class below.
     """
 
     async def test_function_words_do_not_block_match(
@@ -1185,11 +1185,10 @@ class TestSearchFTSNaturalLanguage:
 
 
 class TestSearchFTSExpertSyntaxPreserved:
-    """Expert FTS syntax keeps its current semantics after the OR change.
+    """Expert FTS syntax keeps exact matching under the OR-matching of bare queries.
 
-    Each test here must pass both before and after the natural-language
-    OR-matching change: quoted phrases, hyphenated prefixes, uppercase
-    boolean operators, and whitelisted column filters are untouched.
+    Quoted phrases, hyphenated prefixes, uppercase boolean operators, and
+    whitelisted column filters are untouched by natural-language OR matching.
     """
 
     async def test_quoted_phrase_keeps_phrase_semantics(

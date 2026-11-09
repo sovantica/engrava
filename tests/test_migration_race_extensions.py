@@ -2,11 +2,9 @@
 
 The migrations of an extension are recorded in an append-only history. Two
 workers that both read it before either wrote could each decide that the same
-migration was pending: the second then re-ran a migration, hit the history's
-uniqueness after the DDL had run, or failed a summary check against a history a
-peer had just extended. Every decision (the bookkeeping setup, the history, the
-summary, drift, downgrade and each pending migration) is now taken under the
-write lock, and each migration still commits on its own so a prefix that
+migration was pending. Every decision (the bookkeeping setup, the
+history, the summary, drift, downgrade and each pending migration) is taken
+under the write lock, and each migration still commits on its own so a prefix that
 succeeded stays durable when a later one fails.
 
 Each migration body appends a row to ``ext_run_log``, so a body that ran twice
@@ -280,7 +278,7 @@ async def test_every_decision_and_write_runs_inside_a_write_transaction(
 
 
 # ---------------------------------------------------------------------------
-# A transaction the caller already holds keeps the old behaviour
+# A transaction the caller already holds is left as it is
 # ---------------------------------------------------------------------------
 
 

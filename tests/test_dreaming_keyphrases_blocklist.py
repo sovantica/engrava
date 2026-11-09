@@ -233,10 +233,10 @@ class TestTopKeyphrasesTfidfRoleMarkerStrip:
 # ---------------------------------------------------------------------------
 
 
-class TestBlocklistExtensionShort07Audit:
+class TestBlocklistSentenceStarters:
     """The listed sentence-starting words are in ``SENTENCE_STARTER_BLOCKLIST``."""
 
-    def test_blocklist_includes_short07_audit_findings(self) -> None:
+    def test_blocklist_includes_the_eleven_listed_sentence_starters(self) -> None:
         """The eleven listed sentence-starters are blocked."""
         short07_findings = {
             "How",

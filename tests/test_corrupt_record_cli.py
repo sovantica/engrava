@@ -281,7 +281,7 @@ class TestSnapshotAndExport:
         assert out.read_bytes() == b"previous contents\n"
 
     @pytest.mark.parametrize("command", ["snapshot", "export"])
-    async def test_control_a_healthy_store_is_written_as_before(
+    async def test_control_a_healthy_store_is_written(
         self, runner: CliRunner, tmp_path: Path, command: str
     ) -> None:
         path = tmp_path / "s.db"
@@ -361,7 +361,7 @@ class TestGc:
         assert "corrupt_record" in result.output  # type: ignore[attr-defined]
         assert _count(path, "thought") == thoughts
 
-    async def test_control_a_healthy_store_is_collected_as_before(
+    async def test_control_a_healthy_store_is_collected(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
         path = tmp_path / "s.db"
@@ -526,7 +526,7 @@ class TestAUtf16Store:
         assert not out.exists()
         assert _temp_debris(tmp_path) == []
 
-    async def test_control_a_healthy_utf16_store_exports_as_before(
+    async def test_control_a_healthy_utf16_store_exports(
         self, runner: CliRunner, tmp_path: Path, encoding: str
     ) -> None:
         path = tmp_path / "s.db"

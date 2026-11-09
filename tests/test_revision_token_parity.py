@@ -1,13 +1,13 @@
 """Parity for the token: protocols, the store and the read-only view declare the same shapes.
 
 ``expected_revision`` is a keyword-only argument with a ``None`` default on
-four store methods, and ``get_thought_versioned`` is a new read. Anything that
+four store methods, and ``get_thought_versioned`` is a read. Anything that
 stands in for the store has to say the same, or a caller passing the token
 through it would meet a ``TypeError`` instead of the answer the store gives:
 
 * ``EngravaCoreProtocol`` (and Dreaming's narrower store protocol, which the
   store must keep satisfying) declare the keyword; the read protocol declares
-  the new read;
+  ``get_thought_versioned``;
 * ``ReadOnlyEngrava`` blocks all four writes with the keyword in their shapes,
   and forwards the versioned read under its read block, staging no access.
 """
@@ -101,10 +101,10 @@ class TestDeclarations:
         assert isinstance(store, EngravaReadProtocol)
         assert isinstance(ReadOnlyEngrava(store), EngravaReadProtocol)
 
-    def test_a_structural_implementer_without_the_read_no_longer_satisfies_the_read_protocol(
+    def test_a_structural_implementer_without_the_read_does_not_satisfy_the_read_protocol(
         self,
     ) -> None:
-        """The cost the addition carries: ``runtime_checkable`` matches on member names."""
+        """A ``runtime_checkable`` protocol requires every declared member."""
         members = {
             name: (lambda _self, *_args, **_kwargs: None)
             for name in dir(EngravaReadProtocol)

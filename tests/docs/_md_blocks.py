@@ -843,7 +843,7 @@ class CompileOnlyReason(Enum):
     specific test mirrors it) -- the member is what gets counted, the note is what gets read.
 
     Extend this enum deliberately when a genuinely new reason a block is not executed
-    or behaviour-asserted appears -- never by grepping the old free-text sentence for
+    or behaviour-asserted appears -- never by grepping a free-text sentence for
     a keyword.
     """
 

@@ -351,7 +351,7 @@ def test_default_top_k_is_documented_value() -> None:
 
 
 class TestDbUriIsolation:
-    """``_db_uri_for_question`` guarantees fresh-store-per-question on disk."""
+    """``_db_uri_for_question`` names one database per question."""
 
     def test_in_memory_when_dir_is_none(self) -> None:
         assert _db_uri_for_question("anything", None) == ":memory:"
@@ -364,7 +364,7 @@ class TestDbUriIsolation:
         assert "lme-q-002-" in uri_b
 
     def test_question_id_special_chars_are_sanitised(self, tmp_path: Path) -> None:
-        """Slashes / colons / spaces in question_id never escape the directory."""
+        """Slashes, colons and spaces in question_id are replaced in the filename."""
         uri = _db_uri_for_question("a/b:c d", tmp_path)
         filename = Path(uri).name
         # Sanitiser replaces forbidden chars with underscores; final filename

@@ -221,8 +221,7 @@ def test_rule_flags_a_relative_import_of_an_engrava_named_module() -> None:
     to be relative TO, so Python raises ``ImportError: attempted relative
     import with no known parent package`` before it ever looks at what
     ``engrava`` provides. Probing the installed top-level ``engrava``
-    package as if the dot were not there (the previous behaviour) reports a
-    broken statement as clean.
+    package as if the dot were not there would report a broken statement as clean.
     """
     block = _synthetic_block("from .engrava import SqliteEngravaCore\n")
     resolution = resolve_imports(block)
@@ -319,7 +318,7 @@ def test_rule_resolves_an_unimported_submodule_named_via_from_import() -> None:
     ``package.name`` as a submodule before giving up. ``engrava.cli`` is a
     real submodule that is not eagerly imported by ``engrava/__init__.py``,
     so a plain ``hasattr`` check reports it dead even though the statement
-    runs fine. The controls show the other two directions still work: a
+    runs fine. The controls show the other two directions work: a
     truly nonexistent attribute of a real module, and a named symbol from a
     module that does not exist at all, are still reported.
     """
@@ -345,7 +344,7 @@ def test_rule_resolving_an_unimported_submodule_does_not_depend_on_import_order(
     submodule onto its parent package as a side effect, so if something
     *else* earlier in the same process already imported ``engrava.cli``,
     ``hasattr(engrava, "cli")`` silently flips to ``True`` and the same
-    check that failed a moment ago now passes, for a reason that has
+    check that failed a moment ago passes, for a reason that has
     nothing to do with the documentation block being checked.
 
     This runs the resolution twice in a single, otherwise-fresh subprocess:

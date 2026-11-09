@@ -175,10 +175,10 @@ class TestRepairingAThought:
 
         assert repaired.essence == "new essence"
 
-    async def test_an_undamaged_column_that_is_supplied_is_compared_as_before(
+    async def test_an_equal_replacement_of_an_undamaged_column_does_not_change_that_column(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
-        """Control: on a healthy row an equal replacement is still no change to that column."""
+        """Control: on a healthy row an equal replacement is no change to that column."""
         before = await raw_cells(conn, "thought", "healthy")
 
         await store.update_thought("healthy", metadata={})
@@ -300,7 +300,7 @@ class TestRepairingAnEdge:
             assert entry["before"]["edge_id"] == "damaged-edge"  # type: ignore[index]
             assert SENTINEL not in await _journal_text(conn)
 
-    async def test_a_healthy_edge_deletion_journals_its_raw_row_as_before(
+    async def test_a_healthy_edge_deletion_journals_its_raw_row(
         self,
         edge_store: SqliteEngravaCore,
         conn: aiosqlite.Connection,

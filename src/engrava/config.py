@@ -9,10 +9,10 @@ Usage::
         thought = await store.get_thought("abc")
 
 The manual constructor ``SqliteEngravaCore(db, hooks=...)`` is **not**
-affected — callers who manage their own connections continue to work
-without changes. A connection handed to the store must not be used by another
-task while a store call is in flight, because the store commits and rolls back
-on that connection; give each concurrent task its own store, or share one store.
+affected: the caller manages its own connection. A connection handed to the store
+must not be used by another task while a store call is in flight, because the store
+commits and rolls back on that connection; give each concurrent task its own store, or
+share one store.
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ signal — one whose data source recorded no value at all for any candidate this
 run, not merely a uniform one — is dropped from the denominator), so the
 configured map is a set of relative priorities, not a probability distribution.
 In particular ``action_outcome`` is inactive in an action-free store, so the
-remaining five renormalise exactly as before this signal existed.
+remaining five are renormalised among themselves.
 """
 
 _DEFAULT_DREAMING_IMPLEMENTATION = "engrava.extensions.dreaming.DreamingExtension"
@@ -204,9 +204,7 @@ class DreamingGates:
             the same cycle whenever the ASSOCIATED edge graph is empty.
             This lets dreaming form clusters (and therefore REFLECTIONs) on a
             fresh or sparse graph, before any dream edges exist. Defaults to
-            ``False`` so the shipped ``"lpa"`` behaviour is unchanged — the
-            fallback is strictly opt-in and never alters cluster output when
-            edges are present.
+            ``False``: the fallback is disabled by default.
         cluster_allowed_types: Thought types eligible to enter the
             agglomerative clustering candidate pool. Defaults to
             ``("OBSERVATION",)`` so REFLECTIONs created in earlier
@@ -226,12 +224,8 @@ class DreamingGates:
             single cluster before a REFLECTION is created from it.
             Clusters exceeding this limit are rejected entirely — their
             member thoughts remain as ungrouped OBSERVATIONs with no
-            REFLECTION above them. This prevents single-link chaining
-            pathology where one monstrous cluster (e.g. 5 000+ sources)
-            forms and produces an overly generic REFLECTION centroid
-            that floods retrieval results.
-            Defaults to ``200`` — rejects only extreme outliers while
-            leaving typical healthy clusters (2-50 members) intact.
+            REFLECTION above them.
+            Defaults to ``200``.
             Set to ``None`` to disable the guard entirely.
         cluster_quality_gating_enabled: Master switch for the
             content-quality gates that run after the size guard and
@@ -239,9 +233,8 @@ class DreamingGates:
             the dreaming consolidation loop calls every gate from
             ``engrava.extensions.dreaming_cluster_quality`` on each
             resolved cluster and skips the cluster when any gate fails.
-            Flip to ``False`` to recover the pre-gating behaviour for
-            ablation testing — every cluster surviving the size guard
-            then becomes a REFLECTION as before.
+            Flip to ``False`` to switch every gate off for ablation
+            testing.
         cluster_quality_persona_threshold: Persona-only-cluster
             threshold passed to ``is_persona_only_cluster``.  A cluster
             is flagged when the fraction of members detected as
@@ -250,9 +243,7 @@ class DreamingGates:
         cluster_quality_cohesion_threshold: Cohesion threshold passed
             to ``is_low_cohesion``.  A cluster is flagged when the
             mean pairwise cosine of its member embeddings is strictly
-            below this value; defaults to ``0.40`` (calibrated on
-            sentence-transformer embeddings whose member cosines
-            cluster around 0.3-0.7). The cosine is computed as
+            below this value; defaults to ``0.40``. The cosine is computed as
             ``dot / (||a|| * ||b||)`` on vectors scaled by their largest
             absolute component, so finite input of any magnitude gives
             its true cosine. A cluster whose embeddings have a
@@ -261,7 +252,7 @@ class DreamingGates:
             see ``cluster_cohesion_score`` in
             ``engrava.extensions.dreaming_cluster_quality``. The 0.6 -> 0.7
             upgrade note says what to check if this threshold was tuned
-            before the cosine replaced the raw dot product.
+            under 0.6.
         cluster_quality_external_homogeneity_threshold: External-source
             homogeneity threshold passed to
             ``is_external_source_homogeneous``.  A cluster is flagged
@@ -364,8 +355,8 @@ class DreamingGates:
     def _validate_max_cluster_size(self) -> None:
         """Validate ``max_cluster_size`` is ``None`` or an integer ``>= 2``.
 
-        Split out of :meth:`__post_init__` to keep its branch count within the
-        linter budget.
+        Called from :meth:`__post_init__`; kept separate so that method's
+        branch count stays within the linter budget.
 
         Raises:
             ConfigError: When the value is a ``bool`` or a non-``None`` value that
@@ -480,8 +471,8 @@ class DreamingConfig:
         edges: Configuration for dream-created edges.
         clustering_backend: Similarity-computation backend for
             ``_agglomerative_clusters``. ``"numpy"`` (default) uses
-            vectorised matmul for ~1000x speedup over the pure-Python
-            loop. ``"python"`` falls back to the legacy
+            vectorised matmul instead of the pure-Python
+            loop. ``"python"`` falls back to that
             O(N^2) loop -- useful as a debugging escape hatch if a
             numerical discrepancy is ever suspected.
         top_keyphrases_count: Number of TF-IDF + n-gram phrases to
@@ -504,22 +495,15 @@ class DreamingConfig:
             budget that the downstream consumers count on.  Raise to
             embed more semantic surface; lower to shrink the trace
             footprint on very dense corpora.
-        max_p1_fraction: Maximum fraction of total corpus thoughts
-            allowed at priority ``P1`` at any point after a
-            consolidation run.  Defaults to ``0.05`` (5 %).
+        max_p1_fraction: Per-partition promotion budget: before its
+            promotion phase, a consolidation run reads the partition's
+            size and ``P1`` count once and may promote up to
+            ``max(1, int(thoughts_in_partition * max_p1_fraction))`` minus
+            that count, or none if that is negative.  Existing ``P1``
+            thoughts are never demoted, so it does not bound the ``P1``
+            population.  Defaults to ``0.05`` (5 %).
 
-            Empirical motivation: a store with dreaming enabled
-            accumulated 29.9 % P1 thoughts, giving
-            those thoughts a systematic 67 % ranking boost over P2
-            entries in hybrid-search fusion — even though the majority
-            were structural REFLECTION thoughts whose content did not
-            warrant high priority.  Capping at 5 % prevents this bias
-            while still allowing a meaningful set of genuinely
-            high-signal observations to be surfaced by the ranking
-            layer.
-
-            Set to ``1.0`` to disable the cap entirely (legacy
-            behaviour).
+            Set to ``1.0`` to disable the cap entirely.
         promote_targets: Which thought types are eligible for priority
             promotion during a consolidation run.
 
@@ -533,11 +517,8 @@ class DreamingConfig:
         reflection_default_priority: Priority assigned to newly-created
             ``REFLECTION`` thoughts.  Defaults to ``"P2"``.
 
-            Earlier REFLECTION thoughts were created with
-            the highest priority of their cluster members (effectively
-            ``P1`` in most stores).  The new default ``P2`` removes the
-            automatic ranking bias; reflections that prove valuable can
-            still be promoted via the normal promotion pipeline when
+            Reflections that prove valuable can still be
+            promoted via the normal promotion pipeline when
             ``promote_targets`` includes ``"REFL_ONLY"`` or ``"ALL"``.
         eligible_perspectives: When set, only thoughts whose
             ``metadata["perspective"]`` falls in this frozenset are
@@ -545,19 +526,17 @@ class DreamingConfig:
             restricted to the self-anchored enum ``"percept"``,
             ``"utterance"`` and ``"thought"``.  ``None`` (default)
             disables the filter — every thought passes regardless of
-            its perspective annotation, preserving backward
-            compatibility with stores written before the metadata
-            schema landed.  Thoughts that simply omit the
-            ``perspective`` key are always eligible (legacy callers
-            without structured attributes).
+            its perspective annotation.  Thoughts that simply omit the
+            ``perspective`` key are always eligible, so this axis never
+            filters out a store whose thoughts carry no structured attributes.
         self_filter_mode: Restricts eligibility based on whether the
             thought was emitted by the agent itself.  ``"any"``
             (default) applies no filter; ``"self_only"`` keeps only
             thoughts whose ``metadata["source"]["is_self"]`` is
             ``True``; ``"external_only"`` keeps only thoughts whose
             ``is_self`` is ``False``.  Thoughts without an
-            ``is_self`` annotation remain eligible (legacy
-            backward-compat — caller did not classify).
+            ``is_self`` annotation remain eligible (the caller did not
+            classify them).
         min_source_confidence: Minimum acceptable value of
             ``metadata["source"]["confidence"]`` for a thought to be
             eligible.  Confidence is ranked ``"low" < "medium" <
@@ -603,12 +582,12 @@ class DreamingConfig:
             filter, so any content type not in
             ``excluded_content_types`` is accepted.
 
-            Backward-compatibility caveat: thoughts that omit
+            Caveat: thoughts that omit
             ``content_type`` entirely remain eligible regardless of
             this list, matching the missing-key semantics documented
-            for the other filter axes — legacy stores without
-            structured attributes must not be punished by new
-            filters.  Use ``excluded_content_types`` to keep
+            for the other filter axes, so a store without
+            structured attributes is not filtered away by this list.
+            Use ``excluded_content_types`` to keep
             specific bad shapes out; if you also need to require an
             explicit ``content_type`` annotation, supply it at ingest
             time rather than expecting this filter to fail-close on
@@ -882,7 +861,7 @@ class HygienePolicyConfig:
     thought is protected.
 
     The whole capability is **default-OFF** (``enabled=False``): a store that
-    never enables it behaves exactly as before on every read/write path. The
+    never enables it runs no hygiene step on any read or write path. The
     default action is a **reversible archive**; physical deletion (GC) is a
     second, independently opted-in stage (``auto_gc_enabled``) gated behind a
     restore window.
@@ -950,8 +929,7 @@ class HygienePolicyConfig:
             order — from archiving its earliest-ingested rows. Default
             ``604800`` (7 days), mirroring the wall-clock-seconds convention of
             ``SearchConfig.recency_now_half_life_seconds``. ``0`` disables the
-            gate (fully backward-compatible with pre-gate behaviour). Must be
-            ``>= 0``.
+            gate. Must be ``>= 0``.
         gc_restore_window_seconds: The wall-clock restore window, in seconds,
             before the irreversible GC stage may delete a hygiene-archived
             thought — required **in addition to** ``gc_min_archive_age_cycles``.
@@ -963,8 +941,7 @@ class HygienePolicyConfig:
             while this window is active (fail closed). Default ``2592000``
             (30 days), the wall-clock-seconds convention of
             ``min_inactivity_age_seconds`` above. ``0`` disables the wall-clock
-            window (cycle-only, fully backward-compatible with pre-window
-            behaviour). Must be ``>= 0``.
+            window (cycle-only). Must be ``>= 0``.
 
     Examples:
         >>> cfg = HygienePolicyConfig(enabled=True, eviction_threshold=0.15)
@@ -1034,9 +1011,9 @@ class HygienePolicyConfig:
     def _validate_collections(self) -> None:
         """Validate the ``protected_priorities`` and ``signal_weights`` entries.
 
-        Split out of :meth:`__post_init__` to keep each method's branch count
-        within the linter's complexity budget while preserving the same
-        direct-construction guards the YAML loader also applies.
+        Called from :meth:`__post_init__`, which stays within the linter's
+        complexity budget this way; applies the same direct-construction
+        guards the YAML loader also applies.
 
         Raises:
             ConfigError: When ``protected_priorities`` is a bare string / holds a
@@ -1104,8 +1081,7 @@ class EmbeddingConfig:
             the vector weight is above 0 and no query vector is supplied.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
-            provider's own exception — byte-identical to the pre-existing
-            behaviour. When ``True``, that failure is normalised into a typed
+            provider's own exception. When ``True``, that failure is normalised into a typed
             :class:`~engrava.domain.exceptions.EmbeddingGenerationError`, the
             explicit fail-fast an operator opts into. What happens to the
             thought row is two independent questions. If the call does
@@ -1538,9 +1514,8 @@ class JournalConfig:
             chain after the schema is ensured and raises
             ``JournalIntegrityError`` if it does not verify. Independent of
             ``enabled`` — a chain recorded in an earlier session is still
-            checked. Default ``False`` (the open path is unchanged, so the
-            walk cost — which grows with the journal size — is never paid
-            unless opted in).
+            checked. Default ``False``: the walk cost, which grows with
+            the journal size, is never paid unless opted in.
 
     Examples:
         >>> cfg = JournalConfig(enabled=True)
@@ -1667,7 +1642,7 @@ class IngestConfig:
         This config object is **declared by the caller layer**.
         ``engrava`` core itself has no ingest pipeline that reads this
         field — ``SqliteEngravaCore.create_thought`` always defaults to
-        ``deduplicate=False`` so existing callers keep their behaviour.
+        ``deduplicate=False``.
         Ingest-side code that constructs ``CoreThoughtRecord`` instances
         (benchmark adapters, bulk import scripts, downstream products)
         is responsible for reading ``config.ingest.deduplication_enabled``
@@ -1680,11 +1655,9 @@ class IngestConfig:
             ``SqliteEngravaCore.create_thought`` so that thoughts with
             identical SHA-256 ``content_hash`` collapse into a single
             record with bumped ``confirmation_count`` instead of
-            producing duplicates.  Defaults to ``True`` because
-            empirical AMB-PersonaMem benchmarks showed ~38.5% duplicate
-            observation thoughts in real ingest traffic; the
-            persistence-layer flag stays ``False`` by default for
-            Liskov stability, but the recommended config posture is on.
+            producing duplicates.  Defaults to ``True``; the
+            persistence-layer flag stays ``False`` by default, but the
+            recommended config posture is on.
             Set to ``False`` only for use cases where repeated identical
             content is itself meaningful and ``confirmation_count``
             semantics are not acceptable.
@@ -1730,8 +1703,8 @@ class EngravaConfig:
         embedding_dimension: Dimension of embedding vectors (e.g. 384 for MiniLM).
         dreaming: Optional dreaming-consolidation configuration.
         hygiene_policy: Optional Memory Hygiene (deterministic forgetting)
-            configuration. ``None`` (default) or ``enabled=False`` leaves every
-            existing read/write path unchanged — the forgetting loop never runs.
+            configuration. ``None`` (default) or ``enabled=False`` the forgetting
+            loop never runs.
         embeddings: Optional embedding-provider configuration.
         search: Hybrid search default weights.
         services: Optional multi-service configuration.
@@ -1843,9 +1816,10 @@ class EngravaConfig:
     def _validate_nested_types(self) -> None:
         """Validate every nested config object has its declared type.
 
-        Split out of :meth:`__post_init__` to keep its branch count within the
-        linter budget. The YAML loader always produces the right types; direct
-        construction must reject an ill-typed nested config the same way.
+        Called from :meth:`__post_init__`; kept separate so that method's
+        branch count stays within the linter budget. The YAML loader always
+        produces the right types; direct construction must reject an
+        ill-typed nested config the same way.
 
         The type required is the **exact** class, not an instance of it. Owning
         each field is worth nothing if the object holding those fields is the
@@ -3582,10 +3556,10 @@ def resolve_manifests(
 ) -> list[ExtensionManifest]:
     """Load ``ExtensionManifest`` objects from dotted import paths.
 
-    Passing ``discover=True`` is deprecated: it still appends manifests found
+    Passing ``discover=True`` is deprecated: it appends manifests found
     in the ``engrava.extensions`` entry-point group, skipping a broken entry
     point with a warning, but it emits a :class:`DeprecationWarning` and will
-    be removed in a later minor release.  The store builder no longer takes
+    be removed in a later minor release.  The store builder does not take
     this route: with ``extension_discover`` set, it calls
     :func:`~engrava.infrastructure.extension_discovery.discover_manifests`
     itself, strictly.  A caller that wants discovery calls that function and

@@ -4,7 +4,7 @@
 change they are given equals what is stored. Without a token such a call cannot
 go stale, because it issues no ``UPDATE``. With one, the early check runs
 before the no-op short-circuit, so a stale token is refused rather than met with
-a silent success; a current token leaves the call as it always was.
+a silent success; a current token lets the call return the stored record untouched.
 
 ``invalidate_edge`` that repeats the stored ``valid_until`` (in any spelling
 that normalizes to it) is such a no-op too: it leaves a held token valid.
@@ -103,7 +103,7 @@ class TestAStaleTokenOnANoOp:
 
 
 class TestACurrentTokenOnANoOp:
-    """Unchanged behaviour: the stored record comes back and nothing moves."""
+    """The stored record comes back, and the row and its revision stay as they were."""
 
     @pytest.mark.parametrize("method", NOOP_METHODS)
     async def test_it_returns_the_record_and_bumps_no_revision(
@@ -137,7 +137,7 @@ class TestACurrentTokenOnANoOp:
 
         assert await entity_revision(db, table, entity_id) == 1
 
-    async def test_update_edge_still_journals_a_before_equals_after_entry(
+    async def test_update_edge_journals_a_before_equals_after_entry(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         token = await edge_token(store)

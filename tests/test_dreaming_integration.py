@@ -120,9 +120,8 @@ def _promote_cfg(
             enable_reflections=enable_reflections,
             cluster_algorithm=cluster_algorithm,  # type: ignore[arg-type]
             min_cluster_size=min_cluster_size,
-            # These integration tests pre-date the content-quality
-            # gates and build synthetic clusters whose member content
-            # is contrived for the feedback-loop, idempotence and IDF
+            # These integration tests build synthetic clusters whose member
+            # content is contrived for the feedback-loop, idempotence and IDF
             # behaviours under test — exercising the gates here would
             # turn them into flakiness sources.  The gates themselves
             # are exercised by ``test_dreaming_cluster_quality.py`` and

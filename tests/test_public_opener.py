@@ -320,7 +320,7 @@ class TestOneAsyncWith:
 
 
 # ---------------------------------------------------------------------------
-# 3. Exit precedence (the store's own exit rules, unchanged)
+# 3. Exit precedence (the store's own exit rules)
 # ---------------------------------------------------------------------------
 
 
@@ -1350,7 +1350,7 @@ class TestReadOnlySchemaGate:
 
 
 # ---------------------------------------------------------------------------
-# 12. The view: the added reads, and the store's full keyword set
+# 12. The view: the reads it forwards, and the store's full keyword set
 # ---------------------------------------------------------------------------
 
 
@@ -1389,10 +1389,10 @@ async def _seed_reflection(path: Path) -> None:
             )
 
 
-class TestTheViewForwardsTheAddedReads:
-    """Each added read returns what the store returns."""
+class TestTheViewForwardsTheReads:
+    """Each forwarded read returns what the store returns."""
 
-    async def test_every_added_read_matches_the_store(self, tmp_path: Path) -> None:
+    async def test_every_read_matches_the_store(self, tmp_path: Path) -> None:
         path = tmp_path / "reads.db"
         await _seed(path)
         await _seed_reflection(path)
@@ -1515,7 +1515,7 @@ class TestTheMcpServersNineCalls:
 
 
 # ---------------------------------------------------------------------------
-# 12. Signature parity: the view cannot drift from the store again
+# 12. Signature parity: the view cannot drift from the store
 # ---------------------------------------------------------------------------
 
 
@@ -1577,7 +1577,7 @@ class TestSignatureParity:
 
 
 class TestExportsAndExceptions:
-    """The new names are public, and the exceptions survive a pickle round-trip."""
+    """The names are public, and the exceptions survive a pickle round-trip."""
 
     @pytest.mark.parametrize("name", ["open_store", "open_read_only", "ReadOnlyOpenError"])
     def test_the_name_is_exported_and_importable(self, name: str) -> None:

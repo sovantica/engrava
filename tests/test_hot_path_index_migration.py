@@ -3,7 +3,7 @@
 Exercises ``_migrate_core_v13_to_v14`` directly (idempotence, table-absence
 tolerance, index creation) and the full ``ensure_schema`` cascade so a
 database stamped at v13 converges on the head ``user_version`` with the four
-new hot-path indexes on ``thought``, ``edge`` and ``embedding``.
+hot-path indexes on ``thought``, ``edge`` and ``embedding``.
 
 The migration is purely additive: it creates indexes that back the equality
 filters and the sort column hit on every common read, without touching any
@@ -12,7 +12,7 @@ indexes as one upgraded in place from v13.
 
 Also verifies the connection-init PRAGMA tuning (``synchronous=NORMAL`` and
 ``busy_timeout=5000``) on both connection-init paths
-(``SqliteEngravaCore.from_config`` and ``ServiceManager``), and that the new
+(``SqliteEngravaCore.from_config`` and ``ServiceManager``), and that the
 equality / sort indexes are actually chosen by the query planner.
 """
 
@@ -111,7 +111,7 @@ async def _bootstrap_core_at_v13(db: aiosqlite.Connection) -> None:
     v14 upgrade adds). The pre-v14 indexes a real v13 install carries on
     these tables are recreated too, so that after the upgrade a migrated
     database is structurally identical to a freshly bootstrapped one. The
-    four new indexes are deliberately absent — that is precisely the
+    four indexes are deliberately absent -- that is precisely the
     surface the upgrade re-adds.
     """
     await db.executescript(
@@ -236,7 +236,7 @@ class _Templates:
     by page into an in-memory database takes a few hundredths of a second. A test gets a
     copy of its own, so one that writes (or analyses, or plans) leaves nothing for the
     next, and no test depends on the order of the others: whichever needs a database
-    first builds it. The copy is of the very database a test used to build itself, in
+    first builds it. The copy is of the very database a test would build itself, in
     the same in-memory form, so a bound calibrated on it holds.
     """
 
@@ -294,8 +294,8 @@ async def _store_over_copy(
 # ---------------------------------------------------------------------------
 
 
-async def test_v13_base_lacks_the_new_indexes(fresh_db: aiosqlite.Connection) -> None:
-    """Guard: the v13 base fixture genuinely omits the four new indexes.
+async def test_v13_base_lacks_the_four_hot_path_indexes(fresh_db: aiosqlite.Connection) -> None:
+    """Guard: the v13 base fixture genuinely omits the four hot-path indexes.
 
     A v13 database has none of the hot-path indexes, so the migration tests
     below start from a schema where the migration has something to create.
@@ -600,7 +600,7 @@ async def test_service_manager_sets_synchronous_normal_and_busy_timeout(
 
 
 # ---------------------------------------------------------------------------
-# Query-plan tests — the planner actually uses the new indexes
+# Query-plan tests -- the planner actually uses the hot-path indexes
 # ---------------------------------------------------------------------------
 
 
@@ -1397,9 +1397,8 @@ def _reads_a_type_index_without_table_lookups_in_id_order(plan: list[aiosqlite.R
     """Whether a count over a type reads the narrow index, or a composite one that covers it.
 
     A composite index holds the rows in id order, so reading it and then the table visits
-    the table in random uuid order, several times slower than the narrow index. It is as
-    fast, or faster, when it also holds every column the count needs: then the table is
-    not read at all.
+    the table in random uuid order, where the narrow index reads it in row order. When it
+    also holds every column the count needs, the table is not read at all.
     """
     used = _indexes_used(plan)
     covering = any("USING COVERING INDEX" in str(row["detail"]) for row in plan)
@@ -1418,8 +1417,7 @@ async def test_a_type_filtered_count_never_reads_the_table_in_id_order(
 
     The composite type indexes hold the same thoughts but in id order, so a count that
     went through one and then read the table would visit its rows in random uuid order
-    instead of row order. On a store of 100,000 thoughts that took about four times as
-    long. A composite index that covers the count reads no table row at all.
+    instead of row order. A composite index that covers the count reads no table row at all.
     """
     plan = await _plan_of_the_statement_run_by(
         mixed_uuid_store,
@@ -1514,7 +1512,7 @@ async def _v21_database(db: aiosqlite.Connection) -> SqliteEngravaCore:
 async def test_v21_database_has_the_two_narrow_indexes_and_not_the_three_composite_ones(
     fresh_db: aiosqlite.Connection,
 ) -> None:
-    """Guard: the v21 fixture is the schema a 0.7.2 database has."""
+    """Guard: the v21 fixture is the schema before the three composite indexes exist."""
     await _v21_database(fresh_db)
 
     assert await _user_version(fresh_db) == 21
@@ -1612,7 +1610,7 @@ async def test_a_v21_step_that_fails_adds_no_index_and_keeps_the_version(
     fresh_db: aiosqlite.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The new indexes and the stamp are one transaction: a failure undoes them all."""
+    """The hot-path indexes and the stamp are one transaction: a failure undoes them all."""
     store = await _v21_database(fresh_db)
 
     async def refuse(_target_version: int) -> None:
@@ -1713,8 +1711,8 @@ async def test_a_database_migrated_from_v21_plans_like_a_fresh_one(
 
     The 22 step creates the composite indexes and then creates ``idx_thought_type``
     again, so it is the newest, as in a fresh database, which is where SQLite looks
-    first when two indexes cost the same. The narrow index visits the table in row order
-    and is several times faster for the scan of a source within a type. A composite
+    first when two indexes cost the same. The narrow index visits the table in row order,
+    which a composite index does not, for the scan of a source within a type. A composite
     index that covers a count may serve it instead.
     """
     store = await _migrated_store(fresh_db, templates, planner_statistics)
@@ -1814,9 +1812,8 @@ async def test_a_type_filtered_sort_on_an_unindexed_column_reads_ids_the_way_its
 
     The statement ends ``thought_id DESC``. On an analysed store the type index is
     declared descending on the id, so reading it forward hands the sort ids in that
-    direction and almost none displaces an entry of its top 20. Declared ascending, the
-    same search costs four to five times as many steps. A store that was never analysed
-    reads the narrow type index instead, as 0.7.2 did, which hands the sort the rows in
+    direction and almost none displaces an entry of its top 20. A store that was never
+    analysed reads the narrow type index instead, which hands the sort the rows in
     the order they were inserted: random ids here, and as cheap.
     """
     plan, steps = await _plan_and_steps(
@@ -2011,8 +2008,8 @@ async def _against_the_old_plan(
 ) -> tuple[list[aiosqlite.Row], float, float]:
     """The plan of the statement ``call`` runs, and its CPU time and the old plan's, in ms.
 
-    The old plan is the same statement forced onto the index 0.7.2 would have read
-    (``hint`` is ``INDEXED BY idx_thought_type`` or ``NOT INDEXED``), in the same database.
+    The old plan is the same statement forced onto the plan ``hint`` names
+    (``INDEXED BY idx_thought_type`` or ``NOT INDEXED``), in the same database.
     Each time is the least of several alternating runs, see :func:`_best_cpu_milliseconds`.
     """
     sql, params = await _statement_run_by(store, monkeypatch, call)
@@ -2068,13 +2065,13 @@ async def test_a_selective_status_is_rejected_on_the_index_not_in_the_table(
     hint: str,
     ratio: float,
 ) -> None:
-    """A page of a rare status is no slower than the plan 0.7.2 chose.
+    """A page of a rare status is no slower than the same statement forced onto ``hint``.
 
     Four of 40000 thoughts are ARCHIVED. The composite indexes end with
     ``lifecycle_status``, so the walk down the order rejects a row on the index entry.
     Without that column every row it passed cost a lookup in the table in random uuid
-    order, and the page took two to four times as long as 0.7.2's read of the narrow
-    index in row order. The plan names no table lookup either way; the time does.
+    order, where the narrow index reads it in row order. The plan names no table lookup
+    either way; the time does.
     """
     kind, argument = case
     call = (
@@ -2110,7 +2107,7 @@ async def test_an_expired_row_is_rejected_on_the_index_not_in_the_table(
     index: str,
     hint: str,
 ) -> None:
-    """A default listing of a store that is almost all expired is no slower than 0.7.2's.
+    """A default listing of a nearly all expired store is no slower than forced onto ``hint``.
 
     Every listing applies the expiry predicate. Twenty of 40000 thoughts are live, so
     the walk down the order passes thousands of expired rows. The composite indexes
@@ -2132,7 +2129,7 @@ async def test_a_type_filtered_count_is_no_slower_than_the_old_plan(
     monkeypatch: pytest.MonkeyPatch,
     lifecycle_status: str | None,
 ) -> None:
-    """``count_thoughts(thought_type=...)`` reads a type index no slower than 0.7.2 did."""
+    """``count_thoughts(thought_type=...)`` is no slower than forced onto ``idx_thought_type``."""
     plan, new, old = await _against_the_old_plan(
         archived_store,
         monkeypatch,

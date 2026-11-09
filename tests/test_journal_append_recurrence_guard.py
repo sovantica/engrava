@@ -438,10 +438,10 @@ class TestRecurrenceGuardOnTheRealTree:
         assert violations == []
 
     def test_the_lifecycle_module_holds_its_five_appends(self) -> None:
-        """The guard sees the moved appends: five call nodes, all in ``LifecycleService``.
+        """The guard sees the lifecycle appends: five call nodes, all in ``LifecycleService``.
 
-        This additionally pins that the guard recognises all five moved
-        append nodes.
+        This additionally pins that the guard recognises all five append
+        nodes.
         """
         tree = ast.parse(_lifecycle_source())
         sites = _find_calls(tree, _is_journal_append_call)
@@ -691,7 +691,7 @@ class TestRecurrenceGuardDistinguishesFunctionsByQualifiedScope:
     def test_an_unwrapped_call_with_an_unusual_receiver_is_still_a_call_site(self) -> None:
         """(ii) `LifecycleService._hygiene_gc(self._lifecycle, ...)` outside any savepoint counts.
 
-        The helper now lives in ``lifecycle.py``, and this call is injected into
+        The helper lives in ``lifecycle.py``, and this call is injected into
         the facade. Matching only ``self.<name>(...)`` receivers, or searching
         only the module that defines the helper, would miss it entirely,
         silently treating the helper as fully covered by its one legitimate
@@ -714,7 +714,7 @@ class TestRecurrenceGuardDistinguishesFunctionsByQualifiedScope:
 
 
 # ---------------------------------------------------------------------------
-# The moved appends live in ``core/lifecycle.py``: the guard must read that
+# The lifecycle appends live in ``core/lifecycle.py``: the guard must read that
 # module, recognise the ``self._core.`` receiver on both the append and the
 # savepoint, and still fail on an unprotected append written there.
 # ---------------------------------------------------------------------------
@@ -755,7 +755,7 @@ class TestRecurrenceGuardCoversTheLifecycleModule:
             for v in violations
         ), violations
 
-    def test_a_moved_write_unit_that_loses_its_savepoint_is_caught(self) -> None:
+    def test_a_lifecycle_write_unit_that_loses_its_savepoint_is_caught(self) -> None:
         """``restore_thought`` keeps its append but its ``async with`` is no longer a savepoint.
 
         The context manager is renamed in a scratch copy, so the append stays

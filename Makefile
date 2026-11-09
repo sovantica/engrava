@@ -101,8 +101,7 @@ check: _check-python
 	@echo "$(GREEN)>> Quality gate PASSED$(RESET)"
 
 # Confirms git hooks are actually wired, not just present on disk.
-# core.hooksPath has gone silently unset in this repo family before, and a
-# hook that has quietly stopped running is worse than no hook at all: the
+# A hook that has quietly stopped running is worse than no hook at all: the
 # absence of failures reads as a pass. See scripts/check_hooks_active.sh.
 hooks-active:
 	@bash scripts/check_hooks_active.sh
@@ -113,8 +112,7 @@ hooks-active:
 # since that hook is this repository's only defence for a commit a local
 # squash merge creates. See CONTRIBUTING.md for what it does and does not
 # cover on a release branch that never becomes a pull request.
-# Deliberately does NOT rename or replace 'check' above — 'check' keeps
-# meaning exactly what it always has.
+# Deliberately separate from 'check' above, which it does not replace.
 gate: _check-python hooks-active
 	@echo "$(BLUE)>> Fast gate (lint + format + types + goldens)$(RESET)"
 	@$(MAKE) lint
@@ -132,9 +130,8 @@ verify-wheel-data: _check-python
 	@echo "$(GREEN)>> verify-wheel-data PASSED$(RESET)"
 
 # Pre-release quality gate — intentionally NOT part of 'check'.
-# Drives the bundled synthetic benchmark in binding-AC mode (~5 minutes
-# walltime on reference hardware) and checks the committed floors in
-# scripts/check_smoke_gate.py. Hard fail blocks the publish workflow.
+# Drives the bundled synthetic benchmark in binding-AC mode and checks
+# the committed floors in scripts/check_smoke_gate.py. Hard fail blocks the publish workflow.
 # Requires the embeddings-local extra (sentence-transformers + torch).
 smoke-gate: _check-python
 	@echo "$(BLUE)>> Pre-publish smoke gate$(RESET)"

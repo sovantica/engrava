@@ -170,7 +170,7 @@ class TestTheTarget:
     def test_a_read_under_a_config_reads_the_config_database(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The one behaviour change for reads: ``--config`` without ``--db`` reads its database."""
+        """A read with ``--config`` and no ``--db`` reads the database the config names."""
         b = _build_db(tmp_path / "b.db")
         elsewhere = tmp_path / "cwd"
         elsewhere.mkdir()
@@ -320,7 +320,7 @@ class TestMutationsThroughTheCommandLine:
 
 
 class TestTheWriteGate:
-    """A mutation needs the current schema; a read on the same schema behaves as before."""
+    """A mutation needs the current schema; a read on the same schema warns and runs."""
 
     def test_a_mutation_on_a_behind_schema_is_refused(self, tmp_path: Path) -> None:
         """Refused with the migrate hint, and the database is as it was."""
@@ -333,7 +333,7 @@ class TestTheWriteGate:
         assert "before running 'query' on it" in result.output
 
     def test_a_read_on_the_same_schema_warns_and_runs(self, tmp_path: Path) -> None:
-        """The control: the read gate is unchanged."""
+        """The control: a read on that schema warns and runs."""
         behind = _behind_db(tmp_path)
 
         result = CliRunner().invoke(cli, ["--db", str(behind), "query", "FIND thoughts"])

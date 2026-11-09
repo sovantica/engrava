@@ -109,7 +109,7 @@ class TestTheReadOnlyView:
         assert reached == []
 
     @pytest.mark.parametrize("name", DELETES)
-    async def test_a_call_without_the_keyword_is_refused_as_before(
+    async def test_a_call_without_the_keyword_is_refused(
         self, db: aiosqlite.Connection, name: str
     ) -> None:
         with pytest.raises(ReadOnlyViolationError) as caught:

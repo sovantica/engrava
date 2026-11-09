@@ -98,7 +98,7 @@ async def store_with_embed(
 
 @pytest.fixture
 async def store_plain(db: aiosqlite.Connection) -> SqliteEngravaCore:
-    """Store without embedding provider (backward compat)."""
+    """Store without an embedding provider."""
     return SqliteEngravaCore(db)
 
 
@@ -1023,7 +1023,7 @@ class TestOpenAIProviderRetry:
         assert mock_client.post.call_count == 1
         assert mock_sleep.await_count == 0
 
-    async def test_embedding_success_path_unchanged(self) -> None:
+    async def test_a_first_try_success_makes_one_attempt_and_returns_the_vectors(self) -> None:
         """A 200 on the first try — exactly one attempt and identical vectors."""
         from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
 
@@ -1042,7 +1042,7 @@ class TestOpenAIProviderRetry:
 
         assert result == [0.1, 0.2, 0.3]
         assert provider.dimension == 3
-        # Backward-compat lock: one attempt, never any backoff sleep.
+        # One attempt, never any backoff sleep.
         mock_client.post.assert_called_once()
         assert mock_sleep.await_count == 0
 
@@ -1846,7 +1846,7 @@ class TestRoleDispatchCoverage:
         self,
         db: aiosqlite.Connection,
     ) -> None:
-        """A provider without role methods keeps working via ``embed``."""
+        """A provider without role methods is embedded through ``embed``."""
         stub = _EmbedOnlyStub()
         store = SqliteEngravaCore(db, embedding_provider=stub, auto_embed=True)
         await store.create_thought(_make_thought(content="Body text."))
@@ -2187,7 +2187,7 @@ class TestDocumentPrefixModelLock:
         # Restoring the matching query prefix — no raise.
         await store_b.search_hybrid("find it", top_k=5)
 
-    async def test_empty_prefixes_use_legacy_metadata_shape(
+    async def test_empty_prefixes_write_no_prefix_keys(
         self,
         db: aiosqlite.Connection,
     ) -> None:
@@ -2208,7 +2208,7 @@ class TestDocumentPrefixModelLock:
         self,
         db: aiosqlite.Connection,
     ) -> None:
-        """A store locked before this feature (plain CallbackProvider) reopens fine."""
+        """A store locked with a plain CallbackProvider (no prefixes) reopens fine."""
         provider = CallbackProvider(_dummy_embed, dimension=4, model_name="legacy-model")
         store_a = SqliteEngravaCore(db, embedding_provider=provider, auto_embed=True)
         await store_a.create_thought(_make_thought("t-a", content="Body."))
@@ -2511,11 +2511,11 @@ class TestProviderMissingRequiredMember:
         self,
         db: aiosqlite.Connection,
     ) -> None:
-        """The check stays lazy: building a store with such a provider still works.
+        """The check stays lazy: building a store with such a provider works.
 
         Construction does not read the member, and a store that neither searches
         by vector nor calls ``verify_embedding_model`` never needs it. Raising
-        here instead would break stores that work today, so the guard
+        here instead would break stores that work, so the guard
         deliberately does not.
         """
         store = SqliteEngravaCore(db, embedding_provider=_PrivateDimensionProvider())  # type: ignore[arg-type]
@@ -2603,7 +2603,7 @@ class TestProviderMissingRequiredMember:
 
         The corpus, the store's degradation counter and the store's usability
         must all be exactly as they were, and a search that does not need the
-        member must still work afterwards. This observes the absence of *effects*
+        member must work afterwards. This observes the absence of *effects*
         — it does not instrument reads, and the provider's ``dimension`` is of
         course read, since that read is what raises.
         """
@@ -2623,5 +2623,5 @@ class TestProviderMissingRequiredMember:
         assert excinfo.value.provider_class == "_PrivateDimensionProvider"
         assert excinfo.value.member == "dimension"
         # The store instance is not poisoned: a path that does not need the
-        # member still works after the rejection.
+        # member works after the rejection.
         assert await store.search_fts("Test content", top_k=5) != []

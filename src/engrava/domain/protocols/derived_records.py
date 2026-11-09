@@ -274,10 +274,10 @@ class DerivedRecordProducerProtocol(Protocol):
 
     A hooks object opts into the seam simply by implementing this method;
     Engrava detects the capability with ``isinstance(hooks,
-    DerivedRecordProducerProtocol)``. It is a **separate** capability protocol —
-    :class:`~engrava.domain.protocols.hooks.EngravaHooksProtocol` is unchanged,
-    so an existing hooks implementation that does not derive records keeps
-    working unchanged (byte-identical persisted results).
+    DerivedRecordProducerProtocol)``. It is a **separate** capability protocol,
+    independent of
+    :class:`~engrava.domain.protocols.hooks.EngravaHooksProtocol`; a hooks
+    implementation without this method derives no records.
 
     Stability: this protocol is public API under the ``X.Y.x`` guarantee (see
     the module docstring).

@@ -2,10 +2,9 @@
 
 Each case searches a text of 16,000 characters and one of 64,000. A linear search takes
 about four times as long on the second; a quadratic one takes about sixteen times as
-long (measured before the fix: 15 to 17 times). The limit is ten times: a linear search
-under load stays well below it, a quadratic one never does. Each size is timed several
-times and the best time counts, so that a busy machine cannot fail a linear search. A
-floor under the first timing keeps a time too small to measure from failing the test.
+long. The limit is ten times, between those two ratios. Each size is timed several
+times and the best time counts. A floor under the first timing keeps a time too small
+to measure from failing the test.
 Every term here is invented.
 """
 
@@ -71,8 +70,7 @@ def _best_times(
     """Return the best time of each size over several rounds that alternate small and large.
 
     Each call of a sampler is one measurement in seconds. The rounds stop early only when
-    both bests are over SLOW: a quadratic search is slow at the small size too, and a
-    linear one never is, so one stalled sample cannot end the test before the fast ones.
+    both bests are over SLOW.
     """
     best_small = best_large = float("inf")
     for _ in range(REPEATS):

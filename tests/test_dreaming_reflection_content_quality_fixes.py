@@ -1,4 +1,4 @@
-"""Quality-amendment tests for the v2 REFLECTION content builder.
+"""Content-quality tests for the v2 REFLECTION content builder.
 
 Covers two surfaces:
 
@@ -63,7 +63,7 @@ class TestNamedEntitiesBlocklist:
 
     def test_blocklist_filters_sentence_openers(self) -> None:
         # Each member starts with a capitalised non-entity word — every
-        # one of them was historically captured as a "named entity".
+        # one of them would be captured as a "named entity" without the blocklist.
         cluster = [
             _thought(
                 thought_id="t-1",
@@ -199,12 +199,12 @@ class TestMemberExcerptMaxChars:
 
 
 # ---------------------------------------------------------------------------
-# Backward-compat smoke — v2 schema keys unchanged
+# v2 schema keys smoke test
 # ---------------------------------------------------------------------------
 
 
-class TestV2SchemaKeysUnchanged:
-    """The amendment must not add or remove top-level keys from v2 content."""
+class TestV2SchemaKeys:
+    """v2 content carries a fixed set of top-level keys."""
 
     def test_v2_keys_preserved(self) -> None:
         cluster = [_thought(thought_id="t-1", content="cornell visit recap")]

@@ -2,9 +2,9 @@
 
 ``suppress_access_tracking`` exists so a component issuing reads as internal
 machinery -- or a read-only view -- does not feed the frequency signal (see
-``SqliteEngravaCore.suppress_access_tracking``'s own docstring). The later
-collaborator extractions this gate protects (retrieval, lifecycle) must keep
-every one of these reads suppressed exactly as the facade does today; this
+``SqliteEngravaCore.suppress_access_tracking``'s own docstring). The
+collaborators this gate protects (retrieval, lifecycle) must keep
+every one of these reads suppressed exactly as the facade does; this
 test pins the full read surface, not just the handful already covered
 elsewhere (``tests/test_read_only_store.py`` covers the ``ReadOnlyEngrava``
 view's own suppression, a related but distinct guarantee).
@@ -195,8 +195,8 @@ async def test_read_under_suppression_buffers_no_access(
     assert await tracking_store.flush_access_buffer() == 0
 
 
-#: One entry per ``_buffer_accesses`` call site in ``engrava_core.py`` -- eight:
-#: the six at the base plus ``get_thought_versioned``'s and ``get_thoughts``'s own (see
+#: One entry per ``_buffer_accesses`` call site in ``engrava_core.py`` -- eight,
+#: ``get_thought_versioned``'s and ``get_thoughts``'s own among them (see
 #: ``test_buffer_accesses_call_site_count_matches_cases``
 #: below, which keeps this count honest against the source itself). A named
 #: read with more than one call site needs one entry per branch here, not one
@@ -266,13 +266,10 @@ async def test_call_site_stages_an_access_without_suppression(
 ) -> None:
     """Control, per call site: unsuppressed, each one stages at least one access.
 
-    Replaces a single "at least one read stages" control, which stayed green
-    even though ``search_reflections_only`` buffered nothing in the fixture
-    (no REFLECTION thought existed to score, so every call returned before
-    reaching any of its three call sites) and ``search_hybrid``'s query-less
-    fallback branch was never reached by any invoker. A discriminating
-    control needs the same per-branch resolution as the suppressed case
-    above -- not one shared "something, somewhere, buffered".
+    A single "at least one read stages" control would stay green while one
+    call site buffered nothing. A discriminating control needs the same
+    per-branch resolution as the suppressed case above -- not one shared
+    "something, somewhere, buffered".
     """
     await _CALL_SITE_INVOKERS[site](tracking_store)
     assert await tracking_store.flush_access_buffer() >= 1
@@ -298,9 +295,9 @@ def _buffer_accesses_call_sites() -> list[tuple[Path, int]]:
 
     Parsed with ``ast`` rather than reached by running the suite -- a call
     count is a source fact independent of which branches a given test run
-    happens to exercise, and stays correct once a later extraction moves
-    buffering behind the facade reference (``self._core._buffer_accesses(``)
-    instead of ``self._buffer_accesses(``.
+    happens to exercise, and stays correct when buffering is reached through
+    the facade reference (``self._core._buffer_accesses(``) as well as
+    ``self._buffer_accesses(``.
     """
     core_package_dir = Path(_core_package.__file__).parent
     engrava_core_source = inspect.getsourcefile(_engrava_core_module)
@@ -317,7 +314,7 @@ def _buffer_accesses_call_sites() -> list[tuple[Path, int]]:
 
 
 def test_buffer_accesses_call_site_count_matches_cases() -> None:
-    """A new or moved ``_buffer_accesses`` call site needs its own case.
+    """A new ``_buffer_accesses`` call site needs its own case.
 
     A planted mutation this test must catch: add a seventh
     call site -- the count below then exceeds the number of parametrized

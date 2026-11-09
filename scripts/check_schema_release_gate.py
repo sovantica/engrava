@@ -22,12 +22,11 @@ ever drifted apart — so either stamp moving between the last released
 tag and the candidate release counts as the schema having moved, and the two
 stamps disagreeing at the candidate release is itself a hard failure.
 
-The module constant did not exist for this project's earliest releases (it
-was introduced well after several tags were already published), and the
-releases that first had it defined it in ``engrava_core.py``, before it moved
-to ``schema_constants.py``. So on the *old tag* it is read as best-effort,
-looking in both places: its absence there is expected history, and the SQL
-stamp -- present since the first published release -- carries the comparison.
+The module constant is absent from this project's earliest releases, and a release
+from before ``schema_constants.py`` that defines it does so in ``engrava_core.py``.
+So on the *old tag* it is read as best-effort, looking in both places: its
+absence there is expected, and the SQL stamp -- present since the first
+published release -- carries the comparison.
 On the *candidate release* it is required. A gate that quietly fell back to
 the SQL stamp there would go on passing after a refactor moved the constant,
 having stopped reading one of its two stamps, so a candidate where the
@@ -71,7 +70,7 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_CONSTANTS_PATH = "src/engrava/infrastructure/sqlite/core/schema_constants.py"
-#: Where the constant was defined before it moved to ``schema_constants.py``.
+#: Where releases from before ``schema_constants.py`` define the constant.
 ENGRAVA_CORE_PATH = "src/engrava/infrastructure/sqlite/engrava_core.py"
 #: The files that can define the constant, the current one first.
 CONSTANT_PATHS = (SCHEMA_CONSTANTS_PATH, ENGRAVA_CORE_PATH)
@@ -149,8 +148,8 @@ def read_core_constant(ref: str) -> int | None:
 
     Looks in :data:`CONSTANT_PATHS` in order and returns the first
     ``CORE_SCHEMA_HEAD_VERSION = N`` assignment it finds. Returns ``None`` if
-    none of the files defines it -- true of every tag from before it was
-    introduced. An import of the name, as ``engrava_core.py`` has today, is
+    none of the files defines it -- true of the earliest tags, which predate
+    the constant. An import of the name, as ``engrava_core.py`` has, is
     not a definition.
     """
     for path in CONSTANT_PATHS:

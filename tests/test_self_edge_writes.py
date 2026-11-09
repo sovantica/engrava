@@ -1,7 +1,7 @@
 """A thought cannot be linked to itself: ``create_edge`` and ``update_edge`` refuse it.
 
 The graph boost reads an edge from both ends, so a self-edge counted twice for the
-one thought it touches. Writes now refuse equal endpoints with a ``ValueError``
+one thought it touches. Writes refuse equal endpoints with a ``ValueError``
 that names both columns. A self-edge already stored (an older database, or raw
 SQL) stays readable and editable; the retrieval side ignores it, see
 ``test_graph_boost_edge_rules.py``.

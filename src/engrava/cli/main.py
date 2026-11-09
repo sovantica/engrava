@@ -295,11 +295,9 @@ async def _open_db(cfg: EngravaCLIConfig, budget: ContentionBudget | None = None
     ``aiosqlite.connect()`` succeeding only means the background worker
     thread started — a corrupt or truncated file is not discovered until
     the first ``PRAGMA`` actually runs against it, below. If that fails,
-    the connection is closed before the error propagates: aiosqlite's
-    connection worker thread is not a daemon and only stops when
-    ``close()`` sends it the shutdown sentinel, so an open-but-never-closed
-    connection left behind by a raised exception here would hang interpreter
-    shutdown indefinitely instead of exiting on the error. Every command
+    a close of the connection is attempted before the error propagates (the
+    close can itself fail): an open connection that is never closed leaves
+    aiosqlite's worker thread running. Every command
     reaches this through :func:`_opened_db` rather than calling it directly,
     so this is the one place that has to get the connect-time failure right.
 
@@ -315,7 +313,7 @@ async def _open_db(cfg: EngravaCLIConfig, budget: ContentionBudget | None = None
 
     Raises:
         sqlite3.DatabaseError: If the file is not a valid SQLite database
-            (connection is closed first).
+            (connection cleanup is attempted first).
         WriteContentionError: If *budget* runs out waiting for a peer.
 
     """
@@ -897,23 +895,18 @@ def _reject_option_shaped_value(
     ``--db`` and ``--config`` are plain string options: like ``argparse``,
     Click's parser treats whatever token immediately follows one as its
     value -- even when that token itself starts with ``-`` and spells out
-    another known flag. ``engrava --db --json remember "x"`` therefore
-    parsed as ``--db`` bound to the literal string ``"--json"``: it created
-    a database called ``--json``, stored the thought, and exited ``0``
-    without the caller's requested ``--json`` output ever taking effect --
+    another known flag. Without this check ``engrava --db --json remember "x"``
+    would bind ``--db`` to the literal string ``"--json"``, create a
+    database called ``--json`` and store the thought there, with the caller's
+    requested ``--json`` output not taking effect --
     a silent write to the wrong place that defeats the very flag meant to
     make the outcome machine-readable.
 
-    A previous revision of the documentation called this "ordinary
-    argparse behaviour" and left it alone. That claim was false: running
-    the equivalent ``argparse`` program on the same value rejects it with
-    "expected one argument" rather than accepting it. This closes the gap
-    by rejecting any ``--db`` / ``--config`` value starting with ``-`` --
-    the whole shape of the ambiguity, not just the ``--json`` instance of
-    it -- as a Click-level usage error, before either option's value ever
-    reaches a memory-verb's own resolution logic. A caller who genuinely
-    needs such a path can disambiguate it the usual shell way, by
-    prefixing it (``./--json``).
+    This rejects any ``--db`` / ``--config`` value starting with ``-`` -- the
+    whole shape of the ambiguity, not just the ``--json`` instance of it -- as a
+    Click-level usage error, before either option's value ever reaches a
+    memory-verb's own resolution logic. A caller who genuinely needs such a path
+    can disambiguate it the usual shell way, by prefixing it (``./--json``).
 
     Args:
         ctx: The option's Click context, forwarded to ``BadParameter`` for
@@ -1278,9 +1271,9 @@ def query(ctx: click.Context, mql: str) -> None:
 
                 # The schema-version gate classifies the *parsed* command, not
                 # the CLI command name — FIND/COUNT/SELECT are reads (warn and
-                # attempt on a behind schema); EXTENSION is still gated as
-                # destructive even though a handler now runs under a
-                # read-only accessor rather than the live connection (see
+                # attempt on a behind schema); EXTENSION is gated as destructive
+                # even though a handler runs under a read-only accessor rather
+                # than the live connection (see
                 # ReadOnlyAccessor in engrava.mindql.executor): a stale schema
                 # can still be one a handler's assumptions about column shape
                 # do not hold against. A mutation writes, so it takes the
@@ -1326,12 +1319,12 @@ def query(ctx: click.Context, mql: str) -> None:
 # exists, so a write that fails part-way -- a full disk, a cancelled task, a
 # `KeyboardInterrupt` -- would leave the previous good file destroyed and
 # replaced by a truncated one.
-# `os.replace` is only guaranteed atomic across a *rename*, not a copy, and
-# only when both paths share a filesystem -- a system-wide temp directory
-# cannot promise that, which is why the temporary file is created next to
-# its target instead. Everything up to a successful `os.replace` can fail
-# without disturbing an existing target and always removes the temporary
-# file; nothing after a successful replace runs except reporting the result.
+# `os.replace` is atomic on POSIX when it succeeds, and can fail when the two
+# paths are on different filesystems -- a system-wide temp directory cannot
+# promise they share one, which is why the temporary file is created next to
+# its target instead. A failure before a successful `os.replace` leaves an
+# existing target as it was and removes the temporary file (best effort);
+# nothing after a successful replace runs except reporting the result.
 
 
 def _resolve_real_output_path(out: Path) -> Path:
@@ -1485,8 +1478,8 @@ def _discard_atomic_temp(tmp_path: Path) -> None:
 def _publish_atomic_replacement(tmp_path: Path, out: Path) -> None:
     """Publish *tmp_path* onto *out* -- the guarantee's boundary.
 
-    Before a successful call, any failure here leaves an existing *out*
-    byte-identical and removes *tmp_path*. After it, *out* holds the
+    A failure before the replace succeeds leaves an existing *out* as it was
+    and removes *tmp_path* (best effort). After it, *out* holds the
     complete new output, and nothing that follows may undo that -- this must
     be the last operation that can fail before the caller reports success.
 
@@ -1742,7 +1735,7 @@ async def _export_db_to_jsonl(
 
     **Precondition:** the caller has exclusive use of *conn* for the
     duration of this call -- no other task issues statements on it while
-    this call is in flight. Every caller satisfies this today: the
+    this call is in flight. Every caller satisfies this: the
     single-database ``snapshot`` path's own ``_opened_db`` connection, the
     ``--service`` path's store connection (opened fresh for that one
     command), and the upgrade-path verification script's own connection are
@@ -2446,8 +2439,8 @@ async def _initial_embedding_state(
     ``embedding`` rows, and asserts the two agree before any snapshot row is
     even parsed -- a
     merge restore into an already-inconsistent target must not report success
-    (criterion: the check covers rows already in the target, not only
-    incoming ones), whether or not ``--skip-embeddings`` is given.
+    (the check covers rows already in the target, not only incoming ones),
+    whether or not ``--skip-embeddings`` is given.
 
     The corpus carries two separate invariants, tracked separately:
 
@@ -2618,9 +2611,9 @@ async def _assert_embedding_row_structurally_valid(record: TableRecord) -> tuple
     """Validate one embedding row's declared identity against its own bytes.
 
     ``EmbeddingRecord`` already validates that ``dimension`` matches the
-    decoded ``vector_blob`` length; restore had never imported it, so a row
-    claiming, say, dimension 384 backed by 16 bytes was accepted as-is. This
-    reuses that same validator rather than re-implementing it.
+    decoded ``vector_blob`` length. Restore reuses that validator rather than
+    re-implementing it, so a row claiming, say, dimension 384 backed by 16 bytes
+    is refused.
 
     Args:
         record: A validated ``embedding``-table record about to be inserted.
@@ -3457,8 +3450,7 @@ class RestoreImportResult:
     """Outcome of importing snapshot records into one database connection.
 
     Attributes:
-        total_records: Total records inserted from the snapshot (the whole
-            historical return value of :func:`_import_records_to_db`).
+        total_records: Total records inserted from the snapshot.
         journal_entries_cleared: Rows removed from ``journal_entry`` by
             ``--clear``. Always ``0`` when ``clear`` is not set, since a
             restore without ``--clear`` never touches the journal.
@@ -3476,7 +3468,7 @@ async def _journal_entry_has_rows(conn: aiosqlite.Connection) -> bool:
     journalling is opt-in and the CLI never enables it itself, so the
     overwhelmingly common restore target has an empty ``journal_entry`` and
     this returns ``False``, so no collision is refused and a colliding row is
-    replaced, as an ordinary merge always did.
+    replaced, as in an ordinary merge.
 
     Args:
         conn: Restore connection with an active transaction.
@@ -3762,7 +3754,7 @@ async def _restore_service_snapshot(
         # always rewritten), and no CLI command migrates a database
         # implicitly. An existing service target must already be at head; a
         # target that does not exist yet is a fresh service, which
-        # get_store() below still bootstraps to head as it always has.
+        # get_store() below bootstraps to head.
         existing_version = await manager.peek_schema_version(effective_service)
         if existing_version is not None:
             _apply_destructive_schema_gate_for_version(existing_version, command="restore")
@@ -4180,9 +4172,9 @@ async def _resolve_gc_protection(
 
     Args:
         cfg: The CLI's resolved configuration (for ``config_path``).
-        include_pinned: When ``True``, no protection is applied at all — the
-            returned filter and params select every ``ARCHIVED`` row, matching
-            ``gc``'s pre-protection, unconditional-delete behaviour.
+        include_pinned: When ``True``, no protection is applied to the archived
+            rows -- the returned filter and params select every ``ARCHIVED`` row,
+            so ``gc`` deletes them without any protection.
 
     Returns:
         ``(archived_filter, protect_params, journal_enabled, protected_priorities)``:
@@ -4582,7 +4574,7 @@ def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool
         async with _opened_db(cfg) as conn:
             # gc is destructive and never migrates the schema itself (see
             # _gc_archived's own docstring below on the explicit child
-            # deletes that limit today's damage) — so it refuses outright on
+            # deletes that limit the damage) -- so it refuses outright on
             # anything but a head schema rather than deleting rows through an
             # engine that does not understand the schema it is deleting from.
             # A database maintained only through gc never migrates, so it
@@ -4619,8 +4611,7 @@ def migrate(ctx: click.Context) -> None:
         # failure inside ensure_schema() alike — because opening the
         # connection and entering the protected block are the same step.
         # migrate's target may not exist yet — aiosqlite.connect() creates
-        # the file, matching today's behaviour of bootstrapping a fresh
-        # database.
+        # the file, which bootstraps a fresh database.
         # One contention budget covers the connection's WAL switch and the
         # whole of ensure_schema(), as it does for a store opened through the
         # factory: a peer that holds the database past it fails the command
@@ -4674,7 +4665,7 @@ async def _read_thoughts_and_edges_in_one_transaction(
     reference a thought the filter excluded -- that is a property of the
     filter, not a defect of the transaction this function opens.
 
-    **Precondition:** every caller of this function today is ``export_cmd``'s
+    **Precondition:** every caller of this function is ``export_cmd``'s
     own ``_opened_db`` connection, freshly opened for that command alone and
     used by nothing else, so it can never already be inside a transaction
     this call did not itself start -- the unconditional rollback on any
@@ -4787,9 +4778,8 @@ def export_cmd(ctx: click.Context, output_path: str | None, status_filter: str |
 # is declared there with `@cli.command()` against the very `cli` group
 # object this module defines above, so the import's only observable effect
 # is that import-time decoration running. Kept as a separate module so the
-# three new verbs, their shared store-resolution helper, and this file's own
-# long-standing commands stay in different files -- this module already
-# carries unrelated in-flight changes on sibling branches.
+# three verbs and their shared store-resolution helper live apart from this
+# file's own commands.
 from engrava.cli import memory_commands as _memory_commands  # noqa: E402, F401
 
 # ------------------------------------------------------------------
@@ -4814,7 +4804,7 @@ if __name__ == "__main__":
     # file's code. ``engrava.cli.memory_commands`` (imported above via the
     # dotted path) decorates the ``cli`` Group belonging to *that* import,
     # registering remember / recall / link on it — not on this run's
-    # ``__main__.cli``, which therefore never gains the three new commands.
+    # ``__main__.cli``, which therefore never gains the three commands.
     # Re-entering through the dotted import's own ``main()`` runs the
     # canonical, fully-decorated module instead of this half-decorated one.
     from engrava.cli.main import main as _canonical_main

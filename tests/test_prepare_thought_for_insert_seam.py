@@ -45,7 +45,7 @@ This module pins:
   ``_write_lock`` and ``_dedup_lock`` are both still held -- raises
   ``DedupLockReentryError`` instead of
   hanging forever on ``_dedup_lock``, on both the exploratory-probe-hit
-  route and the decisive-probe-hit route the seam can newly reach by
+  route and the decisive-probe-hit route the seam can reach by
   transforming a miss into a hit.
 """
 
@@ -485,7 +485,7 @@ async def test_seam_transformed_content_supplies_the_decisive_hash(
 async def test_seam_returning_invalid_metadata_raises_before_insert(
     db: aiosqlite.Connection,
 ) -> None:
-    """Constraint 2: the *returned* record is revalidated, not just the original."""
+    """The *returned* record is revalidated, not just the original."""
 
     async def poison_metadata(store: _SeamHookCore, thought: ThoughtRecord) -> ThoughtRecord:
         # A metadata value of an unsupported type violates `_validate_metadata`.
@@ -501,7 +501,7 @@ async def test_seam_returning_invalid_metadata_raises_before_insert(
 async def test_seam_raising_leaves_no_row_and_no_journal_entry(
     db: aiosqlite.Connection,
 ) -> None:
-    """Constraint 5: a pre-insert rejection leaves no row and no journal entry."""
+    """A pre-insert rejection leaves no row and no journal entry."""
 
     async def reject(store: _SeamHookCore, thought: ThoughtRecord) -> ThoughtRecord:
         msg = "rejected by policy"
@@ -523,14 +523,14 @@ async def test_seam_raising_leaves_no_row_and_no_journal_entry(
 async def test_seam_raising_mid_batch_leaves_no_row_and_no_journal_entry(
     db: aiosqlite.Connection,
 ) -> None:
-    """Constraint 5 on ``bulk_store``: a rejection anywhere in the batch inserts nothing.
+    """On ``bulk_store``, a rejection anywhere in the batch inserts nothing.
 
     The failing item is third of four -- the first two items' seam calls
     already succeeded (phase 1 has no way to know item 3 will fail until it
     tries), but because phase 1 runs entirely before phase 2 ever takes the
     lock or opens a transaction, nothing from items 1-2 is ever inserted:
-    the same all-or-nothing outcome ``bulk_store`` has always produced when
-    an item fails, preserved by construction rather than by a rollback.
+    the all-or-nothing outcome ``bulk_store`` produces when an item fails,
+    held by construction rather than by a rollback.
     """
 
     async def reject_third(store: _SeamHookCore, thought: ThoughtRecord) -> ThoughtRecord:

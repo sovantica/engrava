@@ -463,7 +463,7 @@ class TestTheNestingLimitOfSqliteJson:
         assert key.selector() is None
 
     def test_a_thousand_objects_below_another_key_are_malformed(self) -> None:
-        """The reported document: a scope of ``a`` and 1,000 nested objects beneath another key."""
+        """A scope of ``a`` and 1,000 nested objects beneath another key."""
         document = '{"scope": "a", "x": ' + '{"y": ' * 1000 + "1" + "}" * 1000 + "}"
 
         assert scope_key_of_json(document) == MALFORMED_SCOPE_KEY

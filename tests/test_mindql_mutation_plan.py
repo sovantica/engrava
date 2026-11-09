@@ -1,8 +1,8 @@
-"""The MindQL plan object carries a mutation without changing what it carried before.
+"""The MindQL plan object carries a mutation as well as a read.
 
 ``MindQLQuery`` is a public top-level export, so a caller can build one without ``parse()``.
-The four mutation verbs and the four fields that describe them are additive: every
-existing construction keeps working, and a hand-built mutation is a complete plan.
+The four mutation verbs and the four fields that describe them have defaults: a read
+construction needs none of them, and a hand-built mutation is a complete plan.
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ _MUTATION_VERBS = ("CREATE", "UPDATE", "DELETE", "INVALIDATE")
 
 
 class TestCommandMembers:
-    """The enum gains the four verbs and keeps the four it had."""
+    """The enum holds the four read commands and the four mutation verbs."""
 
-    def test_existing_members_unchanged(self) -> None:
+    def test_the_first_four_members_are_the_read_commands(self) -> None:
         assert [m.value for m in MindQLCommand][:4] == ["FIND", "COUNT", "SELECT", "EXTENSION"]
 
     @pytest.mark.parametrize("verb", _MUTATION_VERBS)
@@ -35,16 +35,16 @@ class TestCommandMembers:
 
 
 class TestQueryDefaults:
-    """The new fields default, so every existing construction still works."""
+    """The mutation fields default, so a read construction needs none of them."""
 
-    def test_defaults_of_the_new_fields(self) -> None:
+    def test_the_mutation_fields_default_to_empty(self) -> None:
         query = MindQLQuery(command=MindQLCommand.FIND)
         assert query.entity_id is None
         assert query.assignments == ()
         assert query.valid_until is None
         assert query.expected_revision is None
 
-    def test_existing_fields_and_their_defaults_are_unchanged(self) -> None:
+    def test_the_read_fields_come_first_and_only_command_is_required(self) -> None:
         fields = {f.name: f for f in dataclasses.fields(MindQLQuery)}
         assert list(fields)[:12] == [
             "command",
@@ -68,7 +68,7 @@ class TestQueryDefaults:
         ]
         assert required == ["command"]
 
-    def test_the_new_fields_follow_the_old_ones(self) -> None:
+    def test_the_mutation_fields_come_last(self) -> None:
         names = [f.name for f in dataclasses.fields(MindQLQuery)]
         assert names[-5:] == [
             "extension_args",

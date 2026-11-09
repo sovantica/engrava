@@ -239,10 +239,10 @@ class TestADistanceTieAtTheWindowsEdge:
 
         600 live rows share one vector and each is its own collapse unit. sqlite-vec hands tied
         rows back highest rowid first, so a window holds the rows stored last; the engine then
-        orders the window by score and id. With the default factors the collapsed pull used to
-        be 500 rows (ids t0100 to t0599 of the rows stored in id order, whose first ten sorted
-        are t0100 to t0109) and is now 200 (t0400 to t0599, first ten t0400 to t0409). This
-        records both, because the pull is the only thing that moved.
+        orders the window by score and id. With the default factors the collapsed pull is
+        200 rows (t0400 to t0599 of the rows stored in id order, whose first ten sorted are
+        t0400 to t0409); a 500-row pull holds t0100 to t0599, whose first ten sorted are
+        t0100 to t0109. This records both, because the pull is the only thing that differs.
         """
         store = await open_store(tmp_path, "tie")
         try:

@@ -336,11 +336,11 @@ class TestAYamlSectionDrivesWhatTheOpenedStoreDoes:
 
 
 # ------------------------------------------------------------------
-# Manual constructor backward compatibility
+# Manual constructor
 # ------------------------------------------------------------------
 
 
-class TestManualConstructorCompat:
+class TestManualConstructor:
     async def test_manual_constructor_no_owns_connection(self) -> None:
         db = await aiosqlite.connect(":memory:")
         db.row_factory = aiosqlite.Row

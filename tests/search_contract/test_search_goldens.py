@@ -173,8 +173,8 @@ class TestExpertNormalizationGolden:
         """
         assert compute_expert_normalizations() == _EXPERT_CASES
 
-    def test_golden_is_superset_of_prior_inline_cases(self) -> None:
-        """Every case in ``LEGACY_EXPERT_PARITY_QUERIES`` is still covered."""
+    def test_golden_is_a_strict_superset_of_the_legacy_expert_queries(self) -> None:
+        """Every case in ``LEGACY_EXPERT_PARITY_QUERIES`` is covered."""
         assert LEGACY_EXPERT_PARITY_QUERIES.issubset(_EXPERT_CASES)
         # A strict superset: the golden holds more cases than the legacy set.
         assert len(_EXPERT_CASES) > len(LEGACY_EXPERT_PARITY_QUERIES)
@@ -197,7 +197,7 @@ class TestExpertNormalizationGolden:
         # Both indexed column filters.
         assert any_query(lambda q: q.startswith("essence:"))
         assert any_query(lambda q: q.startswith("content:"))
-        # The column-filter-phrase shape (the dropped-scope bug class).
+        # The column-filter-phrase shape (the dropped-scope shape).
         assert any_query(lambda q: _COLUMN_FILTER_PHRASE_RE.search(q) is not None)
         # At least one non-identity rewrite (hyphenated identifier -> phrase).
         assert any_query(lambda q: _EXPERT_CASES[q] != q)
@@ -208,9 +208,8 @@ class TestExpertNormalizationGolden:
     ) -> None:
         """Every golden expert query drives a valid MATCH with no fallback.
 
-        Preserves the semantic of the retired ``TestGenuineExpertParity``: a
-        genuine expert query is valid FTS5 as written, so the primary-``MATCH``
-        failure counter never moves across the whole golden set.
+        A genuine expert query is valid FTS5 as written, so the primary-``MATCH``
+        failure counter does not move across the whole golden set.
         """
         before = fts_store.fts_match_failure_count
         for query in _EXPERT_CASES:
@@ -344,7 +343,7 @@ class TestGoldenDiscriminatingPower:
         }
         # Every column-filter phrase case now diverges from its golden value...
         assert broken == column_filter_phrase
-        # ...and the set is non-empty, so the golden really carries the bug class.
+        # ...and the set is non-empty, so the golden really carries that shape.
         assert broken
         # Non-column-filter cases are untouched by the surgical revert.
         for query in _EXPERT_CASES.keys() - column_filter_phrase:

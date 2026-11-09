@@ -1,9 +1,9 @@
 """The reflection-source expansion follows only lineage edges that still hold.
 
-An edge whose ``valid_until`` is at or before now no longer gives a graph boost.
-The ``CONSOLIDATED_FROM`` expansion in the same search used to keep following it,
-so a reflection pulled in a source its lineage no longer claimed, and counted that
-source toward the giant-cluster ceiling. Both expansion queries now keep only the
+An edge whose ``valid_until`` is at or before now gives no graph boost. The
+``CONSOLIDATED_FROM`` expansion in the same search does not follow it either, so a
+reflection is not pulled in a source its lineage no longer claims, and that source is
+not counted toward the giant-cluster ceiling. Both expansion queries keep only the
 edges with ``valid_until IS NULL OR valid_until > now``, and they bind the very
 instant the graph boost binds in the same search.
 """
@@ -620,8 +620,8 @@ class TestOneInstantPerSearch:
 class TestWithoutAnEndedEdgeNothingChanges:
     """No lineage edge has ended: the result and its order are what the validity test left alone.
 
-    The expected orders were recorded on the release tip, before either expansion query
-    tested ``valid_until``. ``R1`` and ``R2`` share a source; ``R3`` has more sources than
+    The expected orders are those the expansion queries return when no edge has ended.
+    ``R1`` and ``R2`` share a source; ``R3`` has more sources than
     the ceiling and is skipped as a giant cluster; some edges end in the far future and
     some never end; ``note`` matches the query and links to ``R1``.
     """

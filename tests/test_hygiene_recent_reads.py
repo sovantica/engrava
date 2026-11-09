@@ -1,9 +1,9 @@
 """A hygiene run sees the reads that are still waiting in the access buffer.
 
 Reads (``get_thought``, searches) are counted in an in-process buffer and written
-to the ``thought`` table in a batch. A standalone ``run_hygiene`` used to score
-the stored rows only, so a thought read a moment ago could still look inactive and
-be archived. A real run now flushes the buffer first; a dry run neither writes nor
+to the ``thought`` table in a batch. A standalone ``run_hygiene`` must not score
+the stored rows only, or a thought read a moment ago could still look inactive and
+be archived. A real run flushes the buffer first; a dry run neither writes nor
 drains it, and scores the stored rows with the buffered reads laid over them, so its
 preview matches what a real run decides.
 """

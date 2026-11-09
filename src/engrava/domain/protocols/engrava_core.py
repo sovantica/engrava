@@ -159,7 +159,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 unchanged. The value is checked on the hit path too.
             expected_revision: Keyword-only. A token from a versioned read of
                 the row this content is expected to match. ``None`` (the
-                default) leaves the call exactly as it was.
+                default) skips the check.
 
         Returns:
             The freshly inserted row on a miss, or the updated existing row on a
@@ -290,8 +290,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             thought_id: UUID of the thought to update.
             expected_revision: Keyword-only. A token from a versioned read of
-                this thought. ``None`` (the default) leaves the call exactly as
-                it was.
+                this thought. ``None`` (the default) skips the check.
             **changes: Fields to update.
 
         Returns:
@@ -333,7 +332,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             expected_revision: Keyword-only. A token from a versioned read of
                 this thought. The restore is refused if the thought changed
                 since that read; the check comes before the ``ARCHIVED`` check.
-                ``None`` (the default) leaves the call exactly as it was.
+                ``None`` (the default) skips the check.
 
         Returns:
             The restored thought record (``lifecycle_status`` is ``ACTIVE``).
@@ -376,7 +375,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 default) means now.
             expected_revision: Keyword-only. A token from a versioned read of
                 the predecessor. The call is refused if it changed since that
-                read. ``None`` (the default) leaves the call exactly as it was.
+                read. ``None`` (the default) skips the check.
 
         Returns:
             The stored predecessor, the stored successor and the lineage edge.
@@ -420,8 +419,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             thought_id: UUID of the thought to delete.
             expected_revision: Keyword-only. A token from a versioned read of
                 this thought. The delete is refused if the thought changed, or
-                is gone, since that read. ``None`` (the default) leaves the
-                call exactly as it was.
+                is gone, since that read. ``None`` (the default) skips the
+                check.
 
         Returns:
             True if the thought was deleted. False if it was not found (without
@@ -518,8 +517,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             edge_id: UUID of the edge to update.
             expected_revision: Keyword-only. A token from a versioned read of
-                this edge. ``None`` (the default) leaves the call exactly as it
-                was.
+                this edge. ``None`` (the default) skips the check.
             **changes: Fields to update.
 
         Returns:
@@ -553,8 +551,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             edge_id: UUID of the edge to delete.
             expected_revision: Keyword-only. A token from a versioned read of
                 this edge. The delete is refused if the edge changed, or is
-                gone, since that read. ``None`` (the default) leaves the call
-                exactly as it was.
+                gone, since that read. ``None`` (the default) skips the check.
 
         Returns:
             True if the edge was deleted. False if it was not found (without
@@ -627,8 +624,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             verification_status: New verification status, or ``None`` to
                 leave it unchanged.
             expected_revision: Keyword-only. A token from a versioned read of
-                this action. ``None`` (the default) leaves the call exactly as
-                it was.
+                this action. ``None`` (the default) skips the check.
 
         Returns:
             The updated (or, for a no-op, the unchanged) action record.

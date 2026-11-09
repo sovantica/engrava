@@ -1,21 +1,20 @@
 """Public-surface snapshot gate for ``SqliteEngravaCore``.
 
-The checked-in data file (``data/public_surface_snapshot.json``) was
-generated at the base commit, *before* any collaborator extraction moved a
-line of code. It records, for every public member of ``SqliteEngravaCore``
+The checked-in data file (``data/public_surface_snapshot.json``) records, for
+every public member of ``SqliteEngravaCore``
 (including ``__init__``) plus the private seams other code reaches
 (``_probe_fts``, ``_row_to_thought``, ``prepare_thought_for_insert``,
 ``_configure_vector_backend``): its kind and its ``inspect.signature``. It
 also records the sorted module-level names ``engrava_core`` binds itself --
 not the module's full ``dir()``, which would also pin every plain import and
 force one to be kept at runtime purely to stay in the list after its last
-real call site moves out of the file.
+real call site leaves the file.
 
 This test recomputes the same two structures from the *live* class and module
 and compares them to the checked-in file byte-for-byte (after JSON
-normalisation). A collaborator extraction that changes a signature, drops a
-member, or lets a moved module-level name fall out of the module without a
-declared re-export shows up here as a diff -- the file does not regenerate
+normalisation). A change to a signature, a dropped member, or a module-level
+name that falls out of the module without a declared re-export shows up here as
+a diff -- the file does not regenerate
 itself on mismatch, so an intended change is a reviewed, explicit update to
 the data file, not a silently passing test.
 """
@@ -31,13 +30,12 @@ from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
 _DATA_PATH = Path(__file__).parent / "data" / "public_surface_snapshot.json"
 
-#: Module-level names a collaborator extraction moved out of ``engrava_core``
-#: but which it still re-exports, so an existing import keeps working
+#: Module-level names that ``engrava_core`` re-exports from a collaborator or
+#: helper module, so an import of the name from ``engrava_core`` resolves
 #: (``tests/test_metrics.py`` imports ``_LatencyRingBuffer``). ``ast``-reading
 #: the live module only sees names it binds itself -- an import is excluded
-#: by design (see ``_module_bound_names`` below) -- so a moved name needs an
-#: explicit entry here to stay in the snapshot. Each later extraction adds the
-#: module-level names it moves.
+#: by design (see ``_module_bound_names`` below) -- so a re-exported name needs
+#: an explicit entry here to stay in the snapshot.
 RE_EXPORTS = frozenset(
     {
         "_LatencyRingBuffer",
@@ -104,9 +102,9 @@ RE_EXPORTS = frozenset(
 #: Private seams other code reaches directly, even though they are not part
 #: of the public (non-underscore) surface: a downstream package calls ``_probe_fts``;
 #: ``_row_to_thought`` and ``prepare_thought_for_insert`` are documented
-#: subclass seams; another downstream package calls ``_configure_vector_backend``. A moved
-#: private method gets no shim (no facade delegate at all), so these four are
-#: pinned here precisely because nothing else would catch their removal.
+#: subclass seams; another downstream package calls ``_configure_vector_backend``. Other
+#: underscore-named members are outside the snapshot, so these four are pinned here
+#: precisely because nothing else would catch their removal.
 _PRIVATE_SEAMS = frozenset(
     {
         "_probe_fts",
@@ -235,7 +233,7 @@ def _render_live_snapshot() -> dict[str, object]:
     """Recompute the snapshot structure from the live class and module.
 
     Asserts every declared ``RE_EXPORTS`` name is still importable from the
-    live module as it builds the module-name set -- a moved name with no
+    live module as it builds the module-name set -- a name with no
     facade re-export fails here, inside the one test that reads this
     function, rather than silently dropping out of the snapshot.
     """
@@ -264,8 +262,8 @@ def _render_live_snapshot() -> dict[str, object]:
     return {"members": members, "module_names": module_names}
 
 
-def test_public_surface_matches_the_base_snapshot() -> None:
-    """The live surface is byte-identical to the snapshot taken at the base.
+def test_public_surface_matches_the_recorded_snapshot() -> None:
+    """The live surface is byte-identical to the checked-in snapshot.
 
     A mutation that adds a defaulted keyword argument to a public method (for
     example ``recall``) changes that member's recorded signature string,

@@ -365,7 +365,7 @@ class TestExcludedActiveReflectionsBeforeWindow:
 
         ``int(top_k * 0.3) == 1`` reflection slot at ``top_k=4``. The window is
         full of eligible reflections, so it is neither widened nor refilled:
-        the observation stays outside it, exactly as before.
+        the observation stays outside it.
         """
         await _seed_observation(store, mode)
         await _seed_reflections(store, mode, status=LifecycleStatus.ACTIVE)
@@ -579,7 +579,7 @@ class TestTtlBoundary:
 # ---------------------------------------------------------------------------
 
 
-class TestCapCollapseAndOrderUnchanged:
+class TestCapCollapseAndOrder:
     """Cap and collapse act together on the surviving rows, in the fallback's own order."""
 
     @pytest.mark.parametrize("saturated", [False, True], ids=["unsaturated", "saturated"])

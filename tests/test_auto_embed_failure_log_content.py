@@ -230,7 +230,7 @@ def _assert_matches_allowed_content_free_shape(
             f"expected the record at WARNING, got {record.levelname}"
         )
         assert record.msg == _ALLOWED_MESSAGE_FORMAT, (
-            f"record format string is not the one the fix emits: {record.msg!r}"
+            f"record format string is not the allowed one: {record.msg!r}"
         )
 
         args = record.args

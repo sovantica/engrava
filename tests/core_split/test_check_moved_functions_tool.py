@@ -6,12 +6,12 @@ function, no subprocess. That function is the one place the tool decides
 "changed" versus "unchanged", so a regression in the decision itself, not a
 reimplementation of it, is what these cases would catch.
 
-The cases mirror the defects two earlier versions of the tool actually had:
-a text-extract-plus-dedent step hid a docstring indentation change and raised
+The cases cover what a text-extract-plus-dedent step gets wrong:
+it hides a docstring indentation change and raises
 ``IndentationError`` on a parenthesised decorator or an unindented multi-line
-string; this version never extracts or re-parses a snippet at all, so those
-inputs are exercised here specifically to pin that they no longer raise and
-no longer compare equal when they should not.
+string; this tool never extracts or re-parses a snippet at all, so those
+inputs are exercised here specifically to pin that they do not raise and
+do not compare equal when they should not.
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ def test_docstring_indentation_change_is_reported_changed() -> None:
     """A docstring's literal content differs only in interior indentation.
 
     The string constant's bytes differ, so the two dumps differ -- an
-    extract-and-dedent step could normalise this difference away, which is
-    exactly the "false unchanged" an earlier version of this tool produced.
+    extract-and-dedent step could normalise this difference away, which would
+    be exactly a "false unchanged".
     """
     old_source = """
         def old_func():
@@ -89,10 +89,10 @@ def test_added_decorator_is_reported_changed() -> None:
 def test_unchanged_parenthesised_decorator_is_reported_unchanged() -> None:
     """A parenthesised decorator, unchanged, compares equal and raises nothing.
 
-    An earlier version of this tool raised ``IndentationError`` here: it
-    relocated the function node to the decorator's line and re-parsed an
-    extracted, dedented snippet. This version never extracts or re-parses
-    anything -- it reads the node directly out of a single whole-file parse.
+    A tool that relocated the function node to the decorator's line and
+    re-parsed an extracted, dedented snippet would raise ``IndentationError``
+    here. This tool never extracts or re-parses anything -- it reads the node
+    directly out of a single whole-file parse.
     """
     old_source = """
         class Old:

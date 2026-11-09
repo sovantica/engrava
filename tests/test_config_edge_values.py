@@ -153,7 +153,7 @@ class TestHygieneSignalWeights:
         assert config.hygiene_policy.signal_weights["recency"] == 0
 
 
-class TestOtherCallersOfTheSharedCheckAreUnchanged:
+class TestOtherCallersOfTheSharedCheck:
     """Only the two signal-weight call sites name the refused value."""
 
     def test_a_negative_search_weight_keeps_its_message(self) -> None:
@@ -164,7 +164,7 @@ class TestOtherCallersOfTheSharedCheckAreUnchanged:
 
 
 class TestNamesMatchWhole:
-    """A trailing newline no longer slips past the ``$`` anchor."""
+    """A trailing newline does not slip past the ``$`` anchor."""
 
     @pytest.mark.parametrize("name", ["prod\n", "main\n", "a\n", "a" * 63 + "\n"])
     def test_a_service_name_with_a_trailing_newline_is_refused(self, name: str) -> None:

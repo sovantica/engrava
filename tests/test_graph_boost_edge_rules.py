@@ -3,10 +3,8 @@
 The boost is read from a candidate's neighbours through the edge table. Two kinds
 of edge must not contribute:
 
-* a self-edge, which the adjacency query returned twice (once per direction), so
-  one thought boosted itself double what a real neighbour gave;
-* an invalidated edge (``valid_until`` at or before now), which still boosted as if
-  it held.
+* a self-edge, which must not boost its own thought;
+* an invalidated edge (``valid_until`` at or before now).
 
 Both exclusions sit inside both arms of the adjacency query, before the per-candidate
 neighbour cut, so an excluded edge never takes a neighbour slot.
@@ -127,7 +125,7 @@ class TestSelfEdgesGiveNoBoost:
         """``x`` has only a self-edge; ``y`` and ``z`` are linked to each other.
 
         The three candidates tie on text, and ``x`` sorts first on the id tiebreak.
-        With the doubled self-boost ``x`` led; now the linked pair leads it.
+        A doubled self-boost would put ``x`` first; the linked pair leads it instead.
         """
         store = await make_store()
         await _insert_edge(store, "loop", "x", "x")
@@ -224,7 +222,7 @@ class TestInvalidatedEdgesGiveNoBoost:
 class TestExcludedEdgesTakeNoNeighbourSlot:
     """A candidate keeps its ``max_neighbors`` best *eligible* neighbours.
 
-    ``x`` has a self-edge (two rows in the old query) and an invalidated edge, both
+    ``x`` has a self-edge (two rows in an unfiltered query) and an invalidated edge, both
     heavier than its one valid edge, and only two neighbour slots. If the exclusion
     ran after the per-candidate cut, the excluded edges would fill both slots and the
     valid neighbour would be cut.

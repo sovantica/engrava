@@ -5,7 +5,7 @@
 ``update_edge`` refuse them with ``EngineOwnedFieldError`` instead of writing
 them (a thought) or dropping them silently (an edge), and
 ``confirm_thought`` is the public way to record one confirmation. A dedup hit
-and ``confirm_thought`` no longer refresh ``updated_at``.
+and ``confirm_thought`` do not refresh ``updated_at``.
 
 Every case goes through a public entry point. The seams are the ones the
 neighbouring suites use: a one-shot wrapper that runs a competing write right
@@ -429,7 +429,7 @@ class TestUpdateEdgeRefusal:
 
         assert reached == []
 
-    async def test_an_ordinary_edge_update_still_works(
+    async def test_an_ordinary_edge_update_is_accepted(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """Control: the refusal is about the four names only."""
@@ -724,7 +724,7 @@ class TestConfirmThoughtInsideASuspendedWindow:
 
 
 # ---------------------------------------------------------------------------
-# Confirmations no longer refresh updated_at
+# Confirmations do not refresh updated_at
 # ---------------------------------------------------------------------------
 
 
@@ -858,7 +858,7 @@ class TestControls:
         after = await _row(db, "thought", "thought_id", "t-1")
         assert _changed_columns(before, after) == {"access_count", "last_accessed_at"}
 
-    async def test_the_insert_path_still_stores_the_counters(
+    async def test_the_insert_path_stores_the_counters(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """Only the update methods refuse; a record may be created with counters."""
@@ -871,7 +871,7 @@ class TestControls:
         assert row["access_count"] == 2
         assert row["action_outcome_score"] == 0.25
 
-    async def test_update_action_still_recomputes_the_outcome_score(
+    async def test_update_action_recomputes_the_outcome_score(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """The derived score moves with the action and the thought's revision does not."""
@@ -897,7 +897,7 @@ class TestControls:
         assert after["action_outcome_score"] == 1.0
         assert after["revision"] == before["revision"]
 
-    async def test_upsert_by_hash_still_updates_a_matched_row(
+    async def test_upsert_by_hash_updates_a_matched_row(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """The hash upsert reaches ``update_thought`` with ordinary fields only."""
@@ -910,7 +910,7 @@ class TestControls:
         assert result.thought_id == "t-1"
         assert (await _row(db, "thought", "thought_id", "t-1"))["metadata_json"] == '{"k": "v"}'
 
-    async def test_invalidate_thought_still_closes_the_interval(
+    async def test_invalidate_thought_closes_the_interval(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """Invalidation goes through ``update_thought``."""
@@ -920,7 +920,7 @@ class TestControls:
 
         assert (await _row(db, "thought", "thought_id", "t-1"))["valid_until"] is not None
 
-    async def test_restore_thought_still_restores_an_archived_thought(
+    async def test_restore_thought_restores_an_archived_thought(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """``restore_thought`` owns its guarded write and is unaffected."""
@@ -931,7 +931,7 @@ class TestControls:
 
         assert (await _row(db, "thought", "thought_id", "t-1"))["lifecycle_status"] == "ACTIVE"
 
-    async def test_retire_orphan_reflections_still_archives_an_orphan(
+    async def test_retire_orphan_reflections_archives_an_orphan(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """A REFLECTION whose sources have all left ACTIVE is retired through ``update_thought``."""
@@ -953,7 +953,7 @@ class TestControls:
 
         assert (await _row(db, "thought", "thought_id", "ref"))["lifecycle_status"] == "ARCHIVED"
 
-    async def test_evolve_still_accepts_the_names(self) -> None:
+    async def test_evolve_accepts_the_names(self) -> None:
         """The refusal is a store rule; the domain model still builds such a record."""
         evolved = _thought().evolve(
             confirmation_count=5,

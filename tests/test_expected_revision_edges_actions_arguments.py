@@ -244,7 +244,7 @@ class TestTheOrderAmongArgumentErrors:
 
 
 class TestAnExplicitNoneIsTheOmittedKeyword:
-    """``expected_revision=None`` leaves every call exactly as it was."""
+    """``expected_revision=None`` is the same as leaving the keyword out."""
 
     @pytest.mark.parametrize("method", ENTITY_METHODS)
     async def test_the_result_the_rows_and_the_journal_are_the_same(self, method: str) -> None:

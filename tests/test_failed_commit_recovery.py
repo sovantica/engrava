@@ -4,9 +4,8 @@
 call both commit through ``SqliteEngravaCore._commit_or_recover``. ``COMMIT``
 can fail on its own account -- most concretely, a concurrent connection still
 holding a read lock when ``busy_timeout`` expires, reported as
-``SQLITE_BUSY`` -- while the write transaction stays open on the connection:
-SQLite does not roll a transaction back just because its own ``COMMIT``
-failed. Left alone, a later, unrelated
+``SQLITE_BUSY`` -- while the write transaction stays open on the connection
+in that case. Left alone, a later, unrelated
 write on the *same* connection would then commit the failed operation's
 changes right alongside its own -- exercised below, on a real file-backed
 database, with nothing more exotic than one blocking reader.
@@ -127,8 +126,8 @@ class TestABusyCommitDoesNotSurviveViaALaterWrite:
             # ``reader.close()`` is idempotent (a no-op once already closed),
             # so closing it here unconditionally -- even on the success path,
             # where it was already closed above -- never double-fails, and it
-            # guarantees the reader's own connection worker thread is always
-            # torn down, including when an assertion above fails first.
+            # tears down the reader's own connection worker thread even when
+            # an assertion above fails first.
             await reader.close()
             await conn.close()
 
@@ -167,8 +166,9 @@ async def _in_memory_store() -> SqliteEngravaCore:
     Callers that do **not** expect this scenario to quarantine the connection
     must close ``store._db`` themselves once done (see the two fixture-free
     ``db``/``store`` helpers elsewhere in this suite for the pattern) --
-    otherwise aiosqlite's non-daemon connection worker thread is never told to
-    stop and the test process hangs at interpreter shutdown. A test that
+    otherwise nothing in the test stops aiosqlite's connection worker thread,
+    and a non-daemon worker keeps the test process from exiting at interpreter
+    shutdown. A test that
     *does* quarantine the connection does not call ``close()``:
     ``_quarantine_connection`` already schedules the real connection's own close.
     It waits for that close instead, with ``settle_quarantined_connection``.

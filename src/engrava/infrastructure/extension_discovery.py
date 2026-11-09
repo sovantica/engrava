@@ -18,8 +18,8 @@ Building an :class:`~engrava.config.EngravaConfig` never scans anything:
 schema migrations have side-effects (ALTER TABLE, CREATE TABLE) and should
 only run when the caller opts in.
 
-This module used to be importable as ``engrava.extensions.discovery``; that
-path still resolves to this module and is deprecated.
+The path ``engrava.extensions.discovery`` is a deprecated alias that resolves to
+this module.
 """
 
 from __future__ import annotations

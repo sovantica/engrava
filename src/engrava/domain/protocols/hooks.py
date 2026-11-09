@@ -136,7 +136,7 @@ class DefaultEngravaHooks:
     ``on_store``, ``on_retrieve``, and ``decay_function`` are pass-throughs
     that return their input unchanged. ``score_function`` is not neutral: it
     returns a priority-based default score (``P1`` -> ``4.0`` ... ``P4`` ->
-    ``1.0``), not ``0.0`` or any other value-free default — harmless today
+    ``1.0``), not ``0.0`` or any other value-free default -- harmless
     because core never calls it, but not a no-op if invoked directly.
     """
 

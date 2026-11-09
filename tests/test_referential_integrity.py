@@ -521,10 +521,10 @@ class TestDeleteThoughtChildrenAtomicity:
     ) -> None:
         """A cancellation racing a completed RELEASE leaves the store usable and the delete undone.
 
-        The race a real database was confirmed to hit: the ``RELEASE`` genuinely runs on the
+        The race: the ``RELEASE`` genuinely runs on the
         worker, but the task awaiting it was cancelled while the statement was still queued.
-        The unit used to read that as a failed unwind, ``ROLLBACK TO`` failed on a savepoint
-        that no longer existed, and the store quarantined itself. The unit now waits for the
+        The unit must not read that as a failed unwind. The unit
+        waits for the
         statement and reconciles from what ran: the savepoint is gone, so no ``ROLLBACK TO``
         is issued for it, and the enclosing units unwind their own savepoints, which undoes the
         child deletes made inside it.
@@ -595,7 +595,7 @@ class TestDeleteThoughtChildrenAtomicity:
         Builds its own connection rather than using the shared ``store``
         fixture — see the previous test's docstring for why. Foreign-key
         enforcement is turned off on it, deliberately: ``delete_thought``
-        now deletes the parent row first, so on an enforcement-on
+        deletes the parent row first, so on an enforcement-on
         connection the parent statement's own cascade — not the explicit
         child delete this test targets — is what reaches the ``action``
         trigger, and the veto is caught by ``_delete_thought_atomic``'s
@@ -2131,9 +2131,7 @@ class TestBootstrapAtomicity:
         single write transaction, with the version stamp as its last statement.
         A failure before the stamp therefore rolls everything back: no core
         table, index, trigger or virtual table survives, so the file is the
-        empty version-0 file it started as and a retry starts clean. (The
-        bootstrap used to run as a script that commits as it goes, which left
-        the statements before the failure behind at version 0.)
+        empty version-0 file it started as and a retry starts clean.
 
         The failure is injected at several offsets, right up to the last
         statement before the stamp. A stamp moved even one statement earlier
@@ -2285,7 +2283,7 @@ class TestBootstrapShapeCheckIsSelfUpdating:
     """The bootstrap postcondition is not pinned to one hard-coded column.
 
     A version of this check that looked only for the ``revision`` column
-    caught today's cross-version bootstrap hazard, but would silently stop
+    caught the cross-version bootstrap hazard, but would silently stop
     catching it the day a *next* core migration adds a column: an
     older-shape leftover table missing only that new column would still
     carry ``revision`` and pass. Deriving the check from a disposable
@@ -2679,11 +2677,11 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
     ) -> None:
         """A cleanup step that raises ``CancelledError`` itself is that step's failure.
 
-        The task was not cancelled from outside: the rollback's own body raises. It used to
-        escape ``_run_cleanup_step_quietly``, so the step after it, the pragma restore, never
-        ran and FK enforcement stayed off for the rest of the connection's life. It is now
-        logged like any other failure of the step, the pragma is restored, and the migration
-        failure that triggered the cleanup is what the caller sees.
+        The task was not cancelled from outside: the rollback's own body raises. That
+        must not escape ``_run_cleanup_step_quietly``; the step after it, the pragma
+        restore, still runs. It is logged like any other failure of the step, the pragma
+        is restored, and the migration failure that triggered the cleanup is what the
+        caller sees.
         """
         db_path = tmp_path / "rollback-own-cancellation.sqlite"
         async with aiosqlite.connect(db_path) as db:
@@ -3309,8 +3307,7 @@ class TestDeletionOnAPreCascadeSchema:
             # docstring: "No-op on the connection when it is caller-managed").
             # Without this, `db`'s connection -- and its non-daemon aiosqlite
             # worker thread -- is never actually closed here, only relies on
-            # `__del__` for cleanup; confirmed via a leaked-thread repro that
-            # this is exactly what happened. `_delete_then_reconcile` above
+            # `__del__` for cleanup. `_delete_then_reconcile` above
             # already sets this for the same reason.
             store._owns_connection = True
             await store._configure_vector_backend(

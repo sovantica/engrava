@@ -1,15 +1,15 @@
 """The cohesion gate computes a scale-safe cosine and refuses what it cannot measure.
 
-Three shapes of input used to give a wrong answer silently:
+Three shapes of input must not give a wrong answer silently:
 
-* components whose squares overflow gave ``nan``, which compares as "not low
-  cohesion", so the cluster was admitted;
-* components whose squares underflow gave a zero norm, so a perfectly tight
-  cluster of tiny vectors scored ``0.0`` and was refused;
-* vectors of two widths were scored over the shorter one while the norms used
+* components whose squares overflow would give ``nan``, which compares as "not low
+  cohesion", so the cluster would be admitted;
+* components whose squares underflow would give a zero norm, so a perfectly tight
+  cluster of tiny vectors would score ``0.0`` and be refused;
+* vectors of two widths would be scored over the shorter one while the norms used
   every component.
 
-The cosine now divides each vector by its largest absolute component first, and
+The cosine divides each vector by its largest absolute component first, and
 a cluster holding a non-finite component, a zero vector or two widths is
 refused: ``nan`` score, ``is_loose=True``, a ``DEBUG`` record naming the reason.
 The checks run before the fewer-than-two shortcut, so a broken lone vector is
@@ -340,9 +340,8 @@ _UNMEASURABLE_CLUSTERS = [
 class TestWithTheQualityGatesOff:
     """Switching the quality gates off does not let an unmeasurable cluster reach the centroid.
 
-    The centroid used to be built from whatever the members held: a shorter later
-    member raised ``IndexError`` and a longer one was silently cut to the first
-    member's width. The same validation the cohesion gate uses now runs first.
+    The centroid is built only after the same validation the cohesion gate uses:
+    a cluster of unmeasurable members is refused first.
     """
 
     @pytest.mark.parametrize(("widths", "vectors", "reason"), _UNMEASURABLE_CLUSTERS)

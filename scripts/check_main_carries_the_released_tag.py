@@ -7,7 +7,7 @@ publishes to PyPI from ``dev`` and never touches ``main`` — the forward
 merge is a separate, manual-or-scripted step that happens afterwards, and
 nothing in the pipeline enforces that it ever happens. If it is forgotten,
 fails, or is deferred, ``main`` silently falls behind what PyPI ships, and
-the only way anyone notices today is a human comparing the two by hand.
+the only way anyone notices is a human comparing the two by hand.
 
 This script automates the reachability half of that comparison: it resolves
 the newest ``v*`` tag in this repository by semantic-version order and fails

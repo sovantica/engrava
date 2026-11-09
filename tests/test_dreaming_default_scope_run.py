@@ -1,18 +1,16 @@
-"""A store that uses only the default scope consolidates exactly as it did before scopes.
+"""A store that uses only the default scope consolidates as the recorded run does.
 
 ``tests/data/dreaming_default_scope_run.json`` records two consecutive consolidation
-runs over a fixed default-scope corpus, taken from the code as it stood before dreaming
-worked one scope partition at a time, except for the reflection centroids and what follows from
-them: the fixture's vectors are not unit length (their third component is ``0.1 * index``), and a
-centroid is the normalised mean of unit-length members, so the centroids recorded here, and what a
-second run does with them, follow that rule (for unit-length vectors it changes nothing). Random
-ids and the wall clock are frozen while the run is recorded and while it is compared, so nothing
-is left out of the comparison:
+runs over a fixed default-scope corpus. The fixture's vectors are not unit length (their third
+component is ``0.1 * index``), and a centroid is the normalised mean of unit-length members, so
+the centroids recorded here, and what a second run does with them, follow that rule (for
+unit-length vectors it changes nothing). Random ids and the wall clock are frozen while the run
+is recorded and while it is compared, so nothing is left out of the comparison:
 every field of each run's result; every thought, reflection ids, timestamps, priorities
 and the whole reflection content included (member excerpts, temporal span and
 ``created_at`` among them); every edge with its id; and every reflection centroid. A
 change to how a default-scope run promotes, links, clusters, hashes, builds or reports
-shows up here. The one field the run gained, ``partitions``, is not part of the record.
+shows up here. The result's ``partitions`` field is not part of the record.
 """
 
 from __future__ import annotations
@@ -213,7 +211,7 @@ async def store() -> AsyncIterator[SqliteEngravaCore]:
 
 
 @pytest.mark.parametrize("algorithm", ["agglomerative", "lpa"])
-async def test_a_default_scope_run_is_what_it_was_before_partitioning(
+async def test_a_default_scope_run_matches_the_recorded_run(
     store: SqliteEngravaCore, algorithm: str
 ) -> None:
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))

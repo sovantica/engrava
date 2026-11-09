@@ -229,7 +229,9 @@ class TestOverlappingOccurrencesInTheTree:
         assert (code, err.splitlines()[0]) == (1, "tree: notes.txt:2: term 1")
         assert_no_fragment(OVERLAP_TERMS, out, err)
 
-    def test_the_reviewers_case_in_a_wheel_member_name(self, tmp_path: Path, scan: object) -> None:
+    def test_overlapping_matches_in_a_wheel_member_name_are_masked_whole(
+        self, tmp_path: Path, scan: object
+    ) -> None:
         wheel = make_wheel(
             tmp_path / "pkg-1.0-py3-none-any.whl", {"pkg/zorblax zorblax zorblax.txt": b"\x00"}
         )

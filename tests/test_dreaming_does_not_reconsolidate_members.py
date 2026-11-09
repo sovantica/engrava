@@ -1,10 +1,10 @@
 """A thought already consolidated into an active reflection is not consolidated again.
 
 Dreaming's idempotence check is an exact hash of the eligible member ids, so one
-new neighbour changed the hash and a second reflection was minted over largely
-the same members. A member that already has an inbound ``CONSOLIDATED_FROM`` edge
-from an ``ACTIVE`` reflection of its own scope is now dropped with the other
-ineligible members before the size check and the hash: the rest of the cluster
+new neighbour would change the hash and a second reflection would be minted over
+largely the same members. A member that already has an inbound ``CONSOLIDATED_FROM``
+edge from an ``ACTIVE`` reflection of its own scope is therefore dropped with the
+other ineligible members before the size check and the hash: the rest of the cluster
 still consolidates, and new neighbours consolidate among themselves. Once that
 reflection is retired the exclusion ends, but the hash still finds it for an
 unchanged member set.
@@ -551,7 +551,7 @@ class TestWhatTheExclusionLeaves:
 
 
 class TestALoneNewcomerJoinsItsCluster:
-    """The case the amendment exists for, end to end on both clustering paths."""
+    """A lone newcomer joins its cluster, end to end on both clustering paths."""
 
     @pytest.mark.parametrize("algorithm", _ALGORITHMS)
     async def test_one_new_neighbour_is_consolidated_with_the_group_it_joins(

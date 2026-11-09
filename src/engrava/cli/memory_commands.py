@@ -94,7 +94,7 @@ _RECALL_SCHEMA = "engrava.cli.recall.v1"
 _LINK_SCHEMA = "engrava.cli.link.v1"
 _ERROR_SCHEMA = "engrava.cli.error.v1"
 
-# The one kind (and exit code) a previously-unclassified exception maps to.
+# The one kind (and exit code) an unclassified exception maps to.
 # See ``_error_boundary`` for why this is deliberately not one of the
 # specific kinds (``invalid_config``, ``database_not_found``, ...) or their
 # exit codes (2/3/4).
@@ -261,8 +261,7 @@ def _refuse_invalid_metadata(metadata: dict[str, str], *, command: str, as_json:
         _CliError: Kind ``invalid_metadata``, exit code ``2``, when the store
             would refuse the metadata -- via :func:`_fail`, for
             :func:`_error_boundary` to act on. The message names the offending
-            part (``scope``) and shows at most the value the user typed, cut
-            short when it is long.
+            part (``scope``).
 
     """
     candidate: dict[str, MetadataValue] = {**metadata}
@@ -298,7 +297,7 @@ class _ResolvedDatabasePath:
     one. A command body sets ``.path`` immediately after resolution succeeds;
     a failure raised before that point leaves it at the default ``None``, and
     the generic branch falls back to a path-free message rather than naming a
-    database nothing has resolved yet. This happens today, not just
+    database nothing has resolved yet. This happens, not just
     hypothetically: :func:`_resolve_for_command` only gives ``--config``
     itself the specific ``invalid_config`` treatment for an exact
     :class:`~engrava.config_validation.ConfigError`; a directory or
@@ -1267,10 +1266,8 @@ def link(
         # but only once construction actually runs, deep inside `_link()` below
         # and after `_opened_full_store` has already created the database (and
         # its parent directories) for a `link` that was never going to succeed.
-        # An unhandled ValidationError there would, before this boundary
-        # existed, also have been a raw traceback rather than the documented
-        # exit ``2`` -- it is now checked explicitly anyway, so it keeps its
-        # own specific kind rather than falling through to the generic one.
+        # It is checked explicitly so it keeps its own specific kind rather
+        # than falling through to the generic one.
         if not 0.0 <= weight <= 1.0:
             _fail(
                 as_json=as_json,

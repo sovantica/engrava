@@ -1,10 +1,9 @@
-"""Controls for the caller-held token: what must not change when it is not used.
+"""Controls for the caller-held token: what the calls do when it is not used.
 
-Nothing here touches the token API, so every case runs, and passes, on the
-release tip before the token exists as well as after. They pin the behaviour
-the token work must leave alone: ``get_thought`` keeps its type and its
-side effects, and the four methods that gain ``expected_revision`` behave as
-they always did when it is omitted.
+Nothing here touches the token API. The cases pin what the token leaves alone:
+``get_thought`` keeps its type and its side effects, and the four methods that
+take ``expected_revision`` run a plain, revision-guarded call when it is
+omitted.
 """
 
 from __future__ import annotations
@@ -65,7 +64,7 @@ class _CountingHooks(DefaultEngravaHooks):
         return thought
 
 
-class TestGetThoughtIsUnchanged:
+class TestGetThoughtReturnsAPlainRecord:
     """``get_thought`` returns a plain record, buffers one access and runs the hook once."""
 
     async def test_it_returns_the_record_itself_not_an_envelope(
@@ -174,7 +173,7 @@ class TestUpsertWithoutAnExpectationKeepsBothProbes:
 
 
 class TestWithoutAnExpectationTheEpochIsNeverRead:
-    """No token: no write statement touches ``_metadata`` and the guard is what it always was."""
+    """No token: no write statement touches ``_metadata`` and the guard is the revision alone."""
 
     async def test_no_statement_mentions_the_epoch(self, db: aiosqlite.Connection) -> None:
         store = SqliteEngravaCore(db)

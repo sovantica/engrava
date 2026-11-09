@@ -200,10 +200,9 @@ EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
 
 # Self-contained blocks with no async entrypoint at all -- a plain script that
 # imports what it uses and runs top-level, with no store/conn collaborator, no
-# disk, and no network. Formerly filed as COMPILE_ONLY with reason
-# NO_ASSERTABLE_CLAIM or HARNESS_SHAPE_MISMATCH in test_docs_examples_coverage.py:
-# each one runs cleanly, the harness's own asyncio-only requirement was the only
-# thing stopping it. Identified by (markdown path, an anchor substring that must
+# disk, and no network. Each one runs cleanly; the harness's own asyncio-only
+# requirement is the only thing that keeps it out of EXECUTABLE_BLOCKS. Identified
+# by (markdown path, an anchor substring that must
 # appear in the block body); unlike EXECUTABLE_BLOCKS, the anchor alone is
 # sufficient -- no ``asyncio.run(main())`` marker is required or expected.
 SYNC_EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
@@ -551,7 +550,7 @@ def test_tutorial_page_produces_the_output_it_publishes(tmp_path: Path) -> None:
     The tutorial states which notes rank for its coffee query and reasons about
     the order in prose. Running the page proves only that it exits 0, so a page
     promising a ranking its own toy embedding cannot produce stays green in that
-    tier — which is how a plural "the coffee notes rank" survived here.
+    tier.
 
     The expectation is therefore not written in this file: it is read out of the
     ``text`` block the page publishes as its own output. A page that documents a

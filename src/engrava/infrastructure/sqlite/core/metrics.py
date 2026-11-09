@@ -1,9 +1,9 @@
 """MetricsCollector — the store's metrics-aggregation collaborator.
 
-Moved out of ``SqliteEngravaCore`` as the first of its collaborators: search
-latency recording, storage footprint measurement and the point-in-time
-metrics snapshot. Read-only by contract — nothing here writes to the thought
-graph, so it carries no transaction rule of its own beyond "never write".
+Holds search latency recording, storage footprint measurement and the
+point-in-time metrics snapshot. Read-only by contract -- nothing here writes to
+the thought graph, so it carries no transaction rule of its own beyond "never
+write".
 """
 
 from __future__ import annotations

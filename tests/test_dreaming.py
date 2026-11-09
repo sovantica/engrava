@@ -490,8 +490,8 @@ class TestGateBypass:
         finally:
             await db.close()
 
-    async def test_legacy_config_still_works(self) -> None:
-        """Config without allow_zero_confirmation defaults to True (backward compat)."""
+    async def test_a_config_without_allow_zero_confirmation_defaults_to_true(self) -> None:
+        """Config without allow_zero_confirmation defaults to True."""
         gates = DreamingGates(min_confirmations=2, min_age_cycles=5)
         assert gates.allow_zero_confirmation is True
 
@@ -631,7 +631,7 @@ class TestExtensionRequiresItsExactConfig:
     Gates, signal weights, eligibility filters, promotion targets and reflection
     creation are all attribute reads on the object handed to the constructor and
     retained for the extension's lifetime. Subclassing a configuration is
-    refused outright now, so an impostor arrives another way — with its
+    refused outright, so an impostor arrives another way -- with its
     ``__class__` reassigned to a look-alike, or as something that was never a
     configuration at all — and only a check on the exact type sees either.
     """

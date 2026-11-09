@@ -28,7 +28,7 @@ Gate inventory (priority order — first failure rejects the cluster):
 5. :func:`is_external_source_homogeneous` — at least the configured
    fraction of members come from external sources per the self-anchored
    ``metadata.source.is_self`` semantic.  Belt-and-suspenders over the
-   upstream eligibility filter; legacy members without a populated
+   upstream eligibility filter; members without a populated
    ``metadata.source`` are treated as external (safe fallback).
 6. :func:`has_consistent_entities` — at least the configured fraction of
    members share a named entity with the first member.  Delegates the
@@ -39,10 +39,9 @@ Gate inventory (priority order — first failure rejects the cluster):
    list (post the cross-cluster TF-IDF boilerplate filter) is not entirely
    generic determiner-noun phrases.
 
-The numbering follows the design document's intent: there is no Gate 7
-in this module — the REFLECTION-default-priority knob already exists as
-``DreamingConfig.reflection_default_priority`` (defaulting to ``"P2"``)
-so there was no mechanism to add.
+The numbering skips 7: there is no Gate 7 in this module -- the REFLECTION
+default priority is the ``DreamingConfig.reflection_default_priority`` setting
+(default ``"P2"``), not a gate.
 """
 
 from __future__ import annotations
@@ -78,10 +77,7 @@ logger = logging.getLogger(__name__)
 # Gate 1 — duplicate-member content
 # ---------------------------------------------------------------------------
 
-#: Minimum number of byte-identical members that flags a cluster.  Two or
-#: more identical member contents almost always means the upstream
-#: content-hash dedup was bypassed (whitespace / encoding differences) and
-#: one persona description got inflated into a pseudo-cluster.
+#: Minimum number of byte-identical members that flags a cluster.
 _DUPLICATE_MEMBER_MINIMUM = 2
 
 
@@ -434,8 +430,8 @@ def is_low_cohesion(
     Args:
         cluster_embeddings: One embedding vector per cluster member.
         cohesion_threshold: Cohesion strictly below this value flags the
-            cluster.  Defaults to ``0.40`` (calibrated on short07 evidence;
-            sentence-transformer member cosines cluster around 0.3-0.7).
+            cluster.  Defaults to ``0.40`` (sentence-transformer member
+            cosines cluster around 0.3-0.7).
 
     Returns:
         ``(is_loose, cohesion)`` - ``is_loose`` is ``True`` when
@@ -463,14 +459,14 @@ def is_external_source_homogeneous(
     """Detect a cluster whose members come predominantly from external sources.
 
     The binding provenance signal is
-    ``metadata["source"]["is_self"]`` (a ``bool``), *not* the legacy
+    ``metadata["source"]["is_self"]`` (a ``bool``), *not* the
     ``metadata["role"]`` string (kept only as a debug-only
     ``role_hint``).  A member with ``is_self`` ``True`` is the
     agent's own thought; ``False`` is external; anything else — missing
     ``source``, missing ``is_self``, or a malformed (non-mapping)
     ``source`` — is treated as **external** under the safe-fallback rule
-    so that legacy data ingested before the role-aware path was deployed
-    passes through unchanged.
+    so that a thought stored without that annotation passes through
+    unchanged.
 
     This gate is belt-and-suspenders: the upstream eligibility filter
     already keeps the dreaming pool to external thoughts, so under normal

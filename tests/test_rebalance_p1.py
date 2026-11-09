@@ -1,14 +1,14 @@
 """Tests for ``scripts.rebalance_p1``.
 
-Covers the cleanup-close ordering fixed alongside the rest of this sweep:
-``rebalance`` used a bare ``async with aiosqlite.connect(...) as db:``, and
-its body has *three* distinct semantic branches (no demotion needed,
-dry-run preview, real write) that each set ``demoted`` differently before
-falling through to the single ``return`` after the try/except/else. A naive
-conversion to an explicit ``try`` could instead give one of those branches
-its own early ``return`` sitting *inside* the ``try``, which would skip the
-``else`` clause that closes the connection on the success path -- these
-tests pin all three branches so that regression cannot land unnoticed.
+Covers the cleanup-close ordering of ``rebalance``: it opens its connection with
+``aiosqlite.connect(...)`` and closes it in the ``else`` clause of a
+``try``/``except``/``else``. Its body has *three* distinct semantic branches (no
+demotion needed, dry-run preview, real write) that each set ``demoted`` differently
+before falling through to the single ``return`` after the try/except/else. A naive
+conversion could instead give one of those branches its own early ``return`` sitting
+*inside* the ``try``, which would skip the ``else`` clause that closes the connection
+on the success path -- these tests pin all three branches so that regression cannot
+land unnoticed.
 """
 
 from __future__ import annotations

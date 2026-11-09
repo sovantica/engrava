@@ -29,8 +29,6 @@ set -euo pipefail
 # checkout's hooks at *this* worktree's .githooks/, a directory that
 # disappears the moment this worktree is removed -- silently leaving every
 # checkout, including the primary one, with no hook running at all.
-# Confirmed live during development: one run from a linked worktree changed
-# the value in the real repository's shared config.
 #
 # Detected via --git-dir vs --git-common-dir rather than by comparing
 # working-tree paths: they are equal only in the primary checkout. A linked

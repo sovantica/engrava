@@ -1,10 +1,9 @@
-"""Shared clock seam for future core collaborators.
+"""Shared clock seam for core collaborators.
 
-Not adopted by any collaborator in this change — ``MetricsCollector`` has no
-wall-clock dependency to seam off. Later extractions that do (for example a
-lifecycle service stamping ``archived_at``) call :func:`utc_now` instead of
-reading the wall clock directly, so their tests can substitute a fixed
-instant without monkeypatching the stdlib ``datetime`` module.
+:func:`utc_now` returns the current UTC instant. A collaborator that needs the
+current time can call it instead of reading the wall clock directly, and a test
+can then substitute a fixed instant without monkeypatching the stdlib
+``datetime`` module.
 """
 
 from __future__ import annotations

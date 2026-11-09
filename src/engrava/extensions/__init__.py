@@ -7,6 +7,6 @@ KNN vector search via sqlite-vec lives in
 :mod:`engrava.infrastructure.sqlite.vector_sqlite_vec` — it is a SQLite
 adapter, not an extension. ``engrava.extensions.vector_sqlite_vec`` remains
 importable as a deprecated alias to that module, and so does
-``engrava.extensions.discovery``, which now lives at
+``engrava.extensions.discovery``, an alias of
 :mod:`engrava.infrastructure.extension_discovery`.
 """
