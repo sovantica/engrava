@@ -2145,8 +2145,8 @@ handler actually runs depends on clause **order**, not on which one is more
 specific (see below). The two new types fire in different circumstances and
 are not interchangeable:
 
-- `WriteContentionError` comes only from the dedup probe-and-insert window:
-  `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and
+- `WriteContentionError` comes from two places. The first is the dedup
+  probe-and-insert window: `create_thought(deduplicate=True)`, `get_or_create`, `upsert_by_hash`, and
   `bulk_store(deduplicate=True)` per row: sharing the same internal
   dedup-insert path `create_thought(deduplicate=True)` uses, not a call to
   the public `create_thought()` itself: a caller branching on the error's
@@ -2161,7 +2161,11 @@ are not interchangeable:
   collision. On 0.6.x the same contention could instead produce a duplicate
   row (two connections both probing the content hash, both missing, and both
   inserting) or leak a raw `sqlite3.OperationalError` (a class outside the
-  `EngravaError` hierarchy) depending on timing.
+  `EngravaError` hierarchy) depending on timing. The second is the four
+  revision-guarded updates (`update_thought`, `restore_thought`, `update_edge`,
+  `update_action`): in 0.7 their guarded `UPDATE` makes one attempt and turns a
+  busy error into `WriteContentionError`. 0.8.0 changes this; see the
+  0.7.2 -> 0.8.0 section.
 - `WriteLockTimeoutError` is broader: it comes from the task-reentrant write
   lock now held across every guarded write path's read-validate-write-commit
   span, not only the four dedup methods above. It usually means a task was
@@ -3055,11 +3059,12 @@ came from normal use: the vast majority. This does not reject a valid
 snapshot from an older release; every `embedding` row a supported write path
 can produce already satisfies these constraints today and always has.
 
-**What changed.** Restore validated an incoming `embedding` row's
-`dimension` against its own `vector_blob` length before this release, but
-inserted the rest of the row (`owner_type`, `owner_id`, `created_at`) as
-whatever the snapshot declared, typed but not otherwise checked. It now
-rejects the same four defects `store_embedding()` has always rejected.
+**What changed.** Before this release, restore compared the snapshot's
+embedding `model_name` with the target's embedding model and inserted each
+`embedding` row as the snapshot declared it, typed but not otherwise checked.
+It now builds the `EmbeddingRecord` `store_embedding()` builds, so it rejects
+the four defects above and a row whose `dimension` does not match its own
+`vector_blob` length.
 
 **What to do.** If a restore now fails naming an invalid embedding record,
 the flagged row was already invalid, not something this release broke.

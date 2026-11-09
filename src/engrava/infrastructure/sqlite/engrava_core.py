@@ -7347,10 +7347,13 @@ class SqliteEngravaCore:
         crash yet in that case, and a slow or hanging step (an embedding
         provider call, a derived-records producer) can block a *different*
         task's guarded write for this whole extra span, not just for the
-        insert itself. :meth:`bulk_store` is a second, by-design instance of
-        the same shape: it calls this method from *inside* its own batch
-        transaction deliberately, so its auto-embed and derivation dispatch
-        also run before that batch commits (see its own docstring). See
+        insert itself. :meth:`bulk_store` calls this method from *inside* its
+        own batch transaction deliberately, with per-row auto-embed
+        suppressed: it embeds the batch's new rows in one call still inside
+        that transaction, and dispatches derivation only after the batch
+        commits (inside an enclosing ``suspend_auto_commit()`` window the
+        batch commits nothing and derivation is not dispatched there; see its
+        own docstring and :meth:`_dispatch_derivation`). See
         ``docs/concurrency.md``'s nesting note for the general rule this is
         one instance of.
 
