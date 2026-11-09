@@ -1582,6 +1582,27 @@ that closes the connection without closing the store first, or after `store.clos
 `ConnectionQuarantinedError`, or was cancelled and not called again, can still hang on aiosqlite 0.22; see
 [Known limitations](known-limitations.md#aiosqlite-proxy-architecture).
 
+**Behaviour change: a revision-guarded update that loses a race reports `StaleDataError`, not contention it never waited out.**
+
+**Who is affected.** Code that runs `update_thought`, `restore_thought`, `update_edge` or `update_action` while
+another connection or process writes the same file, and that handles `WriteContentionError` or `StaleDataError` from
+them. Nobody who has one writer per file.
+
+**What changed.** The guarded `UPDATE` used to run once, and a busy failure of that one statement became
+`WriteContentionError` with `attempts == 1`, even when it came within a few milliseconds and SQLite's busy handler
+had not waited. When the writer that won the race committed a moment later, the loser was told to retry. A caller that
+passed no `expected_revision` re-read the row on that retry and wrote over the winner's change. Now, when the call
+opened its own transaction, a busy failure runs the same statement again, with the same revision guard, until the
+connection's `busy_timeout` has elapsed since the first attempt. A winner that committed meanwhile makes the next
+attempt match no row, and the call raises `StaleDataError`. The guarded write, from its first attempt to its return
+or raise, lasts under twice the `busy_timeout`. Inside a transaction you opened yourself or a
+`suspend_auto_commit()` window nothing changes: one attempt, then `WriteContentionError` with `attempts == 1`.
+
+**What you see.** In a race, the loser raises `StaleDataError` where it sometimes raised `WriteContentionError`.
+`WriteContentionError` from a guarded update now means the lock stayed taken for the whole `busy_timeout`, and
+`attempts` is the number of attempts made. See [Concurrency](concurrency.md#multiple-stores-one-database-file) and
+[Error handling](error-handling.md).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

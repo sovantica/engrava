@@ -1252,11 +1252,15 @@ class WriteContentionError(EngravaError):
       are exhausted (``attempts`` reflects that count).
     * The ``revision``-guarded update paths. ``update_thought``,
       ``restore_thought``, ``update_edge`` and ``update_action``: if the
-      guarded ``UPDATE``'s ``execute()`` reports lock contention (after
-      SQLite's own busy-timeout wait), it is converted here too, rather than
-      left to leak as a raw driver error -- this is not retried at the
-      application level (``attempts`` is ``1``), since a caller is already
-      free to retry the whole operation.
+      guarded ``UPDATE`` keeps reporting lock contention for the connection's
+      whole ``PRAGMA busy_timeout``, it is converted here too, rather than
+      left to leak as a raw driver error. The store runs the same statement
+      again, with the same revision guard, while less than the timeout has
+      elapsed since the first attempt, so a loser whose winner has committed
+      meanwhile gets :class:`StaleDataError` instead, and ``attempts`` counts
+      the attempts made. Inside a transaction the caller opened, or a
+      ``suspend_auto_commit()`` window, there is one attempt (``attempts`` is
+      ``1``) and the caller owns the retry.
     * A schema or extension migration at open. ``ensure_schema()``, the
       factory's connection setup and ``engrava migrate`` wait for a peer's
       write lock under one budget per open (60 seconds). Once it is spent the
@@ -1281,9 +1285,10 @@ class WriteContentionError(EngravaError):
             migrating open, the step that could not (e.g.
             ``"core migration to schema version 13"``).
         attempts: Number of attempts made before giving up — the number of
-            ``BEGIN IMMEDIATE`` attempts for the dedup window, always ``1``
-            for a guarded update's single ``execute()``, and the tries of
-            the last waited-on operation for a migrating open.
+            ``BEGIN IMMEDIATE`` attempts for the dedup window, the attempts at
+            the guarded ``UPDATE`` for a guarded update (``1`` inside a
+            caller's transaction or window), and the tries of the last
+            waited-on operation for a migrating open.
 
     Examples:
         >>> raise WriteContentionError(operation="create_thought", attempts=3)

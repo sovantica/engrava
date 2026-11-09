@@ -1787,6 +1787,30 @@ class SqliteEngravaCore:
     #: leaves the backend untracked.
     _KEEPS_VECTOR_INDEX_CURRENT: ClassVar[bool] = True
 
+    #: Pause, in seconds, before the second attempt of a ``revision``-guarded
+    #: ``UPDATE`` that failed busy, doubling per attempt up to
+    #: :attr:`_GUARDED_RETRY_MAX_SECONDS` and never past the time left in the
+    #: connection's busy timeout (see :meth:`_execute_revision_guarded_write`).
+    _GUARDED_RETRY_BASE_SECONDS: ClassVar[float] = 0.002
+
+    #: Longest pause between two attempts of a ``revision``-guarded ``UPDATE``.
+    _GUARDED_RETRY_MAX_SECONDS: ClassVar[float] = 0.05
+
+    class _WriteUnit(NamedTuple):
+        """What a guarded update needs to re-enter its own failure-atomic unit.
+
+        Published through ``_current_write_unit`` for the duration of
+        :meth:`_write_readback_savepoint`'s body. ``recovery`` is a one-item
+        box that the unit's own ``RELEASE`` and unwind read, so a retry that
+        unwinds and re-enters the unit gives the re-entered unit a fresh
+        recovery (the unwind starts the old one's deadline for good).
+        """
+
+        name: str
+        begin: Literal["DEFERRED", "IMMEDIATE"]
+        opened_transaction: bool
+        recovery: list[_Recovery]
+
     def __init__(  # noqa: PLR0915 -- one statement per collaborator it constructs; the
         # constructor wires them one line at a time. Splitting this body would not shrink
         # the class, only hide the count from this one rule.
@@ -1842,6 +1866,13 @@ class SqliteEngravaCore:
         # `_open_auto_commit_windows` — see `suspend_auto_commit`.
         self._current_auto_commit_window: contextvars.ContextVar[object | None] = (
             contextvars.ContextVar("engrava_current_auto_commit_window", default=None)
+        )
+        # The write unit THIS task is inside on THIS store, set by
+        # `_write_readback_savepoint` for its body, so a revision-guarded
+        # `UPDATE` that fails busy can unwind and re-enter that unit between
+        # attempts. Per-instance, like `_current_auto_commit_window` above.
+        self._current_write_unit: contextvars.ContextVar[SqliteEngravaCore._WriteUnit | None] = (
+            contextvars.ContextVar("engrava_current_write_unit", default=None)
         )
         # Terminal quarantine state. Set only when a guarded write's own unit
         # (e.g. ``_write_readback_savepoint``, including a derived child's row
@@ -4292,33 +4323,25 @@ class SqliteEngravaCore:
         * ``"DEFERRED"`` — for the four ``revision``-guarded update paths
           (:meth:`update_thought`, :meth:`restore_thought`,
           :meth:`update_edge`, :meth:`update_action`), which read *before*
-          opening this unit. Their guarded ``UPDATE`` is always typed via
-          :meth:`_execute_revision_guarded_write`, but **not all four settle
-          the same way, and neither settles literally "at once" in
-          general** — that shape is narrower than it looks:
+          opening this unit. Their guarded ``UPDATE`` always goes through
+          :meth:`_execute_revision_guarded_write`:
 
-          * :meth:`update_thought` alone can fail within milliseconds,
-            without the busy handler ever running: a content-changing
-            update fires the FTS5 sync trigger, which reads its own config
-            as part of the *same* ``UPDATE`` statement, so the write-lock
-            upgrade that read forces is refused at once
-            (``SQLITE_BUSY``, no wait) while another connection holds the
-            lock.
-          * :meth:`restore_thought`, :meth:`update_edge` and
-            :meth:`update_action` carry no such trigger. Their guarded
-            ``UPDATE`` contends through the *ordinary* busy handler and
-            waits up to ``PRAGMA busy_timeout`` like any other write. If the
-            other writer is still holding the lock once that wait is
-            exhausted, this surfaces as typed
-            :class:`WriteContentionError`, same as the first case. But if
-            the other writer instead commits *while this call is still
-            waiting*, the guarded ``UPDATE`` proceeds once the lock frees
-            and raises ``StaleDataError`` if this row's ``revision`` no
-            longer matches.
+          * It can fail busy at once, without the busy handler having
+            waited, when a second connection is writing the same row at the
+            same moment (measured on ``update_thought``, content-changing or
+            not; the SQLite-level cause was not established). If another writer is
+            still holding the lock once the busy handler's wait is exhausted,
+            or the call is inside a caller's transaction or a
+            :meth:`suspend_auto_commit` window, this surfaces as typed
+            :class:`WriteContentionError`. Otherwise
+            :meth:`_execute_revision_guarded_write` runs the statement again
+            within the connection's busy timeout, and once the other writer
+            has committed it raises ``StaleDataError`` because this row's
+            ``revision`` no longer matches.
 
           What ``DEFERRED`` actually buys, for all four uniformly, is
-          narrower and does not depend on which of the two shapes above
-          applies: the read that determines ``expected_revision`` happens
+          narrower and does not depend on how that contention resolves:
+          the read that determines ``expected_revision`` happens
           *before* this unit ever competes for the write lock, never after
           waiting for it. Reading only after such a wait — which an
           ``IMMEDIATE`` unit here would do — lets a write guard a revision
@@ -4412,25 +4435,30 @@ class SqliteEngravaCore:
                 guarded calls do.
 
         """
-        recovery = self._new_recovery()
+        recovery = [self._new_recovery()]
         opened_transaction = not self._db.in_transaction
         await self._open_write_unit(
-            name, begin=begin, opened_transaction=opened_transaction, recovery=recovery
+            name, begin=begin, opened_transaction=opened_transaction, recovery=recovery[0]
         )
         released = False
+        unit_token = self._current_write_unit.set(
+            self._WriteUnit(name, begin, opened_transaction, recovery)
+        )
         try:
             yield
             # The release lives inside this guarded region, deliberately --
             # so that a failure or cancellation delivered while awaiting it
             # reaches the unwind below.
-            settled = await recovery.settle(lambda: self._db.execute(f"RELEASE {name}"))
+            settled = await recovery[0].settle(lambda: self._db.execute(f"RELEASE {name}"))
             released = settled.completed
             await self._conclude_statement(settled, unit=name, what="RELEASE")
         except BaseException as exc:
             await self._unwind_savepoint(
-                recovery, exc, name, opened_transaction=opened_transaction, released=released
+                recovery[0], exc, name, opened_transaction=opened_transaction, released=released
             )
             raise
+        finally:
+            self._current_write_unit.reset(unit_token)
 
     async def _execute_revision_guarded_write(
         self,
@@ -4451,13 +4479,47 @@ class SqliteEngravaCore:
         method makes that a *typed* error on all four paths, which would
         otherwise propagate a raw :class:`sqlite3.OperationalError`.
 
-        No application-level retry is added: ``PRAGMA busy_timeout`` already
-        makes SQLite wait out ordinary contention inside this single
-        ``execute()`` call, and a caller is free to retry the whole operation
-        (a safe thing to do, since nothing was written before this call
-        raised). Only a busy/lock error converts; any other
-        :class:`sqlite3.OperationalError` (a genuine I/O failure, a schema
-        problem) is never mistaken for contention and propagates unchanged.
+        **A busy failure is retried, within the connection's busy timeout.** The
+        guarded statement can fail busy at once, without SQLite's busy handler
+        having waited (measured: two connections racing the same row after a
+        barrier, a good share of the losers failed within 2 to 3 ms), while the
+        winner commits a moment later. Reporting that as contention would
+        invite a retry of the whole call, and a caller that passed no
+        ``expected_revision`` would re-read the winner's row and overwrite it:
+        the lost update this guard exists to prevent. So when this call is the
+        one that opened the unit's transaction, a busy failure runs the same
+        statement again with the same parameters, which still compare against
+        the revision the caller read before the unit. If the winner has committed
+        meanwhile, the next attempt matches no row and the caller raises
+        :class:`StaleDataError`.
+
+        The budget is the connection's ``PRAGMA busy_timeout`` (``T``), read
+        before the first attempt; ``0`` means one attempt. Another
+        attempt starts only while less than ``T`` has elapsed since the first
+        began, with a short, growing pause between attempts; otherwise
+        :class:`WriteContentionError` is raised with ``attempts`` set to the
+        number made. Each attempt can itself wait up to ``T`` in SQLite's busy
+        handler, so this method returns or raises in under ``2 * T``. That
+        bound covers this method only, not what the caller does after its own
+        commit (an auto-embed provider call, for example). The pragma is never
+        changed: other tasks' reads on this connection do not take the write
+        lock and would inherit a lowered value.
+
+        Before the next attempt the unit is unwound (``ROLLBACK TO`` and
+        ``RELEASE``, then a ``ROLLBACK`` of the transaction this call opened)
+        and entered again: a busy failure can leave the unit holding a read
+        snapshot older than the winner's commit (``SQLITE_BUSY_SNAPSHOT``),
+        and repeating the statement inside it would fail the same way at once.
+
+        **No retry inside a caller's transaction or a window.** When the call
+        found a transaction already open, or runs inside a
+        :meth:`suspend_auto_commit` window, the transaction is the caller's:
+        unwinding it would discard the caller's own writes. There the statement
+        runs once and a busy failure is :class:`WriteContentionError` with
+        ``attempts == 1``; the caller owns its retry. Only a busy/lock error
+        converts; any other :class:`sqlite3.OperationalError` (a genuine I/O
+        failure, a schema problem) is never mistaken for contention and
+        propagates unchanged on the first attempt.
 
         Args:
             sql: The guarded ``UPDATE`` statement, as built by
@@ -4472,16 +4534,53 @@ class SqliteEngravaCore:
 
         Raises:
             WriteContentionError: The write could not proceed because the
-                connection reported lock contention.
+                connection kept reporting lock contention; ``attempts`` is the
+                number of attempts made.
             sqlite3.OperationalError: Some other, non-busy failure.
 
         """
+        unit = self._current_write_unit.get()
+        owns_unit = unit is not None and unit.opened_transaction and not self._skip_auto_commit
+        clock = asyncio.get_running_loop().time
+        # The budget is the busy timeout in force when the first attempt starts.
+        budget = await self._busy_timeout_seconds() if unit is not None and owns_unit else 0.0
+        started = clock()
+        delay = self._GUARDED_RETRY_BASE_SECONDS
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                return await self._db.execute(sql, params)
+            except sqlite3.OperationalError as exc:
+                if not _is_busy_error(exc):
+                    raise
+                if unit is None or not owns_unit:
+                    raise WriteContentionError(operation=operation, attempts=attempts) from exc
+                remaining = budget - (clock() - started)
+                if remaining <= 0:
+                    raise WriteContentionError(operation=operation, attempts=attempts) from exc
+                await self._unwind_savepoint(
+                    unit.recovery[0], exc, unit.name, opened_transaction=True, released=False
+                )
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 2, self._GUARDED_RETRY_MAX_SECONDS)
+                unit.recovery[0] = self._new_recovery()
+                await self._open_write_unit(
+                    unit.name, begin=unit.begin, opened_transaction=True, recovery=unit.recovery[0]
+                )
+                # Re-checked after the pause: an attempt starts only while the
+                # budget has time left.
+                if clock() - started >= budget:
+                    raise WriteContentionError(operation=operation, attempts=attempts) from exc
+
+    async def _busy_timeout_seconds(self) -> float:
+        """Return the connection's ``PRAGMA busy_timeout`` in seconds, without changing it."""
+        cursor = await self._db.execute("PRAGMA busy_timeout")
         try:
-            return await self._db.execute(sql, params)
-        except sqlite3.OperationalError as exc:
-            if not _is_busy_error(exc):
-                raise
-            raise WriteContentionError(operation=operation, attempts=1) from exc
+            row = await cursor.fetchone()
+        finally:
+            await cursor.close()
+        return int(row[0]) / 1000 if row is not None else 0.0
 
     async def _rollback_self_opened_transaction(
         self,

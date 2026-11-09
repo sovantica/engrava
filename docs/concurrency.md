@@ -939,7 +939,23 @@ change since its own earlier read, and `delete_thought` and `delete_edge` are
 guarded only when given one. A lock held by another connection is a different
 failure: `WriteContentionError` when the cross-connection write lock cannot be
 taken, `WriteLockTimeoutError` when a task cannot get this store's own write
-lock. For every path that has no such guard, treat **one writer per database
+lock.
+
+A guarded write that finds the write lock taken does not give up at the first
+refusal. When the call opened its own transaction, a busy failure of the guarded
+`UPDATE` runs the same statement again, with the same revision guard, until the
+connection's `busy_timeout` has elapsed since the first attempt. If the other
+writer committed meanwhile, the next attempt matches no row and the call raises
+`StaleDataError`, so the loser of a race is told the row changed. It gets
+`WriteContentionError` only when the lock stayed taken for the whole
+`busy_timeout`, with `attempts` set to the number of attempts made. From the first
+attempt to its return or raise, the guarded write lasts under twice the
+`busy_timeout`, because each attempt can itself wait up to `busy_timeout` in
+SQLite's busy handler; the bound does not cover what a call does after its commit,
+such as an auto-embed provider call. Inside a transaction you opened yourself or a
+`suspend_auto_commit()` window the transaction is yours: there is one attempt, a
+busy failure is `WriteContentionError` with `attempts == 1`, and the retry is
+yours. The dedup window keeps its own retry policy, described above. For every path that has no such guard, treat **one writer per database
 file** as the contract. If you need multiple independent writers, give each its
 own database (next section).
 
