@@ -774,11 +774,12 @@ class LifecycleService:
         """Lay the reads still waiting in the access buffer over the stored candidates.
 
         A flush would add each buffered ``count_delta`` to ``access_count`` and
-        set ``last_accessed_at`` to the buffered ``last_seen``. This applies the
-        same two changes to copies of the candidates, reading a snapshot of the
-        buffer, so a dry run scores the thoughts as a real run would after its
-        flush, without writing a row or draining a read. A store with access
-        tracking off buffers nothing and gets its candidates back unchanged.
+        set ``last_accessed_at`` to the later of the stored value and the
+        buffered ``last_seen``. This applies the same two changes to copies of
+        the candidates, reading a snapshot of the buffer, so a dry run scores the
+        thoughts as a real run would after its flush, without writing a row or
+        draining a read. A store with access tracking off buffers nothing and
+        gets its candidates back unchanged.
 
         Args:
             candidates: The candidates as stored.
@@ -800,6 +801,10 @@ class LifecycleService:
                 overlaid.append(thought)
                 continue
             count_delta, last_seen = entry
+            stored_last = thought.last_accessed_at
+            if stored_last is not None and stored_last > last_seen:
+                # The same later-wins rule as the flush (canonical UTC text compares by instant).
+                last_seen = stored_last
             overlaid.append(
                 thought.model_copy(
                     update={

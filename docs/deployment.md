@@ -308,6 +308,19 @@ consequence if either one expires:**
   `close()` call returns normally instead; every other operation on the
   store still raises.
 
+**A background flush is part of the flush wait.** When the access buffer reached three
+quarters of its cap, a background flush may be in flight. The flush wait is one deadline
+of `close_timeout_seconds` counted from the start of the phase: `close()` waits for that
+flush, then runs its own flush with what remains of the deadline (nothing left skips it,
+as a failed flush is skipped). A background flush that has drained the buffer is not
+cancelled early, because a cancelled flush rolls its batch back and the drained counts
+are not restored; at the deadline it is cancelled, and `close()` waits for its rollback,
+for at most one more `close_timeout_seconds`, before it goes on (a rollback that does not
+settle in that time quarantines the store). A cancellation of the `close()` call during
+this wait is held back until the flush is settled and the close has finished, then raised.
+No new background flush starts once `close()` has begun. The phases after the flush keep
+their own bounds, so the totals below hold unchanged.
+
 A worker that never answers at all can therefore make one `close()` call on
 an owned connection wait up to *three times* `close_timeout_seconds` (90
 seconds at the default), and so can a call on a caller-managed connection whose

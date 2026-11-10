@@ -1658,6 +1658,19 @@ scores are at least 1e-9 apart and the `threshold` is at least 1e-9 from every s
 vectors now score identically and break their tie by id; rows that tied in 0.7.2 with different vectors can now differ
 in the last digit, so their order, and which of them a `top_k` or a `threshold` keeps, can change. See [Performance](performance.md#the-brute-force-ceiling-and-how-to-pass-it).
 
+**Behaviour change: the access buffer flushes itself at three quarters full, warns at a bounded rate and keeps the
+latest `last_accessed_at`.**
+
+**Who is affected.** Stores with access tracking on (dreaming enabled) that read more distinct thoughts between two
+flushes than the buffer's cap of 10,000, and anyone who reads `last_accessed_at`.
+
+**What changed.** A buffer holding three quarters of its cap schedules one background flush, so counts are no longer
+evicted read after read; the read itself neither waits nor writes. `close()` waits for a flush in flight inside its
+flush budget (see [Deployment](deployment.md#if-the-worker-never-answers)). Eviction warnings are limited to one per
+60 seconds and carry the number evicted. A flush and `record_access()` set `last_accessed_at` to the later of the
+stored and the new time, so it no longer moves backwards. See
+[Dreaming](dreaming.md#access-tracking-the-frequency-substrate).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

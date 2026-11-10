@@ -156,6 +156,14 @@ ALLOWED: dict[tuple[str, str], Allowed] = {
         "SqliteEngravaCore._log_close_failure_over_pending_cancellation",
     ): Allowed("reads the result of the finished close task"),
     (
+        "engrava/infrastructure/sqlite/engrava_core.py",
+        "SqliteEngravaCore._run_background_access_flush",
+    ): Allowed(
+        "the background flush has no caller to raise into: it logs the failure once by its "
+        "type, ends, and the next explicit flush or close runs the overridable flush again "
+        "and raises a damaged record itself; a cancellation is re-raised"
+    ),
+    (
         "engrava/infrastructure/sqlite/extension_migrations.py",
         "ExtensionMigrationRunner._apply_step",
     ): Allowed("executes migration SQL text on the connection and unwinds its savepoint"),

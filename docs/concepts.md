@@ -457,10 +457,12 @@ write when the caller wants to mark an access outside the implicit paths.
 
 Implicit events are best-effort telemetry, not durable read receipts. Repeated
 events for one thought are coalesced in a bounded in-process buffer (up to
-10,000 distinct ids; oldest-inserted ids are evicted first at the cap). The
-buffer is flushed in one batched update:
+10,000 distinct ids; oldest-inserted ids are evicted first at the cap, with a
+rate-limited warning). The buffer is flushed in one batched update:
 
 - explicitly by `flush_access_buffer()`;
+- in the background, once it is three quarters full (see
+  [Dreaming](dreaming.md#access-tracking-the-frequency-substrate));
 - at the start of `consolidate()`, before Dreaming scores frequency;
 - before a real (not dry-run) `run_hygiene()` reads its candidates; and
 - on `close()`, best-effort, so a flush failure does not prevent closing.

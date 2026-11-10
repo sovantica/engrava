@@ -400,6 +400,20 @@ before scoring so the current cycle sees up-to-date counts. Access tracking is
 deliberately **not** journaled: the counts are regenerable telemetry, not part
 of the tamper-evident chain (see [Audit Trail](audit-trail.md)).
 
+The buffer also flushes itself. Once it holds three quarters of its cap (7,500 of
+10,000 distinct thoughts), the store schedules one background flush, outside the
+read that filled it: the read does not wait and writes nothing. At most one such
+flush is pending at a time. It never joins a transaction you opened yourself on a
+manually constructed store (it ends without flushing, and tries again no sooner
+than a second later), and a failure in it is logged once at WARNING and never
+reaches a reader; counts are best-effort telemetry. If a burst still fills the
+buffer between two flushes, the oldest pending counts are evicted. The first
+eviction since open logs one WARNING; further evictions in the next 60 seconds are
+counted, and the first one after that logs one WARNING with the number evicted
+since the previous warning and the total since open. A flush, `record_access()`
+and a dry-run hygiene preview keep the later of the stored and the new
+`last_accessed_at`, so the time never moves backwards.
+
 Set `access_tracking_enabled: false` to stop counting new accesses. With it
 `false`, the `frequency` signal is always dropped and its weight redistributed
 over the remaining active signals: even on a store where candidates already

@@ -24,6 +24,7 @@ import re
 import reprlib
 import sqlite3
 import struct
+import time
 import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass
@@ -1268,6 +1269,26 @@ def _provider_dimension_if_declared(provider: EmbeddingProviderProtocol) -> int 
 #: an eviction). Deterministic FIFO eviction keeps behaviour reproducible.
 _ACCESS_BUFFER_DEFAULT_CAP = 10_000
 
+#: Minimum seconds between two eviction WARNINGs of one buffer. Evictions inside
+#: the window are counted and reported by the next WARNING after it.
+_ACCESS_EVICTION_WARNING_INTERVAL_SECONDS = 60.0
+
+#: Seconds a background flush that deferred to a caller's open transaction waits
+#: before another one may be scheduled.
+_ACCESS_FLUSH_DEFER_SECONDS = 1.0
+
+
+def _monotonic_now() -> float:
+    """Return the monotonic clock reading the access buffer rate-limits against.
+
+    A module-level seam so a test can move the clock without sleeping.
+
+    Returns:
+        Seconds on :func:`time.monotonic`.
+
+    """
+    return time.monotonic()
+
 
 class _AccessBuffer:
     """Bounded, instance-scoped buffer of pending thought-access deltas.
@@ -1277,12 +1298,16 @@ class _AccessBuffer:
     write). The buffer coalesces repeated accesses of the same thought into a
     single ``(count_delta, last_seen_ts)`` entry and is drained by a single
     batched ``UPDATE`` at the consolidation-cycle boundary (and on an explicit
-    flush or store close).
+    flush or store close; the store also schedules a background flush once the
+    buffer is three quarters full).
 
     **Bounded with deterministic eviction.** At most ``cap`` distinct thought
     ids are held. When a *new* id would exceed the cap, the oldest-inserted id
-    is evicted (FIFO) and the eviction is logged. Coalescing an access into an
-    id already in the buffer never triggers eviction.
+    is evicted (FIFO). The first eviction since open logs one WARNING; later
+    evictions inside the next 60 seconds are only counted, and the first one
+    after that window logs one WARNING carrying the number evicted since the
+    previous WARNING and the total since open. Coalescing an access into an id
+    already in the buffer never triggers eviction.
 
     **No lock, and none needed.** Every mutation of the buffer happens inside a
     synchronous method with no ``await`` in it, so no other task can interleave
@@ -1303,15 +1328,27 @@ class _AccessBuffer:
         # Insertion-ordered so eviction is a deterministic FIFO pop.
         self._pending: dict[str, tuple[int, str]] = {}
         self._evicted_total = 0
+        # Evictions the last WARNING has not reported, and when it was logged.
+        self._evicted_unreported = 0
+        self._last_warning_at: float | None = None
 
     def __len__(self) -> int:
         return len(self._pending)
 
+    def at_high_water(self) -> bool:
+        """Report whether the buffer holds at least three quarters of its cap.
+
+        Returns:
+            ``True`` when a background flush is due.
+
+        """
+        return len(self._pending) * 4 >= self._cap * 3
+
     def record(self, thought_id: str, *, now: str) -> None:
         """Buffer one access to ``thought_id`` seen at ``now``.
 
-        Coalesces into an existing entry (incrementing its delta and advancing
-        the last-seen timestamp) or inserts a new entry, evicting the
+        Coalesces into an existing entry (incrementing its delta and keeping the
+        later of the two timestamps) or inserts a new entry, evicting the
         oldest-inserted id first when the cap would be exceeded.
 
         Args:
@@ -1321,19 +1358,29 @@ class _AccessBuffer:
         """
         existing = self._pending.get(thought_id)
         if existing is not None:
-            self._pending[thought_id] = (existing[0] + 1, now)
+            self._pending[thought_id] = (existing[0] + 1, max(existing[1], now))
             return
         if len(self._pending) >= self._cap:
             evicted_id, _ = next(iter(self._pending.items()))
             del self._pending[evicted_id]
             self._evicted_total += 1
-            logger.warning(
-                "access buffer full (cap=%d); evicted pending access for thought %s "
-                "(%d evicted since open) — access counts are best-effort telemetry",
-                self._cap,
-                evicted_id,
-                self._evicted_total,
-            )
+            self._evicted_unreported += 1
+            clock = _monotonic_now()
+            if (
+                self._last_warning_at is None
+                or clock - self._last_warning_at >= _ACCESS_EVICTION_WARNING_INTERVAL_SECONDS
+            ):
+                logger.warning(
+                    "access buffer full (cap=%d); evicted pending access for %d thought(s) "
+                    "since the last warning (%d evicted since open), the latest is %s - "
+                    "access counts are best-effort telemetry",
+                    self._cap,
+                    self._evicted_unreported,
+                    self._evicted_total,
+                    evicted_id,
+                )
+                self._last_warning_at = clock
+                self._evicted_unreported = 0
         self._pending[thought_id] = (1, now)
 
     def drain(self) -> list[tuple[str, int, str]]:
@@ -2061,6 +2108,13 @@ class SqliteEngravaCore:
         # ``dreaming.enabled`` and ``dreaming.access_tracking_enabled``.
         self._access_tracking_enabled: bool = access_tracking_enabled
         self._access_buffer: _AccessBuffer = _AccessBuffer()
+        # The one background flush a full-enough buffer schedules (strong
+        # reference, cleared when the task ends), the monotonic time before which
+        # none is scheduled after one deferred to a caller's transaction, and
+        # whether ``close`` has begun (no new background flush then).
+        self._access_flush_task: asyncio.Task[None] | None = None
+        self._access_flush_not_before: float = -math.inf
+        self._access_flush_closing: bool = False
         # Suppresses access buffering for reads issued *by* consolidation
         # itself (its candidate scans / reflection-member resolution) and by a
         # read-only view. Those are not caller retrievals, so they must not feed
@@ -2914,6 +2968,20 @@ class SqliteEngravaCore:
         nothing itself: it only waits for a physical close that a quarantine
         has already started, if there is one, as the next paragraphs say.
 
+        **A background access flush is waited for.** When the buffer reached three
+        quarters of its cap, a background flush may be in flight. The flush phase
+        waits for it and then runs this call's own flush, both inside one deadline
+        of ``close_timeout_seconds`` from the start of the phase (the own flush
+        gets what remains, and is skipped when nothing does). The background flush
+        is not cancelled earlier, because a cancelled flush rolls its batch back
+        and the drained entries are not restored; at the deadline it is cancelled
+        and the close goes on, after the cancelled flush has rolled back (one more
+        ``close_timeout_seconds`` at most; the store is quarantined if it has not
+        by then). A cancellation of this call while it waits is deferred the same
+        way: the flush is still joined first, and the cancellation is raised after
+        the close has finished. No new background flush starts once ``close`` has
+        begun.
+
         **Coordinates with a concurrent or prior quarantine.**
         :meth:`_quarantine_connection` schedules its own physical close of
         the real connection, detached and un-awaited, so that it can return
@@ -3089,6 +3157,8 @@ class SqliteEngravaCore:
         pending_corrupt_record: CorruptRecordError | None = None
         database_phase_done = False
         interrupted = False
+        # No background flush starts from here on; one already running is waited for below.
+        self._access_flush_closing = True
         try:
             if self._access_tracking_enabled:
                 try:
@@ -3104,9 +3174,7 @@ class SqliteEngravaCore:
                     # documented best-effort telemetry a lost flush self-heals
                     # from -- there is nothing here worth preserving in the
                     # background the way the physical close is preserved.
-                    await asyncio.wait_for(
-                        self.flush_access_buffer(), timeout=self._close_timeout_seconds
-                    )
+                    await self._flush_access_buffer_for_close()
                 except asyncio.CancelledError as exc:
                     pending_cancellation = exc
                 except CorruptRecordError as error:
@@ -3146,6 +3214,60 @@ class SqliteEngravaCore:
             raise pending_cancellation
         if pending_corrupt_record is not None:
             raise pending_corrupt_record
+
+    async def _flush_access_buffer_for_close(self) -> None:
+        """Run the flush phase of :meth:`close` inside one ``close_timeout_seconds`` deadline.
+
+        The deadline covers the wait for a background flush already in flight and
+        this call's own flush; the flush gets what is left and is skipped when
+        nothing is. A background flush that has drained the buffer is not
+        cancelled before the deadline, because a cancelled flush rolls its batch
+        back and the drained entries are not restored; at the deadline it is
+        cancelled and the close goes on.
+
+        A cancellation of this call during the wait is deferred: the background
+        flush is still joined, within the deadline and then within one more
+        ``close_timeout_seconds`` for the rollback of a flush cancelled at the
+        deadline, and the cancellation is raised afterwards. If the rollback does
+        not settle in that time the store is quarantined, so that the flush's
+        unwind meets the quarantine proxy and never a closed connection.
+
+        Raises:
+            asyncio.CancelledError: If this call is cancelled.
+            TimeoutError: If this call's own flush outlasts what is left of the
+                deadline.
+
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._close_timeout_seconds
+        background = self._access_flush_task
+        cancellation: asyncio.CancelledError | None = None
+        if background is not None and not background.done():
+            # The join is shielded from a cancellation of this call: abandoning it would
+            # let the physical close run under a flush that is still writing. The
+            # cancellation is kept and raised once the flush is settled.
+            cancellation = await self._drain_shielded(
+                background, timeout_seconds=self._close_timeout_seconds
+            )
+            if not background.done():
+                background.cancel()
+                # The cancelled flush rolls its batch back; wait for that under the
+                # recovery bound, so that no unwind runs against a closed connection.
+                recovered = await self._drain_shielded(
+                    background, timeout_seconds=self._close_timeout_seconds
+                )
+                cancellation = recovered if recovered is not None else cancellation
+                if not background.done():
+                    await self._quarantine_connection(
+                        "the background access-buffer flush could not settle its rollback"
+                    )
+        if cancellation is not None:
+            raise cancellation
+        remaining = deadline - loop.time()
+        # A store quarantined before this call still runs its own flush, as before. The
+        # quarantine above leaves nothing of the deadline, so no flush follows it.
+        if remaining > 0:
+            await asyncio.wait_for(self.flush_access_buffer(), timeout=remaining)
 
     async def _close_owned_provider(
         self, *, database_failed: bool, interrupted: bool = False
@@ -14853,7 +14975,8 @@ class SqliteEngravaCore:
         """Record an explicit access to a thought.
 
         Increments ``access_count`` by 1 and sets ``last_accessed_at``
-        to the current UTC time.
+        to the current UTC time, unless the stored value is later (the
+        timestamp never moves backwards).
 
         The ``UPDATE`` opens a write transaction implicitly. A call cancelled
         while it is queued on the connection's worker waits, bounded by
@@ -14882,7 +15005,8 @@ class SqliteEngravaCore:
                 recovery,
                 lambda: self._db.execute(
                     "UPDATE thought SET access_count = access_count + 1, "
-                    "last_accessed_at = ? WHERE thought_id = ?",
+                    "last_accessed_at = MAX(COALESCE(last_accessed_at, ''), ?) "
+                    "WHERE thought_id = ?",
                     (now, thought_id),
                 ),
                 unit="record_access",
@@ -14979,13 +15103,84 @@ class SqliteEngravaCore:
         now = datetime.datetime.now(datetime.UTC).isoformat()
         for thought_id in thought_ids:
             self._access_buffer.record(thought_id, now=now)
+        self._schedule_access_flush()
+
+    def _schedule_access_flush(self) -> None:
+        """Schedule one background flush when the access buffer is three quarters full.
+
+        Synchronous and without a database call: the read that filled the
+        buffer does not wait and writes nothing. The task runs in a fresh
+        :class:`contextvars.Context`, so it inherits no write unit, no
+        auto-commit window, no suppressed-tracking flag and no derivation state
+        of the reading task. Nothing is scheduled while a background flush is
+        pending, when tracking is off, once :meth:`close` has begun or the
+        connection is quarantined or closing, outside a running event loop, or
+        within a second of a flush that deferred to a caller's transaction.
+
+        """
+        if not self._access_tracking_enabled or not self._access_buffer.at_high_water():
+            return
+        pending = self._access_flush_task
+        if pending is not None and not pending.done():
+            return
+        if (
+            self._access_flush_closing
+            or self._connection_quarantined
+            or self._quarantine_close_task is not None
+            or _monotonic_now() < self._access_flush_not_before
+        ):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            self._run_background_access_flush(),
+            name="engrava-access-buffer-flush",
+            context=contextvars.Context(),
+        )
+        self._access_flush_task = task
+
+        def _forget(done: asyncio.Task[None]) -> None:
+            if self._access_flush_task is done:
+                self._access_flush_task = None
+
+        task.add_done_callback(_forget)
+
+    async def _run_background_access_flush(self) -> None:
+        """Flush the access buffer from the task :meth:`_schedule_access_flush` started.
+
+        Under the write lock, before anything is drained, a transaction this
+        task did not open (a manually constructed store whose caller began one)
+        makes it end without draining, and no new background flush is scheduled
+        for a second. Every ``Exception`` the flush raises (a lock timeout, a
+        quarantine, a damaged record, a trigger) is logged once with its type
+        and stays here: counts are best-effort telemetry and no reader is told.
+        A cancellation (only :meth:`close` cancels this task) propagates.
+
+        """
+        try:
+            async with self._write_lock:
+                if self._db.in_transaction or self._skip_auto_commit:
+                    self._access_flush_not_before = _monotonic_now() + _ACCESS_FLUSH_DEFER_SECONDS
+                    return
+                await self.flush_access_buffer()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - nothing to raise into; see above
+            logger.warning(
+                "background access-buffer flush failed (%s); counts are best-effort telemetry",
+                type(error).__name__,
+            )
 
     async def flush_access_buffer(self) -> int:
         """Apply buffered access events in a single batched ``UPDATE``.
 
         Drains the in-process access buffer and folds every pending
         ``(count_delta, last_seen)`` into the ``thought`` table with one
-        ``executemany`` — the batched write the read path deferred. Ids whose
+        ``executemany``, the batched write the read path deferred. A thought's
+        ``last_accessed_at`` is set to the later of its stored value and the
+        buffered one, so a flush never moves it backwards. Ids whose
         thought no longer exists are silently skipped (the row may have been
         deleted since it was buffered; access counts are best-effort).
 
@@ -14996,9 +15191,10 @@ class SqliteEngravaCore:
 
         Called automatically at the start of a dreaming consolidation cycle
         (see :meth:`consolidate`), before a real (not dry-run) :meth:`run_hygiene`
-        reads its candidates, and on :meth:`close`; also safe to call
-        explicitly. A no-op returning ``0`` when tracking is disabled or the
-        buffer is empty.
+        reads its candidates, on :meth:`close`, and in the background when the
+        buffer reaches three quarters of its cap (one task at a time, outside
+        the read that filled it); also safe to call explicitly. A no-op
+        returning ``0`` when tracking is disabled or the buffer is empty.
 
         The buffer is drained only once the store's write lock is held. When
         the call cannot take the lock within its bound it raises
@@ -15050,7 +15246,8 @@ class SqliteEngravaCore:
                 self._new_recovery(),
                 lambda: self._db.executemany(
                     "UPDATE thought SET access_count = access_count + ?, "
-                    "last_accessed_at = ? WHERE thought_id = ?",
+                    "last_accessed_at = MAX(COALESCE(last_accessed_at, ''), ?) "
+                    "WHERE thought_id = ?",
                     params,
                 ),
                 unit="flush_access_buffer",

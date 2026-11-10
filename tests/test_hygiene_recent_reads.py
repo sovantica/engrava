@@ -237,6 +237,34 @@ class TestADryRunPreviewsWhatARealRunDecides:
         assert "read-old" not in {r.thought_id for r in second.would_evict}
 
 
+class TestABufferedReadOlderThanTheStoredTime:
+    """The stored time is later than the buffered one: the later time scores, dry or real."""
+
+    async def _store_with_a_newer_stored_time(
+        self, make_store: MakeStore, *, dry_run: bool
+    ) -> SqliteEngravaCore:
+        store = await make_store(dry_run=dry_run)
+        await store.record_access("read-old")  # stored: now
+        store._access_buffer.record("read-old", now=_LONG_AGO)  # buffered: decades ago
+        return store
+
+    async def test_a_dry_run_scores_with_the_stored_time_and_agrees_with_the_real_run(
+        self, make_store: MakeStore
+    ) -> None:
+        preview_store = await self._store_with_a_newer_stored_time(make_store, dry_run=True)
+        real_store = await self._store_with_a_newer_stored_time(make_store, dry_run=False)
+        now = datetime.datetime.now(datetime.UTC)
+
+        preview = await preview_store.run_hygiene(current_cycle=_CYCLE, now=now)
+        await real_store.run_hygiene(current_cycle=_CYCLE, now=now)
+
+        previewed = {reason.thought_id for reason in preview.would_evict}
+        archived = await _archived_ids(real_store)
+        assert "read-old" not in previewed
+        assert "read-old" not in archived
+        assert previewed == archived == {"unread-old-1", "unread-old-2"}
+
+
 class TestNothingIsFlushedWhenNothingRuns:
     async def test_a_disabled_policy_leaves_the_buffer_alone(self, make_store: MakeStore) -> None:
         store = await make_store(dry_run=False, enabled=False)
