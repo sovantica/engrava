@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 
     from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
 
+#: Journal entries :meth:`JournalWriter.verify_integrity` reads per page. A module
+#: constant so a test can shrink it to walk several pages over a small journal.
+_VERIFY_PAGE_SIZE = 1000
+
 
 class JournalWriter:
     """Append-only writer for hash-linked journal entries.
@@ -237,10 +241,18 @@ class JournalWriter:
         raise RuntimeError(msg)
 
     async def verify_integrity(self) -> JournalIntegrityResult:
-        """Verify the entire hash chain of the journal.
+        """Verify the hash chain of the journal, reading it in pages.
 
-        Iterates every entry in sequence order, recomputes each hash,
-        and validates parent-hash linkage.
+        Iterates the entries in sequence order, recomputes each hash, and
+        validates parent-hash linkage. The walk first reads the highest
+        sequence number present, then reads pages of at most
+        ``_VERIFY_PAGE_SIZE`` entries up to that bound, carrying the previous
+        entry's hash across pages, so memory does not grow with the journal.
+        It verifies the chain up to the highest sequence present when it
+        started: an entry appended during the walk is past the bound and is
+        not checked. A journal replaced from another connection during the walk
+        (a CLI ``restore`` on a live store) can report a mismatch; run the
+        verification again.
 
         The walk proves the **ordering and content** of the rows it read — it
         proves nothing about their ``created_at`` values, which are outside the
@@ -256,62 +268,83 @@ class JournalWriter:
 
         """
         self._check_revoked()
-        cursor = await self._db.execute(
-            "SELECT entry_id, sequence_number, mutation_type, target_id, "
-            "       delta, parent_hash, entry_hash, created_at "
-            "FROM journal_entry ORDER BY sequence_number ASC"
-        )
-        rows = await cursor.fetchall()
-
-        if not rows:
+        cursor = await self._db.execute("SELECT MAX(sequence_number) FROM journal_entry")
+        bound_row = await cursor.fetchone()
+        highest = None if bound_row is None else bound_row[0]
+        if highest is None:
             return JournalIntegrityResult(valid=True, entries_checked=0)
+        upper_bound = int(highest)
 
         prev_hash: str | None = None
         checked = 0
+        last_sequence: int | None = None
 
-        for row in rows:
-            checked += 1
-            seq = int(row["sequence_number"])
-            mutation_type: str = row["mutation_type"]
-            target_id: str | None = row["target_id"]
-            delta: dict[str, object] = json.loads(row["delta"])
-            parent_hash: str | None = row["parent_hash"]
-            stored_hash: str = row["entry_hash"]
-
-            # Verify parent linkage.
-            if parent_hash != prev_hash:
-                return JournalIntegrityResult(
-                    valid=False,
-                    entries_checked=checked,
-                    first_invalid_sequence=seq,
-                    error_message=(
-                        f"Parent hash mismatch at sequence {seq}: "
-                        f"expected {prev_hash!r}, got {parent_hash!r}"
-                    ),
+        while True:
+            # The first page has no lower predicate: the schema allows zero and
+            # negative sequence numbers, and they are read like any other.
+            if last_sequence is None:
+                cursor = await self._db.execute(
+                    "SELECT entry_id, sequence_number, mutation_type, target_id, "
+                    "       delta, parent_hash, entry_hash, created_at "
+                    "FROM journal_entry WHERE sequence_number <= ? "
+                    "ORDER BY sequence_number ASC LIMIT ?",
+                    (upper_bound, _VERIFY_PAGE_SIZE),
                 )
-
-            # Recompute and verify entry hash.
-            expected_hash = self.compute_hash(
-                seq,
-                mutation_type,
-                target_id,
-                delta,
-                parent_hash,
-            )
-            if stored_hash != expected_hash:
-                return JournalIntegrityResult(
-                    valid=False,
-                    entries_checked=checked,
-                    first_invalid_sequence=seq,
-                    error_message=(
-                        f"Hash mismatch at sequence {seq}: "
-                        f"stored {stored_hash!r}, computed {expected_hash!r}"
-                    ),
+            else:
+                cursor = await self._db.execute(
+                    "SELECT entry_id, sequence_number, mutation_type, target_id, "
+                    "       delta, parent_hash, entry_hash, created_at "
+                    "FROM journal_entry WHERE sequence_number <= ? AND sequence_number > ? "
+                    "ORDER BY sequence_number ASC LIMIT ?",
+                    (upper_bound, last_sequence, _VERIFY_PAGE_SIZE),
                 )
+            rows = list(await cursor.fetchall())
 
-            prev_hash = stored_hash
+            for row in rows:
+                checked += 1
+                seq = int(row["sequence_number"])
+                mutation_type: str = row["mutation_type"]
+                target_id: str | None = row["target_id"]
+                delta: dict[str, object] = json.loads(row["delta"])
+                parent_hash: str | None = row["parent_hash"]
+                stored_hash: str = row["entry_hash"]
 
-        return JournalIntegrityResult(valid=True, entries_checked=checked)
+                # Verify parent linkage.
+                if parent_hash != prev_hash:
+                    return JournalIntegrityResult(
+                        valid=False,
+                        entries_checked=checked,
+                        first_invalid_sequence=seq,
+                        error_message=(
+                            f"Parent hash mismatch at sequence {seq}: "
+                            f"expected {prev_hash!r}, got {parent_hash!r}"
+                        ),
+                    )
+
+                # Recompute and verify entry hash.
+                expected_hash = self.compute_hash(
+                    seq,
+                    mutation_type,
+                    target_id,
+                    delta,
+                    parent_hash,
+                )
+                if stored_hash != expected_hash:
+                    return JournalIntegrityResult(
+                        valid=False,
+                        entries_checked=checked,
+                        first_invalid_sequence=seq,
+                        error_message=(
+                            f"Hash mismatch at sequence {seq}: "
+                            f"stored {stored_hash!r}, computed {expected_hash!r}"
+                        ),
+                    )
+
+                prev_hash = stored_hash
+                last_sequence = seq
+
+            if len(rows) < _VERIFY_PAGE_SIZE:
+                return JournalIntegrityResult(valid=True, entries_checked=checked)
 
     async def get_entries(
         self,

@@ -41,7 +41,8 @@ paths outside the ordinary `evolve()` sequence:
 
 - TTL cleanup with the `archive` strategy archives any expired row that is not
   pinned, clears its `expires_at`, and clears the hygiene-specific archive
-  stamps. A pinned row is never expired (see below).
+  stamps. A row that is already `ARCHIVED` keeps its stamps: only its
+  `expires_at` is cleared. A pinned row is never expired (see below).
 - Memory Hygiene may archive an eligible `ACTIVE` or `CREATED` row, clears its
   `expires_at`, and stamps `archived_at_cycle` plus `archived_at` for its restore
   windows.
@@ -165,6 +166,22 @@ row as it was: it is counted in `vetoed_count`, not in `applied_count`. Under `d
 rolled back because a trigger refused the retirement of a REFLECTION it fed counts in `vetoed_count` too. A
 candidate that another connection removed after the candidate read is in neither count, and the difference to
 `expired_count` is those rows.
+
+**An archived row keeps its markers.** Under `archive`, a row that is already `ARCHIVED` and then gets an
+`expires_at` is not archived a second time: cleanup clears its `expires_at`, bumps its `revision`, journals the change
+as an `UPDATE_THOUGHT`, and leaves `archived_at_cycle` and `archived_at` as they were, so [Memory
+Hygiene](memory-hygiene.md)'s garbage collection can still collect a row it archived. A row that was not archived is
+archived with those two markers `NULL`, which keeps it out of hygiene garbage collection; the library has no call
+that reclaims such rows, and `engrava gc` is the bulk reclaim.
+
+**Batches.** When `cleanup_expired()` opens its own transaction (none is open on the connection and it is not inside a
+`suspend_auto_commit()` window) it works in batches of at most 500 candidates, read in `thought_id` order, so lock time
+and memory do not grow with the backlog. Each batch is one unit with its journal entries: it is committed, and the
+write lock is released, before the next batch starts, so another writer can land between batches. A batch that fails
+unwinds itself and the error propagates; the batches committed before it stay committed. A call made while its task
+already holds the write lock (the cleanup a matched `upsert_by_hash()` runs on the cadence) commits batch by batch but
+keeps the lock until it returns. Inside your own transaction or `suspend_auto_commit()` window the call is one unit
+over every candidate and you own the commit. `now` is fixed once for the whole call and the result sums every batch.
 
 You can also have the store run cleanup automatically via
 `ttl.check_every_n_operations` (default `0` = manual only): the counter

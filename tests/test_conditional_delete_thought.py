@@ -162,7 +162,7 @@ class TestTheOtherCallersOfTheHelperPassOnlyTheId:
                     ):
                         callers.setdefault(function.name, []).append(node)
 
-        assert {"delete_thought", "cleanup_expired", "_hygiene_gc"} <= set(callers)
+        assert {"delete_thought", "_cleanup_expired_batch", "_hygiene_gc"} <= set(callers)
         for name, calls in callers.items():
             if name == "delete_thought":
                 continue

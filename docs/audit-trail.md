@@ -212,7 +212,12 @@ deletions = await store.journal.get_entries(
 ## Verifying integrity
 
 Verification walks the whole chain in order, recomputes every hash, and checks
-the parent-hash linkage, returning a `JournalIntegrityResult`. There are three
+the parent-hash linkage, returning a `JournalIntegrityResult`. It reads the
+journal in pages of 1000 entries, up to the highest sequence number present when
+the walk started, so memory does not grow with the journal: an entry appended
+during the walk is past that bound and is not checked, and a journal replaced
+from another connection during the walk (an `engrava restore` on a live store)
+can report a mismatch, so run it again. There are three
 ways to run it, all backed by the same walk:
 
 | Entry point | Use it when |

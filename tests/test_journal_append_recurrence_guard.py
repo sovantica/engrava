@@ -446,9 +446,9 @@ class TestRecurrenceGuardOnTheRealTree:
         tree = ast.parse(_lifecycle_source())
         sites = _find_calls(tree, _is_journal_append_call)
         assert sorted({site.function for site in sites}) == [
+            "LifecycleService._cleanup_expired_batch",
             "LifecycleService._hygiene_archive",
             "LifecycleService._hygiene_gc",
-            "LifecycleService.cleanup_expired",
             "LifecycleService.restore_thought",
         ]
         assert len(sites) == 5

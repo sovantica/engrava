@@ -1671,6 +1671,37 @@ flush budget (see [Deployment](deployment.md#if-the-worker-never-answers)). Evic
 stored and the new time, so it no longer moves backwards. See
 [Dreaming](dreaming.md#access-tracking-the-frequency-substrate).
 
+**Behaviour change: TTL cleanup keeps an archived row's markers and works in batches of 500.**
+
+**Who is affected.** Code that gives an already `ARCHIVED` row an `expires_at` and relies on `cleanup_expired()` to
+clear its hygiene markers; code that relies on a large `cleanup_expired()` being one transaction under one hold of
+the write lock; and any reader of `UPDATE_THOUGHT` entries for TTL archival.
+
+**What changed.** Under the `archive` strategy a row that is already `ARCHIVED` now loses only its `expires_at`
+(and gains a `revision`); `archived_at_cycle` and `archived_at` stay, so hygiene garbage collection can still collect
+a row it archived. A row that was not archived is archived with `NULL` markers, as before, and the library still has
+no call that reclaims such rows: `engrava gc` is the bulk reclaim. When `cleanup_expired()` opens its own
+transaction it now works in batches of at most 500 candidates in `thought_id` order. Each batch is one
+failure-atomic unit with its journal entries, committed before the next, and the write lock is released between
+batches, so another writer can land between them. A batch that fails raises, and the batches before it stay
+committed. Inside your own transaction or `suspend_auto_commit()` window it is one unit as before, and a call made
+while its task already holds the write lock (the cadence cleanup after a matched `upsert_by_hash()`) keeps that
+lock until it returns. `now` is fixed once for the call and the result sums every batch.
+
+**What you see.** The journal entry for such a row has its markers in the `after` image. A backlog of expired rows
+no longer holds the write lock for its whole length.
+
+**Behaviour change: journal verification reads the journal in pages of 1000.**
+
+**Who is affected.** Callers of `verify_journal()`, `journal.verify_integrity()` and `engrava verify` on a large
+journal.
+
+**What changed.** The walk used to load every entry, with its before and after snapshots, in one read. It now reads
+the highest sequence number, then walks pages of 1000 entries up to it, so memory does not grow with the journal. The
+result for a journal that does not change during the walk is the same. An entry appended during the walk is past the
+bound and is not checked; a journal replaced from another connection during the walk (a `restore` on a live store)
+can report a mismatch, so run the verification again.
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

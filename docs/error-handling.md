@@ -270,12 +270,15 @@ override.
 
 **Units inside one call.** A call that refuses writes nothing: it checks before its first write.
 
-- A single call is one unit.
+- A single call is one unit. A standalone `cleanup_expired()` is the exception: it works in batches of 500 and each batch
+  is one unit, so a call that meets a damaged expired record refuses the batch that met it, and the batches committed
+  before it stay. Inside a caller's transaction or `suspend_auto_commit()` window it is one unit over every candidate.
 - `run_hygiene()` after it flushes the access buffer is one unit (the archive and GC stages share one check). The flush
   persists accesses recorded by earlier reads and may run before the refusal; that is bookkeeping, not a record write.
-- `create_thought()` and `update_thought()` commit their write first. The cadence auto-cleanup that follows is a unit of
-  its own: when it meets a damaged expired record it writes nothing and logs one WARNING naming the record, and the call
-  returns its record, because it has already succeeded. An explicit `cleanup_expired()` raises. When the update changed
+- `create_thought()` and `update_thought()` commit their write first. The cadence auto-cleanup that follows works in
+  batches like a standalone `cleanup_expired()`: when it meets a damaged expired record, the batch that met it writes
+  nothing, the batches committed before it stay, it logs one WARNING naming the record, and the call returns its
+  record, because it has already succeeded. An explicit `cleanup_expired()` raises. When the update changed
   a member's essence or content, the centroid rebind of the REFLECTIONs that summarise it is a unit of the same kind: it
   checks every such REFLECTION and each of their members before it replaces a centroid, and when it meets damage
   present at that point it writes no centroid and logs one WARNING naming the record (kind, id, columns, cause types),

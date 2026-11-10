@@ -42,8 +42,10 @@ task-reentrant write lock:** `create_thought` / `get_or_create` /
 `delete_thought` / `create_edge` / `update_edge` / `delete_edge` /
 `create_action` / `update_action` / `store_embedding` / `record_access` /
 `cleanup_expired` / `run_hygiene` / `suspend_auto_commit()` all take it before
-touching a row. **Once locked**, each one's locked work runs inside one
-continuous hold of the lock (one critical section **with respect to every
+touching a row (a standalone `cleanup_expired` takes it once per batch of 500
+candidates and lets other writers in between; inside a caller's transaction or
+window, or under an outer hold of the lock, it is one hold as below). **Once
+locked**, each one's locked work runs inside one continuous hold of the lock (one critical section **with respect to every
 other task on this instance**), so a different task's call to any of these
 blocks until the one in progress has committed (or rolled back) rather than
 landing in the middle of it. That "once locked" qualifier is load-bearing for

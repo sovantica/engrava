@@ -429,6 +429,15 @@ _SITES: dict[str, str] = {
 #: the receiver is ``self._core``.
 _MOVED_SITES = frozenset({"cleanup_expired", "run_hygiene"})
 
+#: The service method that holds each moved site's helper call. ``cleanup_expired``
+#: works in batches: its entry point loops over batches and holds no finalization,
+#: and the one helper call sits in the batch method, once per batch, after that
+#: batch's candidate loop and outside it.
+_SERVICE_METHOD_OF_MOVED_SITE: dict[str, str] = {
+    "cleanup_expired": "_cleanup_expired_batch",
+    "run_hygiene": "run_hygiene",
+}
+
 #: Attribute names a finalization site must not use directly.
 _FORBIDDEN_AT_A_SITE = frozenset({"_maybe_commit", "rollback", "commit"})
 
@@ -635,12 +644,25 @@ class TestEverySiteCallsTheHelper:
         assert len(moved_sites) == 2
 
         assert _site_violations(_core_source(), facade_sites) == []
+        service_sites = {
+            _SERVICE_METHOD_OF_MOVED_SITE[name]: expr for name, expr in moved_sites.items()
+        }
         assert (
             _site_violations(
-                _lifecycle_source(), moved_sites, class_name=_SERVICE_CLASS, through_core=True
+                _lifecycle_source(), service_sites, class_name=_SERVICE_CLASS, through_core=True
             )
             == []
         )
+
+    def test_the_cleanup_entry_point_loops_over_batches_and_finalizes_nothing_itself(self) -> None:
+        """Only the batch method commits: the entry point's loop must not finalize a second time."""
+        violations = _site_violations(
+            _lifecycle_source(),
+            {"cleanup_expired": _SITES["cleanup_expired"]},
+            class_name=_SERVICE_CLASS,
+            through_core=True,
+        )
+        assert violations == ["cleanup_expired: 0 helper calls, expected exactly 1"], violations
 
     def test_the_facade_stubs_of_the_lifecycle_sites_hold_no_finalization_of_their_own(
         self,

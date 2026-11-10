@@ -9715,7 +9715,14 @@ class SqliteEngravaCore:
           out of hygiene GC and prevents a stale marker from an earlier hygiene
           episode (left behind by a low-level un-archive) from making a
           later TTL re-archival GC-eligible on the earlier, already-elapsed
-          restore windows. This write also bumps ``revision`` — unconditionally,
+          restore windows. A row that is **already** ``ARCHIVED`` is the
+          exception: only its ``expires_at`` is cleared, and it keeps
+          ``archived_at_cycle`` and ``archived_at``, so a hygiene-archived row
+          that is given an expiry stays collectable by hygiene garbage
+          collection. The library has no call that reclaims TTL-archived rows
+          (their ``NULL`` markers keep them out of hygiene garbage collection);
+          the CLI ``gc`` command is the bulk reclaim. This write also bumps
+          ``revision`` -- unconditionally,
           not enforced against a caller's read — for the same reason
           :meth:`_hygiene_archive` does: the lifecycle just changed underneath
           any caller-held token, so that token must not survive it.
@@ -9740,6 +9747,20 @@ class SqliteEngravaCore:
 
         Mutations are recorded in the journal when journaling is enabled.
 
+        **Batches.** When the call opens its own transaction (none is open on
+        the connection and it is not inside a :meth:`suspend_auto_commit`
+        window), it works in batches of at most 500 candidates, read in
+        ``thought_id`` order. Each batch is one failure-atomic unit, committed
+        before the next, and the write lock is released between batches, so
+        another writer can land between them. A call made while its task
+        already holds the write lock (the cadence cleanup a matched
+        ``upsert_by_hash`` runs) still commits batch by batch, but keeps the
+        lock until it returns. A batch that fails unwinds itself and its error
+        propagates; the batches committed before it stay committed. Inside a
+        caller's transaction or window the call is one unit over every
+        candidate, and the caller owns the commit. ``now`` is fixed once for
+        the whole call, and the result sums every batch.
+
         Args:
             now: Optional ISO-8601 timestamp to use as "current time", in any
                 form the timestamp validator accepts; a value without an offset
@@ -9763,8 +9784,10 @@ class SqliteEngravaCore:
                 UTC form within the supported ``datetime`` range. Nothing is
                 read or written in that case.
             CorruptRecordError: If an expired thought it would archive or delete is damaged. The
-                whole batch is refused before the first write (the cadence auto-cleanup that rides
-                on ``create_thought()`` or ``update_thought()`` logs a WARNING instead).
+                batch that met it is refused before its first write; batches committed before it
+                stay (inside a caller's transaction or window the whole call is one batch). The
+                cadence auto-cleanup that rides on ``create_thought()`` or ``update_thought()``
+                logs a WARNING instead.
 
         """
         return await self._lifecycle.cleanup_expired(

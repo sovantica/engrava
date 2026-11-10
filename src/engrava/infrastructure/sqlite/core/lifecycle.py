@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from engrava.domain.dreaming import DreamingContext
 from engrava.domain.enums import KnowledgeSource, LifecycleStatus, ThoughtType
@@ -62,6 +62,27 @@ if TYPE_CHECKING:
 #: ones selected under the per-run cap). Exposed as a module constant so tests
 #: can shrink it to exercise the multi-page path on small synthetic inputs.
 _ORPHAN_SWEEP_PAGE_SIZE = 500
+
+#: Candidates one batch of :meth:`SqliteEngravaCore.cleanup_expired` acts on when the
+#: call owns its transaction: each batch is its own failure-atomic unit under the
+#: write lock, committed and released before the next. A module constant so tests
+#: can shrink it to exercise several batches over a small store.
+_CLEANUP_BATCH_SIZE = 500
+
+
+class _CleanupBatchOutcome(NamedTuple):
+    """What one batch of :meth:`LifecycleService.cleanup_expired` counted, and where to go on."""
+
+    expired_count: int
+    pinned_kept_count: int
+    applied_count: int
+    vetoed_count: int
+    #: Whether the call owns its transaction and so reads and commits per batch.
+    batched: bool
+    #: The last ``thought_id`` the candidate read returned (the keyset cursor).
+    last_thought_id: str | None
+    #: Whether a further batch may hold candidates (the read filled its page).
+    more: bool
 
 
 @dataclass(frozen=True)
@@ -130,6 +151,22 @@ def _split_expired_by_pinned(
             continue
         expired_ids.append(thought_id)
     return expired_ids, pinned_kept_count
+
+
+def _ttl_archived_variant(before: ThoughtRecord) -> ThoughtRecord:
+    """Return the record as TTL cleanup's ARCHIVE strategy leaves it, for the journal ``after``.
+
+    A row that was already ARCHIVED loses only its expiry and keeps its hygiene
+    markers; any other row is archived with ``NULL`` markers.
+    """
+    if before.lifecycle_status is LifecycleStatus.ARCHIVED:
+        return before._evolve_unchecked(expires_at=None)
+    return before._evolve_unchecked(  # archival variant
+        lifecycle_status=LifecycleStatus.ARCHIVED,
+        expires_at=None,
+        archived_at_cycle=None,
+        archived_at=None,
+    )
 
 
 def _clamp_decay(raw: float) -> float:
@@ -260,6 +297,7 @@ class LifecycleService:
         # ``expires_at`` values, so it is put into the same canonical UTC form
         # first -- otherwise a space separator, basic format, a week date or an
         # offset would select rows by string order instead of by instant.
+        # Fixed once for the whole call, so every batch judges the same instant.
         now = (
             datetime.datetime.now(datetime.UTC).isoformat()
             if now is None
@@ -268,11 +306,101 @@ class LifecycleService:
 
         strategy = CleanupStrategy(self._core._ttl_strategy)
 
+        expired_count = 0
+        pinned_kept_count = 0
+        applied_count = 0
+        vetoed_count = 0
+        # ``None`` until the first batch has sampled, under the write lock,
+        # whether this call owns its transaction (and so works in batches).
+        batched: bool | None = None
+        after_id: str | None = None
+        while True:
+            outcome = await self._cleanup_expired_batch(
+                now=now,
+                strategy=strategy,
+                exclude_id=exclude_id,
+                batched=batched,
+                after_id=after_id,
+            )
+            batched = outcome.batched
+            after_id = outcome.last_thought_id
+            expired_count += outcome.expired_count
+            pinned_kept_count += outcome.pinned_kept_count
+            applied_count += outcome.applied_count
+            vetoed_count += outcome.vetoed_count
+            if not outcome.more:
+                break
+
+        return CleanupResult(
+            expired_count=expired_count,
+            strategy_applied=strategy.value,
+            timestamp=now,
+            pinned_kept_count=pinned_kept_count,
+            applied_count=applied_count,
+            vetoed_count=vetoed_count,
+        )
+
+    async def _read_cleanup_candidates(
+        self, *, now: str, batched: bool, after_id: str | None
+    ) -> list[aiosqlite.Row]:
+        """Read the expired ``(thought_id, pinned)`` rows one cleanup batch acts on.
+
+        Unbatched, every expired row. Batched, at most ``_CLEANUP_BATCH_SIZE`` rows
+        in thought-id order past *after_id*. Call it under the write lock.
+        """
+        if not batched:
+            cursor = await self._core._db.execute(
+                "SELECT thought_id, pinned FROM thought "
+                "WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                (now,),
+            )
+        elif after_id is None:
+            cursor = await self._core._db.execute(
+                "SELECT thought_id, pinned FROM thought "
+                "WHERE expires_at IS NOT NULL AND expires_at <= ? "
+                "ORDER BY thought_id LIMIT ?",
+                (now, _CLEANUP_BATCH_SIZE),
+            )
+        else:
+            cursor = await self._core._db.execute(
+                "SELECT thought_id, pinned FROM thought "
+                "WHERE expires_at IS NOT NULL AND expires_at <= ? AND thought_id > ? "
+                "ORDER BY thought_id LIMIT ?",
+                (now, after_id, _CLEANUP_BATCH_SIZE),
+            )
+        return list(await cursor.fetchall())
+
+    async def _cleanup_expired_batch(
+        self,
+        *,
+        now: str,
+        strategy: CleanupStrategy,
+        exclude_id: str | None,
+        batched: bool | None,
+        after_id: str | None,
+    ) -> _CleanupBatchOutcome:
+        """Read, act on and finalize one batch of :meth:`cleanup_expired`.
+
+        When the call owns its transaction (none open on the connection, and no
+        ``suspend_auto_commit`` window or enclosing write unit) it reads at most
+        ``_CLEANUP_BATCH_SIZE`` candidates past *after_id* in thought-id order, and
+        each batch is its own failure-atomic unit, committed and released from
+        the write lock before the next. Inside a caller's transaction or window
+        the one batch reads every candidate and the caller owns the commit.
+        *batched* is ``None`` on the first batch, which decides it.
+        """
         async with self._core._write_lock:
             # Sampled before anything below touches the connection, mirroring
-            # delete_thought / _delete_thought_atomic: whether this call is the
+            # delete_thought / _delete_thought_atomic: whether this batch is the
             # one that opened the transaction it may need to close below.
             opened_transaction = not self._core._db.in_transaction
+            batched = (
+                opened_transaction
+                and not self._core._skip_auto_commit
+                and not _SUPPRESS_NESTED_AUTO_COMMIT.get()
+                if batched is None
+                else batched
+            )
             # Whether *anything* in this batch actually wrote — not merely
             # whether a candidate existed, and not just whether
             # ``_delete_thought_atomic`` reported ``deleted``: its "id never
@@ -292,16 +420,16 @@ class LifecycleService:
             # rolls back, could otherwise land between this read and the write
             # that acts on it, and this call would archive or delete a row that
             # is no longer actually expired -- caller data loss, not merely a
-            # stale read.
-            cursor = await self._core._db.execute(
-                "SELECT thought_id, pinned FROM thought "
-                "WHERE expires_at IS NOT NULL AND expires_at <= ?",
-                (now,),
+            # stale read. Keyset paging (``thought_id > after_id``) means a vetoed,
+            # pinned or excluded row of an earlier batch never comes back.
+            expired_rows = await self._read_cleanup_candidates(
+                now=now, batched=batched, after_id=after_id
             )
-            expired_rows = await cursor.fetchall()
             expired_ids, pinned_kept_count = _split_expired_by_pinned(
                 expired_rows, exclude_id=exclude_id
             )
+            more = batched and len(expired_rows) >= _CLEANUP_BATCH_SIZE
+            last_thought_id = str(expired_rows[-1]["thought_id"]) if expired_rows else after_id
 
             # The whole batch is one failure-atomic unit, via
             # _write_readback_savepoint (see update_thought for what that
@@ -331,12 +459,26 @@ class LifecycleService:
                             else None
                         )
                         changes_before = self._core._db.total_changes
+                        # A row that is already ARCHIVED keeps its hygiene markers
+                        # (``archived_at_cycle``, ``archived_at``): only its expiry is
+                        # cleared. Hygiene garbage collection selects on those markers,
+                        # so clearing them would make an expiry set to make a row go
+                        # sooner make it stay. Any other row is archived with NULL
+                        # markers, as the TTL contract says.
                         archive_cursor = await self._core._db.execute(
                             "UPDATE thought SET lifecycle_status = ?, expires_at = NULL, "
-                            "archived_at_cycle = NULL, archived_at = NULL, "
+                            "archived_at_cycle = CASE WHEN lifecycle_status = ? "
+                            "THEN archived_at_cycle ELSE NULL END, "
+                            "archived_at = CASE WHEN lifecycle_status = ? "
+                            "THEN archived_at ELSE NULL END, "
                             "revision = revision + 1 "
                             "WHERE thought_id = ?",
-                            (LifecycleStatus.ARCHIVED.value, tid),
+                            (
+                                LifecycleStatus.ARCHIVED.value,
+                                LifecycleStatus.ARCHIVED.value,
+                                LifecycleStatus.ARCHIVED.value,
+                                tid,
+                            ),
                         )
                         # Only a row the UPDATE changed is journaled, as the hygiene
                         # archive stage does: a ``BEFORE UPDATE`` trigger that vetoes
@@ -353,12 +495,7 @@ class LifecycleService:
                             and before_row is not None
                         ):
                             before = self._core._row_to_thought(before_row)
-                            after = before._evolve_unchecked(  # archival variant
-                                lifecycle_status=LifecycleStatus.ARCHIVED,
-                                expires_at=None,
-                                archived_at_cycle=None,
-                                archived_at=None,
-                            )
+                            after = _ttl_archived_variant(before)
                             await self._core._journal.append(
                                 mutation_type="UPDATE_THOUGHT",
                                 target_id=tid,
@@ -432,13 +569,14 @@ class LifecycleService:
                 wrote_anything=wrote_anything, opened_transaction=opened_transaction
             )
 
-        return CleanupResult(
+        return _CleanupBatchOutcome(
             expired_count=len(expired_ids),
-            strategy_applied=strategy.value,
-            timestamp=now,
             pinned_kept_count=pinned_kept_count,
             applied_count=applied_count,
             vetoed_count=vetoed_count,
+            batched=batched,
+            last_thought_id=last_thought_id,
+            more=more,
         )
 
     async def restore_thought(
