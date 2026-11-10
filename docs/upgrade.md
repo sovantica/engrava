@@ -1640,6 +1640,24 @@ anything, as `update_thought` already does. An input alias is not a field name. 
 before. `ReadOnlyEngrava(store)` also names what a refused store lacks: each missing member of
 `EngravaReadProtocol` and, separately, a missing `suppress_access_tracking()`; the exception is still `TypeError`.
 
+**Change: the exact NumPy vector search holds about one copy of the embeddings per query, and scores a large pool in a worker thread.**
+
+**Who is affected.** Stores that run the default NumPy vector backend, or any search a metadata or column filter sends
+to it. Nothing needs to change.
+
+**What changed.** The scan used to hold about five times the eligible embeddings at once (a joined byte string, a
+float64 matrix and full-size temporaries). It now decodes and scores the rows in chunks of about 4 MiB, each row on its
+own, so a score does not depend on the other rows. A pool of 1,048,576 float32 components or more (about 4 MiB of vectors)
+is scored in a worker thread, off the event loop; a smaller one is scored inline, as before. A search over 10,000
+vectors of 384 dimensions peaked at 79.6 MB above its start before the change and 28.6 MB after, against 15.4 MB of
+embeddings.
+
+**What you see.** Scores agree with 0.7.2's to within 1e-12. Ids and order are the same as in 0.7.2 wherever distinct
+scores are at least 1e-9 apart and the `threshold` is at least 1e-9 from every score; a row within rounding of the
+`threshold` is kept or dropped by its new score, and equal scores of different vectors are exempt. Rows with identical
+vectors now score identically and break their tie by id; rows that tied in 0.7.2 with different vectors can now differ
+in the last digit, so their order, and which of them a `top_k` or a `threshold` keeps, can change. See [Performance](performance.md#the-brute-force-ceiling-and-how-to-pass-it).
+
 ### 0.7.1 -> 0.7.2
 
 A patch release: no schema change (`user_version` unchanged), safe to roll across workers.

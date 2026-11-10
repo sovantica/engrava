@@ -77,7 +77,7 @@
         "to_thought_id": "garden-1",
         "valid_from": null,
         "valid_until": null,
-        "weight": 0.4969456716075533
+        "weight": 0.4969456716075532
       },
       {
         "created_cycle": 10,
@@ -784,7 +784,7 @@
         "to_thought_id": "garden-1",
         "valid_from": null,
         "valid_until": null,
-        "weight": 0.4969456716075533
+        "weight": 0.4969456716075532
       },
       {
         "created_cycle": 10,

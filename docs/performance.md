@@ -60,6 +60,19 @@ query-less window instead (see [search.md](search.md#graceful-degradation)).
 This is simple and dependency-free. Latency grows with the eligible embedding population;
 measure your own workload's latency and switch when it exceeds your budget.
 
+The scan holds about one copy of the eligible embeddings per query, plus a bounded
+working set, not several copies: it scores the rows in chunks. A
+scoring pass over a large pool, 1,048,576 float32 components (about 4 MiB of
+vectors) or more, runs in a worker thread, so it does not hold the event loop
+while it computes; a smaller pool is scored inline. Each row is scored on its own,
+so a score does not depend on the other rows or on the chunk size. Scores agree
+with 0.7.2's to within 1e-12. Ids and order are the same as in 0.7.2 wherever
+distinct scores are at least 1e-9 apart and the threshold is at least 1e-9 from
+every score; a row within rounding of the threshold is kept or dropped by its new
+score, and equal scores of different vectors are exempt. Rows with identical
+vectors now score identically and break their tie by id, and rows that tied in
+0.7.2 with different vectors can now differ in the last digit.
+
 The fix is the **sqlite-vec** backend, which stores vectors in a dedicated,
 compact `vec0` virtual table. In the pinned `sqlite-vec` 0.1.x line a `vec0`
 query is still an **exhaustive k-nearest-neighbour scan** (not an approximate or

@@ -14,6 +14,7 @@ schema migrator.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import logging
 import math
@@ -59,6 +60,58 @@ if TYPE_CHECKING:
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
 logger = logging.getLogger(CORE_LOGGER_NAME)
+
+# The exact vector arm scores the fetched rows in chunks whose float64 form is
+# about this many bytes, so the scoring working set is one fixed chunk and not a
+# multiple of the corpus.
+_SCORE_CHUNK_BYTES = 4 * 1024 * 1024
+
+# A scoring pass over at least this many float32 components (about 4 MiB of
+# vectors) runs in a worker thread so it does not hold the event loop.
+_SCORE_THREAD_COMPONENTS = 2**20
+
+
+def _score_rows_chunked(
+    blobs: Sequence[bytes],
+    dimension: int,
+    query_arr: npt.NDArray[np.float64],
+    q_norm: float,
+) -> npt.NDArray[np.float64]:
+    """Return the cosine similarity of every blob row to the query, one chunk at a time.
+
+    Each row is decoded as native ``float32``, widened to ``float64`` and scored
+    with an elementwise product and a sum along that row only (no BLAS matrix
+    product and no fused reduction, whose summation order can change with the
+    dimension), so a row's score does not depend on the other rows or on the
+    chunk size. A row with a zero norm scores ``0.0``.
+    Pure computation: nothing here touches a connection, so it can run in a
+    worker thread.
+
+    Args:
+        blobs: One ``dimension * 4``-byte native-endian ``float32`` blob per row.
+        dimension: Components per row, at least 1.
+        query_arr: The query as a ``float64`` vector of ``dimension`` components.
+        q_norm: The query's norm, positive.
+
+    Returns:
+        One ``float64`` score per blob, in blob order.
+
+    """
+    count = len(blobs)
+    scores = np.empty(count, dtype=np.float64)
+    chunk_rows = max(1, _SCORE_CHUNK_BYTES // (dimension * 8))
+    for start in range(0, count, chunk_rows):
+        stop = min(start + chunk_rows, count)
+        chunk = (
+            np.frombuffer(b"".join(blobs[start:stop]), dtype=np.float32)
+            .reshape(stop - start, dimension)
+            .astype(np.float64)
+        )
+        norms = np.sqrt((chunk * chunk).sum(axis=1))
+        dot_products = (chunk * query_arr).sum(axis=1)
+        safe_norms = np.where(norms > 0.0, norms, 1.0)
+        scores[start:stop] = np.where(norms > 0.0, dot_products / (safe_norms * q_norm), 0.0)
+    return scores
 
 
 def _query_vector_is_degenerate(query_vector: list[float]) -> bool:
@@ -667,16 +720,13 @@ class RetrievalEngine:
             return []
 
         owner_ids = [str(row["owner_id"]) for row in rows]
-        # Batch-decode every blob with a single ``np.frombuffer`` instead of a
-        # per-row ``struct.unpack`` + ``list()``. The dtype is **native-endian**
-        # ``np.float32`` — the exact byte layout ``store_embedding`` writes with
-        # native ``struct.pack(f"{dim}f", …)`` — so the decode is bit-identical
-        # to the per-row ``struct.unpack(f"{dim}f", …)`` decode below on every
-        # platform (both use the host byte order). When the rows agree on
-        # ``dimension``, the blobs are joined and viewed as one
-        # ``(n, dimension)`` matrix in a single decode. If a blob is
-        # missing/short (a corrupt or truncated row), the fast path is
-        # abandoned for that per-row decode.
+        # The dtype is **native-endian** ``np.float32`` (the exact byte layout
+        # ``store_embedding`` writes with native ``struct.pack(f"{dim}f", ...)``),
+        # so a decode is bit-identical to the per-row ``struct.unpack`` decode
+        # below on every platform. When the rows agree on ``dimension`` and every
+        # blob has its full length, they are decoded and scored chunk by chunk. If
+        # a blob is missing/short (a corrupt or truncated row) or a row has
+        # another dimension, the per-row decode below raises.
         first_dimension = int(rows[0]["dimension"])
         if len(query_vector) != first_dimension:
             # Typed rejection instead of an opaque numpy ``matmul`` ValueError.
@@ -697,28 +747,30 @@ class RetrievalEngine:
             int(row["dimension"]) == first_dimension and len(blob) == expected_bytes
             for row, blob in zip(rows, blobs, strict=True)
         )
-        matrix: npt.NDArray[np.float64]
+        scores: npt.NDArray[np.float64]
         if uniform:
-            # Decode as native float32 (bit-identical to the stored bytes), then
-            # widen to float64 so the norm/dot arithmetic below runs at exactly
-            # the same precision as the per-row path below (which builds a
-            # float64 matrix). ``frombuffer`` returns a read-only view;
-            # ``astype`` produces the writable float64 copy the reduction expects.
-            matrix = (
-                np.frombuffer(b"".join(blobs), dtype=np.float32)
-                .reshape(len(rows), first_dimension)
-                .astype(np.float64)
-            )
+            # Decode and score in bounded chunks (``_score_rows_chunked``): no
+            # joined byte string and no float64 matrix of the whole pool. A large
+            # pool is scored in a worker thread so it does not hold the event
+            # loop; the thread only computes, it never touches the connection.
+            if len(rows) * first_dimension >= _SCORE_THREAD_COMPONENTS:
+                scores = await asyncio.to_thread(
+                    _score_rows_chunked, blobs, first_dimension, query_arr, q_norm
+                )
+            else:
+                scores = _score_rows_chunked(blobs, first_dimension, query_arr, q_norm)
         else:
+            # A missing or short blob, or a row of another dimension: every such
+            # input ends in an exception here (``struct.error`` or ``ValueError``).
             vectors: list[list[float]] = [
                 list(struct.unpack(f"{int(row['dimension'])}f", blob))
                 for row, blob in zip(rows, blobs, strict=True)
             ]
             matrix = np.asarray(vectors, dtype=np.float64)
-        norms = np.linalg.norm(matrix, axis=1)
-        dot_products = matrix @ query_arr
-        safe_norms = np.where(norms > 0.0, norms, 1.0)
-        scores = np.where(norms > 0.0, dot_products / (safe_norms * q_norm), 0.0)
+            norms = np.linalg.norm(matrix, axis=1)
+            dot_products = matrix @ query_arr
+            safe_norms = np.where(norms > 0.0, norms, 1.0)
+            scores = np.where(norms > 0.0, dot_products / (safe_norms * q_norm), 0.0)
 
         # Cosine over all eligible rows is complete; threshold, order and cut to
         # top-k in the deterministic total order, without sorting the rows that
