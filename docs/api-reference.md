@@ -222,7 +222,7 @@ stored = await store.create_thought(record)
 ```python
 from engrava import LifecycleStatus
 
-# Archive, then restore — a lossless round-trip.
+# Archive, then restore - a lossless round-trip.
 await store.update_thought(stored.thought_id, lifecycle_status=LifecycleStatus.ARCHIVED)
 restored = await store.restore_thought(stored.thought_id, current_cycle=42)
 assert restored.lifecycle_status is LifecycleStatus.ACTIVE
@@ -454,14 +454,14 @@ for thought_id in member_ids:
     if source is not None:
         print(source.essence)
 
-# Detect an orphaned cluster — every source archived/gone:
+# Detect an orphaned cluster - every source archived/gone:
 statuses = await store.consolidated_source_statuses(reflection_id)
 is_orphaned = bool(statuses) and all(s != "ACTIVE" for s in statuses)
 
 # Reverse direction: which REFLECTIONs summarise this source?
 parents = await store.reflections_consolidated_from(member_ids[0])
 
-# Exact-source existence check (e.g. dreaming's idempotency guard — a REFLECTION's
+# Exact-source existence check (e.g. dreaming's idempotency guard - a REFLECTION's
 # source is "dreaming:<cluster_hash>", so match the full value, not a prefix):
 exists = await store.thought_exists_by_source(
     source="dreaming:abc123def4567890", thought_type_value="REFLECTION"

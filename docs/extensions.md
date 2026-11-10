@@ -29,7 +29,7 @@ class MyHooks(EngravaHooksProtocol):
     async def score_function(
         self, thought: ThoughtRecord, context: ScoringContext
     ) -> float:
-        """Custom relevance score (reserved — not currently called by core)."""
+        """Custom relevance score (reserved - not currently called by core)."""
         return thought.confidence or 0.5
 
     async def decay_function(
@@ -39,7 +39,7 @@ class MyHooks(EngravaHooksProtocol):
         return 1.0
 
     def mindql_extension_registry(self) -> dict[str, MindQLExtension]:
-        """Reserved — not called by core, and not how MindQL verbs are wired."""
+        """Reserved - not called by core, and not how MindQL verbs are wired."""
         return {}
 ```
 
@@ -109,7 +109,7 @@ from engrava import MindQLExtension, ReadOnlyAccessor
 
 async def _handle_stats(
     db: ReadOnlyAccessor,
-    args: list[str],  # noqa: ARG001 — STATS takes no args
+    args: list[str],  # noqa: ARG001 - STATS takes no args
 ) -> list[dict[str, object]]:
     cursor = await db.execute(
         "SELECT thought_type, COUNT(*) AS n FROM thought GROUP BY thought_type"
@@ -179,7 +179,7 @@ from engrava import Priority
 
 
 class ImportanceSignal:
-    """Custom scoring signal — must be callable as (thought, ctx) -> float."""
+    """Custom scoring signal - must be callable as (thought, ctx) -> float."""
 
     def __call__(self, thought: ThoughtRecord, ctx: DreamingContext) -> float:
         if thought.priority == Priority.P1:
@@ -250,7 +250,7 @@ Relative paths in `schema_migrations` are resolved in this order:
 from pathlib import Path
 from engrava import ExtensionManifest
 
-# Default (importlib.resources — recommended for distributed packages)
+# Default (importlib.resources - recommended for distributed packages)
 manifest = ExtensionManifest(
     name="my-plugin",
     version="1.0.0",

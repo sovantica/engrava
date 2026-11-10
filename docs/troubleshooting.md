@@ -52,7 +52,7 @@ ValueError: 'INSIGHT' is not a valid ThoughtType
 from engrava import ThoughtType
 
 ThoughtType.BELIEF  # preferred
-ThoughtType("BELIEF")  # also valid — must match a real member
+ThoughtType("BELIEF")  # also valid - must match a real member
 ```
 
 See [Core Concepts](concepts.md) for the full taxonomy and when to use each type.
@@ -316,7 +316,7 @@ from engrava import ReferentialIntegrityError
 try:
     await store.create_edge(edge)
 except ReferentialIntegrityError:
-    ...  # one endpoint is missing — create the thought, then retry
+    ...  # one endpoint is missing - create the thought, then retry
 ```
 
 ## Still stuck?

@@ -462,7 +462,7 @@ result = await store.search_hybrid(
     ),
 )
 
-# "Public, or mine" — admit public rows plus rows this user owns:
+# "Public, or mine" - admit public rows plus rows this user owns:
 result = await store.recall(
     "deployment runbook",
     top_k=10,
@@ -667,7 +667,7 @@ result = await store.recall(
     collapse_key="$.turn_id",            # a single metadata path
 )
 
-# Composite unit key — rows share a unit only if ALL components are equal:
+# Composite unit key - rows share a unit only if ALL components are equal:
 result = await store.search_hybrid(
     "rollout decision",
     top_k=10,
@@ -759,7 +759,7 @@ chunk.
 ```python
 from engrava.domain.models.filters import FieldOp, FieldPredicate, MetadataFilter
 
-# 1. Retrieve as usual — collapse dedupes fragments; distinct units backfill.
+# 1. Retrieve as usual - collapse dedupes fragments; distinct units backfill.
 result = await store.search_hybrid(
     "what did the assistant explain about retries?",
     top_k=20,
@@ -774,7 +774,7 @@ async def assemble_unit(query: str, thought_id: str) -> str:
     seed = await store.get_thought(thought_id)
     assert seed is not None
     unit = await store.recall(
-        query,                       # any query — the filter selects the unit
+        query,                       # any query - the filter selects the unit
         top_k=100,                   # generous, to cover the unit's chunk count
         filters=MetadataFilter([
             FieldPredicate("$.session_id", FieldOp.EQ, seed.metadata["session_id"]),
@@ -838,14 +838,14 @@ raise it above `1.0` for a modest upranking so high-level abstractions
 surface for broad queries without dominating narrow ones.
 
 ```python
-# Stronger boost — reflections rank near the top for broad queries
+# Stronger boost - reflections rank near the top for broad queries
 result = await store.search_hybrid(
     "patterns in memory",
     query_vector=embedding,
     reflection_boost=1.5,
 )
 
-# Disable boost — reflections compete on equal footing
+# Disable boost - reflections compete on equal footing
 result = await store.search_hybrid(
     "specific fact",
     query_vector=embedding,

@@ -106,7 +106,7 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str, str], ...] = (
         "Short summary (1-200 chars)",
         "19231062848328ba",
     ),  # create_thought -> record
-    ("docs/api-reference.md", "a lossless round-trip", "ee575e2c45b1630c"),  # restore_thought
+    ("docs/api-reference.md", "a lossless round-trip", "94a6c30c4342138b"),  # restore_thought
     (
         "docs/api-reference.md",
         'retrieval_query="remote work trade-offs"',
@@ -169,7 +169,7 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str, str], ...] = (
     (
         "docs/audit-trail.md",
         "Tampering or corruption detected at sequence",
-        "bfae9406e887c5ae",
+        "81c8d7f048a86226",
     ),  # verify_journal
     (
         "docs/audit-trail.md",
@@ -202,14 +202,14 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str, str], ...] = (
         "3a9996fe826ca088",
     ),  # hooks protocol + score
     # extensions.md
-    ("docs/extensions.md", "def mindql_extension_registry", "5a2511106c6129ed"),  # MyHooks protocol
+    ("docs/extensions.md", "def mindql_extension_registry", "1b11b930bc5f7993"),  # MyHooks protocol
     (
         "docs/extensions.md",
         "STATS_COMMAND = MindQLExtension",
-        "e2ba19f33cd7a60c",
+        "c80fbcc1b78b3c35",
     ),  # custom command end-to-end
     ("docs/extensions.md", "candidates_limit=100", "f2ffe4266a4de9ee"),  # DreamingExtension run
-    ("docs/extensions.md", "class ImportanceSignal:", "942228b6b7344d83"),  # custom signal
+    ("docs/extensions.md", "class ImportanceSignal:", "03560d65afcb9bcb"),  # custom signal
     # guides/embeddings.md
     ("docs/guides/embeddings.md", "query_prefix=", "8e4b3e157044efb2"),  # asymmetric role prefixes
     # guides/migrating-from-other-memory.md
@@ -239,19 +239,19 @@ BEHAVIOUR_BLOCKS: tuple[tuple[str, str, str], ...] = (
     ),  # percept/utterance/thought
     # search.md
     ("docs/search.md", "priority_weight=0.05", "e6d8ea902b4206ea"),  # all weight params
-    ("docs/search.md", "deployment runbook", "756b3418f67a4c9f"),  # filters + visibility
-    ("docs/search.md", "Composite unit key", "86a74c0a6506a8c5"),  # composite collapse
+    ("docs/search.md", "deployment runbook", "3cc69916787528b9"),  # filters + visibility
+    ("docs/search.md", "Composite unit key", "3d43ef14aa4c8354"),  # composite collapse
     (
         "docs/search.md",
         "Keep up to 2 rows of each unit",
         "4da1ffd6bd90707a",
     ),  # collapse_max_per_unit
     # troubleshooting.md
-    ("docs/troubleshooting.md", 'ThoughtType("BELIEF")', "400e38fab91741ba"),  # enum member access
+    ("docs/troubleshooting.md", 'ThoughtType("BELIEF")', "9eb2ac78c23a9849"),  # enum member access
     (
         "docs/troubleshooting.md",
         "one endpoint is missing",
-        "91acb62c1db3c084",
+        "778eacea21891095",
     ),  # ReferentialIntegrityError
 )
 
@@ -280,7 +280,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "consolidated_member_ids(reflection_id)",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined reflection_id; illustrative reflection-graph traversal",
-        "b91acc832aa414ed",
+        "a59772a7f45251c9",
     ),
     (
         "docs/api-reference.md",
@@ -384,7 +384,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "RECENT_COMMAND = MindQLExtension",
         CompileOnlyReason.DEFINITION_ONLY,
         "handler + command definition only; execution asserted via the STATS test",
-        "c62f19a95ca3992c",
+        "439be595a68ae592",
     ),
     (
         "docs/extension-hooks.md",
@@ -453,7 +453,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "cycle += 1",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "illustrative loop skeleton (undefined running)",
-        "0400d3028a19661e",
+        "9d7e81f8b059b9a9",
     ),
     (
         "docs/guides/agent-memory.md",
@@ -481,10 +481,10 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
     ),
     (
         "docs/guides/embeddings.md",
-        "required — no auto-embed here",
+        "required - no auto-embed here",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a real provider + store; search_similar asserted in the quickstart test",
-        "be0e2ec214812858",
+        "23b7c53970e4ca13",
     ),
     (
         "docs/known-limitations.md",
@@ -527,7 +527,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "Store an embedding for an existing thought",
         CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
         "loads a real ST model (offline in CI); asserted in the quickstart search test",
-        "ef3ef9bbe1ed4fe4",
+        "a175292e103b51fa",
     ),
     (
         "docs/recipes/index.md",
@@ -579,7 +579,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         "reflections rank near the top for broad queries",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding; reflection_boost default in config-defaults test",
-        "dfecf26870da8de0",
+        "43afb43dbf037d90",
     ),
     (
         "docs/search.md",

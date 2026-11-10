@@ -320,7 +320,7 @@ from engrava import OpenAICompatibleProvider
 provider = OpenAICompatibleProvider(
     model_name="text-embedding-3-small",   # this is the default
     base_url="https://api.openai.com/v1",  # default; point at any compatible API
-    api_key=os.environ["OPENAI_API_KEY"],  # or omit — falls back to $OPENAI_API_KEY
+    api_key=os.environ["OPENAI_API_KEY"],  # or omit - falls back to $OPENAI_API_KEY
 )
 ```
 
@@ -405,7 +405,7 @@ from engrava import HuggingFaceProvider
 
 provider = HuggingFaceProvider(
     model_name="sentence-transformers/all-MiniLM-L12-v2",  # default
-    api_key=os.environ["HF_TOKEN"],   # or omit — falls back to $HF_TOKEN
+    api_key=os.environ["HF_TOKEN"],   # or omit - falls back to $HF_TOKEN
 )
 ```
 
@@ -474,7 +474,7 @@ required argument. It does not accept query text, so there is nothing for it to
 auto-embed: you must embed the query yourself first.
 
 ```python
-query_vec = await provider.embed("trips to Japan")   # required — no auto-embed here
+query_vec = await provider.embed("trips to Japan")   # required - no auto-embed here
 result = await store.search_similar(query_vec, top_k=5)
 ```
 

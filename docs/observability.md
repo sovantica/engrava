@@ -260,7 +260,7 @@ queries the database (independent of the metrics setting):
 ```python
 async def healthcheck(store) -> bool:
     try:
-        await store.count_thoughts()  # issues SQL — confirms DB + schema are readable
+        await store.count_thoughts()  # issues SQL - confirms DB + schema are readable
     except Exception:
         return False
     return True

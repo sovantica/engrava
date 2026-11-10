@@ -606,7 +606,7 @@ raises `ConfigError` naming the signal and the value; `0` is accepted.
 
 ```yaml
 hygiene_policy:
-  enabled: false                 # OFF by default — the whole loop is opt-in
+  enabled: false                 # OFF by default - the whole loop is opt-in
   eviction_threshold: 0.20
   protected_priorities: ["P1"]
   signal_weights:

@@ -81,7 +81,7 @@ is the closest analogue to a managed hybrid search:
 # before (illustrative):
 #   hits = memory.search("what theme does the user like?", user_id="u1")
 
-# after (engrava) — scope the ranked path with a metadata filter:
+# after (engrava) - scope the ranked path with a metadata filter:
 from engrava import FieldOp, FieldPredicate, MetadataFilter
 
 result = await store.search_hybrid(
@@ -329,7 +329,7 @@ result = await store.search_hybrid(
     filters=MetadataFilter([FieldPredicate("$.user_id", FieldOp.EQ, "u1")]),
 )
 
-# "Public, or mine" — admit public rows plus rows this user owns:
+# "Public, or mine" - admit public rows plus rows this user owns:
 result = await store.recall(
     "dark mode",
     top_k=5,

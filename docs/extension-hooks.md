@@ -474,7 +474,7 @@ from engrava.mindql.executor import ReadOnlyAccessor
 
 async def _recent_handler(
     db: ReadOnlyAccessor,
-    args: list[str],  # noqa: ARG001 — this command takes no args
+    args: list[str],  # noqa: ARG001 - this command takes no args
 ) -> list[dict[str, object]]:
     """Return the 100 most recently updated thoughts."""
     cursor = await db.execute(

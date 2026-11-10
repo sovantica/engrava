@@ -201,7 +201,7 @@ consolidation:
 ```python
 cycle = 0
 while running:
-    ...                  # steps 1–5 use `cycle`
+    ...                  # steps 1-5 use `cycle`
     cycle += 1
 ```
 

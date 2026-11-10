@@ -229,7 +229,7 @@ ways to run it, all backed by the same walk:
 ```python
 result = await store.verify_journal()
 if result.valid:
-    print(f"Chain OK — {result.entries_checked} entries verified.")
+    print(f"Chain OK - {result.entries_checked} entries verified.")
 else:
     print(
         f"Tampering or corruption detected at sequence "

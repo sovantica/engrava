@@ -1175,7 +1175,7 @@ assert len(manifest.schema_migrations) == 2
     PromotedBlock(
         path="docs/extensions.md",
         anchor="package_root override (test fixtures)",
-        digest="9dbe5982a87a5cc6",
+        digest="51b966f8b743518f",
         shape=Shape.CONSTRUCTION_ONLY,
         covers=(
             "constructs the ExtensionManifest in each of the three documented forms, the "
@@ -1450,7 +1450,7 @@ assert SentenceTransformerProvider().model_name == "all-MiniLM-L12-v2"
     PromotedBlock(
         path="docs/guides/embeddings.md",
         anchor="point at any compatible API",
-        digest="e7d0956a45941534",
+        digest="2be91c77e559cdae",
         shape=Shape.CONSTRUCTION_ONLY,
         covers=(
             "constructs the provider with the documented arguments and a dummy key from the "
@@ -1505,7 +1505,7 @@ assert provider._base_url == default._base_url == "http://localhost:11434"
     PromotedBlock(
         path="docs/guides/embeddings.md",
         anchor="HuggingFaceProvider(",
-        digest="8c60e7941a94dcfd",
+        digest="f6f675a16d01ebbf",
         shape=Shape.CONSTRUCTION_ONLY,
         covers=(
             "constructs the hosted provider with the documented arguments and a dummy token "
