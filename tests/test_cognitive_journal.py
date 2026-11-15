@@ -287,12 +287,14 @@ class TestJournalWriterAppend:
 
     async def test_entry_hash_matches_recomputed(self, writer: JournalWriter) -> None:
         entry = await writer.append("INSERT_THOUGHT", "t-001", {"before": None, "after": {"a": 1}})
-        recomputed = JournalWriter.compute_hash(
-            entry.sequence_number,
-            entry.mutation_type,
-            entry.target_id,
-            entry.delta,
-            entry.parent_hash,
+        recomputed = JournalWriter.compute_entry_hash(
+            sequence_number=entry.sequence_number,
+            entry_id=entry.entry_id,
+            mutation_type=entry.mutation_type,
+            target_id=entry.target_id,
+            delta_text=json.dumps(entry.delta, sort_keys=True),
+            parent_hash=entry.parent_hash,
+            created_at=entry.created_at,
         )
         assert entry.entry_hash == recomputed
 

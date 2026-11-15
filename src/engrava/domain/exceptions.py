@@ -1429,7 +1429,7 @@ class DedupLockReentryError(EngravaError):
 
 
 class CorruptRecordError(EngravaError):
-    """Raised when a stored thought or edge cannot be turned into its record.
+    """Raised when a stored thought, edge or journal entry cannot be turned into its record.
 
     A stored ``metadata_json`` or ``provenance`` that SQLite accepts but engrava
     cannot decode (invalid UTF-8, JSON that is not an object, a nested array, an
@@ -1441,19 +1441,27 @@ class CorruptRecordError(EngravaError):
     ``update_edge`` that replaces every damaged column, ``delete_thought``,
     ``delete_edge``), before the call writes anything.
 
+    A journal entry that cannot be read (a text column that is not valid text in
+    the database encoding or holds a BLOB, a ``delta`` that is not JSON) is the
+    same kind of damage: ``get_entries`` raises this error for it with
+    ``record_kind="journal_entry"``, while ``verify_journal`` reports it as a failed
+    verification instead of raising.
+
     **The message is safe by construction.** It is a fixed template of the fields
     below; the stored text, a driver label and the original exception never enter
     it, and the original exception is attached neither as ``__cause__`` nor as
     ``__context__``.
 
     Args:
-        record_kind: ``"thought"`` or ``"edge"``, or ``None`` when a raw reader
-            (MindQL) cannot tell which table the undecodable value came from.
-        record_id: The id of the stored row, or ``None`` when it is not known.
-        columns: The damaged payload columns (``"metadata_json"``,
-            ``"provenance"``), or an empty tuple when they are not known. For a
-            row the store read, ``cause_types[i]`` is the failure of
-            ``columns[i]``.
+        record_kind: ``"thought"``, ``"edge"`` or ``"journal_entry"``, or ``None``
+            when a raw reader (MindQL) cannot tell which table the undecodable
+            value came from.
+        record_id: The id of the stored row, or ``None`` when it is not known (a
+            journal entry whose ``entry_id`` is itself unreadable).
+        columns: The damaged columns (``"metadata_json"``, ``"provenance"``; for a
+            journal entry any of its columns, in table order), or an empty tuple
+            when they are not known. For a row the store read,
+            ``cause_types[i]`` is the failure of ``columns[i]``.
         cause_types: The type names of the decoding failures (for example
             ``"UnicodeDecodeError"`` or ``"ValidationError"``). Names only,
             never a message.
@@ -1474,13 +1482,13 @@ column metadata_json holds a payload that cannot be decoded (ValidationError)
 
     def __init__(
         self,
-        record_kind: Literal["thought", "edge"] | None,
+        record_kind: Literal["thought", "edge", "journal_entry"] | None,
         record_id: str | None,
         columns: tuple[str, ...] = (),
         cause_types: tuple[str, ...] = (),
         repair_blocked: bool = False,  # noqa: FBT001, FBT002 -- part of the published positional signature
     ) -> None:
-        self.record_kind: Literal["thought", "edge"] | None = record_kind
+        self.record_kind: Literal["thought", "edge", "journal_entry"] | None = record_kind
         self.record_id = record_id
         self.columns = tuple(columns)
         self.cause_types = tuple(cause_types)

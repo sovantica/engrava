@@ -2270,16 +2270,24 @@ class SqliteEngravaCore:
         Detecting a missing tail needs an external high-water-mark and is out of
         scope here. Mid-chain tampering, deletion, and reordering are all caught.
 
-        It also verifies **ordering and content, not timestamps**: neither
-        ``created_at`` nor ``entry_id`` is in the hash preimage, so a journal with
-        every timestamp rewritten verifies exactly like an untouched one — and a
-        timestamp moved across a ``journal.get_entries(since=...)`` bound leaves
-        or enters that window, which filters on the same uncovered column.
+        An entry written by 0.8.0 or later (the second hash format) is bound in every
+        column: ``entry_id`` and ``created_at`` included, the field boundaries
+        encoded, the stored ``delta`` text bound. An entry written before 0.8.0
+        verifies as it did (the first format, whose limits are in
+        :meth:`JournalWriter.compute_hash`) and is counted in
+        ``legacy_entries``. A ``journal.get_entries(since=...)`` window still
+        filters on the stored timestamps without checking a hash, so verify first.
+
+        A row the walk cannot read (a text column that is not text or does not
+        decode, a ``delta`` that is not JSON) is a failed verification at that
+        row's sequence, never an exception.
 
         Returns:
-            A :class:`JournalIntegrityResult` describing chain validity —
-            ``valid`` plus ``entries_checked``, and on a break the
-            ``first_invalid_sequence`` and ``error_message``.
+            A :class:`JournalIntegrityResult` describing chain validity:
+            ``valid`` plus ``entries_checked`` and ``legacy_entries``, and on a
+            break the ``first_invalid_sequence`` and ``error_message``. A failed
+            result can carry ``entries_checked=0`` (a ``sequence_number`` that is
+            not an integer): read ``valid`` first.
 
         Examples:
             >>> result = await store.verify_journal()  # doctest: +SKIP

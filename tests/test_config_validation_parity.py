@@ -1094,6 +1094,15 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.infrastructure.sqlite.extension_migrations._PreparedMigration": "a migration to run",
     "engrava.infrastructure.sqlite.hygiene.EvictionReason": "why one thought was evicted",
     "engrava.infrastructure.sqlite.hygiene.HygieneResult": "the outcome of a hygiene run",
+    "engrava.infrastructure.sqlite.journal_writer._StoredRow": (
+        "one journal row, read and decoded for a verification or a query"
+    ),
+    "engrava.infrastructure.sqlite.journal_writer._UnreadableRow": (
+        "a journal row that cannot be read: its unreadable columns and failure types"
+    ),
+    "engrava.infrastructure.sqlite.journal_writer._Walk": (
+        "what one journal verification carries from entry to entry"
+    ),
     "engrava.infrastructure.sqlite.vector_sqlite_vec._MirrorWindow": (
         "the changes one write unit mirrored into the sqlite-vec index so far, not settings"
     ),

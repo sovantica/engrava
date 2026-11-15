@@ -46,7 +46,7 @@
       "verify"
     ],
     "exit_code": 0,
-    "output": "{\n  \"valid\": true,\n  \"entries_checked\": 3,\n  \"first_invalid_sequence\": null,\n  \"error_message\": null\n}\n"
+    "output": "{\n  \"valid\": true,\n  \"entries_checked\": 3,\n  \"first_invalid_sequence\": null,\n  \"error_message\": null,\n  \"legacy_entries\": 0\n}\n"
   },
   {
     "args": [

@@ -15,7 +15,7 @@ Engrava does not make every write idempotent.
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` catches it too | Refresh the edge id (list the thought's edges again) | No |
-| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that would change the row other than a repair, before that call writes anything. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
+| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file), or a journal entry has a column `journal.get_entries()` cannot read (`record_kind` is then `"journal_entry"`; `verify_journal()` reports the same row as a failed verification and does not raise). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that would change the row other than a repair, before that call writes anything. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
@@ -235,11 +235,22 @@ a value a record cannot (a nested array, an integer past Python's digit limit, n
 embedded NUL), or, for `provenance`, is not a provenance object. Any other failure on a row (an unknown enum value, a bad
 cycle) is not this error.
 
-`CorruptRecordError` (a plain `EngravaError`, not a `ValueError`) carries `record_kind` (`"thought"` or `"edge"`),
-`record_id`, `columns` (the damaged payload columns) and `cause_types` (the type names of the decoding failures, for
+`CorruptRecordError` (a plain `EngravaError`, not a `ValueError`) carries `record_kind` (`"thought"`, `"edge"` or
+`"journal_entry"`), `record_id`, `columns` (the damaged payload columns) and `cause_types` (the type names of the decoding failures, for
 example `"UnicodeDecodeError"` or `"ValidationError"`). Its message is a fixed template of those fields. **The stored text
 never enters the error, a log record or a journal entry**, and the original exception is attached neither as `__cause__`
 nor as `__context__`, because a decoder's message can quote the value.
+
+**A damaged journal row.** `journal.get_entries()` raises the same error, with `record_kind="journal_entry"`,
+for a row it cannot read: a text column that is not valid text in the database encoding or holds a BLOB, a
+`delta` that is not JSON (an integer past Python's digit limit and nesting past the recursion limit count), or a
+`sequence_number` that is not an integer. `record_id` is the entry's id (`None` when the id is the unreadable
+column) and `columns` are the unreadable columns in table order. `verify_journal()` and `engrava verify` do not
+raise for such a row: they report `valid=False`, at that row's sequence, naming the column. A `sequence_number`
+that is not an integer anywhere in the journal is found before any row is read: the result is `valid=False` with
+`entries_checked=0` and no `first_invalid_sequence`, so read `valid` before the count. A journaled write needs the
+last entry's `sequence_number` and `entry_hash` to link the new entry; when either cannot be read, the write raises
+this error for that entry and writes nothing. See [Audit Trail](audit-trail.md#verifying-integrity).
 
 **Calls that refuse a damaged record**, before they write anything:
 

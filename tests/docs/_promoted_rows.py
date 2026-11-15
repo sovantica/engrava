@@ -717,6 +717,44 @@ assert printed[0][0].startswith("broken at sequence 1: "), printed
         },
     ),
     PromotedBlock(
+        path="docs/audit-trail.md",
+        anchor="ensure_ascii=True",
+        digest="218d31beb1b211b3",
+        shape=Shape.EXERCISED,
+        covers=(
+            "the block's own asserts show the written-out preimage, its SHA-256 and the library's "
+            "compute_entry_hash agree; the row then shows that a changed column, text moved across "
+            "two fields, and an empty target_id or parent_hash each change the hash, and that the "
+            "older hash gives one value to the two spellings of a moved boundary"
+        ),
+        checks="""
+fields = dict(
+    sequence_number=1,
+    entry_id="0b1f5e0a-7c4d-4a53-9a30-2f6f4f7d8c11",
+    mutation_type="INSERT_THOUGHT",
+    target_id="t1|part",
+    delta_text='{"after":{"essence":"a"},"before":null}',
+    parent_hash=None,
+    created_at="2026-01-01T00:00:00+00:00",
+)
+assert JournalWriter.compute_entry_hash(**fields) == digest
+for column, value in (
+    ("entry_id", "forged"),
+    ("created_at", "1999-01-01T00:00:00+00:00"),
+    ("delta_text", '{"after": {"essence": "a"}, "before": null}'),
+    ("target_id", ""),
+    ("parent_hash", ""),
+):
+    assert JournalWriter.compute_entry_hash(**dict(fields, **{column: value})) != digest, column
+moved = dict(fields, mutation_type="INSERT_THOUGHT|t1", target_id="part")
+assert JournalWriter.compute_entry_hash(**moved) != digest
+delta = {"before": None, "after": {"essence": "a"}}
+assert JournalWriter.compute_hash(
+    1, "INSERT_THOUGHT", "t1|part", delta, None
+) == JournalWriter.compute_hash(1, "INSERT_THOUGHT|t1", "part", delta, None)
+""",
+    ),
+    PromotedBlock(
         path="docs/concurrency.md",
         anchor="PRAGMA busy_timeout",
         digest="dead7f65889441f8",

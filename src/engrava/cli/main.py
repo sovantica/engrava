@@ -1128,6 +1128,13 @@ def verify(ctx: click.Context) -> None:
     verified regardless of whether journaling is currently enabled, so a
     journal recorded in an earlier session is still auditable.
 
+    Entries written before 0.8.0 use the first hash format and verify as
+    before, but their field boundaries, ``entry_id`` and ``created_at`` are
+    not bound by the hash. When there are any, the output names how many
+    (``legacy_entries`` in the JSON output). A row that cannot be read
+    (invalid text, a BLOB, a ``delta`` that is not JSON) is a failed
+    verification, not an error.
+
     Exit code is ``0`` when the chain verifies and ``1`` when it does not
     (or when the database is missing).
     """
@@ -1145,13 +1152,24 @@ def verify(ctx: click.Context) -> None:
 
             if cfg.output_format == "json":
                 click.echo(json.dumps(asdict(result), indent=2))
-            elif result.valid:
+            elif result.valid and not result.legacy_entries:
                 click.echo(f"Journal integrity OK — {result.entries_checked} entries verified.")
+            elif result.valid:
+                click.echo(
+                    f"Journal integrity OK - {result.entries_checked} entries verified, "
+                    f"{result.legacy_entries} of them in the earlier hash format "
+                    "(field boundaries, entry_id and created_at not bound)."
+                )
             else:
+                earlier = (
+                    f", {result.legacy_entries} in the earlier hash format"
+                    if result.legacy_entries
+                    else ""
+                )
                 click.echo(
                     f"Journal integrity FAILED at sequence {result.first_invalid_sequence}: "
                     f"{result.error_message} "
-                    f"({result.entries_checked} entries checked)."
+                    f"({result.entries_checked} entries checked{earlier})."
                 )
 
             if not result.valid:

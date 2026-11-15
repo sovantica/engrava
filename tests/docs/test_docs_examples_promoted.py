@@ -735,7 +735,7 @@ def _row_ids() -> list[str]:
 def test_the_rows_keep_the_shape_they_were_reviewed_with() -> None:
     """The count of exercised and of construction-only rows is pinned, so a relabel is seen."""
     shapes = Counter(row.shape for row in PROMOTED_BLOCKS)
-    assert shapes == {Shape.EXERCISED: 33, Shape.CONSTRUCTION_ONLY: 7}
+    assert shapes == {Shape.EXERCISED: 34, Shape.CONSTRUCTION_ONLY: 7}
 
 
 @pytest.mark.parametrize("row", PROMOTED_BLOCKS, ids=_row_ids())

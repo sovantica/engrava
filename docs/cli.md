@@ -247,9 +247,14 @@ engrava --db engrava.db --format json verify
 
 The exit code is **`0`** when the chain verifies, **`1`** when it does not (the
 text output names the first broken `sequence`, and the JSON output carries
-`first_invalid_sequence` / `error_message`) or when the database is missing,
+`first_invalid_sequence` / `error_message`; a `sequence_number` that is not an
+integer is reported before any row is read, with no sequence and
+`entries_checked: 0`) or when the database is missing,
 so it drops straight into a CI job, a pre-backup hook, or a monitoring check. An
-empty or absent journal verifies as valid with `entries_checked: 0`.
+empty or absent journal verifies as valid with `entries_checked: 0`. Entries
+written before 0.8.0 verify in the earlier hash format, which binds less (see
+[Audit Trail](audit-trail.md#verifying-integrity)): the text output then says how
+many there are, and the JSON output carries `legacy_entries`.
 
 Read the [Security model](audit-trail.md#security-model--guarantees) first: this
 is a keyless in-file chain, so it detects accidental corruption and naive edits,

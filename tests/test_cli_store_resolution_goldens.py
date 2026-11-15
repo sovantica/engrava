@@ -16,7 +16,8 @@ metrics snapshot's own shape version and the database's schema version apart
 spelled out in the text line), and both entries capture that. They also capture the
 storage size, which follows the page count of the schema: a schema change that adds an
 index re-records those two figures, and nothing else. This does not loosen the guarantee
-against an *unintended* change to store resolution.
+against an *unintended* change to store resolution. The JSON ``verify`` entry also carries the
+``legacy_entries`` count the verification result gained.
 """
 
 from __future__ import annotations

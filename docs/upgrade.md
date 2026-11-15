@@ -253,6 +253,21 @@ priority term, instead of first multiplying the decay by the same redistributed 
 change) only when recency is the only active signal there; with priority or graph also active it is smaller, so
 scores change, and with priority active the ranking order can change too.
 
+**Behaviour change: new journal entries are hashed over every column, and an unreadable journal row fails verification.**
+
+**Who is affected.** Anyone who recomputes journal hashes with `JournalWriter.compute_hash()` or reads the journal
+table directly, and anyone who relies on `verify_journal()` or `engrava verify` over a journal with a damaged row.
+
+**What changed.** Entries written by 0.8.0 use a second hash format: a compact JSON array of a format tag, the version
+and every column of the row, so a file edit of `entry_id`, `created_at`, a field boundary or the stored `delta` text
+now fails verification. Entries written before it keep their hashes and verify as before; nothing rewrites them and
+there is nothing to run. `JournalIntegrityResult` has a new last field, `legacy_entries`, the number of entries a walk
+accepted in the older format, and `engrava verify` names it when it is above 0. `JournalWriter.compute_hash()` is
+unchanged and computes the older hash; `JournalWriter.compute_entry_hash()` computes the new one. A journal row that
+cannot be read (invalid text, a BLOB in a text column, a `delta` that is not JSON, a `sequence_number` that is not an
+integer) is now `valid=False` instead of an exception, and `journal.get_entries()` raises `CorruptRecordError` with
+`record_kind="journal_entry"` for it. A failed result can carry `entries_checked=0`: read `valid` first.
+
 **New, additive: a metadata filter on listing, endpoint filters and paging on edges, and three column filters on
 search.**
 

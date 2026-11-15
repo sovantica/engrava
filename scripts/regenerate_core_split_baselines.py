@@ -42,7 +42,7 @@ from tests.core_split.test_journal_chain_golden_baseline import (
     _DATA_PATH as JOURNAL_CHAIN_GOLDEN_PATH,
 )
 from tests.core_split.test_journal_chain_golden_baseline import (
-    _run_scripted_sequence,
+    render_second_format_golden,
 )
 from tests.core_split.test_public_surface_snapshot import (
     _DATA_PATH as PUBLIC_SURFACE_SNAPSHOT_PATH,
@@ -61,9 +61,10 @@ from tests.test_timestamp_canonical_form import _FixedClock
 
 #: Per-file JSON serialisation, matched to how each file was first written so
 #: ``--write`` reproduces byte-identical output when nothing actually
-#: changed. ``journal_chain_golden.json`` keeps insertion order (the SELECT's
-#: own column order: ``sequence_number``, ``mutation_type``, ``target_id``,
-#: ``entry_hash``); the other two are key-sorted.
+#: changed. ``journal_chain_golden.json`` keeps insertion order (``first_format``
+#: before ``second_format``, each row in the SELECT's own column order:
+#: ``sequence_number``, ``mutation_type``, ``target_id``, ``entry_hash``); the other two
+#: are key-sorted.
 _SORT_KEYS: dict[Path, bool] = {
     PUBLIC_SURFACE_SNAPSHOT_PATH: True,
     SCHEMA_FINGERPRINT_PATH: True,
@@ -93,21 +94,24 @@ async def _render_schema_fingerprint() -> dict[str, object]:
     return {str(seed): await _fingerprint_for(seed) for seed in _SEED_VERSIONS}
 
 
-async def _render_journal_chain_golden() -> list[dict[str, object]]:
+async def _render_journal_chain_golden() -> dict[str, object]:
     """Render the journal-chain golden under the same frozen clock the test uses.
 
-    ``_run_scripted_sequence`` stamps wall-clock timestamps through
-    ``datetime.datetime``; the test freezes it with ``pytest``'s
-    ``monkeypatch``, which is not available outside a test. This swaps the
-    same way, around the same call, and restores it in a ``finally`` even if
-    the scripted run itself raises.
+    The scripted run stamps wall-clock timestamps through ``datetime.datetime``; the
+    test freezes it with ``pytest``'s ``monkeypatch``, which is not available outside a
+    test. This swaps the same way, around the same call, and restores it in a
+    ``finally`` even if the scripted run itself raises. The ``second_format`` key is
+    rendered; the ``first_format`` key is the record of the hashes the same run produced
+    before that format existed, so it is carried over from the checked-in file.
     """
+    recorded = json.loads(JOURNAL_CHAIN_GOLDEN_PATH.read_text(encoding="utf-8"))
     original_datetime = datetime.datetime
     datetime.datetime = _FixedClock  # type: ignore[misc]
     try:
-        return await _run_scripted_sequence()
+        second_format = await render_second_format_golden()
     finally:
         datetime.datetime = original_datetime  # type: ignore[misc]
+    return {"first_format": recorded["first_format"], "second_format": second_format}
 
 
 def _render_all() -> list[tuple[Path, object]]:

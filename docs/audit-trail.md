@@ -144,26 +144,87 @@ Each entry is an immutable `JournalEntry`:
 | `entry_hash` | `str` | SHA-256 of this entry's canonical content |
 | `created_at` | `str` | ISO-8601 UTC timestamp |
 
-The hash is computed over the canonical string
-`"{sequence_number}|{mutation_type}|{target_id}|{json(delta, sort_keys)}|{parent_hash}"`
-via `JournalWriter.compute_hash(...)` (a static method, exposed for callers who
-want to recompute a hash independently).
+The `entry_hash` of an entry written by 0.8.0 or later (**hash format 2**) is the lowercase hex
+SHA-256 of the UTF-8 bytes of one compact JSON array: the format tag `"engrava-journal"`, the format
+version `2`, and every column of the row but the hash itself, in this order:
+`["engrava-journal", 2, sequence_number, entry_id, mutation_type, target_id, delta, parent_hash, created_at]`,
+written with `json.dumps(..., ensure_ascii=True, separators=(",", ":"), allow_nan=False)`. `delta` there
+is the exact text stored in the `delta` column (a `json.dumps(delta, sort_keys=True)` object dump), not its
+decoded value, and `target_id` and `parent_hash` are JSON `null` when absent. Every element is a JSON
+string, an integer or `null`, so no two different rows share a preimage: no text can move across a field
+boundary, and an absent `target_id` differs from an empty one. The preimage is ASCII whatever the
+database's text encoding is, so the hash of a row is the same in all three.
+`JournalWriter.compute_entry_hash(...)` (a static method) computes it from the stored column values, for
+callers who want to recompute a hash independently. This vector pins the format, and the block asserts it:
 
-> **Entry ordering and content are tamper-evident; entry timestamps are not.**
-> Read the canonical string above for what the chain covers: `sequence_number`
-> and `parent_hash` bind each entry's position in the order, and `mutation_type`,
-> `target_id`, and `delta` bind what it says happened: change any of them
-> without recomputing the affected hashes and verification fails. `created_at`
-> and `entry_id` are **not** in the hash preimage, so rewriting them changes no
-> hash: a journal whose every `created_at` has been rewritten still verifies as
-> `valid=True`. Treat `created_at` as an informative timestamp, not as evidence
-> of when a mutation happened. This is a property of the current chain format,
-> not a bug with a cheap fix: bringing `created_at` into the preimage changes
-> the expected hash of every entry ever written, so covering it is a
-> chain-format migration or verifier-versioning decision (keeping existing
-> journals verifiable is part of the problem, not a detail after it), never a
-> one-line change. See
-> [Security model & guarantees](#security-model--guarantees).
+```python
+import hashlib
+import json
+
+from engrava import JournalWriter
+
+preimage = json.dumps(
+    [
+        "engrava-journal",
+        2,
+        1,
+        "0b1f5e0a-7c4d-4a53-9a30-2f6f4f7d8c11",
+        "INSERT_THOUGHT",
+        "t1|part",
+        '{"after":{"essence":"a"},"before":null}',
+        None,
+        "2026-01-01T00:00:00+00:00",
+    ],
+    ensure_ascii=True,
+    separators=(",", ":"),
+    allow_nan=False,
+)
+assert preimage == (
+    '["engrava-journal",2,1,"0b1f5e0a-7c4d-4a53-9a30-2f6f4f7d8c11","INSERT_THOUGHT",'
+    '"t1|part","{\\"after\\":{\\"essence\\":\\"a\\"},\\"before\\":null}",null,'
+    '"2026-01-01T00:00:00+00:00"]'
+)
+digest = hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+assert digest == "f1c6dab2db7256ee75f1b111b635a641622848ea10a357320feeaed537fb48b2"
+
+# The library computes the same value from the stored column values.
+assert digest == JournalWriter.compute_entry_hash(
+    sequence_number=1,
+    entry_id="0b1f5e0a-7c4d-4a53-9a30-2f6f4f7d8c11",
+    mutation_type="INSERT_THOUGHT",
+    target_id="t1|part",
+    delta_text='{"after":{"essence":"a"},"before":null}',
+    parent_hash=None,
+    created_at="2026-01-01T00:00:00+00:00",
+)
+```
+
+Rewriting any column of a format-2 entry, `entry_id` and `created_at` included, or rewriting the stored
+`delta` text to an equal JSON value (other whitespace, key order or escapes), fails verification at that
+entry unless the hashes from there on are recomputed.
+
+An entry written before 0.8.0 (**hash format 1**) keeps the hash it was written with. Nothing rewrites it at
+upgrade: a rehash would change every hash (and any head you recorded) and would bless whatever the file
+holds at that moment. Its hash is the canonical string
+`"{sequence_number}|{mutation_type}|{target_id}|{json(delta, sort_keys)}|{parent_hash}"` (an absent
+`target_id` or `parent_hash` written as the empty string) via `JournalWriter.compute_hash(...)`, also a
+static method. Verification still accepts such an entry, counts it in `legacy_entries`, and holds it to
+format 1's limits, which are measured, not theoretical: a file edit can move text across a field boundary
+of an entry the store wrote (the store accepts a `thought_id` that contains `|`, so
+`("INSERT_THOUGHT", "t1|part")` can be edited to `("INSERT_THOUGHT|t1", "part")` and still verify);
+`entry_id` and `created_at` are outside the hash; and the hash binds the decoded value of `delta`, not its
+stored text.
+
+> **Every column of a format-2 entry is tamper-evident. A format-1 entry's field boundaries, `entry_id`
+> and `created_at` are not.** In format 2, `sequence_number` and `parent_hash` bind an entry's position in
+> the order, and `entry_id`, `created_at`, `mutation_type`, `target_id` and the stored `delta` text bind what
+> it says and when: change any of them without recomputing the affected hashes and verification fails.
+> The three limits above hold for entries written before 0.8.0 only, and
+> `JournalIntegrityResult.legacy_entries` says how many entries a walk accepted in format 1, so a result with
+> `valid=True` and a count above `0` is to be read at that prefix's strength. A format-2 chain may follow a
+> format-1 prefix (the first new entry links to the last old one); a format-1 entry after a format-2 one
+> fails verification. Treat a format-1 entry's `created_at` as an informative timestamp, not as evidence of
+> when a mutation happened. See [Security model & guarantees](#security-model--guarantees).
 
 ## Querying history
 
@@ -191,23 +252,24 @@ deletions = await store.journal.get_entries(
 | `since` | `None` | ISO-8601 lower bound on `created_at` (inclusive), compared by instant; a value without an offset is read as UTC, and a value that cannot be read as a UTC instant raises `ValueError` |
 | `limit` | `100` | Maximum entries returned. An integer from `0` to `9223372036854775807`: `0` returns an empty list, a value outside that range raises `ValueError`, and a `bool` or a non-integer raises `TypeError`, before any query runs |
 
-> **`since=` is a convenience filter, not an audit boundary.** It compares
-> `created_at >= since`, and `created_at` is outside the hash preimage (as is
-> `entry_id`: see [the schema note above](#the-journalentry-schema)). Rewriting
-> an entry's `created_at` **across** a window's lower bound can therefore remove
-> it from **or add it to** that window while `verify_journal()` still reports
-> `valid=True`: the two effects compound instead of one catching the other. A
-> rewrite that stays inside one particular window leaves membership in that window
-> unchanged, but it still changes the timestamp `get_entries` returns to the
-> caller and may change membership under other lower bounds; because the deciding
-> column is unprotected, no `since=` result is evidence. Use `since=` to narrow a
-> report over a trusted journal; do not treat "nothing since T" as proof that
-> nothing happened since T, nor an entry's presence in the window as proof that it
-> happened after T. Chain-covered fields (`sequence_number`, `parent_hash`) are
-> what a
-> time-bounded claim has to be anchored on: record the
-> `(sequence_number, entry_hash)` you saw at T and audit forward from that
-> sequence number.
+> **`since=` is a convenience filter, not an audit boundary.** It compares `created_at >= since` on the
+> stored timestamps and checks no hash. Rewriting an entry's `created_at` **across** a window's lower bound
+> removes it from **or adds it to** that window, and the query cannot tell. A full `verify_journal()`
+> detects such an edit on a format-2 entry (its hash binds `created_at`) and cannot on a format-1 entry (see
+> [the schema note above](#the-journalentry-schema)), so verify first, and do not treat "nothing since T"
+> as proof that nothing happened since T, nor an entry's presence in the window as proof that it happened
+> after T. A rewrite that stays inside one particular window leaves membership in that window unchanged, but
+> it still changes the timestamp `get_entries` returns to the caller and may change membership under other
+> lower bounds. Use `since=` to narrow a report over a journal that has just verified; when it holds
+> format-1 entries, anchor a time-bounded claim on chain-covered fields instead: record the
+> `(sequence_number, entry_hash)` you saw at T and audit forward from that sequence number.
+
+**A row that cannot be read raises.** A text column that is not valid text in the database's encoding or
+holds a BLOB, a `delta` that is not JSON, or a `sequence_number` that is not an integer makes `get_entries`
+raise `CorruptRecordError` with `record_kind="journal_entry"`. It names `record_id` (the entry's id, or
+`None` when the id is itself the unreadable column), `columns` and `cause_types`, and never the stored text.
+`verify_journal()` reports the same row as a failed verification instead (see
+[Verifying integrity](#verifying-integrity)).
 
 ## Verifying integrity
 
@@ -243,8 +305,26 @@ else:
 | `entries_checked` | `int` | Number of entries verified |
 | `first_invalid_sequence` | `int \| None` | Sequence of the first broken entry, or `None` |
 | `error_message` | `str \| None` | Description of the first error, or `None` |
+| `legacy_entries` | `int` | How many of the entries the walk accepted were written in hash format 1 (before 0.8.0); `0` for a journal written by 0.8.0 or later |
 
 An empty journal verifies as `valid=True` with `entries_checked=0`.
+
+**How the walk reads an entry.** An entry is in format 2 when its stored hash equals
+`compute_entry_hash` over its stored row. Otherwise it is accepted as format 1 when its stored hash equals
+`compute_hash` and no format-2 entry came before it in the walk. A format-1 entry after a format-2 one fails
+with its own message, and the parent link is checked across the change of format. `valid=True` with
+`legacy_entries` above `0` means that prefix carries format 1's limits (see
+[the schema note](#the-journalentry-schema)). [`engrava verify`](cli.md#verify) names the count in its
+text output when it is above `0`, and carries `legacy_entries` in its JSON output.
+
+**An unreadable row fails the walk, and the walk never raises for what a row holds.** A text column that is
+not text (a BLOB, or NULL outside `target_id` and `parent_hash`) or does not decode in the database's text
+encoding, or a `delta` that is not JSON (an integer past Python's digit limit and nesting past the recursion
+limit count), gives `valid=False` with `first_invalid_sequence` set to that row and an `error_message` that
+names the sequence and the column, never a stored value. A `sequence_number` that is not an integer gives
+`valid=False` with `entries_checked=0` and no `first_invalid_sequence`, before any row is read. A failed
+result can therefore carry `entries_checked=0`: read `valid` first, and do not take that count for an empty
+journal.
 
 **What this check proves.** Verification proves that every journal row still on
 disk has self-consistent hashed content and links to the preceding row that was
@@ -256,10 +336,11 @@ recomputed. It does **not** provide any of these separate guarantees:
   a valid prefix, so `verify_journal()` cannot know that newer entries once
   existed. Detect this with an externally retained high-water mark and tail
   anchor, such as the expected `(sequence_number, entry_hash)` at a checkpoint.
-- **Entry timestamps.** `created_at` is outside the hash preimage, so a chain
-  whose timestamps have all been rewritten verifies exactly like an untouched
-  one. What the walk proves is the order and the content of the entries it read,
-  not when they were written.
+- **Timestamps and ids of format-1 entries.** In format 1 `created_at` and `entry_id` are outside the hash
+  preimage, so a chain of such entries whose timestamps have all been rewritten verifies exactly like an
+  untouched one: for those entries the walk proves the order and the content, not when they were written.
+  A format-2 entry binds both, so rewriting either fails verification; the stamp is still only what the
+  writer's clock read.
 - **Live-table reconciliation.** The verifier reads `journal_entry`; it does not
   compare the current thought, edge, embedding, or action tables with the latest
   journal deltas. A direct edit to a live thought or edge row is outside this
@@ -355,30 +436,27 @@ SQLite file** it protects. `verify_integrity()` recomputes each entry's hash
 from that entry's own stored data: there is no secret key, HMAC, signature, or
 external anchor.
 
-**What it protects against (in scope):** the **ordering and content** of the
-entries still on disk: both are in the hash preimage, so neither can be changed
-without breaking the chain unless the affected hashes are recomputed.
+**What it protects against (in scope):** the **ordering and content** of the entries still on disk. For an
+entry written by 0.8.0 or later (hash format 2) that is every column of the row, `entry_id` and `created_at`
+included: all of them are in the hash preimage, so none can be changed without breaking the chain unless the
+affected hashes are recomputed. For an entry written before 0.8.0 (hash format 1) it is the five fields of
+that format's preimage, with the limits below.
 
-That preimage is the five fields joined by `|` with no escaping, an absent field
-written as the empty string:
-`"{sequence_number}|{mutation_type}|{target_id}|{json.dumps(delta, sort_keys=True)}|{parent_hash}"`.
-Nothing in the encoding marks where one field ends and the next begins, so the
-fields stay distinguishable because of what they can hold, not because the format
-separates them. **For the entries the store emits** those grammars settle it:
-`sequence_number` is decimal digits, `mutation_type` is one of seven fixed
-literals, `parent_hash` is a SHA-256 hex digest (empty on the first entry), and
-`delta` is always a JSON object dump, whose quoting rules a caller-chosen
-`target_id` cannot imitate, so no identifier written through the store can move a
-field boundary.
+**Format 2.** The preimage is a compact JSON array of the format tag, the version and every column but the
+hash (see [the schema note](#the-journalentry-schema)). Every element is a JSON string, an integer or
+`null`, so the encoding itself marks where each field ends and no two rows share a preimage. That holds for
+every entry, including one a caller writes through `JournalWriter.append()` directly, and the stored `delta`
+text is hashed as it is stored.
 
-**That guarantee does not extend to arbitrary `JournalWriter.append()` calls.**
-`JournalWriter` is exported, and `append()` does not enforce the `mutation_type`
-vocabulary before hashing, so a caller driving it directly can write two distinct
-entries with one preimage and therefore one hash: `mutation_type="INSERT_THOUGHT"`
-with `target_id="x|"` collides with `mutation_type="INSERT_THOUGHT|x"` and no
-`target_id`. Exploiting it takes in-process code execution against your own store,
-which is already past the boundary this chain defends; treat the binding as a
-property of the store's own field grammars, not of the encoding.
+**Format 1.** The preimage joins five fields with `|` and no escaping, writing an absent field as the empty
+string. Its limits are measured: a file edit can move text across a field boundary of an entry the store
+wrote (the store accepts a `thought_id` that contains `|`, so `("INSERT_THOUGHT", "t1|part")` edited to
+`("INSERT_THOUGHT|t1", "part")` keeps the hash); `entry_id` and `created_at` are not in the preimage; and
+verification re-serialises the stored `delta` before hashing it (`json.loads` in, `json.dumps(...,
+sort_keys=True)` out), so a format-1 entry binds the delta's **decoded value**, not its stored bytes:
+rewriting the blob's key order, whitespace, or escaping without changing the value it decodes to verifies
+clean. Nothing the delta *says* can change that way, but do not read a matching hash as proof that the stored
+bytes are the ones originally written. `legacy_entries` counts the entries a walk accepted in this format.
 
 **A direct `append()` call also sits outside the store's in-process write lock**
 (see [Concurrency](concurrency.md#many-async-tasks-one-store)): a separate,
@@ -387,13 +465,6 @@ on your behalf runs the append under the same lock as the write it describes,
 but `JournalWriter` does not hold that lock itself. Appending directly through
 `store.journal` can still land inside another task's open transaction-deferral
 window and be rolled back with it. Let the store journal its own mutations.
-
-Verification also re-serialises the stored `delta` before hashing it
-(`json.loads` in, `json.dumps(..., sort_keys=True)` out), so what the chain binds
-is the delta's **decoded value**, not its stored bytes: rewriting the blob's key
-order, whitespace, or escaping without changing the value it decodes to verifies
-clean. Nothing the delta *says* can change that way, but do not read a matching
-hash as proof that the stored bytes are the ones originally written.
 
 - **Accidental corruption inside the retained journal rows**: changed hashed
   content or parent linkage makes verification fail.
@@ -405,17 +476,16 @@ hash as proof that the stored bytes are the ones originally written.
 
 - **Self-consistent tail removal.** The retained prefix still verifies. An
   external high-water mark or tail anchor is required to prove expected length.
-- **Entry timestamps (`created_at`) and `entry_id`.** Neither is in the hash
-  preimage. Rewriting every `created_at` in the journal (backdating the whole
-  trail) leaves a chain that verifies as `valid=True`. A rewrite that moves an
-  entry across a `get_entries(since=...)` lower bound also changes that window's
-  contents, in either direction: downward hides the entry from the window,
-  upward plants it inside one it did not belong to. The filter reads the same
-  unprotected column, so a timestamp-based claim about the journal ("no
-  deletions in the last 24 hours", or "this deletion happened during the
-  incident") rests on data the chain does not protect. Anchor time claims on the
-  chain-covered `(sequence_number, entry_hash)` pair recorded at a known point
-  instead.
+- **Timestamps and ids of format-1 entries.** In format 1 neither `created_at` nor `entry_id` is in the hash
+  preimage. Rewriting every `created_at` in a journal written in that format (backdating the whole trail)
+  leaves a chain that verifies as `valid=True`; a format-2 entry binds both, so the same rewrite fails
+  verification. Either way `get_entries(since=...)` reads the stored timestamps without checking a hash: a
+  rewrite that moves an entry across its lower bound changes that window's contents in either direction
+  (downward hides the entry from the window, upward plants it inside one it did not belong to), and only a
+  full verification reveals the edit on a format-2 entry. A timestamp-based claim about a journal that holds
+  format-1 entries ("no deletions in the last 24 hours", or "this deletion happened during the incident")
+  rests on data the chain does not protect for those entries. Anchor time claims on the chain-covered
+  `(sequence_number, entry_hash)` pair recorded at a known point instead.
 - **Direct edits to live records.** Verification does not replay the journal or
   reconcile thought/edge/action state against it.
 - **A chain-aware actor with write access to the database file.** Because the

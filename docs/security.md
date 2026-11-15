@@ -221,32 +221,30 @@ the whole database: thought and edge mutations plus action status transitions;
 embeddings, action creation, and read-derived access telemetry are outside the
 chain.
 
-Within the entries it does cover, the chain binds **ordering and content**
-(`sequence_number`, `parent_hash`, `mutation_type`, `target_id`, `delta`) but
-**not timestamps**: neither `created_at` nor `entry_id` is in the hash preimage.
-Rewriting every `created_at` produces a fully backdated trail that still
-verifies. Moving a timestamp across a `get_entries(since=...)` lower bound also
-changes that window in either direction: downward removes an entry from an audit
-window, upward inserts one into it, so a time-bounded audit query cannot
-compensate: it reads the same unprotected column. Treat journal timestamps as
-informative and anchor any time-bounded claim on a `(sequence_number,
-entry_hash)` pair captured externally.
+Within the entries it does cover, the chain binds **ordering and content**. An entry written by 0.8.0 or later
+(hash format 2) is bound in every column: `sequence_number`, `parent_hash`, `mutation_type`, `target_id`,
+the stored `delta` text, and also `entry_id` and `created_at`. The preimage is a compact JSON array of a
+format tag, the version and those columns, so it encodes where each field ends: no text can move across a
+field boundary, an absent `target_id` differs from an empty one, and rewriting the stored `delta` to an
+equal JSON value (other whitespace, key order or escaping) fails verification. This holds for every entry,
+including one written through `JournalWriter.append()` directly.
 
-The preimage joins those five fields with `|` and no escaping, writing an absent
-field as the empty string. Their separation therefore rests on what the fields
-themselves can hold: a decimal `sequence_number`, one of seven fixed
-`mutation_type` literals, a SHA-256 hex `parent_hash`, and a `delta` that is
-always a JSON object dump whose quoting a caller-chosen `target_id` cannot
-imitate, rather than on the encoding. Those grammars hold **for the entries the
-store emits**; they are not enforced by `JournalWriter.append()`, which is
-exported, so a caller writing entries through it directly can produce two
-distinct entries with one preimage and one hash. That takes in-process code
-execution against your own store, which this threat model already treats as past
-the boundary, but read the binding as a property of the store's field grammars,
-not as one the format guarantees. Verification also re-serialises the stored `delta`
-before hashing it, so the chain binds that delta's decoded **value** and not its
-stored bytes: a rewrite of the blob's key order, whitespace, or escaping that
-preserves the value verifies clean. See
+An entry written before 0.8.0 (hash format 1) keeps the hash it was written with, and verification still
+accepts it and counts it in `legacy_entries`. Its limits are measured: its preimage joins five fields with
+`|` and no escaping, so a file edit can move text across a field boundary of an entry the store wrote (the
+store accepts a `thought_id` that contains `|`); neither `created_at` nor `entry_id` is in it, so rewriting
+every `created_at` of such a journal produces a fully backdated trail that still verifies; and it binds the
+**decoded value** of the `delta`, not its stored bytes, so a rewrite of the blob's key order, whitespace, or
+escaping that preserves the value verifies clean. A walk that reports `valid=True` with `legacy_entries`
+above `0` holds that prefix to these limits.
+
+`get_entries(since=...)` filters on the stored timestamps and checks no hash: moving a timestamp across the
+lower bound changes that window in either direction, downward removing an entry from an audit window, upward
+inserting one into it. A full verification detects the edit on a format-2 entry and not on a format-1 entry,
+so verify first, and anchor any time-bounded claim about a journal that holds format-1 entries on a
+`(sequence_number, entry_hash)` pair captured externally. A journal row that cannot be read (a damaged text
+column, a `delta` that is not JSON) fails the verification at that row, and `get_entries` raises
+`CorruptRecordError` for it. See
 [Audit Trail: security model](audit-trail.md#security-model--guarantees).
 
 For a stronger control:

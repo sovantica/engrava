@@ -175,12 +175,16 @@ SHA-256 hash chain: it detects changed retained journal rows and broken links
 when the affected hashes are not recomputed. It cannot detect self-consistent
 tail removal without an external high-water mark/tail anchor, and it does not
 reconcile live thought or edge rows against journal history. It covers entry
-**ordering and content**, not entry **timestamps**: neither `created_at` nor
-`entry_id` is in the hash preimage, so a journal with every timestamp rewritten
-still verifies. A rewrite across a `get_entries(since=...)` lower bound also
-changes that window either way: downward hides an entry from it, upward plants
-one inside it, so a time-bounded query is no safer than the timestamps it reads.
-A write-capable
+**ordering and content**. An entry written by 0.8.0 or later is bound in every
+column, `created_at` and `entry_id` included, so rewriting a timestamp, an id or a
+field boundary fails verification. An entry written before 0.8.0 keeps the older
+hash, which leaves `created_at` and `entry_id` out, so a journal of such entries with
+every timestamp rewritten still verifies; `legacy_entries` in the verification
+result counts them. A rewrite across a `get_entries(since=...)` lower bound
+changes that window either way, downward hiding an entry from it and upward
+planting one inside it, because the query reads the stored timestamps without
+checking a hash: verify first, and do not rely on a time-bounded query alone for
+a journal that holds older entries. A write-capable
 actor who rewrites the file and recomputes the chain is also out of scope. Treat
 it as integrity evidence with OS file permissions and periodic off-box
 checkpointing, not as a cryptographic guarantee against a privileged attacker.

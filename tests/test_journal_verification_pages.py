@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _WATCHDOG_SECONDS = 60.0
-_PAGE_SQL = "SELECT entry_id, sequence_number"
+_PAGE_SQL = "SELECT typeof(entry_id)"
 _BOUND_SQL = "SELECT MAX(sequence_number)"
 
 
