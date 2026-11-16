@@ -332,6 +332,7 @@ class TestVec0NumpyRankingParity:
             results: list[tuple[str, float]],
             *,
             include_archived: bool = False,
+            _expiry_now: str | None = None,
         ) -> list[tuple[str, float]]:
             return results
 

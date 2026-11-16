@@ -157,6 +157,7 @@ def watch(monkeypatch: pytest.MonkeyPatch, store: SqliteEngravaCore) -> Watch:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         if self._core is store:
             seen.numpy_reads.append((top_k, threshold, include_archived))
@@ -167,6 +168,7 @@ def watch(monkeypatch: pytest.MonkeyPatch, store: SqliteEngravaCore) -> Watch:
             threshold,
             include_archived=include_archived,
             _filter_clause=_filter_clause,
+            _expiry_now=_expiry_now,
         )
 
     monkeypatch.setattr(SqliteVecSearchBackend, "search", spy_search)

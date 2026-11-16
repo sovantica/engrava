@@ -61,8 +61,11 @@ _EXCLUDED = _POOL + 1
 _OBS = "eligible-obs"
 _REFLECTION_PREFIX = "refl-"
 
-_BASE = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-_NOW = "2026-01-10T00:00:00+00:00"
+#: The transaction-time reference is the instant the frozen clock below reads: a search given
+#: ``recency_now`` judges expiry at that instant, so every mode judges it at the same one. The
+#: transaction-axis keys sit up to nine days before it.
+_BASE = datetime.datetime(2026, 5, 23, 12, 0, 0, 500_000, tzinfo=datetime.UTC)
+_NOW = "2026-06-01T12:00:00.500000+00:00"
 _RANK_SPAN = 100
 
 

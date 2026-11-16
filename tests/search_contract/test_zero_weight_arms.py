@@ -241,6 +241,7 @@ class TestFtsWeightGate:
                 *,
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
+                _expiry_now: str | None = None,
             ) -> list[tuple[str, float]]:
                 fts_calls.append(1)
                 return await original(
@@ -248,6 +249,7 @@ class TestFtsWeightGate:
                     top_k,
                     include_archived=include_archived,
                     _filter_clause=_filter_clause,
+                    _expiry_now=_expiry_now,
                 )
 
             monkeypatch.setattr(store, "search_fts", _spy)
@@ -290,6 +292,7 @@ class TestVectorWeightGate:
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
                 _pool_before_collapse: int | None = None,
+                _expiry_now: str | None = None,
             ) -> list[tuple[str, float]]:
                 sim_calls.append(1)
                 return await original_sim(
@@ -299,6 +302,7 @@ class TestVectorWeightGate:
                     include_archived=include_archived,
                     _filter_clause=_filter_clause,
                     _pool_before_collapse=_pool_before_collapse,
+                    _expiry_now=_expiry_now,
                 )
 
             monkeypatch.setattr(store, "search_similar", _spy_sim)
@@ -349,6 +353,7 @@ class TestVectorWeightGate:
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
                 _pool_before_collapse: int | None = None,
+                _expiry_now: str | None = None,
             ) -> list[tuple[str, float]]:
                 sim_calls.append(1)
                 return await original_sim(
@@ -358,6 +363,7 @@ class TestVectorWeightGate:
                     include_archived=include_archived,
                     _filter_clause=_filter_clause,
                     _pool_before_collapse=_pool_before_collapse,
+                    _expiry_now=_expiry_now,
                 )
 
             monkeypatch.setattr(store, "search_similar", _spy_sim)

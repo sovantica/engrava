@@ -249,6 +249,14 @@ single-cycle store.
   timezone is never consulted); a malformed `recency_now` (or a non-positive
   `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`; a row with a
   missing or malformed `updated_at`/`created_at` is treated as maximally old.
+- **Expiry is judged at the same instant.** A `search_hybrid` / `recall` that
+  is given `recency_now` also compares every `expires_at` of that call with it:
+  a thought counts as expired when its `expires_at` is at or before that
+  instant, whatever the recency weight. A replay or an audit at a past
+  `recency_now` therefore returns a thought that has expired since and hides one
+  that had already expired by then. Without `recency_now` the filters compare
+  `expires_at` with one host-clock instant read when the call begins. Edge
+  validity (`valid_until`) is the valid-time axis and keeps the host clock.
 - **The half-life is in seconds** here (`recency_now_half_life`, default 604800 =
   7 days), never cycles: the units never mix. See
   [Hybrid Search: Two recency axes](search.md#two-recency-axes) for a worked

@@ -387,6 +387,7 @@ class TestExplicitPoolIsHonoured:
             *,
             include_archived: bool = False,
             _filter_clause: tuple[str, list[object]] | None = None,
+            _expiry_now: str | None = None,
         ) -> list[tuple[str, float]]:
             calls.append(top_k)
             return await real_search_fts(
@@ -395,6 +396,7 @@ class TestExplicitPoolIsHonoured:
                 top_k,
                 include_archived=include_archived,
                 _filter_clause=_filter_clause,
+                _expiry_now=_expiry_now,
             )
 
         monkeypatch.setattr(SqliteEngravaCore, "search_fts", spy_search_fts)

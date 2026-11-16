@@ -125,6 +125,7 @@ def _spy_on_search_similar(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
         _pool_before_collapse: int | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         calls.append(top_k)
         return await real_search_similar(
@@ -135,6 +136,7 @@ def _spy_on_search_similar(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             include_archived=include_archived,
             _filter_clause=_filter_clause,
             _pool_before_collapse=_pool_before_collapse,
+            _expiry_now=_expiry_now,
         )
 
     monkeypatch.setattr(SqliteEngravaCore, "search_similar", spy)

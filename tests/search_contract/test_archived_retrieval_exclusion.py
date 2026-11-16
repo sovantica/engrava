@@ -332,11 +332,13 @@ class TestArchivedGraphExpansionExclusion:
                 *,
                 include_archived: bool = False,
                 _filter_clause: object = None,
+                _expiry_now: str | None = None,
             ) -> frozenset[str]:
                 return await original(
                     candidate_ids,
                     include_archived=True,
                     _filter_clause=_filter_clause,  # type: ignore[arg-type]
+                    _expiry_now=_expiry_now,
                 )
 
             # Baseline (unpatched): no leak.
@@ -463,7 +465,9 @@ class TestExpiredSourceGraphExpansionExclusion:
                 *,
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
+                _expiry_now: str | None = None,
             ) -> frozenset[str]:
+                del _expiry_now  # the expiry clause is what this stand-in drops
                 unique = list(dict.fromkeys(candidate_ids))
                 if not unique:
                     return frozenset()

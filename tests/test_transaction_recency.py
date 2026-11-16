@@ -697,12 +697,15 @@ class TestNoClockRead:
     async def test_recency_adds_no_clock_read_end_to_end(
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # End-to-end guard. The search path's ONLY wall-clock reads are the
-        # expiry-liveness filter's, never recency's. Adding a
-        # recency reference (transaction OR cycle) to a fused OR fallback query
-        # makes the SAME number of clock reads as the no-recency baseline — so
-        # recency itself reads no clock. A fixed instant is returned so the
-        # liveness filter still functions; the non-expiring rows are unaffected.
+        # End-to-end guard on the wall-clock reads a search makes. Recency itself
+        # reads no clock: a call that passes ``current_cycle`` makes the SAME number
+        # of reads as one with no recency reference, on the fused and the fallback
+        # path. A call that passes ``recency_now`` makes exactly ONE read fewer:
+        # the one expiry instant every ``expires_at`` filter of the call compares
+        # against is ``recency_now`` itself, so no host-clock read is needed for it
+        # (the edge-validity read on the fused path stays). A fixed instant is
+        # returned so the liveness filter still functions; the non-expiring rows
+        # are unaffected.
         await store.create_thought(
             _thought("old", updated_cycle=2, updated_at="2026-01-01T00:00:00+00:00")
         )
@@ -720,7 +723,7 @@ class TestNoClockRead:
         _CountingClock.calls = 0
         await store.search_hybrid("alpha", priority_weight=0.0)
         base = _CountingClock.calls
-        assert base > 0  # the liveness filter does read the clock (baseline)
+        assert base > 0  # the expiry instant and the edge-validity instant read the clock
 
         _CountingClock.calls = 0
         txn = await store.search_hybrid(
@@ -730,7 +733,7 @@ class TestNoClockRead:
             recency_now_half_life=86400,
             priority_weight=0.0,
         )
-        assert _CountingClock.calls == base  # transaction recency read no clock
+        assert _CountingClock.calls == base - 1  # recency_now is the expiry instant
         assert [tid for tid, _ in txn.results] == ["new", "old"]  # it actually ran
 
         _CountingClock.calls = 0
@@ -741,13 +744,18 @@ class TestNoClockRead:
         _CountingClock.calls = 0
         await store.search_hybrid("")
         base_fb = _CountingClock.calls
+        assert base_fb > 0  # the expiry instant reads the clock
 
         _CountingClock.calls = 0
         txn_fb = await store.search_hybrid(
             "", recency_now=_NOW, recency_weight=1.0, recency_now_half_life=86400
         )
-        assert _CountingClock.calls == base_fb  # no clock read in the fallback recency
+        assert _CountingClock.calls == base_fb - 1  # recency_now is the expiry instant
         assert [tid for tid, _ in txn_fb.results] == ["new", "old"]  # it actually ran
+
+        _CountingClock.calls = 0
+        await store.search_hybrid("", current_cycle=5, recency_weight=1.0)
+        assert _CountingClock.calls == base_fb  # cycle recency read no clock
 
 
 # ---------------------------------------------------------------------------

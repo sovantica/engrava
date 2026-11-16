@@ -9604,7 +9604,11 @@ class SqliteEngravaCore:
                 ``recall`` carries no per-call recency weight, this axis only
                 affects ranking when the store's ``default_recency_weight`` is
                 ``> 0`` (exactly like the cycle case). The store reads no host
-                clock -- omitting it leaves the axis off.
+                clock to rank by recency -- omitting it leaves the axis off. The
+                call's expiry filters judge ``expires_at`` at this instant too:
+                a thought counts as expired when its ``expires_at`` is at or
+                before it, whatever the recency weight; without ``recency_now``
+                they compare with one host-clock instant read when the call begins.
             recency_now_half_life: Optional per-call transaction-time half-life
                 override, **in seconds** (default
                 ``SearchConfig.recency_now_half_life_seconds`` = 604800);
@@ -14194,6 +14198,7 @@ class SqliteEngravaCore:
         filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
         _pool_before_collapse: int | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Cosine similarity search — delegates to sqlite-vec if available.
 
@@ -14273,6 +14278,12 @@ class SqliteEngravaCore:
                 a pool that is already widened. ``None`` (the default) means
                 ``top_k`` was not widened. Supplied by :meth:`search_hybrid`;
                 not part of the public contract.
+            _expiry_now: Internal. The instant an ``expires_at`` is compared
+                with, as a canonical UTC ISO-8601 string, so a search that
+                judges expiry at a caller's ``recency_now`` gives every arm the
+                same instant. ``None`` (the default) reads the host clock for
+                this call. Supplied by :meth:`search_hybrid`; not part of the
+                public contract.
 
         Returns:
             List of ``(thought_id, similarity_score)`` sorted descending
@@ -14300,6 +14311,7 @@ class SqliteEngravaCore:
             filters=filters,
             _filter_clause=_filter_clause,
             _pool_before_collapse=_pool_before_collapse,
+            _expiry_now=_expiry_now,
         )
 
     async def search_fts(
@@ -14309,6 +14321,7 @@ class SqliteEngravaCore:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Full-text search via SQLite FTS5 with BM25 ranking.
 
@@ -14342,6 +14355,12 @@ class SqliteEngravaCore:
                 ``LIMIT`` so out-of-filter rows never consume the FTS arm's
                 budget. Supplied by :meth:`search_hybrid`; not part of the
                 public contract.
+            _expiry_now: Internal. The instant an ``expires_at`` is compared
+                with, as a canonical UTC ISO-8601 string, so a search that
+                judges expiry at a caller's ``recency_now`` gives every arm the
+                same instant. ``None`` (the default) reads the host clock for
+                this call. Supplied by :meth:`search_hybrid`; not part of the
+                public contract.
 
         Returns:
             List of ``(thought_id, bm25_score)`` sorted by relevance
@@ -14359,6 +14378,7 @@ class SqliteEngravaCore:
             top_k=top_k,
             include_archived=include_archived,
             _filter_clause=_filter_clause,
+            _expiry_now=_expiry_now,
         )
 
     # ------------------------------------------------------------------
@@ -14751,10 +14771,18 @@ class SqliteEngravaCore:
                 temporal helper (a naive value is interpreted as UTC; the host
                 timezone is never consulted); a malformed value raises
                 :class:`InvalidRecencyArgumentError`. The store reads no host
-                clock: omitting ``recency_now`` simply leaves this axis off (there
-                is no "use current time" fallback). A row with a missing or
-                malformed timestamp scores the deterministic minimum (treated as
-                maximally old).
+                clock to rank by recency: omitting ``recency_now`` simply leaves
+                this axis off (there is no "use current time" fallback). A row
+                with a missing or malformed timestamp scores the deterministic
+                minimum (treated as maximally old). Every ``expires_at`` filter of
+                the call (the FTS and vector arms, the query-less window and the
+                graph expansion) is judged at this instant too: a thought counts
+                as expired when its ``expires_at`` is at or before it, whatever
+                the recency weight, so a past ``recency_now`` returns a thought
+                that has expired since and hides one that had expired by then.
+                Without ``recency_now`` the filters compare with one host-clock
+                instant read when the call begins. Edge validity
+                (``valid_until``) is the valid-time axis and keeps the host clock.
             recency_now_half_life: Optional per-call override for the
                 transaction-time half-life, **in wall-clock seconds** (distinct
                 from ``recency_half_life``, which is in cycles). Consulted only

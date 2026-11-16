@@ -64,8 +64,9 @@ garbage-collection stage removes the row.
 > yourself to exclude it there), **provided it is not also expired**: both methods
 > default to excluding expired rows regardless of lifecycle status, so an
 > archived row whose `expires_at` has passed still needs `include_expired=True`
-> to be counted or listed. **Expired** thoughts are likewise excluded from
-> the four ranked retrieval methods listed above; those methods do not offer an
+> to be counted or listed. **Expired** thoughts (expired at the call's
+> `recency_now` when a `search_hybrid` or `recall` is given one) are likewise
+> excluded from the four ranked retrieval methods listed above; those methods do not offer an
 > `include_expired` escape hatch. `include_expired=True` applies only to
 > `list_thoughts()` and `count_thoughts()`. A retired `REFLECTION` (one whose
 > `lifecycle_status` is no longer `ACTIVE`) stays out of search by a
@@ -99,7 +100,8 @@ TTL on that row, update it.
 `expires_at` is stored in one canonical UTC form (`2026-07-01T00:00:00+00:00`),
 whichever ISO-8601 form you pass: an offset-aware value is converted to UTC, and
 a value with no offset is read as UTC. Expiry compares that stored value with the
-current UTC time, so `2026-07-01 00:00:00`, `20260701T000000` and
+current UTC time (or, in a `search_hybrid` or `recall` given `recency_now`, with
+that instant), so `2026-07-01 00:00:00`, `20260701T000000` and
 `2026-07-01T02:00:00+02:00` all expire at the same instant. Upgrading a database
 written by an earlier version converts its stored values once; the
 [upgrade notes](upgrade.md#06---07) say which values it leaves as they are.
@@ -116,7 +118,10 @@ everything = await store.count_thoughts(include_expired=True)
 
 Ranked retrieval (`search_hybrid`, `recall`, `search_fts`, and
 `search_similar`) always excludes rows whose `expires_at` has passed, even
-before cleanup has archived or deleted them. `include_expired` belongs only to
+before cleanup has archived or deleted them. A `search_hybrid` or `recall` given
+`recency_now` judges "has passed" at that instant rather than now, so a past
+`recency_now` returns a thought that has expired since (see
+[Search](search.md#two-recency-axes)). `include_expired` belongs only to
 the list/count APIs; it is not a ranked-search parameter.
 
 **A pinned thought is never expired.** A cleanup pass skips every row with

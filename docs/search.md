@@ -201,6 +201,16 @@ over a passive `cycle_provider`** (the provider is not consulted when
 explicit** references (`current_cycle` *and* `recency_now`) raises
 `RecencyModeConflictError`.
 
+The same instant decides expiry. When a call is given `recency_now`, every
+`expires_at` comparison in it (the FTS arm, the vector arm, the query-less
+window and graph expansion) uses `recency_now`, whatever the recency weight: a
+thought counts as expired when its `expires_at` is at or before that instant.
+A replay at a past `recency_now` returns a thought that has expired since and
+hides one that had already expired by then. Without `recency_now`, the
+comparisons use one host-clock instant read when the call begins. `search_fts`
+and `search_similar`, called directly, keep the host clock, and so does edge
+validity (`valid_until`), which is the valid-time axis.
+
 ```python
 # Transaction-time recency: rank by how recently each memory was written,
 # relative to a caller-supplied "now" (a 24-hour freshness half-life).

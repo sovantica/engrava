@@ -459,7 +459,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``
                 raises ``TypeError``.
             current_cycle: Optional cognitive-cycle recency reference.
-            recency_now: Optional transaction-time recency instant (ISO-8601).
+            recency_now: Optional transaction-time recency instant (ISO-8601); the call's
+                expiry filters judge ``expires_at`` at this instant too.
             recency_now_half_life: Optional transaction-time half-life override.
             thought_type: Optional exact-equality filter, forwarded verbatim.
             lifecycle_status: Optional exact-equality filter, forwarded
@@ -774,7 +775,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             recency_weight: Optional recency fusion-weight override.
             recency_half_life: Optional cognitive-cycle recency half-life.
             current_cycle: Optional cognitive-cycle recency reference.
-            recency_now: Optional transaction-time recency instant (ISO-8601).
+            recency_now: Optional transaction-time recency instant (ISO-8601); the call's
+                expiry filters judge ``expires_at`` at this instant too.
             recency_now_half_life: Optional transaction-time half-life override.
             fts_top_k: Minimum candidate pool from FTS5 before fusion; raised
                 to ``top_k`` when smaller, before any collapse-pool widening.

@@ -253,6 +253,22 @@ priority term, instead of first multiplying the decay by the same redistributed 
 change) only when recency is the only active signal there; with priority or graph also active it is smaller, so
 scores change, and with priority active the ranking order can change too.
 
+**Behaviour change: a search or recall given `recency_now` judges expiry at that instant.**
+
+**Who is affected.** Any caller that passes a `recency_now` other than the present moment to `search_hybrid()`
+or `recall()` (or to the read-only view's versions of them) and has thoughts with an `expires_at`.
+
+**What changed.** The recency score already used `recency_now`, but each expiry filter of the call still compared
+`expires_at` with the host clock. Now every `expires_at` comparison of the call (the FTS arm, the vector arm, the
+query-less window and graph expansion) uses `recency_now`, whatever the recency weight: a thought counts as
+expired when its `expires_at` is at or before that instant. A call without `recency_now` compares with one
+host-clock instant read when the call begins, instead of a separate read in each arm. Edge validity
+(`valid_until`) and the direct `search_fts()` and `search_similar()` calls are unchanged.
+
+**What you see.** A search or recall given a `recency_now` in the past can return a thought that has expired
+since, and drops a thought that expires before that instant; one given a later `recency_now` drops a thought
+that is still live now but expires before it.
+
 **Behaviour change: new journal entries are hashed over every column, and an unreadable journal row fails verification.**
 
 **Who is affected.** Anyone who recomputes journal hashes with `JournalWriter.compute_hash()` or reads the journal

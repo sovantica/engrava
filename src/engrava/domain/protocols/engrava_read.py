@@ -90,8 +90,11 @@ class EngravaReadProtocol(Protocol):
             recency_now: Optional caller-supplied "now" instant (ISO-8601)
                 selecting transaction-time recency (age by ``updated_at`` /
                 ``created_at`` in wall-clock seconds); takes precedence over a
-                passive ``cycle_provider``. The core reads no host clock —
-                omitting it leaves the axis off.
+                passive ``cycle_provider``. The core reads no host clock to
+                rank by recency -- omitting it leaves the axis off. The call's
+                expiry filters judge ``expires_at`` at this instant too (a thought
+                is expired when its ``expires_at`` is at or before it); without it
+                they compare with one host-clock instant read when the call begins.
             recency_now_half_life: Optional transaction-time half-life override,
                 in seconds; consulted only with ``recency_now`` (validated
                 ``> 0`` then, ignored without it).
@@ -419,6 +422,10 @@ class EngravaReadProtocol(Protocol):
                 passive ``cycle_provider``. Parsed / UTC-normalised via the
                 shared temporal helper (naive as UTC; host tz never consulted);
                 malformed ⇒ ``InvalidRecencyArgumentError``.
+                The call's expiry filters judge ``expires_at`` at this instant
+                too (a thought is expired when its ``expires_at`` is at or
+                before it); without it they compare with one host-clock instant
+                read when the call begins.
             recency_now_half_life: Optional transaction-time half-life override,
                 in seconds (default 604800 = 7 days); consulted only with
                 ``recency_now`` (validated ``> 0`` then, ignored without it).

@@ -575,6 +575,12 @@ explicitly. `recency_now_half_life` is measured in seconds and is only used
 with `recency_now`: it must then be positive, and without `recency_now` it is
 ignored (no error); `recency_half_life` is measured in cognitive cycles.
 
+With `recency_now`, `search_hybrid` and `recall` also judge expiry at that
+instant: every `expires_at` comparison of the call treats a thought as expired
+when its `expires_at` is at or before `recency_now`, whatever the recency
+weight. Without `recency_now` they compare with one host-clock instant read when
+the call begins.
+
 > **Archived thoughts are excluded by default.** `recall`, `search_fts`,
 > `search_hybrid`, and `search_similar` drop `ARCHIVED` thoughts from the default
 > candidate set (the mechanism behind [Forgetting](memory-hygiene.md)). Pass

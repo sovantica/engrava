@@ -388,6 +388,7 @@ class TestArchivedExclusionDiscriminatingPower:
             *,
             include_archived: bool = False,
             _filter_clause: object = None,
+            _expiry_now: str | None = None,
         ) -> list[tuple[str, float]]:
             return await original(
                 query_vector,
@@ -395,6 +396,7 @@ class TestArchivedExclusionDiscriminatingPower:
                 threshold,
                 include_archived=True,
                 _filter_clause=_filter_clause,  # type: ignore[arg-type]
+                _expiry_now=_expiry_now,
             )
 
         monkeypatch.setattr(liveness_store._retrieval, "_search_similar_numpy", _leaky_numpy)
@@ -472,6 +474,7 @@ class TestLivenessDiscriminatingPower:
                 results: list[tuple[str, float]],
                 *,
                 include_archived: bool = False,
+                _expiry_now: str | None = None,
             ) -> list[tuple[str, float]]:
                 return results
 

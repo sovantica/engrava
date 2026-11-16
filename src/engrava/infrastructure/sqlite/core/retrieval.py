@@ -520,6 +520,7 @@ class RetrievalEngine:
         filters: MetadataFilter | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
         _pool_before_collapse: int | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_similar`; see its docstring."""
         require_non_negative_bound("top_k", top_k)
@@ -592,6 +593,7 @@ class RetrievalEngine:
                     filtered = await self._filter_expired_results(
                         window,
                         include_archived=include_archived,
+                        _expiry_now=_expiry_now,
                     )
                     filtered = _sort_scored_descending(filtered)[:top_k]
                     if len(filtered) >= top_k or window.exhausted:
@@ -611,6 +613,7 @@ class RetrievalEngine:
             threshold,
             include_archived=include_archived,
             _filter_clause=_filter_clause,
+            _expiry_now=_expiry_now,
         )
         await self._core._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
         return results
@@ -620,6 +623,7 @@ class RetrievalEngine:
         results: list[tuple[str, float]],
         *,
         include_archived: bool = False,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Keep only results that positively resolve to a live, eligible thought.
 
@@ -643,6 +647,9 @@ class RetrievalEngine:
             include_archived: When ``False`` (the default) archived thoughts
                 are never confirmed eligible; when ``True`` they may be (the
                 retired-REFLECTION, expiry, and existence gates still apply).
+            _expiry_now: Internal. The instant an ``expires_at`` is compared
+                with, as a canonical UTC ISO-8601 string. ``None`` reads the
+                host clock for this call. Supplied by :meth:`search_hybrid`.
 
         Returns:
             The subset of ``results`` whose thought positively confirms as
@@ -651,7 +658,11 @@ class RetrievalEngine:
         """
         if not results:
             return results
-        now = datetime.datetime.now(datetime.UTC).isoformat()
+        now = (
+            _expiry_now
+            if _expiry_now is not None
+            else datetime.datetime.now(datetime.UTC).isoformat()
+        )
         ids = [r[0] for r in results]
         # Positive form: keep-form archived gate (``!= 'ARCHIVED'``), matching
         # the arm WHERE clauses.
@@ -685,6 +696,7 @@ class RetrievalEngine:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Brute-force cosine similarity search (numpy-batched).
 
@@ -705,6 +717,9 @@ class RetrievalEngine:
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate (referencing ``t.metadata_json``) injected
                 into the ``WHERE`` so cosine runs only over eligible rows.
+            _expiry_now: Internal. The instant an ``expires_at`` is compared
+                with, as a canonical UTC ISO-8601 string. ``None`` reads the
+                host clock for this call. Supplied by :meth:`search_hybrid`.
 
         Returns:
             List of ``(thought_id, similarity_score)`` sorted descending
@@ -739,7 +754,12 @@ class RetrievalEngine:
             # candidate set unless the caller opts in via include_archived.
             f"{archived_sql} "
             f"{filter_sql}",
-            (datetime.datetime.now(datetime.UTC).isoformat(), *filter_params),
+            (
+                _expiry_now
+                if _expiry_now is not None
+                else datetime.datetime.now(datetime.UTC).isoformat(),
+                *filter_params,
+            ),
         )
         rows = list(fetched)
         if not rows:
@@ -824,6 +844,7 @@ class RetrievalEngine:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Body of :meth:`SqliteEngravaCore.search_fts`; see its docstring."""
         require_non_negative_bound("top_k", top_k)
@@ -887,7 +908,11 @@ class RetrievalEngine:
             "ORDER BY score DESC, t.thought_id ASC "
             "LIMIT ?"
         )
-        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        now_iso = (
+            _expiry_now
+            if _expiry_now is not None
+            else datetime.datetime.now(datetime.UTC).isoformat()
+        )
         try:
             cursor = await self._core._db.execute(
                 sql,
@@ -1550,6 +1575,7 @@ class RetrievalEngine:
         include_archived: bool = False,
         now_iso: str | None = None,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> int:
         """Expand candidate pool by pulling source OBSERVATIONs from top REFLECTIONs.
 
@@ -1597,6 +1623,10 @@ class RetrievalEngine:
                 metadata predicate forwarded to :meth:`_filter_observation_ids`
                 so expansion-pulled OBSERVATIONs that fall outside the active
                 filter are never injected into ``combined``.
+            _expiry_now: Internal. The instant a pulled source's ``expires_at``
+                is compared with, forwarded to :meth:`_filter_observation_ids`;
+                ``None`` reads the host clock there. It is separate from
+                ``now_iso``, which judges the lineage edges.
 
         Returns:
             Number of new or updated entries written into ``combined``.
@@ -1639,6 +1669,7 @@ class RetrievalEngine:
             [str(r["to_thought_id"]) for r in edge_rows],
             include_archived=include_archived,
             _filter_clause=_filter_clause,
+            _expiry_now=_expiry_now,
         )
         if not obs_ids:
             return 0
@@ -1677,6 +1708,7 @@ class RetrievalEngine:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _expiry_now: str | None = None,
     ) -> frozenset[str]:
         """Return the subset of ``candidate_ids`` whose thought_type is OBSERVATION.
 
@@ -1714,6 +1746,9 @@ class RetrievalEngine:
             _filter_clause: Internal. A compiled ``(sql_fragment, params)``
                 metadata predicate (referencing the bare ``metadata_json``
                 column) injected into the ``WHERE``.
+            _expiry_now: Internal. The instant an ``expires_at`` is compared
+                with, as a canonical UTC ISO-8601 string. ``None`` reads the
+                host clock for this call. Supplied by :meth:`search_hybrid`.
 
         Returns:
             Frozenset containing only IDs of OBSERVATION-type thoughts that are
@@ -1734,7 +1769,11 @@ class RetrievalEngine:
             column="lifecycle_status",
             include_archived=include_archived,
         )
-        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        now_iso = (
+            _expiry_now
+            if _expiry_now is not None
+            else datetime.datetime.now(datetime.UTC).isoformat()
+        )
         found: set[str] = set()
         # The expiry instant and the filter values are bound with each chunk of ids.
         for chunk in _id_chunks(unique, other_values=1 + len(filter_params)):
@@ -1764,6 +1803,7 @@ class RetrievalEngine:
         filter_clause: tuple[str, list[object]] | None = None,
         include_archived: bool = False,
         include_reflections: bool = True,
+        expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         """Fallback results when neither FTS nor vector search is usable.
 
@@ -1786,6 +1826,10 @@ class RetrievalEngine:
         archived thoughts are excluded from this query-less window too, so the
         all-signals-off fallback honours the archived-exclusion invariant.
 
+        ``expiry_now`` is the instant an ``expires_at`` is compared with, as a
+        canonical UTC ISO-8601 string; ``search_hybrid`` supplies the one instant
+        it fixed for the call. ``None`` reads the host clock for this call.
+
         Every row a call excludes is removed in the query, before ``LIMIT``, so
         it cannot take a slot of the bounded window from an eligible row below
         it. That covers the REFLECTION freshness floor (a REFLECTION that is
@@ -1794,7 +1838,11 @@ class RetrievalEngine:
         window's size and order are unchanged.
         """
         clauses = ["(expires_at IS NULL OR expires_at > ?)"]
-        params: list[object] = [datetime.datetime.now(datetime.UTC).isoformat()]
+        params: list[object] = [
+            expiry_now
+            if expiry_now is not None
+            else datetime.datetime.now(datetime.UTC).isoformat()
+        ]
         if filter_clause is not None:
             fragment, filter_params = filter_clause
             clauses.append(fragment)
@@ -2298,6 +2346,18 @@ class RetrievalEngine:
             # _load_recency_scores) sees the resolved value.
             current_cycle = self._core._resolve_current_cycle(current_cycle)
 
+        # One instant for every ``expires_at`` filter of this call (the FTS and
+        # vector arms, the query-less window and the graph expansion), fixed here
+        # before any await: the caller's ``recency_now`` when it is given, whatever
+        # the recency weight, else one host-clock read. No filter reads the clock
+        # on its own a moment later. Edge validity (``valid_until``) is the
+        # valid-time axis and keeps its own instant below.
+        expiry_now = (
+            transaction_now.isoformat()
+            if transaction_now is not None
+            else datetime.datetime.now(datetime.UTC).isoformat()
+        )
+
         # Compile the effective metadata predicate once per column alias:
         # the arms join ``thought t`` (t.metadata_json); the expansion stage
         # queries ``thought`` unaliased (metadata_json). ``None`` when neither
@@ -2475,6 +2535,7 @@ class RetrievalEngine:
                 filter_clause=filter_clause_plain,
                 include_archived=include_archived,
                 include_reflections=include_reflections,
+                expiry_now=expiry_now,
             )
             if recency_active:
                 # Weigh this query-less window's recency term by the same
@@ -2547,6 +2608,7 @@ class RetrievalEngine:
                     top_k=fts_top_k,
                     include_archived=include_archived,
                     _filter_clause=filter_clause_t,
+                    _expiry_now=expiry_now,
                 )
             else:
                 fts_results = []
@@ -2560,6 +2622,7 @@ class RetrievalEngine:
                     include_archived=include_archived,
                     _filter_clause=filter_clause_t,
                     _pool_before_collapse=pool_before_collapse,
+                    _expiry_now=expiry_now,
                 )
                 backends_used.add("vector")
         finally:
@@ -2647,6 +2710,7 @@ class RetrievalEngine:
                 include_archived=include_archived,
                 now_iso=edge_validity_now,
                 _filter_clause=filter_clause_plain,
+                _expiry_now=expiry_now,
             )
             if _added > 0:
                 backends_used.add("graph_expansion")
