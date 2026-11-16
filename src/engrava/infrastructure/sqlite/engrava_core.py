@@ -11474,12 +11474,13 @@ class SqliteEngravaCore:
 
         Writes **only the columns whose value this edit changes**, so a field
         another writer set since the row was read is not rolled back. An edit
-        that changes nothing writes no column of its own — though an attempt
-        is still made to journal it (as a before == after entry) when
-        journaling is enabled, since journaling is not conditioned on there
-        being a column change; like the column write above, a trigger on the
-        journal table can silently veto that insert too (``RAISE(IGNORE)``),
-        in which case nothing was journaled either. Either way, this call
+        that changes nothing (no column differs from the stored row, and no
+        damaged column is replaced) is side-effect-free, as :meth:`update_action`'s
+        no-op is: it runs no ``UPDATE``, appends no journal entry and commits
+        nothing. A call that does write a column appends one ``UPDATE_EDGE``
+        entry when journaling is enabled; like the column write above, a
+        trigger on the journal table can silently veto that insert
+        (``RAISE(IGNORE)``), in which case nothing was journaled. This call
         commits only when the connection's own change counter shows
         something of its own actually landed — a column, a journal entry, or
         both, not merely attempted — and otherwise leaves a caller's own
@@ -11546,8 +11547,8 @@ class SqliteEngravaCore:
         even for an update the stored row would have refused, and also for an
         edit that changes nothing: with a token, a no-op is not a success when the token is
         stale. A no-op under a current token is a no-op as without a token: no edge
-        column changes and the ``revision`` is not bumped, and a store with a journal still
-        attempts to append its before-equals-after ``UPDATE_EDGE`` entry. When an ``UPDATE``
+        column changes, the ``revision`` is not bumped, no journal entry is appended and
+        nothing is committed. When an ``UPDATE``
         runs, it also requires, in the same statement that checks the ``revision``, that the stored
         restore epoch is still the one the check saw, so a restore that
         commits between the check and the write cannot slip through. Without
@@ -11670,7 +11671,9 @@ class SqliteEngravaCore:
 
                 persisted = await self._read_back_edge(edge_id)
 
-                if self._journal is not None:
+                # Journal only what was written: an edit that changes nothing
+                # (``columns`` empty) appends no entry.
+                if self._journal is not None and columns:
                     delta: dict[str, object] = {
                         "before": current.model_dump(mode="json"),
                         "after": persisted.model_dump(mode="json"),
@@ -11682,20 +11685,18 @@ class SqliteEngravaCore:
                         target_id=edge_id,
                         delta=delta,
                     )
-            # An edit that changes nothing (``columns`` empty) writes no
-            # column of its own *unless* journaling is enabled: the journal
-            # entry above is itself a real row insert (JournalWriter.append
-            # docstring: "The caller is responsible for committing... or
-            # relying on the store's _maybe_commit") that needs the same
-            # commit a real column change would need. So this tracks whether
-            # *anything* this call did needs to be made durable, not just
-            # whether ``columns`` was non-empty. It is not simply "``columns``
-            # was non-empty, or the journal was called" either: ``append``
-            # does not check whether its own INSERT actually inserted, so a
-            # trigger on the journal table can veto it with ``RAISE(IGNORE)``
-            # while the call still happened. ``total_changes`` reflects
-            # whether the column write and/or the journal insert actually
-            # landed, not merely whether either was attempted.
+            # An edit that changes nothing (``columns`` empty) writes no column
+            # and appends no journal entry. A real change needs a commit for
+            # its column write and for the journal entry above (a real row
+            # insert; JournalWriter.append docstring: "The caller is
+            # responsible for committing... or relying on the store's
+            # _maybe_commit"). It is not simply "``columns`` was non-empty"
+            # either: a trigger can veto the column write with
+            # ``RAISE(IGNORE)``, and ``append`` does not check whether its
+            # own INSERT actually inserted, so a trigger on the journal table
+            # can veto it while the call still happened. ``total_changes``
+            # reflects whether the column write and/or the journal insert
+            # actually landed, not merely whether either was attempted.
             wrote_anything = self._db.total_changes > changes_before
 
             # When nothing was written (no column changed, no journal entry)
@@ -11894,9 +11895,9 @@ class SqliteEngravaCore:
         * It is **idempotent**: invalidating with the same ``valid_until``
           twice converges to the same stored value. Repeating the stored
           instant, in any spelling that normalizes to it, changes no column,
-          so it bumps no ``revision`` and leaves a held token valid (a journal
-          entry is still appended when journaling is on, as for any
-          :meth:`update_edge` that changes nothing).
+          so it bumps no ``revision``, appends no journal entry and leaves a
+          held token valid (as for any :meth:`update_edge` that changes
+          nothing).
 
         **A token held across calls (opt-in).** With ``expected_revision`` the
         call is refused with

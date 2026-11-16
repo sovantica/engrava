@@ -12,7 +12,6 @@ that normalizes to it) is such a no-op too: it leaves a held token valid.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -137,7 +136,7 @@ class TestACurrentTokenOnANoOp:
 
         assert await entity_revision(db, table, entity_id) == 1
 
-    async def test_update_edge_journals_a_before_equals_after_entry(
+    async def test_update_edge_journals_nothing(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         token = await edge_token(store)
@@ -145,19 +144,7 @@ class TestACurrentTokenOnANoOp:
 
         await call_noop(store, "update_edge", token)
 
-        assert await count(db, "journal_entry") == journal_before + 1
-        cursor = await db.execute(
-            "SELECT mutation_type, target_id, delta FROM journal_entry "
-            "ORDER BY sequence_number DESC LIMIT 1"
-        )
-        last = await cursor.fetchone()
-        assert last is not None
-        assert (last["mutation_type"], last["target_id"]) == ("UPDATE_EDGE", "e-1")
-        stored = await store.get_edge_versioned("e-1")
-        assert stored is not None
-        delta = json.loads(last["delta"])
-        assert delta["before"] == stored.record.model_dump(mode="json")
-        assert delta["after"] == stored.record.model_dump(mode="json")
+        assert await count(db, "journal_entry") == journal_before
 
     async def test_update_edge_without_a_journal_writes_nothing(
         self, db: aiosqlite.Connection
@@ -259,8 +246,8 @@ class TestInvalidateEdgeRepeatingTheStoredInstant:
         assert updates == []
         assert await entity_row(db, "edge", "e-1") == before
         assert returned == again
-        # The journal still records each call, as for any edge edit that changes nothing.
-        assert await count(db, "journal_entry") == journal_before + 2
+        # Neither call appends an entry: an edge edit that changes nothing is not journaled.
+        assert await count(db, "journal_entry") == journal_before
         # The token is still current: a real change with it is accepted.
         await store.update_edge("e-1", weight=0.9, expected_revision=token)
         assert await entity_revision(db, "edge", "e-1") == 1

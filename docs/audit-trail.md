@@ -64,7 +64,7 @@ do not call the journal yourself. The recorded `mutation_type` values are:
 | `UPDATE_THOUGHT` | `update_thought()` |
 | `DELETE_THOUGHT` | `delete_thought()` (only when a row was actually deleted) |
 | `INSERT_EDGE` | `create_edge()` |
-| `UPDATE_EDGE` | `update_edge()` |
+| `UPDATE_EDGE` | `update_edge()` and `invalidate_edge()` (only when a column changes) |
 | `DELETE_EDGE` | `delete_edge()` (only when a row was actually deleted) |
 | `UPDATE_ACTION` | `update_action()`: only when an action's `status` / `verification_status` actually changes |
 

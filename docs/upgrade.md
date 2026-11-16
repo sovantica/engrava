@@ -1506,6 +1506,13 @@ result, row and journal entry is what it was.
 **What you see.** No `UPDATE_THOUGHT` entry for a vetoed TTL archive, no `InvalidTransitionError` for a reflection
 another writer moved out of `ACTIVE` before the sweep re-read it, and, on a store at the edge limit, a `WARNING` from the `engrava.extensions.dreaming` logger.
 
+**Behaviour change: an edge edit that changes nothing no longer appends a journal entry.**
+
+A no-op `update_edge()` and an `invalidate_edge()` that repeats the stored `valid_until` used to append an
+`UPDATE_EDGE` entry whose `before` and `after` were equal. They now write nothing, append nothing and commit nothing,
+as `update_action()` already did, so a reader that counted those entries sees fewer. A call that changes a column, or
+replaces a damaged `metadata`, appends its entry as before.
+
 **Behaviour change: a store closes the embedding provider it built, the three remote providers time out and
 Ollama retries.**
 

@@ -52,7 +52,7 @@ class TestARowGoneBeforeTheRead:
         [
             (_UPDATE, "update_thought", "UPDATE_THOUGHT", "t-1"),
             (_CREATE, "create_thought", "INSERT_THOUGHT", "n-1"),
-            ("UPDATE EDGE 'e-1' SET weight = 0.5", "update_edge", "UPDATE_EDGE", "e-1"),
+            ("UPDATE EDGE 'e-1' SET weight = 0.75", "update_edge", "UPDATE_EDGE", "e-1"),
             ("UPDATE ACTION 'a-1' SET status = EXECUTING", "update_action", "UPDATE_ACTION", "a-1"),
         ],
     )

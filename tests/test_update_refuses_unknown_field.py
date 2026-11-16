@@ -542,7 +542,7 @@ class TestNothingElseIsRefused:
     async def test_an_edge_update_with_no_arguments_changes_no_column(
         self, store: SqliteEngravaCore, conn: aiosqlite.Connection
     ) -> None:
-        """No column changes; with journaling on, the before == after entry is appended."""
+        """No column changes, and with journaling on no entry is appended."""
         before_row = await raw_cells(conn, "edge", "e-1")
         journal_before = (await world(conn))["journal_entry"]
         stored = (await store.get_edge_versioned("e-1")).record  # type: ignore[union-attr]
@@ -551,7 +551,7 @@ class TestNothingElseIsRefused:
 
         assert returned == stored
         assert await raw_cells(conn, "edge", "e-1") == before_row
-        assert len((await world(conn))["journal_entry"]) == len(journal_before) + 1
+        assert len((await world(conn))["journal_entry"]) == len(journal_before)
 
 
 # ---------------------------------------------------------------------------

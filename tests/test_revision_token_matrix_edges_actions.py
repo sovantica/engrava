@@ -154,7 +154,7 @@ class TestPathsThatLeaveTheTokenValid:
 
         assert len(reads) == 1
         assert updates == []
-        assert await count(db, "journal_entry") == journal_before + 1
+        assert await count(db, "journal_entry") == journal_before
         await _write_edge(store, token)
 
     @pytest.mark.parametrize(
@@ -171,7 +171,7 @@ class TestPathsThatLeaveTheTokenValid:
         await store.invalidate_edge("e-1", spelling)
 
         assert updates == []
-        assert await count(db, "journal_entry") == journal_before + 1
+        assert await count(db, "journal_entry") == journal_before
         await _write_edge(store, token)
 
 

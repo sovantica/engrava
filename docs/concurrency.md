@@ -597,10 +597,10 @@ equals what is stored. With a token the check comes first: a stale token raises
 silent success. A current token leaves the call as it is without one: no revision
 change, no `UPDATE`; `update_action` also writes no journal entry, recomputes no
 outcome score and commits nothing, so it never flushes unrelated pending work,
-while `update_edge` still appends its journal entry when journaling is on.
+and `update_edge` likewise appends no journal entry and commits nothing.
 `invalidate_edge` that repeats the stored `valid_until`, in any spelling that
-normalizes to it, is such a call too: it changes no column and leaves a held
-token valid.
+normalizes to it, is such a call too: it changes no column, appends no journal
+entry and leaves a held token valid.
 
 **`upsert_by_hash` with a token** asserts that a row holding this content
 exists and has not moved. Only the exploratory probe runs. If no row has this

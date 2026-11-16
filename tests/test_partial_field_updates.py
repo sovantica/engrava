@@ -813,32 +813,28 @@ class TestUpdateEdge:
             "update_edge() must not have committed it on their behalf"
         )
 
-    async def test_no_op_update_still_commits_when_journaled(
+    async def test_no_op_update_journals_nothing_when_journaled(
         self,
         journaling_store: SqliteEngravaCore,
         db: aiosqlite.Connection,
     ) -> None:
-        """A no-op ``update_edge`` still journals (before == after) when enabled.
+        """A no-op ``update_edge`` appends no journal entry, even when journaling is enabled.
 
-        That journal entry is itself a real row insert on this connection, so
-        unlike the un-journaled no-op above, this call *does* have something
-        of its own to make durable — the call must still commit here.
+        The edit changes nothing, so there is no mutation to record and the
+        call has nothing of its own to make durable.
         """
         await self._seed(journaling_store)
 
         returned = await journaling_store.update_edge("e-1")
 
         assert returned.weight == 0.5
-        assert db.in_transaction is False, (
-            "a no-op update_edge() that journaled a before==after entry must "
-            "still commit that entry"
-        )
+        assert db.in_transaction is False
         assert journaling_store._journal is not None
         entries = await journaling_store._journal.get_entries(
             target_id="e-1",
             mutation_type="UPDATE_EDGE",
         )
-        assert len(entries) == 1
+        assert entries == []
 
     async def test_update_of_an_edge_deleted_before_the_write_raises(
         self,
@@ -915,9 +911,9 @@ class TestUpdateEdgeWroteAnythingDiscrimination:
                 await (await db.execute("SELECT COUNT(*) FROM journal_entry")).fetchone()
             )[0]
 
-            returned = await store.update_edge("e-1")
+            returned = await store.update_edge("e-1", weight=0.9)
 
-            assert returned.weight == 0.5
+            assert returned.weight == 0.9
 
             other = await aiosqlite.connect(str(db_path))
             try:
