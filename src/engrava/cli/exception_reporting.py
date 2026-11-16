@@ -17,6 +17,9 @@ from engrava.infrastructure.exception_text import (
     _STR_RAISED as _STR_RAISED,  # noqa: PLC0414
 )
 from engrava.infrastructure.exception_text import (
+    _TYPE_NAME_UNAVAILABLE as _TYPE_NAME_UNAVAILABLE,  # noqa: PLC0414
+)
+from engrava.infrastructure.exception_text import (
     _UNAVAILABLE as _UNAVAILABLE,  # noqa: PLC0414
 )
 from engrava.infrastructure.exception_text import (
@@ -29,6 +32,9 @@ from engrava.infrastructure.exception_text import (
     _exception_text as _exception_text,  # noqa: PLC0414
 )
 from engrava.infrastructure.exception_text import (
+    _exception_type_name as _exception_type_name,  # noqa: PLC0414
+)
+from engrava.infrastructure.exception_text import (
     _frame_line as _frame_line,  # noqa: PLC0414
 )
 from engrava.infrastructure.exception_text import (
@@ -36,4 +42,7 @@ from engrava.infrastructure.exception_text import (
 )
 from engrava.infrastructure.exception_text import (
     _terminal_exception_text as _terminal_exception_text,  # noqa: PLC0414
+)
+from engrava.infrastructure.exception_text import (
+    _type_name as _type_name,  # noqa: PLC0414
 )

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from engrava.domain.manifest import ExtensionManifest
 
 from engrava.domain.exceptions import CorruptRecordError, ExtensionMigrationError
+from engrava.infrastructure.exception_text import _exception_text
 from engrava.infrastructure.sqlite.contention import ContentionBudget
 
 _CHECKSUM_ALGORITHM = "sha256"
@@ -400,7 +401,10 @@ def _read_migration_sql(manifest: ExtensionManifest, path: Path) -> str:
         # Locating a package imports it, which runs extension code.
         raise
     except Exception as exc:
-        msg = f"Cannot read migration file {str(path)!r} from package {top_level!r}: {exc}"
+        msg = (
+            f"Cannot read migration file {str(path)!r} from package {top_level!r}: "
+            f"{_exception_text(exc)}"
+        )
         raise ExtensionMigrationError(manifest.name, msg, migration_file=path.name) from exc
 
 

@@ -17,8 +17,10 @@ _FUNCTIONS = (
     "_frame_line",
     "_exception_text",
     "_terminal_exception_text",
+    "_exception_type_name",
+    "_type_name",
 )
-_CONSTANTS = ("_UNAVAILABLE", "_STR_RAISED")
+_CONSTANTS = ("_UNAVAILABLE", "_STR_RAISED", "_TYPE_NAME_UNAVAILABLE")
 
 
 @pytest.mark.parametrize("name", [*_FUNCTIONS, *_CONSTANTS])

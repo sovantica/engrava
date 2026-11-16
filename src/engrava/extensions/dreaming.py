@@ -36,6 +36,7 @@ from engrava.domain.dreaming import (
 from engrava.domain.exceptions import CorruptRecordError, DuplicateEdgeError
 from engrava.domain.protocols.dreaming import DreamingStoreProtocol
 from engrava.domain.scope import DEFAULT_SCOPE_KEY, ScopeKey
+from engrava.infrastructure.exception_text import _exception_type_name
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1977,7 +1978,7 @@ class DreamingExtension:
                     logger.debug(
                         "Could not create reflection thought %s (%s); rolling back",
                         reflection_id,
-                        type(exc).__name__,
+                        _exception_type_name(exc),
                     )
                     await _delete_incomplete_reflection(store, reflection_id, "create_thought")
                     continue
@@ -2005,7 +2006,7 @@ class DreamingExtension:
                     logger.debug(
                         "Could not store centroid embedding for %s (%s); rolling back",
                         reflection_id,
-                        type(exc).__name__,
+                        _exception_type_name(exc),
                     )
                     await _delete_incomplete_reflection(
                         store, reflection_id, "store_embedding of the centroid"

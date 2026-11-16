@@ -76,6 +76,7 @@ from engrava.config_validation import (
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.derived_records import DeriveGates
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
+from engrava.infrastructure.exception_text import _exception_text, _type_name
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -3399,7 +3400,7 @@ def resolve_hooks(hooks_class: str | None) -> EngravaHooksProtocol:
     try:
         module = importlib.import_module(module_path)
     except ImportError as exc:
-        msg = f"Cannot import hooks module {module_path!r}: {exc}"
+        msg = f"Cannot import hooks module {module_path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
     cls = getattr(module, class_name, None)
@@ -3414,7 +3415,7 @@ def resolve_hooks(hooks_class: str | None) -> EngravaHooksProtocol:
         # store-integrity error, not a configuration error.
         raise
     except Exception as exc:
-        msg = f"Cannot instantiate hooks class {path!r}: {exc}"
+        msg = f"Cannot instantiate hooks class {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
 
@@ -3545,7 +3546,7 @@ def _call_manifest_factory(factory: object, path: str) -> object:
     except CorruptRecordError:
         raise
     except Exception as exc:
-        msg = f"Cannot call manifest factory {path!r}: {exc}"
+        msg = f"Cannot call manifest factory {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
 
@@ -3610,7 +3611,7 @@ def resolve_manifests(
         try:
             module = importlib.import_module(module_path)
         except ImportError as exc:
-            msg = f"Cannot import manifest module {module_path!r}: {exc}"
+            msg = f"Cannot import manifest module {module_path!r}: {_exception_text(exc)}"
             raise ConfigError(msg) from exc
 
         obj = getattr(module, attr_name, None)
@@ -3622,7 +3623,7 @@ def resolve_manifests(
             obj = _call_manifest_factory(obj, path)
 
         if not isinstance(obj, ExtensionManifest):
-            msg = f"Manifest {path!r} is {type(obj).__name__!r}, expected ExtensionManifest"
+            msg = f"Manifest {path!r} is {_type_name(obj)!r}, expected ExtensionManifest"
             raise ConfigError(msg)
 
         result.append(obj)

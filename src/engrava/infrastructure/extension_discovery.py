@@ -28,9 +28,13 @@ import logging
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
-from engrava.config_validation import ConfigError
+from engrava.config_validation import ConfigError, own_str
 from engrava.domain.exceptions import CorruptRecordError
-from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
+from engrava.infrastructure.exception_text import (
+    _describe_for_log,
+    _exception_text,
+    _frame_only_stack,
+)
 
 if TYPE_CHECKING:
     from engrava.domain.manifest import ExtensionManifest
@@ -88,14 +92,17 @@ def discover_manifests(
             if isinstance(obj, ExtensionManifest):
                 result.append(obj)
                 continue
-            yielded = type(obj).__name__
+            yielded = own_str(type(obj).__name__)
         except CorruptRecordError:
             # Loading and calling an entry point runs extension code. A damaged stored
             # record it meets is not a failure to load, strictly or leniently.
             raise
         except Exception as exc:
             if strict:
-                msg = f"Failed to load extension manifest {ep.name!r} from group {group!r}: {exc}"
+                msg = (
+                    f"Failed to load extension manifest {ep.name!r} from group {group!r}: "
+                    f"{_exception_text(exc)}"
+                )
                 raise ConfigError(msg) from exc
             logger.warning(
                 "Failed to load extension manifest %r from group %r: %s; stack (file:line "

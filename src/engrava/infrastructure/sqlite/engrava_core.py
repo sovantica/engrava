@@ -137,7 +137,12 @@ from engrava.domain.scope import (
     scope_key_of_value,
     scope_of,
 )
-from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
+from engrava.infrastructure.exception_text import (
+    _describe_for_log,
+    _exception_text,
+    _exception_type_name,
+    _frame_only_stack,
+)
 from engrava.infrastructure.sqlite.aiosqlite_connect import (
     connect,
     read_only_uri,
@@ -9431,7 +9436,7 @@ class SqliteEngravaCore:
             # is a store-integrity error, not a failure to count against these thoughts.
             raise
         except Exception as exc:  # noqa: BLE001 -- provider may raise any type; recorded per thought
-            error_type = type(exc).__name__
+            error_type = _exception_type_name(exc)
             logger.warning(
                 "Embedding backfill: the provider failed for a batch of %d thoughts: %s",
                 len(page),
@@ -9457,7 +9462,7 @@ class SqliteEngravaCore:
                     # store may read the store in its own ``store_embedding``).
                     raise
                 except Exception as exc:  # noqa: BLE001 -- the store may refuse in several ways; recorded per thought
-                    error_type = type(exc).__name__
+                    error_type = _exception_type_name(exc)
                     logger.warning(
                         "Embedding backfill: the store refused the vector of thought %s: %s",
                         candidate.thought_id,
@@ -12829,10 +12834,10 @@ class SqliteEngravaCore:
             "surrounding transaction — see docs/api-reference.md for the "
             "specific outcomes.",
             thought_id,
-            type(exc).__name__,
+            _exception_type_name(exc),
         )
         if self._require_embedding:
-            raise EmbeddingGenerationError(thought_id, str(exc)) from exc
+            raise EmbeddingGenerationError(thought_id, _exception_text(exc)) from exc
         raise exc
 
     async def _auto_embed_thought(self, thought: ThoughtRecord) -> None:

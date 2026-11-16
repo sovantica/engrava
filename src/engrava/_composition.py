@@ -8,6 +8,7 @@ from engrava.config import DreamingConfig
 from engrava.config_validation import ConfigError
 from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.dreaming import DreamingConsolidatorProtocol
+from engrava.infrastructure.exception_text import _exception_text, _type_name
 
 
 def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidatorProtocol:
@@ -48,7 +49,7 @@ def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidato
         # store-integrity error, not a configuration error.
         raise
     except Exception as exc:
-        msg = f"Cannot import dreaming implementation {path!r}: {exc}"
+        msg = f"Cannot import dreaming implementation {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
     try:
@@ -60,7 +61,7 @@ def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidato
         # A lazy module attribute runs extension code too.
         raise
     except Exception as exc:
-        msg = f"Cannot read dreaming implementation {path!r}: {exc}"
+        msg = f"Cannot read dreaming implementation {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
     try:
@@ -68,12 +69,12 @@ def compose_dreaming_consolidator(config: DreamingConfig) -> DreamingConsolidato
     except CorruptRecordError:
         raise
     except Exception as exc:
-        msg = f"Cannot build dreaming implementation {path!r}: {exc}"
+        msg = f"Cannot build dreaming implementation {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
     if not isinstance(consolidator, DreamingConsolidatorProtocol):
         msg = (
-            f"Dreaming implementation {path!r} built {type(consolidator).__name__!r}, which is "
+            f"Dreaming implementation {path!r} built {_type_name(consolidator)!r}, which is "
             "not a consolidator (it needs an async run_consolidation(store, current_cycle) method)"
         )
         raise ConfigError(msg)

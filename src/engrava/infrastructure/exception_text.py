@@ -38,6 +38,65 @@ _UNAVAILABLE = "<unavailable>"
 #: Stands in for the text of an exception whose ``__str__`` raised.
 _STR_RAISED = "<str() raised>"
 
+#: Stands in for the type name of an exception whose class refused to give it.
+_TYPE_NAME_UNAVAILABLE = "<type name unavailable>"
+
+
+def _type_name(obj: object) -> str:
+    """Return ``type(obj).__name__`` as exact text, for an object from code engrava loaded.
+
+    The name is a class-attribute lookup, so a class whose *metaclass* defines
+    ``__name__`` as a property runs that code on every read, and can raise or hand
+    back a ``str`` subclass. The name goes through
+    :func:`~engrava.config_validation.own_str`, so what is returned is an exact
+    ``str`` whose own methods never run later, and a read that fails yields a fixed
+    placeholder. A direct ``KeyboardInterrupt`` or ``SystemExit`` raised while
+    reading the name is not converted, and neither is a ``CorruptRecordError``:
+    both are re-raised, exactly as for the text.
+
+    Args:
+        obj: The object whose class name to read: an exception, or an object an
+            extension's code returned.
+
+    Returns:
+        The class name of ``obj``, or the fixed placeholder when reading it failed.
+
+    Raises:
+        KeyboardInterrupt: If reading the name raises one directly.
+        SystemExit: If reading the name raises one directly.
+        CorruptRecordError: If reading the name raises one.
+
+    """
+    try:
+        return own_str(type(obj).__name__)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except CorruptRecordError:
+        raise
+    except BaseException:  # noqa: BLE001 -- deliberate; converts everything else, as for the text
+        return _TYPE_NAME_UNAVAILABLE
+
+
+def _exception_type_name(exc: BaseException) -> str:
+    """Return the class name of *exc* as exact text, read by :func:`_type_name`.
+
+    This is the guarded read :func:`_describe_exception` makes for the first half
+    of its description.
+
+    Args:
+        exc: The exception whose class name to read.
+
+    Returns:
+        The class name of ``exc``, or the fixed placeholder when reading it failed.
+
+    Raises:
+        KeyboardInterrupt: If reading the name raises one directly.
+        SystemExit: If reading the name raises one directly.
+        CorruptRecordError: If reading the name raises one.
+
+    """
+    return _type_name(exc)
+
 
 def _describe_exception(exc: BaseException) -> str:
     r"""Build a complete, safe ``"TypeName: text"`` description of any exception.
@@ -166,14 +225,7 @@ def _describe_exception(exc: BaseException) -> str:
             boundary reports it under its own kind.
 
     """
-    try:
-        type_name = own_str(type(exc).__name__)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except CorruptRecordError:
-        raise
-    except BaseException:  # noqa: BLE001 -- deliberate; converts everything else; see above
-        type_name = "<type name unavailable>"
+    type_name = _exception_type_name(exc)
     try:
         text = own_str(str(exc))
     except (KeyboardInterrupt, SystemExit):
