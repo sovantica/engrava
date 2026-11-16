@@ -83,6 +83,40 @@ async def current(tmp_path: Path) -> Path:
     return path
 
 
+def _record_texts(record: logging.LogRecord) -> list[str]:
+    """Every text a record carries: its message, its template, each argument, its rendering."""
+    args = record.args
+    values = list(args.values()) if isinstance(args, dict) else list(args or ())
+    return [
+        record.getMessage(),
+        str(record.msg),
+        *(str(value) for value in values),
+        logging.Formatter().format(record),
+    ]
+
+
+def _assert_no_record_names(caplog: pytest.LogCaptureFixture, *needles: str) -> None:
+    """No record at INFO or above carries any of *needles* anywhere in what it holds."""
+    for record in caplog.records:
+        if record.levelno < logging.INFO:
+            continue
+        for text in _record_texts(record):
+            for needle in needles:
+                assert needle not in text, (needle, record.name, record.levelname, text)
+
+
+def _assert_one_fallback_line(caplog: pytest.LogCaptureFixture, path: Path, reason: str) -> None:
+    """The open logged one INFO line that gives *reason*, and nothing names the database."""
+    lines = [r for r in caplog.records if "NumPy vector backend" in r.getMessage()]
+    assert len(lines) == 1
+    assert lines[0].levelno == logging.INFO
+    assert lines[0].getMessage() == (
+        f"Read-only open uses the NumPy vector backend, not the configured sqlite-vec index: "
+        f"{reason}"
+    )
+    _assert_no_record_names(caplog, str(path), path.name)
+
+
 async def _numpy_write(path: Path) -> None:
     """Re-embed a thought on the NumPy backend, which leaves the index behind."""
     store = await open_core(path, backend="numpy")
@@ -203,7 +237,7 @@ class TestAStaleIndex:
 class TestWhenTheIndexCannotBeBound:
     @staticmethod
     async def _expect_numpy(
-        path: Path, config: EngravaConfig, caplog: pytest.LogCaptureFixture
+        path: Path, config: EngravaConfig, caplog: pytest.LogCaptureFixture, reason: str
     ) -> None:
         before = _snapshot(path)
         with caplog.at_level(logging.INFO):
@@ -211,9 +245,7 @@ class TestWhenTheIndexCannotBeBound:
                 assert view._inner._vector_backend is None
                 found = await view.search_similar(AXIS_X, top_k=3, threshold=THRESHOLD)
                 assert [hit[0] for hit in found] == ["t1"]
-        lines = [r.getMessage() for r in caplog.records if "NumPy vector backend" in r.getMessage()]
-        assert len(lines) == 1
-        assert "sqlite-vec" in lines[0]
+        _assert_one_fallback_line(caplog, path, reason)
         assert _snapshot(path) == before
 
     async def test_the_table_is_missing(
@@ -226,7 +258,7 @@ class TestWhenTheIndexCannotBeBound:
         finally:
             await store.close()
 
-        await self._expect_numpy(path, _config(path), caplog)
+        await self._expect_numpy(path, _config(path), caplog, "the database has no index")
 
     async def test_the_extension_is_unavailable(
         self, current: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -236,12 +268,16 @@ class TestWhenTheIndexCannotBeBound:
 
         monkeypatch.setattr(vector_sqlite_vec, "load_sqlite_vec", unavailable)
 
-        await self._expect_numpy(current, _config(current), caplog)
+        await self._expect_numpy(
+            current, _config(current), caplog, "the sqlite-vec extension cannot be loaded"
+        )
 
     async def test_the_dimension_differs(
         self, current: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await self._expect_numpy(current, _config(current, dimension=DIM + 1), caplog)
+        await self._expect_numpy(
+            current, _config(current, dimension=DIM + 1), caplog, f"the index is not {DIM + 1} wide"
+        )
 
     async def test_the_counters_are_missing(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -258,7 +294,9 @@ class TestWhenTheIndexCannotBeBound:
         finally:
             await store.close()
 
-        await self._expect_numpy(path, _config(path), caplog)
+        await self._expect_numpy(
+            path, _config(path), caplog, "the store cannot tell whether the index is current"
+        )
 
     async def test_the_store_class_does_not_keep_the_index_current(
         self, current: Path, caplog: pytest.LogCaptureFixture
@@ -284,8 +322,27 @@ class TestWhenTheIndexCannotBeBound:
             assert [hit[0] for hit in found] == ["t1"]
         finally:
             await store.close()
-        assert [r for r in caplog.records if "NumPy vector backend" in r.getMessage()]
+        _assert_one_fallback_line(
+            caplog, current, "the store cannot tell whether the index is current"
+        )
         assert _snapshot(current) == before
+
+    async def test_the_database_was_busy_while_the_open_looked_for_the_index(
+        self, current: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def busy(_self: SqliteEngravaCore, budget: object = None) -> bool:
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = 5  # SQLITE_BUSY  # type: ignore[attr-defined]
+            raise error
+
+        monkeypatch.setattr(SqliteEngravaCore, "_tracks_vector_index_currency", busy)
+
+        await self._expect_numpy(
+            current,
+            _config(current),
+            caplog,
+            "the database was busy while the open looked for the index",
+        )
 
     async def test_a_numpy_configuration_logs_nothing_and_binds_nothing(
         self, current: Path, caplog: pytest.LogCaptureFixture
@@ -294,6 +351,75 @@ class TestWhenTheIndexCannotBeBound:
             async with open_read_only(current, config=_config(current, backend="numpy")) as view:
                 assert view._inner._vector_backend is None
         assert not [r for r in caplog.records if "NumPy vector backend" in r.getMessage()]
+
+
+#: A path inside the installation, which a failed extension load names in its own text.
+EXTENSION_PATH = "/opt/engrava-test-install/sqlite_vec/vec0.so"
+LOAD_ERROR_TEXT = f"{EXTENSION_PATH}: cannot open shared object file"
+
+
+def _fail_the_load(monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]) -> None:
+    def failing(_connection: sqlite3.Connection) -> None:
+        raise error_type(LOAD_ERROR_TEXT)
+
+    monkeypatch.setattr(vector_sqlite_vec, "_load_sqlite_vec_sync", failing)
+
+
+def _assert_the_loader_logged_the_type_and_hid_the_text(
+    caplog: pytest.LogCaptureFixture, error_type: type[Exception]
+) -> None:
+    """One WARNING names the exception type only; the text is in one DEBUG record."""
+    loader = [r for r in caplog.records if r.name == vector_sqlite_vec.logger.name]
+    warnings = [r for r in loader if r.levelno >= logging.INFO]
+    assert [(r.levelno, r.getMessage()) for r in warnings] == [
+        (
+            logging.WARNING,
+            f"Cannot load sqlite-vec extension ({error_type.__name__}); falling back to numpy",
+        )
+    ]
+    details = [r for r in loader if r.levelno == logging.DEBUG and EXTENSION_PATH in r.getMessage()]
+    assert len(details) == 1
+    _assert_no_record_names(caplog, EXTENSION_PATH, "cannot open shared object file")
+
+
+class TestAFailedExtensionLoad:
+    @pytest.mark.parametrize("error_type", [sqlite3.OperationalError, OSError, AttributeError])
+    async def test_a_read_only_open_names_no_path_at_info_or_above(
+        self,
+        current: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        error_type: type[Exception],
+    ) -> None:
+        _fail_the_load(monkeypatch, error_type)
+
+        with caplog.at_level(logging.DEBUG):
+            async with open_read_only(current, config=_config(current)) as view:
+                assert view._inner._vector_backend is None
+                found = await view.search_similar(AXIS_X, top_k=3, threshold=THRESHOLD)
+                assert [hit[0] for hit in found] == ["t1"]
+
+        _assert_the_loader_logged_the_type_and_hid_the_text(caplog, error_type)
+        _assert_one_fallback_line(caplog, current, "the sqlite-vec extension cannot be loaded")
+
+    @pytest.mark.parametrize("error_type", [sqlite3.OperationalError, OSError, AttributeError])
+    async def test_a_read_write_open_logs_the_same_pair(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        error_type: type[Exception],
+    ) -> None:
+        _fail_the_load(monkeypatch, error_type)
+
+        with caplog.at_level(logging.DEBUG):
+            store = await open_core(tmp_path / "read-write.db")
+        try:
+            assert store._vector_backend is None
+        finally:
+            await store.close()
+
+        _assert_the_loader_logged_the_type_and_hid_the_text(caplog, error_type)
 
 
 class TestAnIndexDroppedUnderABoundStore:

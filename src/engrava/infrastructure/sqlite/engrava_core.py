@@ -2702,7 +2702,6 @@ class SqliteEngravaCore:
                 store._configure_read_only_vector_backend(
                     configured=config.vector_backend,
                     embedding_dimension=config.embedding_dimension,
-                    db_path=db_path,
                 )
                 if read_only
                 else store._configure_vector_backend(
@@ -2809,7 +2808,6 @@ class SqliteEngravaCore:
         *,
         configured: str,
         embedding_dimension: int,
-        db_path: Path,
     ) -> None:
         """Choose the vector backend of a read-only open, without writing anything.
 
@@ -2827,7 +2825,8 @@ class SqliteEngravaCore:
         A database still busy after the connection's busy timeout while these are
         read is the same as one that fails them: the store uses NumPy, without a
         retry, and the log line says so. NumPy reads the ``embedding`` table itself,
-        so that direction never serves a stale vector.
+        so that direction never serves a stale vector. The line gives the reason
+        only: it names neither the database file nor its directory.
 
         Nothing here creates, fills or repairs the index: a bound index that is
         behind its table is not used, because every search of a tracked backend
@@ -2837,7 +2836,6 @@ class SqliteEngravaCore:
         Args:
             configured: The backend name the configuration asks for.
             embedding_dimension: The vector width the configuration asks for.
-            db_path: The database file, named in the log line.
 
         """
         if not (isinstance(configured, str) and own_str(configured) == "sqlite-vec"):
@@ -2853,9 +2851,8 @@ class SqliteEngravaCore:
             reason = "the sqlite-vec extension cannot be loaded"
         if reason is not None:
             logger.info(
-                "Read-only open of %s uses the NumPy vector backend, not the "
+                "Read-only open uses the NumPy vector backend, not the "
                 "configured sqlite-vec index: %s",
-                db_path,
                 reason,
             )
             await self._configure_numpy_vector_backend(embedding_dimension)

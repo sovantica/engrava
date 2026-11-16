@@ -915,9 +915,12 @@ async def load_sqlite_vec(db: aiosqlite.Connection) -> bool:
     (``Connection._execute``), so the load shares the thread that later
     serves all index and search queries.
 
-    Any failure to load (missing package, unsupported build, threading or
-    OS error) degrades gracefully: a warning is logged and ``False`` is
-    returned so the caller can fall back to the numpy brute-force backend.
+    Any failure to load degrades gracefully, and ``False`` is returned so the
+    caller can fall back to the numpy brute-force backend. A missing
+    ``sqlite_vec`` package logs one warning saying it is not installed. A
+    failure of the load itself (unsupported build, threading or OS error) logs a
+    warning naming the exception's type; its text, which can name the extension
+    file's place in the installation, goes to a DEBUG record.
 
     Args:
         db: The aiosqlite ``Connection`` that owns the target database.
@@ -941,7 +944,12 @@ async def load_sqlite_vec(db: aiosqlite.Connection) -> bool:
         # aiosqlite's private _execute is untyped; the loader passed to it is not.
         await db._execute(_load_sqlite_vec_sync, db._conn)  # type: ignore[no-untyped-call]  # noqa: SLF001
     except (AttributeError, OSError, sqlite3.Error) as exc:
-        logger.warning("Cannot load sqlite-vec extension: %s — falling back to numpy", exc)
+        # The exception's text names the extension file's place in the installation, so
+        # the warning carries the type only; the text is there for diagnosis, at DEBUG.
+        logger.warning(
+            "Cannot load sqlite-vec extension (%s); falling back to numpy", type(exc).__name__
+        )
+        logger.debug("The sqlite-vec extension failed to load: %s", exc)
         return False
     else:
         return True

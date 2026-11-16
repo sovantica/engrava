@@ -97,7 +97,8 @@ locking, not a content write.
   loads. Each search checks the counters in the same statement that reads the index,
   and answers from the `embedding` table with NumPy when the index is behind, so
   results are correct whatever state the index is in. Otherwise the backend is
-  NumPy, and the open logs one line saying why. NumPy costs memory and latency on a
+  NumPy, and the open logs one INFO line giving the reason; the line names no path.
+  NumPy costs memory and latency on a
   large store (see
   [Deployment: Serving a database read-only](deployment.md#serving-a-database-read-only)).
 - `embedding_provider`: as for `open_store`; a provider passed in stays the

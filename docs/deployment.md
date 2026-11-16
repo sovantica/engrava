@@ -417,7 +417,7 @@ creates a file.
   once, and until then a reader searches with NumPy. A write made on the NumPy
   backend makes the index stale. When the index cannot be bound (no table, another
   width, no counters, the extension missing, or the database busy while the open
-  looks) the store uses NumPy and the open logs one line saying why. NumPy reads every vector from the table, at a cost in memory
+  looks) the store uses NumPy and the open logs one INFO line giving the reason; the line names no path. NumPy reads every vector from the table, at a cost in memory
   and latency that grows with the store: in the project's own measurements it took
   about 1.5 seconds per query at 100,000 thoughts and ran out of memory at about a
   million. For a store that size, keep the index current by writing through the
