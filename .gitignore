@@ -80,10 +80,6 @@ Thumbs.db
 .env.local
 !.env.example
 
-# pyenv local pin — personal dev preference, not a project fact.
-# Supported Python range lives in pyproject.toml (requires-python)
-# and the CI matrix in .github/workflows/ci.yml.
-.python-version
 pytest-out.txt
 *.log
 
