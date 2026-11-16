@@ -2590,15 +2590,19 @@ class SqliteEngravaCore:
 
             hooks = resolve_hooks(config.hooks_class)
 
-            from engrava.config import resolve_embedding_provider  # noqa: PLC0415
+            from engrava.config import (  # noqa: PLC0415
+                EmbeddingConfig,
+                resolve_embedding_provider,
+            )
 
             emb_provider = embedding_provider
             if emb_provider is None:
                 emb_provider = resolve_embedding_provider(embeddings)
                 # Recorded the moment it exists, so every failure below closes it.
                 resolved_provider = emb_provider
-            auto_embed = embeddings.auto_embed if embeddings else False
-            require_embedding = embeddings.require_embedding if embeddings else False
+            embedding_settings = embeddings or EmbeddingConfig()
+            auto_embed = embedding_settings.auto_embed
+            require_embedding = embedding_settings.require_embedding
 
             # The first step that can write to the file comes after this check
             # (the WAL switch below, then the schema), so a configuration whose

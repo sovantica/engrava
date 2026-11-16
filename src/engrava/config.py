@@ -1967,14 +1967,16 @@ def _parse_config(raw: dict[str, Any]) -> EngravaConfig:
         msg = "'database.path' must be a string"
         raise ConfigError(msg)
 
-    wal_mode = _require_bool(db_section.get("wal_mode", True), "database.wal_mode")
+    wal_mode = _require_bool(
+        db_section.get("wal_mode", EngravaConfig.wal_mode), "database.wal_mode"
+    )
 
     # Extensions section
     ext_section = _require_mapping(raw.get("extensions", {}), "extensions")
     _reject_unknown_keys(ext_section, {"dreaming", "vector"}, "extensions")
 
-    vector_backend = "numpy"
-    embedding_dimension = 384
+    vector_backend = EngravaConfig.vector_backend
+    embedding_dimension = EngravaConfig.embedding_dimension
     raw_vector = ext_section.get("vector")
     # An explicit ``vector: null`` (and an absent section) means "unset" and keeps
     # the defaults — the conventional YAML reading of null, consistent with every
@@ -1984,9 +1986,9 @@ def _parse_config(raw: dict[str, Any]) -> EngravaConfig:
     if raw_vector is not None:
         vector_cfg = _require_mapping(raw_vector, "extensions.vector")
         _reject_unknown_keys(vector_cfg, {"backend", "dimension"}, "extensions.vector")
-        vector_backend = vector_cfg.get("backend", "numpy")
+        vector_backend = vector_cfg.get("backend", EngravaConfig.vector_backend)
         embedding_dimension = _require_positive_int(
-            vector_cfg.get("dimension", 384),
+            vector_cfg.get("dimension", EngravaConfig.embedding_dimension),
             "extensions.vector.dimension",
         )
     if vector_backend not in ("numpy", "sqlite-vec"):
@@ -2069,8 +2071,10 @@ def _parse_metrics(raw: Any) -> MetricsConfig:  # noqa: ANN401
     raw = _require_mapping(raw, "metrics")
     _reject_unknown_keys(raw, {"enabled", "window_size"}, "metrics")
 
-    window_size = _require_positive_int(raw.get("window_size", 1000), "metrics.window_size")
-    enabled = _require_bool(raw.get("enabled", True), "metrics.enabled")
+    window_size = _require_positive_int(
+        raw.get("window_size", MetricsConfig.window_size), "metrics.window_size"
+    )
+    enabled = _require_bool(raw.get("enabled", MetricsConfig.enabled), "metrics.enabled")
     return MetricsConfig(window_size=window_size, enabled=enabled)
 
 
@@ -2087,7 +2091,7 @@ def _parse_ingest(raw: Any) -> IngestConfig:  # noqa: ANN401
     _reject_unknown_keys(raw, {"deduplication_enabled"}, "ingest")
 
     deduplication_enabled = _require_bool(
-        raw.get("deduplication_enabled", True),
+        raw.get("deduplication_enabled", IngestConfig.deduplication_enabled),
         "ingest.deduplication_enabled",
     )
     return IngestConfig(deduplication_enabled=deduplication_enabled)
@@ -2117,15 +2121,15 @@ def _parse_derive(raw: Any) -> DeriveGates:  # noqa: ANN401
     raw = _require_mapping(raw, "derive")
     _reject_unknown_keys(raw, {"enabled", "max_derived_per_source", "on_error"}, "derive")
 
-    enabled = _require_bool(raw.get("enabled", False), "derive.enabled")
+    enabled = _require_bool(raw.get("enabled", DeriveGates.enabled), "derive.enabled")
 
-    on_error = raw.get("on_error", "log")
+    on_error = raw.get("on_error", DeriveGates.on_error)
     if on_error not in ("raise", "log"):
         msg = "'derive.on_error' must be 'raise' or 'log'"
         raise ConfigError(msg)
 
     max_derived = _require_positive_int(
-        raw.get("max_derived_per_source", 32),
+        raw.get("max_derived_per_source", DeriveGates.max_derived_per_source),
         "derive.max_derived_per_source",
     )
 
@@ -2233,7 +2237,7 @@ def _parse_services(raw: Any) -> ServicesConfig | None:  # noqa: ANN401
         msg = "'services.data_dir' must be a string"
         raise ConfigError(msg)
 
-    default_service = raw.get("default_service", "main")
+    default_service = raw.get("default_service", ServicesConfig.default_service)
     if not isinstance(default_service, str):
         msg = "'services.default_service' must be a string"
         raise ConfigError(msg)
@@ -2303,15 +2307,17 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
         "extensions.dreaming",
     )
 
-    enabled = _require_bool(raw.get("enabled", False), "extensions.dreaming.enabled")
+    enabled = _require_bool(
+        raw.get("enabled", DreamingConfig.enabled), "extensions.dreaming.enabled"
+    )
 
     schedule = _require_positive_int(
-        raw.get("schedule_every_n_cycles", 100),
+        raw.get("schedule_every_n_cycles", DreamingConfig.schedule_every_n_cycles),
         "extensions.dreaming.schedule_every_n_cycles",
     )
 
     threshold = _require_unit_float(
-        raw.get("promote_threshold", 0.7),
+        raw.get("promote_threshold", DreamingConfig.promote_threshold),
         "extensions.dreaming.promote_threshold",
     )
 
@@ -2333,43 +2339,45 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
     edges = _parse_edge_creation(edges_raw) if edges_raw is not None else EdgeCreationConfig()
 
     candidates_limit = _require_positive_int(
-        raw.get("candidates_limit", 200),
+        raw.get("candidates_limit", DreamingConfig.candidates_limit),
         "extensions.dreaming.candidates_limit",
     )
 
-    clustering_backend_raw = raw.get("clustering_backend", "numpy")
+    clustering_backend_raw = raw.get("clustering_backend", DreamingConfig.clustering_backend)
     if clustering_backend_raw not in ("python", "numpy"):
         msg = "'extensions.dreaming.clustering_backend' must be 'python' or 'numpy'"
         raise ConfigError(msg)
     clustering_backend: Literal["python", "numpy"] = clustering_backend_raw
 
     top_keyphrases_count = _require_positive_int(
-        raw.get("top_keyphrases_count", 3),
+        raw.get("top_keyphrases_count", DreamingConfig.top_keyphrases_count),
         "extensions.dreaming.top_keyphrases_count",
     )
 
     top_member_excerpts_count = _require_positive_int(
-        raw.get("top_member_excerpts_count", 5),
+        raw.get("top_member_excerpts_count", DreamingConfig.top_member_excerpts_count),
         "extensions.dreaming.top_member_excerpts_count",
     )
 
     member_excerpt_max_chars = _require_positive_int(
-        raw.get("member_excerpt_max_chars", 150),
+        raw.get("member_excerpt_max_chars", DreamingConfig.member_excerpt_max_chars),
         "extensions.dreaming.member_excerpt_max_chars",
     )
 
     max_p1_fraction = _require_unit_float(
-        raw.get("max_p1_fraction", 0.05),
+        raw.get("max_p1_fraction", DreamingConfig.max_p1_fraction),
         "extensions.dreaming.max_p1_fraction",
     )
 
-    promote_targets_raw = raw.get("promote_targets", "OBS_ONLY")
+    promote_targets_raw = raw.get("promote_targets", DreamingConfig.promote_targets)
     if promote_targets_raw not in ("OBS_ONLY", "REFL_ONLY", "ALL"):
         msg = "'extensions.dreaming.promote_targets' must be 'OBS_ONLY', 'REFL_ONLY', or 'ALL'"
         raise ConfigError(msg)
     promote_targets: Literal["OBS_ONLY", "REFL_ONLY", "ALL"] = promote_targets_raw
 
-    reflection_default_priority_raw = raw.get("reflection_default_priority", "P2")
+    reflection_default_priority_raw = raw.get(
+        "reflection_default_priority", DreamingConfig.reflection_default_priority
+    )
     if reflection_default_priority_raw not in ("P1", "P2", "P3"):
         msg = "'extensions.dreaming.reflection_default_priority' must be 'P1', 'P2', or 'P3'"
         raise ConfigError(msg)
@@ -2388,32 +2396,35 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
     excluded_content_types = _parse_content_type_set(
         raw.get("excluded_content_types"),
         "excluded_content_types",
-        default=frozenset({"code"}),
+        default=DreamingConfig.excluded_content_types,
     )
     # ``default`` is non-None, so the parser never returns None on this call;
     # narrow for the non-optional ``excluded_content_types`` field.
     if excluded_content_types is None:  # pragma: no cover -- default is non-None
-        excluded_content_types = frozenset({"code"})
+        excluded_content_types = DreamingConfig.excluded_content_types
     eligible_content_types = _parse_content_type_set(
         raw.get("eligible_content_types"),
         "eligible_content_types",
         default=None,
     )
     boilerplate_threshold = _require_unit_float(
-        raw.get("boilerplate_threshold", 0.30),
+        raw.get("boilerplate_threshold", DreamingConfig.boilerplate_threshold),
         "extensions.dreaming.boilerplate_threshold",
     )
     boilerplate_min_corpus_size = _require_positive_int(
-        raw.get("boilerplate_min_corpus_size", 5),
+        raw.get("boilerplate_min_corpus_size", DreamingConfig.boilerplate_min_corpus_size),
         "extensions.dreaming.boilerplate_min_corpus_size",
     )
     boilerplate_min_keyphrases_per_refl = _require_nonneg_int(
-        raw.get("boilerplate_min_keyphrases_per_refl", 1),
+        raw.get(
+            "boilerplate_min_keyphrases_per_refl",
+            DreamingConfig.boilerplate_min_keyphrases_per_refl,
+        ),
         "extensions.dreaming.boilerplate_min_keyphrases_per_refl",
     )
 
     access_tracking_enabled = _require_bool(
-        raw.get("access_tracking_enabled", True),
+        raw.get("access_tracking_enabled", DreamingConfig.access_tracking_enabled),
         "extensions.dreaming.access_tracking_enabled",
     )
 
@@ -2490,7 +2501,7 @@ def _parse_eligible_perspectives(
 def _parse_self_filter_mode(raw: object) -> Literal["any", "self_only", "external_only"]:
     """Parse ``extensions.dreaming.self_filter_mode`` (defaults to ``"any"``)."""
     if raw is None:
-        return "any"
+        return DreamingConfig.self_filter_mode
     if raw not in ("any", "self_only", "external_only"):
         msg = (
             "'extensions.dreaming.self_filter_mode' must be 'any', 'self_only', or 'external_only'"
@@ -2502,7 +2513,7 @@ def _parse_self_filter_mode(raw: object) -> Literal["any", "self_only", "externa
 def _parse_min_source_confidence(raw: object) -> Literal["high", "medium", "low"]:
     """Parse ``extensions.dreaming.min_source_confidence`` (defaults to ``"low"``)."""
     if raw is None:
-        return "low"
+        return DreamingConfig.min_source_confidence
     if raw not in ("high", "medium", "low"):
         msg = "'extensions.dreaming.min_source_confidence' must be 'high', 'medium', or 'low'"
         raise ConfigError(msg)
@@ -2585,10 +2596,12 @@ def _parse_hygiene(raw: Any) -> HygienePolicyConfig | None:  # noqa: ANN401
         "hygiene_policy",
     )
 
-    enabled = _require_bool(raw.get("enabled", False), "hygiene_policy.enabled")
+    enabled = _require_bool(
+        raw.get("enabled", HygienePolicyConfig.enabled), "hygiene_policy.enabled"
+    )
 
     eviction_threshold = _require_unit_float(
-        raw.get("eviction_threshold", 0.20),
+        raw.get("eviction_threshold", HygienePolicyConfig.eviction_threshold),
         "hygiene_policy.eviction_threshold",
     )
 
@@ -2597,33 +2610,35 @@ def _parse_hygiene(raw: Any) -> HygienePolicyConfig | None:  # noqa: ANN401
     signal_weights = _parse_hygiene_signal_weights(raw.get("signal_weights"))
 
     check_every_n_cycles = _require_positive_int(
-        raw.get("check_every_n_cycles", 1),
+        raw.get("check_every_n_cycles", HygienePolicyConfig.check_every_n_cycles),
         "hygiene_policy.check_every_n_cycles",
     )
     max_evictions_per_run = _require_positive_int(
-        raw.get("max_evictions_per_run", 100),
+        raw.get("max_evictions_per_run", HygienePolicyConfig.max_evictions_per_run),
         "hygiene_policy.max_evictions_per_run",
     )
 
     auto_gc_enabled = _require_bool(
-        raw.get("auto_gc_enabled", False),
+        raw.get("auto_gc_enabled", HygienePolicyConfig.auto_gc_enabled),
         "hygiene_policy.auto_gc_enabled",
     )
 
     gc_min_archive_age_cycles = _require_nonneg_int(
-        raw.get("gc_min_archive_age_cycles", 10),
+        raw.get("gc_min_archive_age_cycles", HygienePolicyConfig.gc_min_archive_age_cycles),
         "hygiene_policy.gc_min_archive_age_cycles",
     )
 
-    dry_run = _require_bool(raw.get("dry_run", False), "hygiene_policy.dry_run")
+    dry_run = _require_bool(
+        raw.get("dry_run", HygienePolicyConfig.dry_run), "hygiene_policy.dry_run"
+    )
 
     min_inactivity_age_seconds = _require_nonneg_int(
-        raw.get("min_inactivity_age_seconds", 604800),
+        raw.get("min_inactivity_age_seconds", HygienePolicyConfig.min_inactivity_age_seconds),
         "hygiene_policy.min_inactivity_age_seconds",
     )
 
     gc_restore_window_seconds = _require_nonneg_int(
-        raw.get("gc_restore_window_seconds", 2592000),
+        raw.get("gc_restore_window_seconds", HygienePolicyConfig.gc_restore_window_seconds),
         "hygiene_policy.gc_restore_window_seconds",
     )
 
@@ -2658,7 +2673,7 @@ def _parse_protected_priorities(raw: object) -> tuple[str, ...]:
 
     """
     if raw is None:
-        return ("P1",)
+        return HygienePolicyConfig.protected_priorities
     if not isinstance(raw, (list, tuple)):
         msg = "'hygiene_policy.protected_priorities' must be a list of priority strings"
         raise ConfigError(msg)
@@ -2724,11 +2739,13 @@ def _parse_edge_creation(raw: object) -> EdgeCreationConfig:
         "extensions.dreaming.edges",
     )
 
-    enabled = _require_bool(raw.get("enabled", True), "edges.enabled")
-    top_k = _require_positive_int(raw.get("top_k", 1), "edges.top_k")
-    min_sim = _require_unit_float(raw.get("min_similarity", 0.7), "edges.min_similarity")
+    enabled = _require_bool(raw.get("enabled", EdgeCreationConfig.enabled), "edges.enabled")
+    top_k = _require_positive_int(raw.get("top_k", EdgeCreationConfig.top_k), "edges.top_k")
+    min_sim = _require_unit_float(
+        raw.get("min_similarity", EdgeCreationConfig.min_similarity), "edges.min_similarity"
+    )
     weight_factor = _require_nonneg_float(
-        raw.get("edge_weight_factor", 0.5),
+        raw.get("edge_weight_factor", EdgeCreationConfig.edge_weight_factor),
         "edges.edge_weight_factor",
     )
 
@@ -2779,38 +2796,43 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
         "extensions.dreaming.gates",
     )
 
-    min_conf = _require_nonneg_int(raw.get("min_confirmations", 2), "gates.min_confirmations")
-    min_age = _require_nonneg_int(raw.get("min_age_cycles", 1), "gates.min_age_cycles")
+    min_conf = _require_nonneg_int(
+        raw.get("min_confirmations", DreamingGates.min_confirmations), "gates.min_confirmations"
+    )
+    min_age = _require_nonneg_int(
+        raw.get("min_age_cycles", DreamingGates.min_age_cycles), "gates.min_age_cycles"
+    )
     max_promoted = _require_positive_int(
-        raw.get("max_promoted_per_run", 20),
+        raw.get("max_promoted_per_run", DreamingGates.max_promoted_per_run),
         "gates.max_promoted_per_run",
     )
     allow_zero = _require_bool(
-        raw.get("allow_zero_confirmation", True), "gates.allow_zero_confirmation"
+        raw.get("allow_zero_confirmation", DreamingGates.allow_zero_confirmation),
+        "gates.allow_zero_confirmation",
     )
     min_cluster_size = _require_positive_int(
-        raw.get("min_cluster_size", 3), "gates.min_cluster_size"
+        raw.get("min_cluster_size", DreamingGates.min_cluster_size), "gates.min_cluster_size"
     )
     cluster_threshold = _require_unit_float(
-        raw.get("cluster_similarity_threshold", 0.7),
+        raw.get("cluster_similarity_threshold", DreamingGates.cluster_similarity_threshold),
         "gates.cluster_similarity_threshold",
     )
 
-    cluster_algorithm = raw.get("cluster_algorithm", "lpa")
+    cluster_algorithm = raw.get("cluster_algorithm", DreamingGates.cluster_algorithm)
     if cluster_algorithm not in ("lpa", "agglomerative"):
         msg = "'gates.cluster_algorithm' must be 'lpa' or 'agglomerative'"
         raise ConfigError(msg)
 
     enable_reflections = _require_bool(
-        raw.get("enable_reflections", True), "gates.enable_reflections"
+        raw.get("enable_reflections", DreamingGates.enable_reflections), "gates.enable_reflections"
     )
     cold_start_clustering = _require_bool(
-        raw.get("cold_start_clustering", False),
+        raw.get("cold_start_clustering", DreamingGates.cold_start_clustering),
         "gates.cold_start_clustering",
     )
 
     _min_cluster_size_bound = 2
-    max_cluster_size = raw.get("max_cluster_size", 200)
+    max_cluster_size = raw.get("max_cluster_size", DreamingGates.max_cluster_size)
     if max_cluster_size is not None and (
         isinstance(max_cluster_size, bool)
         or not isinstance(max_cluster_size, int)
@@ -2820,33 +2842,48 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
         raise ConfigError(msg)
 
     cluster_quality_gating_enabled = _require_bool(
-        raw.get("cluster_quality_gating_enabled", True),
+        raw.get("cluster_quality_gating_enabled", DreamingGates.cluster_quality_gating_enabled),
         "gates.cluster_quality_gating_enabled",
     )
 
     cluster_quality_persona_threshold = _require_unit_float(
-        raw.get("cluster_quality_persona_threshold", 0.75),
+        raw.get(
+            "cluster_quality_persona_threshold", DreamingGates.cluster_quality_persona_threshold
+        ),
         "gates.cluster_quality_persona_threshold",
     )
     cluster_quality_cohesion_threshold = _require_unit_float(
-        raw.get("cluster_quality_cohesion_threshold", 0.40),
+        raw.get(
+            "cluster_quality_cohesion_threshold", DreamingGates.cluster_quality_cohesion_threshold
+        ),
         "gates.cluster_quality_cohesion_threshold",
     )
     cluster_quality_external_homogeneity_threshold = _require_unit_float(
-        raw.get("cluster_quality_external_homogeneity_threshold", 0.95),
+        raw.get(
+            "cluster_quality_external_homogeneity_threshold",
+            DreamingGates.cluster_quality_external_homogeneity_threshold,
+        ),
         "gates.cluster_quality_external_homogeneity_threshold",
     )
     cluster_quality_ne_consistency_threshold = _require_unit_float(
-        raw.get("cluster_quality_ne_consistency_threshold", 0.60),
+        raw.get(
+            "cluster_quality_ne_consistency_threshold",
+            DreamingGates.cluster_quality_ne_consistency_threshold,
+        ),
         "gates.cluster_quality_ne_consistency_threshold",
     )
 
     cluster_quality_require_meaningful_keyphrases = _require_bool(
-        raw.get("cluster_quality_require_meaningful_keyphrases", True),
+        raw.get(
+            "cluster_quality_require_meaningful_keyphrases",
+            DreamingGates.cluster_quality_require_meaningful_keyphrases,
+        ),
         "gates.cluster_quality_require_meaningful_keyphrases",
     )
 
-    cluster_allowed_types_raw = raw.get("cluster_allowed_types", ("OBSERVATION",))
+    cluster_allowed_types_raw = raw.get(
+        "cluster_allowed_types", DreamingGates.cluster_allowed_types
+    )
     if not isinstance(cluster_allowed_types_raw, (list, tuple)):
         msg = "'gates.cluster_allowed_types' must be a list of thought-type strings"
         raise ConfigError(msg)
@@ -2862,7 +2899,7 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
     cluster_allowed_types = tuple(cluster_allowed_types_list)
 
     clustering_min_new_candidates = _require_nonneg_int(
-        raw.get("clustering_min_new_candidates", 50),
+        raw.get("clustering_min_new_candidates", DreamingGates.clustering_min_new_candidates),
         "gates.clustering_min_new_candidates",
     )
 
@@ -2969,65 +3006,83 @@ def _parse_search(raw: Any) -> SearchConfig:  # noqa: ANN401
     )
 
     recency_now_half_life_seconds = _require_positive_int(
-        raw.get("recency_now_half_life_seconds", 604800),
+        raw.get("recency_now_half_life_seconds", SearchConfig.recency_now_half_life_seconds),
         "search.recency_now_half_life_seconds",
     )
 
-    boost_p1 = _require_nonneg_float(raw.get("priority_boost_p1", 1.0), "search.priority_boost_p1")
-    boost_p2 = _require_nonneg_float(raw.get("priority_boost_p2", 0.6), "search.priority_boost_p2")
-    boost_p3 = _require_nonneg_float(raw.get("priority_boost_p3", 0.3), "search.priority_boost_p3")
-    boost_p4 = _require_nonneg_float(raw.get("priority_boost_p4", 0.0), "search.priority_boost_p4")
+    boost_p1 = _require_nonneg_float(
+        raw.get("priority_boost_p1", SearchConfig.priority_boost_p1), "search.priority_boost_p1"
+    )
+    boost_p2 = _require_nonneg_float(
+        raw.get("priority_boost_p2", SearchConfig.priority_boost_p2), "search.priority_boost_p2"
+    )
+    boost_p3 = _require_nonneg_float(
+        raw.get("priority_boost_p3", SearchConfig.priority_boost_p3), "search.priority_boost_p3"
+    )
+    boost_p4 = _require_nonneg_float(
+        raw.get("priority_boost_p4", SearchConfig.priority_boost_p4), "search.priority_boost_p4"
+    )
 
     graph_w = _require_nonneg_float(
         raw.get("default_graph_weight", SearchConfig.default_graph_weight),
         "search.default_graph_weight",
     )
-    graph_decay = _require_nonneg_float(raw.get("graph_edge_decay", 0.5), "search.graph_edge_decay")
+    graph_decay = _require_nonneg_float(
+        raw.get("graph_edge_decay", SearchConfig.graph_edge_decay), "search.graph_edge_decay"
+    )
     max_neighbors = _require_positive_int(
-        raw.get("max_neighbors_per_candidate", 5),
+        raw.get("max_neighbors_per_candidate", SearchConfig.max_neighbors_per_candidate),
         "search.max_neighbors_per_candidate",
     )
 
     reflection_boost = _require_nonneg_float(
-        raw.get("reflection_boost", 1.0), "search.reflection_boost"
+        raw.get("reflection_boost", SearchConfig.reflection_boost), "search.reflection_boost"
     )
 
     reflection_topk_cap = _require_unit_float(
-        raw.get("reflection_topk_cap", 0.3),
+        raw.get("reflection_topk_cap", SearchConfig.reflection_topk_cap),
         "search.reflection_topk_cap",
     )
 
     expansion_enabled = _require_bool(
-        raw.get("graph_expansion_enabled", True),
+        raw.get("graph_expansion_enabled", SearchConfig.graph_expansion_enabled),
         "search.graph_expansion_enabled",
     )
 
     expansion_top_n = _require_positive_int(
-        raw.get("graph_expansion_top_n", 5),
+        raw.get("graph_expansion_top_n", SearchConfig.graph_expansion_top_n),
         "search.graph_expansion_top_n",
     )
 
     expansion_factor = _require_nonneg_float(
-        raw.get("graph_expansion_propagation_factor", 0.7),
+        raw.get(
+            "graph_expansion_propagation_factor", SearchConfig.graph_expansion_propagation_factor
+        ),
         "search.graph_expansion_propagation_factor",
     )
 
     expansion_max_sources = _require_positive_int(
-        raw.get("graph_expansion_max_sources_per_reflection", 20),
+        raw.get(
+            "graph_expansion_max_sources_per_reflection",
+            SearchConfig.graph_expansion_max_sources_per_reflection,
+        ),
         "search.graph_expansion_max_sources_per_reflection",
     )
 
     expansion_ceiling = _require_positive_int(
-        raw.get("graph_expansion_reflection_source_ceiling", 50),
+        raw.get(
+            "graph_expansion_reflection_source_ceiling",
+            SearchConfig.graph_expansion_reflection_source_ceiling,
+        ),
         "search.graph_expansion_reflection_source_ceiling",
     )
 
     collapse_pool_factor = _require_positive_int(
-        raw.get("collapse_pool_factor", 4),
+        raw.get("collapse_pool_factor", SearchConfig.collapse_pool_factor),
         "search.collapse_pool_factor",
     )
     vec0_overfetch_factor = _require_positive_int(
-        raw.get("vec0_overfetch_factor", 4),
+        raw.get("vec0_overfetch_factor", SearchConfig.vec0_overfetch_factor),
         "search.vec0_overfetch_factor",
     )
 
@@ -3137,22 +3192,24 @@ def _parse_embeddings(raw: Any) -> EmbeddingConfig | None:  # noqa: ANN401, C901
         msg = "'embeddings.model' must be a string"
         raise ConfigError(msg)
 
-    auto_embed = raw.get("auto_embed", False)
+    auto_embed = raw.get("auto_embed", EmbeddingConfig.auto_embed)
     if not isinstance(auto_embed, bool):
         msg = "'embeddings.auto_embed' must be a boolean"
         raise ConfigError(msg)
 
-    require_embedding = raw.get("require_embedding", False)
+    require_embedding = raw.get("require_embedding", EmbeddingConfig.require_embedding)
     if not isinstance(require_embedding, bool):
         msg = "'embeddings.require_embedding' must be a boolean"
         raise ConfigError(msg)
 
-    device = raw.get("device", "cpu")
+    device = raw.get("device", EmbeddingConfig.device)
     if not isinstance(device, str):
         msg = "'embeddings.device' must be a string"
         raise ConfigError(msg)
 
-    batch_size = _require_positive_int(raw.get("batch_size", 32), "embeddings.batch_size")
+    batch_size = _require_positive_int(
+        raw.get("batch_size", EmbeddingConfig.batch_size), "embeddings.batch_size"
+    )
 
     base_url = raw.get("base_url")
     if base_url is not None and not isinstance(base_url, str):
@@ -3296,8 +3353,10 @@ def _parse_journal(raw: Any) -> JournalConfig:  # noqa: ANN401
     raw = _require_mapping(raw, "journal")
     _reject_unknown_keys(raw, {"enabled", "verify_on_open"}, "journal")
 
-    enabled = _require_bool(raw.get("enabled", False), "journal.enabled")
-    verify_on_open = _require_bool(raw.get("verify_on_open", False), "journal.verify_on_open")
+    enabled = _require_bool(raw.get("enabled", JournalConfig.enabled), "journal.enabled")
+    verify_on_open = _require_bool(
+        raw.get("verify_on_open", JournalConfig.verify_on_open), "journal.verify_on_open"
+    )
     return JournalConfig(enabled=enabled, verify_on_open=verify_on_open)
 
 
@@ -3328,7 +3387,7 @@ def _parse_ttl(raw: Any) -> TTLConfig:  # noqa: ANN401
         "ttl",
     )
 
-    strategy = raw.get("strategy", "archive")
+    strategy = raw.get("strategy", TTLConfig.strategy)
     # Type-check before the membership test so a non-string (e.g. a list) is
     # rejected as a ConfigError rather than leaking a TypeError.
     if not isinstance(strategy, str) or strategy not in ("archive", "delete"):
@@ -3336,7 +3395,7 @@ def _parse_ttl(raw: Any) -> TTLConfig:  # noqa: ANN401
         raise ConfigError(msg)
 
     check_every = _require_nonneg_int(
-        raw.get("check_every_n_operations", 0),
+        raw.get("check_every_n_operations", TTLConfig.check_every_n_operations),
         "ttl.check_every_n_operations",
     )
 
@@ -3457,12 +3516,12 @@ def _parse_manifests(raw: Any) -> tuple[list[str], bool]:  # noqa: ANN401
 
     """
     if raw is None:
-        return [], False
+        return [], EngravaConfig.extension_discover
 
     # Short form: a plain list of dotted paths.
     if isinstance(raw, list):
         paths = _validate_manifest_paths(raw)
-        return paths, False
+        return paths, EngravaConfig.extension_discover
 
     if not isinstance(raw, dict):
         msg = (
@@ -3473,7 +3532,7 @@ def _parse_manifests(raw: Any) -> tuple[list[str], bool]:  # noqa: ANN401
 
     _reject_unknown_keys(raw, {"discover", "paths"}, "manifests")
 
-    discover = raw.get("discover", False)
+    discover = raw.get("discover", EngravaConfig.extension_discover)
     if not isinstance(discover, bool):
         msg = "'manifests.discover' must be a boolean"
         raise ConfigError(msg)

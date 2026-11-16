@@ -4119,14 +4119,19 @@ async def _gc_expired(
     store built below journals this pass's archive/delete the way it already
     journals every other mutation.
     """
-    from engrava.config import HygienePolicyConfig, TTLConfig, load_config  # noqa: PLC0415
+    from engrava.config import (  # noqa: PLC0415
+        HygienePolicyConfig,
+        JournalConfig,
+        TTLConfig,
+        load_config,
+    )
     from engrava.domain.models.ttl import CleanupStrategy  # noqa: PLC0415
     from engrava.infrastructure.sqlite.engrava_core import (  # noqa: PLC0415
         SqliteEngravaCore,
     )
 
     ttl_cfg = TTLConfig()
-    journal_enabled = False
+    journal_enabled = JournalConfig.enabled
     # The configured protected priorities decide which ACTIVE REFLECTIONs a delete
     # retires, so the store reads them from the same place the archived pass does.
     hygiene_policy: HygienePolicyConfig | None = None
@@ -4211,11 +4216,15 @@ async def _resolve_gc_protection(
         retires.
 
     """
-    protected_priorities: tuple[str, ...] = ("P1",)
-    journal_enabled = False
-    if cfg.config_path and cfg.config_path.exists():
-        from engrava.config import load_config  # noqa: PLC0415
+    from engrava.config import (  # noqa: PLC0415
+        HygienePolicyConfig,
+        JournalConfig,
+        load_config,
+    )
 
+    protected_priorities = HygienePolicyConfig.protected_priorities
+    journal_enabled = JournalConfig.enabled
+    if cfg.config_path and cfg.config_path.exists():
         ms_cfg = load_config(cfg.config_path)
         if ms_cfg.hygiene_policy is not None:
             protected_priorities = ms_cfg.hygiene_policy.protected_priorities

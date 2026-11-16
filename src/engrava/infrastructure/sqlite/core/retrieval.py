@@ -353,11 +353,11 @@ def _resolve_thought_visibility(
 #: large enough to benefit from recency that never receives a cycle is worth a
 #: single diagnostic breadcrumb (never a warning, never repeated).
 _RECENCY_NUDGE_THRESHOLD = 25
-#: Default transaction-time recency half-life, in wall-clock seconds (7 days) —
-#: the fallback used only when no :class:`~engrava.config.SearchConfig` is wired.
-#: A reasonable agent-memory freshness scale; override per call via
-#: ``recency_now_half_life`` or store-wide via
-#: ``SearchConfig.recency_now_half_life_seconds``.
+#: Default transaction-time recency half-life, in wall-clock seconds (7 days).
+#: Kept as a name for the re-export; the engine reads the value from
+#: ``SearchConfig.recency_now_half_life_seconds`` (a test pins the two equal), which
+#: a store without a configuration takes from ``SearchConfig()``. Override per call
+#: via ``recency_now_half_life`` or store-wide via that field.
 _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS = 604800
 #: Deterministic minimum transaction-time recency score. A row whose transaction
 #: timestamp is missing or malformed (legacy / imported data) is treated as
@@ -537,11 +537,11 @@ class RetrievalEngine:
             # stores containing expired/retired rows this can shift the fused
             # order. A window that was full and still leaves fewer than ``top_k``
             # live rows is not trusted: the exact NumPy arm answers (below).
-            overfetch_factor = (
-                self._core._search_config.vec0_overfetch_factor
-                if self._core._search_config is not None
-                else 4
+            from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
+                SearchConfig as _SearchConfig,
             )
+
+            overfetch_factor = (self._core._search_config or _SearchConfig()).vec0_overfetch_factor
             # One widened pull, not two multiplied: ``top_k`` already carries any
             # collapse widening, and the over-fetch widens the pool as it was
             # before that, so the pull is the larger of the two and never below
@@ -1161,12 +1161,16 @@ class RetrievalEngine:
         if not thought_ids:
             return {}
 
-        search_config = self._core._search_config
+        from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
+            SearchConfig as _SearchConfig,
+        )
+
+        search_config = self._core._search_config or _SearchConfig()
         boost_map: dict[str, float] = {
-            Priority.P1: search_config.priority_boost_p1 if search_config else 1.0,
-            Priority.P2: search_config.priority_boost_p2 if search_config else 0.6,
-            Priority.P3: search_config.priority_boost_p3 if search_config else 0.3,
-            Priority.P4: search_config.priority_boost_p4 if search_config else 0.0,
+            Priority.P1: search_config.priority_boost_p1,
+            Priority.P2: search_config.priority_boost_p2,
+            Priority.P3: search_config.priority_boost_p3,
+            Priority.P4: search_config.priority_boost_p4,
         }
 
         placeholders = ", ".join("?" for _ in thought_ids)
@@ -2178,6 +2182,15 @@ class RetrievalEngine:
             exclude_thought_visibility, argument="exclude_thought_visibility"
         )
 
+        # One source for every fallback below: a store with no SearchConfig resolves
+        # exactly SearchConfig()'s own field defaults, never a literal that could
+        # drift from them (the same idiom as _resolve_hybrid_defaults).
+        from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
+            SearchConfig as _SearchConfig,
+        )
+
+        search_config = self._core._search_config or _SearchConfig()
+
         # --- Recency axis selection (cognitive cycle XOR transaction time) ---
         # Two separately-typed recency references; a query selects exactly one.
         # Precedence is explicit-wins, and a configured cycle_provider is PASSIVE:
@@ -2208,11 +2221,7 @@ class RetrievalEngine:
             resolved_recency_now_half_life = float(
                 recency_now_half_life
                 if recency_now_half_life is not None
-                else (
-                    self._core._search_config.recency_now_half_life_seconds
-                    if self._core._search_config is not None
-                    else _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS
-                )
+                else search_config.recency_now_half_life_seconds
             )
             if resolved_recency_now_half_life <= 0.0:
                 msg = "recency_now_half_life must be a positive number of seconds"
@@ -2288,11 +2297,7 @@ class RetrievalEngine:
         # never mid-query (reuses the shared metadata path grammar). ``None``
         # takes the plain candidate/score/order path.
         collapse_paths: tuple[str, ...] | None = None
-        collapse_pool_factor = (
-            self._core._search_config.collapse_pool_factor
-            if self._core._search_config is not None
-            else 4
-        )
+        collapse_pool_factor = search_config.collapse_pool_factor
         pool_before_collapse: int | None = None
         if collapse_key is not None:
             collapse_paths = _normalize_collapse_key(collapse_key)
@@ -2309,19 +2314,9 @@ class RetrievalEngine:
         # headroom the FTS/vector arms already get for free from their much
         # larger ``fts_top_k`` / ``vector_top_k`` defaults.
         resolved_reflection_boost = (
-            reflection_boost
-            if reflection_boost is not None
-            else (
-                self._core._search_config.reflection_boost
-                if self._core._search_config is not None
-                else 1.0
-            )
+            reflection_boost if reflection_boost is not None else search_config.reflection_boost
         )
-        resolved_reflection_topk_cap = (
-            self._core._search_config.reflection_topk_cap
-            if self._core._search_config is not None
-            else 0.3
-        )
+        resolved_reflection_topk_cap = search_config.reflection_topk_cap
         needs_reflection_ids = (
             not include_reflections
             or resolved_reflection_boost != 1.0
@@ -2357,19 +2352,9 @@ class RetrievalEngine:
         )
 
         resolved_graph_edge_decay = (
-            graph_edge_decay
-            if graph_edge_decay is not None
-            else (
-                self._core._search_config.graph_edge_decay
-                if self._core._search_config is not None
-                else 0.5
-            )
+            graph_edge_decay if graph_edge_decay is not None else search_config.graph_edge_decay
         )
-        resolved_max_neighbors = (
-            self._core._search_config.max_neighbors_per_candidate
-            if self._core._search_config is not None
-            else 5
-        )
+        resolved_max_neighbors = search_config.max_neighbors_per_candidate
 
         # --- Determine active signals and redistribute weights ---
         fts_active, effective_vector, recency_active = await self._resolve_hybrid_state(
@@ -2587,31 +2572,13 @@ class RetrievalEngine:
                     combined[thought_id] = combined.get(thought_id, 0.0) + graph_boost * eff_gra_w
 
         # --- Candidate expansion via CONSOLIDATED_FROM ---
-        expansion_cfg = self._core._search_config
-        expansion_enabled = (
-            expansion_cfg.graph_expansion_enabled if expansion_cfg is not None else True
-        )
-        if expansion_enabled and combined:
+        if search_config.graph_expansion_enabled and combined:
             _added = await self._expand_via_consolidated_from(
                 combined=combined,
-                expansion_top_n=(
-                    expansion_cfg.graph_expansion_top_n if expansion_cfg is not None else 5
-                ),
-                propagation_factor=(
-                    expansion_cfg.graph_expansion_propagation_factor
-                    if expansion_cfg is not None
-                    else 0.7
-                ),
-                max_sources_per_reflection=(
-                    expansion_cfg.graph_expansion_max_sources_per_reflection
-                    if expansion_cfg is not None
-                    else 20
-                ),
-                reflection_source_ceiling=(
-                    expansion_cfg.graph_expansion_reflection_source_ceiling
-                    if expansion_cfg is not None
-                    else 50
-                ),
+                expansion_top_n=search_config.graph_expansion_top_n,
+                propagation_factor=search_config.graph_expansion_propagation_factor,
+                max_sources_per_reflection=search_config.graph_expansion_max_sources_per_reflection,
+                reflection_source_ceiling=search_config.graph_expansion_reflection_source_ceiling,
                 expansion_sources=None,
                 include_archived=include_archived,
                 now_iso=edge_validity_now,

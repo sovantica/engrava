@@ -793,7 +793,7 @@ class EngravaManager:
             if emb_provider is None:
                 emb_provider = resolve_embedding_provider(emb_config)
                 resolved_provider = emb_provider
-            auto_embed = emb_config.auto_embed if emb_config else False
+            auto_embed = (emb_config or EmbeddingConfig()).auto_embed
 
             # Checked before the first step that writes to the file (the WAL
             # switch, then the schema), as the shared builder does.
