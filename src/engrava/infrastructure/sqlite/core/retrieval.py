@@ -19,7 +19,7 @@ import datetime
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -53,7 +53,8 @@ from engrava.infrastructure.sqlite.core.scoring import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    import sqlite3
+    from collections.abc import Iterable, Sequence
 
     from engrava.domain.models.filters import MetadataFilter, ValidTime, VisibilityQueryFilter
     from engrava.domain.models.search import HybridSearchResult
@@ -383,6 +384,38 @@ _VEC0_K_LIMIT = 4096
 #: is 999; batched ``IN`` fetches chunk their id lists to this size.
 _SQLITE_MAX_VARS = 999
 
+_IdT = TypeVar("_IdT")
+
+
+def _id_chunks(ids: Iterable[_IdT], *, other_values: int = 0, copies: int = 1) -> list[list[_IdT]]:
+    """Split an id list into chunks that one statement can bind.
+
+    SQLite limits the values a statement may bind: ``_SQLITE_MAX_VARS`` is the
+    floor of that limit across builds (999 before 3.32). A statement that lists ids
+    in ``IN (...)`` keeps its ids, together with every other value it binds, inside
+    that budget, so a long list is run as several statements and their results merged.
+
+    Args:
+        ids: The ids to bind. A duplicate is dropped (the first of each is kept, in
+            input order): an ``IN`` list has no use for it, and it must not count
+            twice across a chunk boundary.
+        other_values: How many values the statement binds besides its ids (an
+            instant, filter values, a row cap).
+        copies: How many times the statement binds each chunk (two for a statement
+            whose two arms both list the ids).
+
+    Returns:
+        Lists of ``(_SQLITE_MAX_VARS - other_values) // copies`` ids each, and at least
+        one; the last may be shorter. Empty when ``ids`` is. When the other values
+        alone fill the budget (a metadata filter or a collapse key with that many
+        values) a chunk holds one id and SQLite's own limit decides, as it did before:
+        the ids never add to the overflow, and no splitting of the ids can remove it.
+
+    """
+    size = max(1, (_SQLITE_MAX_VARS - other_values) // copies)
+    unique = list(dict.fromkeys(ids))
+    return [unique[start : start + size] for start in range(0, len(unique), size)]
+
 
 class RetrievalEngine:
     """Hybrid, vector and full-text search for ``SqliteEngravaCore``.
@@ -620,7 +653,6 @@ class RetrievalEngine:
             return results
         now = datetime.datetime.now(datetime.UTC).isoformat()
         ids = [r[0] for r in results]
-        placeholders = ",".join("?" * len(ids))
         # Positive form: keep-form archived gate (``!= 'ARCHIVED'``), matching
         # the arm WHERE clauses.
         archived_clause = (
@@ -628,15 +660,19 @@ class RetrievalEngine:
             if include_archived
             else f" AND lifecycle_status != '{LifecycleStatus.ARCHIVED.value}'"
         )
-        cursor = await self._core._db.execute(
-            f"SELECT thought_id FROM thought "  # noqa: S608
-            f"WHERE thought_id IN ({placeholders}) "
-            f"AND (expires_at IS NULL OR expires_at > ?) "
-            f"AND NOT (thought_type = 'REFLECTION' AND lifecycle_status != 'ACTIVE')"
-            f"{archived_clause}",
-            [*ids, now],
-        )
-        eligible_ids = {row["thought_id"] for row in await cursor.fetchall()}
+        eligible_ids: set[str] = set()
+        # The expiry instant is bound once with each chunk of ids.
+        for chunk in _id_chunks(ids, other_values=1):
+            placeholders = ",".join("?" * len(chunk))
+            cursor = await self._core._db.execute(
+                f"SELECT thought_id FROM thought "  # noqa: S608
+                f"WHERE thought_id IN ({placeholders}) "
+                f"AND (expires_at IS NULL OR expires_at > ?) "
+                f"AND NOT (thought_type = 'REFLECTION' AND lifecycle_status != 'ACTIVE')"
+                f"{archived_clause}",
+                [*chunk, now],
+            )
+            eligible_ids.update(row["thought_id"] for row in await cursor.fetchall())
         if not eligible_ids:
             return []
         return [(tid, score) for tid, score in results if tid in eligible_ids]
@@ -1067,13 +1103,15 @@ class RetrievalEngine:
             return {}
 
         decay_rate = math.log(2) / recency_half_life
-        placeholders = ", ".join("?" for _ in thought_ids)
-        sql = (
-            f"SELECT thought_id, updated_cycle FROM thought "  # noqa: S608
-            f"WHERE thought_id IN ({placeholders})"
-        )
-        cursor = await self._core._db.execute(sql, list(thought_ids))
-        rows = await cursor.fetchall()
+        rows: list[sqlite3.Row] = []
+        for chunk in _id_chunks(thought_ids):
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                f"SELECT thought_id, updated_cycle FROM thought "  # noqa: S608
+                f"WHERE thought_id IN ({placeholders})"
+            )
+            cursor = await self._core._db.execute(sql, chunk)
+            rows.extend(await cursor.fetchall())
 
         scores: dict[str, float] = {}
         for row in rows:
@@ -1118,13 +1156,15 @@ class RetrievalEngine:
             return {}
 
         decay_rate = math.log(2) / half_life_seconds
-        placeholders = ", ".join("?" for _ in thought_ids)
-        sql = (
-            f"SELECT thought_id, updated_at, created_at FROM thought "  # noqa: S608
-            f"WHERE thought_id IN ({placeholders})"
-        )
-        cursor = await self._core._db.execute(sql, list(thought_ids))
-        rows = await cursor.fetchall()
+        rows: list[sqlite3.Row] = []
+        for chunk in _id_chunks(thought_ids):
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                f"SELECT thought_id, updated_at, created_at FROM thought "  # noqa: S608
+                f"WHERE thought_id IN ({placeholders})"
+            )
+            cursor = await self._core._db.execute(sql, chunk)
+            rows.extend(await cursor.fetchall())
 
         scores: dict[str, float] = {}
         for row in rows:
@@ -1173,13 +1213,15 @@ class RetrievalEngine:
             Priority.P4: search_config.priority_boost_p4,
         }
 
-        placeholders = ", ".join("?" for _ in thought_ids)
-        sql = (
-            f"SELECT thought_id, priority FROM thought "  # noqa: S608
-            f"WHERE thought_id IN ({placeholders})"
-        )
-        cursor = await self._core._db.execute(sql, list(thought_ids))
-        rows = await cursor.fetchall()
+        rows: list[sqlite3.Row] = []
+        for chunk in _id_chunks(thought_ids):
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                f"SELECT thought_id, priority FROM thought "  # noqa: S608
+                f"WHERE thought_id IN ({placeholders})"
+            )
+            cursor = await self._core._db.execute(sql, chunk)
+            rows.extend(await cursor.fetchall())
 
         scores: dict[str, float] = {}
         for row in rows:
@@ -1198,9 +1240,11 @@ class RetrievalEngine:
     ) -> dict[str, list[tuple[str, float]]]:
         """Fetch each candidate's top-``max_neighbors`` 1-hop neighbours, bounded in SQL.
 
-        The candidate-ID list is queried in chunks of 450 ids, this method's own
-        size, so that one query binds a bounded number of parameters when the
-        candidate pool is large. Each chunk's query:
+        The candidate-ID list is queried in chunks sized so that one query binds
+        no more than ``_SQLITE_MAX_VARS`` values when the candidate pool is large:
+        each chunk is bound twice (once per ``UNION ALL`` arm), next to the
+        instants, edge types, filter values and neighbour cap the query also
+        binds (see :func:`_id_chunks`). Each chunk's query:
 
         1. Builds every ``(candidate, neighbour, weight)`` triple touching a
            candidate in that chunk, from either edge direction, leaving out
@@ -1250,7 +1294,6 @@ class RetrievalEngine:
             ``(neighbour_id, edge_weight)`` list.
 
         """
-        chunk_size = 450
         adjacency: dict[str, list[tuple[str, float]]] = {}
         # One instant for the whole call, so every chunk judges validity alike.
         if now_iso is None:
@@ -1272,8 +1315,12 @@ class RetrievalEngine:
                 "  AND EXISTS (SELECT 1 FROM thought "  # noqa: S608
                 f"WHERE thought_id = edge.from_thought_id AND {filter_fragment}) "
             )
-        for i in range(0, len(all_ids), chunk_size):
-            chunk = all_ids[i : i + chunk_size]
+        # Per query: the chunk twice (one per arm), the instant and the lineage edge
+        # type twice each, the filter values twice and the neighbour cap once. The ids
+        # go in sorted, so the chunks cover ascending ranges and the candidates are
+        # added in the order one query over every id would return them.
+        other_values = 5 + 2 * len(filter_params)
+        for chunk in _id_chunks(sorted(set(all_ids)), other_values=other_values, copies=2):
             placeholders = ", ".join("?" for _ in chunk)
             # The exclusions sit inside both arms, before ``ROW_NUMBER()``: an
             # edge that cannot boost never takes one of the ``max_neighbors``
@@ -1430,14 +1477,17 @@ class RetrievalEngine:
         window = ranked[: expansion_top_n * 5]
         candidate_ids = [tid for tid, _ in window]
 
-        placeholders = ", ".join("?" for _ in candidate_ids)
-        cursor = await self._core._db.execute(
-            f"SELECT thought_id, thought_type FROM thought"  # noqa: S608
-            f" WHERE thought_id IN ({placeholders})",
-            candidate_ids,
-        )
-        rows = await cursor.fetchall()
-        type_lookup: dict[str, str] = {str(r["thought_id"]): str(r["thought_type"]) for r in rows}
+        type_lookup: dict[str, str] = {}
+        for chunk in _id_chunks(candidate_ids):
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = await self._core._db.execute(
+                f"SELECT thought_id, thought_type FROM thought"  # noqa: S608
+                f" WHERE thought_id IN ({placeholders})",
+                chunk,
+            )
+            type_lookup.update(
+                {str(r["thought_id"]): str(r["thought_type"]) for r in await cursor.fetchall()}
+            )
         reflection_candidates = [tid for tid, _ in window if type_lookup.get(tid) == "REFLECTION"][
             :expansion_top_n
         ]
@@ -1447,7 +1497,6 @@ class RetrievalEngine:
 
         if now_iso is None:
             now_iso = datetime.datetime.now(datetime.UTC).isoformat()
-        rc_placeholders = ", ".join("?" for _ in reflection_candidates)
         member_filter_sql = ""
         member_filter_params: list[object] = []
         if _filter_clause is not None:
@@ -1456,17 +1505,23 @@ class RetrievalEngine:
                 " AND EXISTS (SELECT 1 FROM thought"  # noqa: S608
                 f" WHERE thought_id = edge.to_thought_id AND {member_fragment})"
             )
-        cursor = await self._core._db.execute(
-            f"SELECT from_thought_id, COUNT(*) AS n FROM edge"  # noqa: S608
-            f" WHERE edge_type = 'CONSOLIDATED_FROM'"
-            f" AND from_thought_id IN ({rc_placeholders})"
-            f" AND (valid_until IS NULL OR valid_until > ?)"
-            f"{member_filter_sql}"
-            f" GROUP BY from_thought_id",
-            [*reflection_candidates, now_iso, *member_filter_params],
-        )
-        count_rows = await cursor.fetchall()
-        source_counts: dict[str, int] = {str(r["from_thought_id"]): int(r["n"]) for r in count_rows}
+        source_counts: dict[str, int] = {}
+        # Chunked on ``from_thought_id``, the ``GROUP BY`` key, so every count is
+        # complete within the one chunk that holds its REFLECTION.
+        for chunk in _id_chunks(reflection_candidates, other_values=1 + len(member_filter_params)):
+            rc_placeholders = ", ".join("?" for _ in chunk)
+            cursor = await self._core._db.execute(
+                f"SELECT from_thought_id, COUNT(*) AS n FROM edge"  # noqa: S608
+                f" WHERE edge_type = 'CONSOLIDATED_FROM'"
+                f" AND from_thought_id IN ({rc_placeholders})"
+                f" AND (valid_until IS NULL OR valid_until > ?)"
+                f"{member_filter_sql}"
+                f" GROUP BY from_thought_id",
+                [*chunk, now_iso, *member_filter_params],
+            )
+            source_counts.update(
+                {str(r["from_thought_id"]): int(r["n"]) for r in await cursor.fetchall()}
+            )
         healthy = [
             rid
             for rid in reflection_candidates
@@ -1564,16 +1619,21 @@ class RetrievalEngine:
             return 0
 
         # Traverse CONSOLIDATED_FROM edges (top sources by weight).
-        h_placeholders = ", ".join("?" for _ in healthy)
-        cursor = await self._core._db.execute(
-            f"SELECT from_thought_id, to_thought_id, weight FROM edge"  # noqa: S608
-            f" WHERE edge_type = 'CONSOLIDATED_FROM'"
-            f" AND from_thought_id IN ({h_placeholders})"
-            f" AND (valid_until IS NULL OR valid_until > ?)"
-            f" ORDER BY from_thought_id, weight DESC",
-            [*healthy, now_iso],
-        )
-        edge_rows = await cursor.fetchall()
+        edge_rows: list[sqlite3.Row] = []
+        # The ids go in sorted, each chunk's rows come back ``ORDER BY from_thought_id,
+        # weight DESC``, and the chunks cover ascending id ranges: together the rows
+        # are in the order one statement over every id would return them.
+        for chunk in _id_chunks(sorted(healthy), other_values=1):
+            h_placeholders = ", ".join("?" for _ in chunk)
+            cursor = await self._core._db.execute(
+                f"SELECT from_thought_id, to_thought_id, weight FROM edge"  # noqa: S608
+                f" WHERE edge_type = 'CONSOLIDATED_FROM'"
+                f" AND from_thought_id IN ({h_placeholders})"
+                f" AND (valid_until IS NULL OR valid_until > ?)"
+                f" ORDER BY from_thought_id, weight DESC",
+                [*chunk, now_iso],
+            )
+            edge_rows.extend(await cursor.fetchall())
 
         obs_ids = await self._filter_observation_ids(
             [str(r["to_thought_id"]) for r in edge_rows],
@@ -1675,20 +1735,23 @@ class RetrievalEngine:
             include_archived=include_archived,
         )
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
-        placeholders = ", ".join("?" for _ in unique)
-        cursor = await self._core._db.execute(
-            f"SELECT thought_id FROM thought"  # noqa: S608
-            f" WHERE thought_type = 'OBSERVATION'"
-            f" AND thought_id IN ({placeholders})"
-            # Expiry gate: an expired source must not be re-injected via
-            # expansion any more than the arms would surface it.
-            f" AND (expires_at IS NULL OR expires_at > ?)"
-            f"{archived_sql}"
-            f"{filter_sql}",
-            [*unique, now_iso, *filter_params],
-        )
-        rows = await cursor.fetchall()
-        return frozenset(str(r["thought_id"]) for r in rows)
+        found: set[str] = set()
+        # The expiry instant and the filter values are bound with each chunk of ids.
+        for chunk in _id_chunks(unique, other_values=1 + len(filter_params)):
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = await self._core._db.execute(
+                f"SELECT thought_id FROM thought"  # noqa: S608
+                f" WHERE thought_type = 'OBSERVATION'"
+                f" AND thought_id IN ({placeholders})"
+                # Expiry gate: an expired source must not be re-injected via
+                # expansion any more than the arms would surface it.
+                f" AND (expires_at IS NULL OR expires_at > ?)"
+                f"{archived_sql}"
+                f"{filter_sql}",
+                [*chunk, now_iso, *filter_params],
+            )
+            found.update(str(r["thought_id"]) for r in await cursor.fetchall())
+        return frozenset(found)
 
     async def _fallback_hybrid_results(
         self,
@@ -1886,7 +1949,6 @@ class RetrievalEngine:
         """
         if not thought_ids:
             return {}
-        placeholders = ", ".join("?" for _ in thought_ids)
         # Each path projects ``CASE WHEN json_valid(metadata_json) THEN <read>
         # ELSE NULL END`` so malformed JSON never aborts the query and folds to
         # a NULL component. ``<read>`` is ``compile_path_read``'s expression:
@@ -1898,8 +1960,7 @@ class RetrievalEngine:
             f"CASE WHEN json_valid(metadata_json) THEN {read_sql} ELSE NULL END AS k{i}"
             for i, (read_sql, _) in enumerate(reads)
         )
-        params: list[object] = [*(param for _, read_params in reads for param in read_params)]
-        params.extend(thought_ids)
+        read_params: list[object] = [*(param for _, read_params in reads for param in read_params)]
         # In a UTF-8 database the driver fails a fetch of a TEXT value that is
         # not valid UTF-8, with an error that quotes it. A text component is
         # therefore fetched as bytes and decoded here, where the failure can be
@@ -1911,13 +1972,17 @@ class RetrievalEngine:
             else f"k{i}"
             for i in range(len(paths))
         )
-        cursor = await self._core._db.execute(
-            f"SELECT thought_id, {outer} FROM "  # noqa: S608
-            f"(SELECT thought_id, {projections} FROM thought"
-            f" WHERE thought_id IN ({placeholders}))",
-            params,
-        )
-        rows = await cursor.fetchall()
+        rows: list[sqlite3.Row] = []
+        # The paths' read values are bound with each chunk, before its ids.
+        for chunk in _id_chunks(thought_ids, other_values=len(read_params)):
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = await self._core._db.execute(
+                f"SELECT thought_id, {outer} FROM "  # noqa: S608
+                f"(SELECT thought_id, {projections} FROM thought"
+                f" WHERE thought_id IN ({placeholders}))",
+                [*read_params, *chunk],
+            )
+            rows.extend(await cursor.fetchall())
         unit_keys: dict[str, tuple[object, ...] | None] = {}
         undecodable: set[str] = set()
         n = len(paths)
@@ -1983,16 +2048,15 @@ class RetrievalEngine:
         """
         reflection_ids: set[str] = set()
         if needs_reflection_ids and combined:
-            candidate_ids = list(combined)
-            placeholders = ", ".join("?" for _ in candidate_ids)
-            cursor = await self._core._db.execute(
-                f"SELECT thought_id FROM thought"  # noqa: S608
-                f" WHERE thought_type = 'REFLECTION'"
-                f" AND thought_id IN ({placeholders})",
-                candidate_ids,
-            )
-            rows = await cursor.fetchall()
-            reflection_ids = {str(r["thought_id"]) for r in rows}
+            for chunk in _id_chunks(list(combined)):
+                placeholders = ", ".join("?" for _ in chunk)
+                cursor = await self._core._db.execute(
+                    f"SELECT thought_id FROM thought"  # noqa: S608
+                    f" WHERE thought_type = 'REFLECTION'"
+                    f" AND thought_id IN ({placeholders})",
+                    chunk,
+                )
+                reflection_ids.update(str(r["thought_id"]) for r in await cursor.fetchall())
 
         if not include_reflections:
             for rid in reflection_ids:

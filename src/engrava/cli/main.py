@@ -2993,6 +2993,7 @@ async def _refresh_sqlite_vec_for_replaced_rows(
     if not await _has_persisted_vector_index(conn):
         return
 
+    from engrava.infrastructure.sqlite.core.retrieval import _id_chunks  # noqa: PLC0415
     from engrava.infrastructure.sqlite.vector_sqlite_vec import load_sqlite_vec  # noqa: PLC0415
 
     if not await load_sqlite_vec(conn):
@@ -3002,11 +3003,12 @@ async def _refresh_sqlite_vec_for_replaced_rows(
             "'engrava[vec]' and retry."
         )
         raise click.ClickException(msg)
-    placeholders = ",".join("?" * len(rowids))
-    await conn.execute(
-        f"DELETE FROM embedding_vec WHERE rowid IN ({placeholders})",  # noqa: S608
-        tuple(rowids),
-    )
+    for chunk in _id_chunks(rowids):
+        placeholders = ",".join("?" * len(chunk))
+        await conn.execute(
+            f"DELETE FROM embedding_vec WHERE rowid IN ({placeholders})",  # noqa: S608
+            tuple(chunk),
+        )
 
 
 async def _has_fts_index(conn: aiosqlite.Connection) -> bool:
@@ -4235,9 +4237,9 @@ async def _resolve_gc_protection(
     if not include_pinned:
         protect_clause = " AND pinned = 0"
         if protected_priorities:
-            placeholders = ", ".join("?" for _ in protected_priorities)
-            protect_clause += f" AND priority NOT IN ({placeholders})"
-            protect_params.extend(protected_priorities)
+            # One bound value whatever the list's length: the whole list as a JSON array.
+            protect_clause += " AND priority NOT IN (SELECT value FROM json_each(?))"
+            protect_params.append(json.dumps(list(protected_priorities)))
     return (
         f"lifecycle_status = 'ARCHIVED'{protect_clause}",
         protect_params,

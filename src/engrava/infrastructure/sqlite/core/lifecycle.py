@@ -17,6 +17,7 @@ transaction itself: each runs inside the facade's own write-unit helpers
 from __future__ import annotations
 
 import datetime
+import json
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
@@ -1167,9 +1168,9 @@ class LifecycleService:
             ]
             priority_guard = ""
             if policy.protected_priorities:
-                placeholders = ", ".join("?" for _ in policy.protected_priorities)
-                priority_guard = f" AND priority NOT IN ({placeholders})"
-                update_params.extend(policy.protected_priorities)
+                # One bound value whatever the list's length: the whole list as a JSON array.
+                priority_guard = " AND priority NOT IN (SELECT value FROM json_each(?))"
+                update_params.append(json.dumps(list(policy.protected_priorities)))
             inactivity_guard = ""
             if inactivity_cutoff_iso is not None:
                 # Same lexicographic ordering of UTC-normalised ISO-8601 the model
@@ -1414,9 +1415,9 @@ class LifecycleService:
             params.append(max_archived_at_iso)
         priority_clause = ""
         if policy.protected_priorities:
-            placeholders = ", ".join("?" for _ in policy.protected_priorities)
-            priority_clause = f"  AND priority NOT IN ({placeholders}) "
-            params.extend(policy.protected_priorities)
+            # One bound value whatever the list's length: the whole list as a JSON array.
+            priority_clause = "  AND priority NOT IN (SELECT value FROM json_each(?)) "
+            params.append(json.dumps(list(policy.protected_priorities)))
         params.append(policy.max_evictions_per_run)
         columns = await self._core._candidate_select_list()
         cursor = await self._core._db.execute(

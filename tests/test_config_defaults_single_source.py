@@ -22,6 +22,7 @@ import ast
 import dataclasses
 import datetime
 import importlib.util
+import json
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -546,7 +547,8 @@ class TestTheCommandLineReadsTheClassDefaults:
         )
         assert journal_enabled is config_module.JournalConfig().enabled
         assert protected == config_module.HygienePolicyConfig().protected_priorities
-        assert params == list(config_module.HygienePolicyConfig().protected_priorities)
+        defaults = list(config_module.HygienePolicyConfig().protected_priorities)
+        assert params == [json.dumps(defaults)]
         assert clause.startswith("lifecycle_status = 'ARCHIVED' AND pinned = 0")
 
     async def test_archived_gc_replaces_them_from_a_config_file(self, tmp_path: Path) -> None:
@@ -565,7 +567,7 @@ class TestTheCommandLineReadsTheClassDefaults:
         )
         assert journal_enabled is True
         assert protected == ("P2", "P3")
-        assert params == ["P2", "P3"]
+        assert params == [json.dumps(["P2", "P3"])]
 
     async def test_expired_gc_without_a_config_file_builds_its_store_from_the_class_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
