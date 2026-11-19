@@ -258,7 +258,7 @@ print(f"Linked thoughts via edge: {edge.edge_id}")
 ### Full-Text Search
 
 ```python
-# search_fts returns (thought_id, bm25_score) tuples - fetch the record for fields.
+# search_fts returns (thought_id, score) tuples - fetch the record for fields.
 for thought_id, score in await store.search_fts("Python AI", top_k=5):
     record = await store.get_thought(thought_id)
     if record is not None:

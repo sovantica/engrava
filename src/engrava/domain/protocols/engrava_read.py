@@ -323,8 +323,13 @@ class EngravaReadProtocol(Protocol):
                 restoring them.
 
         Returns:
-            List of ``(thought_id, bm25_score)`` tuples sorted by
-            relevance (higher score = more relevant).  Returns an empty
+            List of ``(thought_id, score)`` tuples sorted by relevance
+            (higher score = more relevant).  The score is BM25, except in a
+            bare query with a hyphenated or underscored word: a thought found
+            only through the word's parts comes after every thought the
+            query's own words match, and when both kinds are returned its
+            score is at most half of theirs (scaled down when needed, so it
+            may not be a raw BM25 value).  Returns an empty
             list when the FTS5 index is not available (a database that has
             not been migrated has none).
 
@@ -365,7 +370,9 @@ class EngravaReadProtocol(Protocol):
         deduplicates by ``thought_id``, and returns merged results.
 
         Score normalization:
-            - BM25 (FTS5): min-max normalization within result set.
+            - Keyword (FTS5): the arm's scores, min-max normalized within the
+              result set.  The arm's order and scores are those of
+              ``search_fts``; the final order also weighs the other signals.
             - Cosine (vector): already in ``[0, 1]``, used as-is.
             - Recency: exponential decay from ``updated_cycle``.
 

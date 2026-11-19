@@ -97,20 +97,23 @@ systematic problem; reading them never changes behaviour.
 
 | Counter | Increments when... | What it means |
 |---|---|---|
-| `fts_match_failure_count` | a normalized FTS5 `MATCH` raises **before** the sanitizing retry runs | some queries are taking the bare-mode fallback path instead of matching as written. The fallback runs a sanitized query that is a valid MATCH and returns its matches. |
+| `fts_match_failure_count` | a normalized FTS5 `MATCH` raises **before** the sanitizing retry runs | some queries are taking the bare-mode fallback path instead of matching their normalized expression. The fallback runs a sanitized query that is a valid MATCH, when the bare normalization leaves a term (`"?"?` leaves none and returns no results without a second statement); if that retry fails too, the FTS arm returns no results. |
 | `vector_arm_degradation_count` | a **degenerate** query vector (all-zero or non-finite, or empty on a store that declares no embedding dimension) makes the vector arm return nothing | some queries are producing bad embeddings, not that the corpus is empty. A **wrong-dimension** query vector (on a store that declares a dimension, an empty one too) is **not** counted here: it raises `VectorDimensionMismatchError` instead (see [Known Limitations](known-limitations.md#query-vector-dimension-mismatch)). Via `search_hybrid`, this only fires when the vector arm actually runs (a positive `vector_weight`); at `0.0` an explicit `query_vector` is neither read nor checked, degenerate or not. A direct `search_similar` call still checks every time, regardless of any `search_hybrid` weight. |
 
-A steadily-growing `fts_match_failure_count` points at a query-construction issue
-in the caller (queries that keep tripping FTS5 syntax); a growing
+A steadily-growing `fts_match_failure_count` means primary keyword statements keep
+failing: the logged warning names the exception type and SQLite's error name, and
+an error that persists through the retry leaves the keyword arm empty. A growing
 `vector_arm_degradation_count` points at an embedding provider returning
-degenerate vectors. Neither is fatal (both are self-healing), but a rising trend
-is worth an alert.
+degenerate vectors. Neither raises, and a hybrid search's other arms still run,
+but a rising trend is worth an alert.
 
 **FTS query robustness.** The normalizer is built so ordinary text and **valid
 expert syntax** (quoted phrases, `*` prefixes, uppercase `AND`/`OR`/`NOT`,
-`essence:` / `content:` column filters) keep their BM25 ranking and never trip the
-fallback: only a genuinely malformed expression does, and even then the query is
-retried once through the always-valid bare normalization. See
+`essence:` / `content:` column filters) are ranked as the keyword arm ranks them
+(BM25; a bare query with a hyphenated or underscored word also groups its matches,
+see the Search page). The fallback runs when the primary statement raises
+`OperationalError`; the query is then retried once through the always-valid bare normalization when
+that leaves a term. See
 [Search: Keyword query syntax](search.md#keyword-query-syntax-fts).
 
 ## Production monitoring

@@ -53,13 +53,14 @@ def _query_is_expert_syntax(query: str) -> bool:
     prose, an unterminated ``"quote``) therefore take the bare, sanitizing path
     rather than being misread as expert phrase syntax.
 
-    Expert queries are normalized token-by-token and joined with spaces,
-    preserving FTS5's native operators, phrase matching, column filters and
-    implicit-AND semantics.
+    Expert queries are normalized token by token and joined with spaces, and
+    FTS5 evaluates the normalized expression with its own operators, phrases,
+    column filters and implicit AND.
 
     Bare natural-language queries (none of the above) are instead OR-joined so
     function words cannot block a match; BM25's IDF weighting handles
-    uninformative tokens at ranking time.
+    uninformative tokens at ranking time, within each of the two groups a
+    hyphenated or underscored word makes (see :func:`_bare_fts_expressions`).
 
     Args:
         query: The raw user-facing query string.
@@ -113,10 +114,10 @@ def _normalize_fts_query(query: str) -> str:
 
     * **Expert syntax** (contains a quoted phrase or a standalone uppercase
       ``AND``/``OR``/``NOT``): each token is normalized in place and the tokens
-      are joined with spaces, so FTS5's phrase matching, implicit AND, hyphen
-      handling and boolean operators all behave exactly as the caller wrote
-      them. Hyphenated identifiers such as ``REQ-FUNC*`` are still rewritten to
-      the accepted form ``"REQ-FUNC"*``.
+      are joined with spaces, and FTS5 reads the result as its own syntax
+      (phrase matching, implicit AND, boolean operators). Hyphenated
+      identifiers such as ``REQ-FUNC*`` are still rewritten to the accepted form
+      ``"REQ-FUNC"*``.
 
     * **Bare natural-language query** (no quotes, no uppercase operators): each
       token expands to zero or more sanitized terms and the terms are joined
@@ -126,7 +127,11 @@ def _normalize_fts_query(query: str) -> str:
       ranking, so no stopword list is needed; the index does no stemming. A
       fragment holding ``-`` or ``_`` (``metrics-router``) also contributes the
       parts between them as extra terms (``metrics``, ``router``), so a query
-      for the joined word finds text that wrote the words apart.
+      for the joined word finds text that wrote the words apart. The search
+      ranks the thoughts the query's own terms match before those found only
+      through the parts (see :func:`_bare_fts_expressions`), so the IDF point
+      holds within each group: a thought matching only an uninformative own
+      term (``the`` in ``the a-b``) still ranks above one matching only parts.
 
     Unsafe characters (apostrophes, slashes, colons, ...) act as token
     boundaries rather than being deleted, so contractions and clitics like
@@ -141,11 +146,32 @@ def _normalize_fts_query(query: str) -> str:
 
     """
     if not _query_is_expert_syntax(query):
-        return " OR ".join(_normalize_fts_bare_terms(query))
+        return _bare_fts_expressions(query)[0]
     terms: list[str] = []
     for token in query.split():
         terms.extend(_normalize_fts_token(token, expert=True))
     return " ".join(terms)
+
+
+def _fts_exact_expression(query: str) -> str | None:
+    """Return the exact expression the first ``MATCH`` of ``query`` is grouped by.
+
+    :meth:`SqliteEngravaCore.search_fts` runs :func:`_normalize_fts_query`'s
+    expression. When the query is bare and that expression gained parts, the thoughts
+    matching any of the query's own terms (see :func:`_bare_fts_expressions`) rank
+    ahead of those matching only the added parts.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        The exact expression, or ``None`` for an expert query and for a bare query
+        that adds no part.
+
+    """
+    if _query_is_expert_syntax(query):
+        return None
+    return _bare_fts_expressions(query)[1]
 
 
 def _normalize_fts_query_bare(query: str) -> str:
@@ -170,7 +196,7 @@ def _normalize_fts_query_bare(query: str) -> str:
         string when the query holds no indexable term.
 
     """
-    return " OR ".join(_normalize_fts_bare_terms(query))
+    return _bare_fts_expressions(query)[0]
 
 
 def _strip_fts_boundary_punctuation(raw: str) -> str:
@@ -370,20 +396,32 @@ def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
     return terms
 
 
-def _normalize_fts_bare_terms(query: str) -> list[str]:
-    """Normalize a whole query through the bare path into its OR-joinable terms.
+def _bare_fts_expressions(query: str) -> tuple[str, str | None]:
+    """Normalize a whole query through the bare path into its MATCH expressions.
+
+    The first expression is the one a bare query (or the bare fallback) runs: the
+    terms of every token, OR-joined, with the parts of hyphenated and underscored
+    fragments added once (see :func:`_expand_bare_fts_terms`). The second is the
+    *exact expression*: the query's own terms OR-joined in order, repeats, case and
+    prefix markers included, without any added part. It is given only when at least
+    one part was added, because only then do the two expressions match different
+    thoughts (``a-b A B`` adds none). :meth:`RetrievalEngine.search_fts` ranks the
+    thoughts the exact expression matches ahead of those found only through parts.
 
     Args:
         query: The raw user-facing query string.
 
     Returns:
-        The terms of every token, with the parts of hyphenated and underscored
-        fragments added once (see :func:`_expand_bare_fts_terms`).
+        The expanded expression (the empty string when no indexable term remains)
+        and the exact expression, or ``None`` when no part was added.
 
     """
-    return _expand_bare_fts_terms(
-        [entry for token in query.split() for entry in _bare_fts_token_terms(token)]
-    )
+    entries = [entry for token in query.split() for entry in _bare_fts_token_terms(token)]
+    terms = _expand_bare_fts_terms(entries)
+    expanded = " OR ".join(terms)
+    if len(terms) == len(entries):
+        return expanded, None
+    return expanded, " OR ".join(entry.term for entry in entries)
 
 
 def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:

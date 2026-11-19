@@ -992,21 +992,27 @@ behind that method and carries no compatibility promise; write through `attach_d
 
 **Behaviour change: a bare keyword query with a hyphenated or underscored word matches more documents.**
 
-**Who is affected.** Anyone who runs `search_fts()`, `search_hybrid()` or `recall()` with a plain query (no quotes, no
-uppercase `AND`/`OR`/`NOT`, no column filter) that contains a word with `-` or `_`, such as `metrics-router`,
-`snake_case` or `2026-10-29`.
+**Who is affected.** Anyone who runs `search_fts()`, `search_hybrid()` or `recall()` with a query that contains a word
+with `-` or `_`, such as `metrics-router`, `snake_case` or `2026-10-29`, whenever the bare normalization adds a part,
+on the first attempt or on the retry. That covers a plain query (no quotes, no uppercase `AND`/`OR`/`NOT`, no column
+filter) and an unclosed quote (`"well-architected` takes the bare path on the first attempt). It also covers a query
+FTS5 rejects, because its bare retry now adds the parts and groups: a quoted phrase with stray punctuation, a
+dangling boolean such as `well-architected AND`, a column filter such as `content:well-architected`.
 
 **What changed.** The index keeps `-` and `_` inside a token, so a query for `metrics-router` used to match only the
 token `metrics-router` and missed text written `metrics router`. The word is now searched as written and by its
 parts: `metrics-router` becomes the exact token plus `metrics` and `router` as extra `OR` terms. A trailing `*` stays
 on the whole word and goes on the last part too. A part that is already one of the query's own terms is not added
-again. Expert queries (quoted phrases, uppercase booleans, column filters), the index and the schema are unchanged.
+again. An expert query (quoted phrases, uppercase booleans, column filters) whose normalized expression FTS5 accepts,
+the index and the schema are unchanged.
 
-**What you see.** More documents match such a query. A thought that holds both parts can rank above the one that holds
-the exact token on a small or part-poor store: the exact token ranks first only where its parts are common words and
-the whole word is rare. The rule runs one way: a query for `metrics router` still does not find `metrics-router`. To
-keep exact matching, quote the word (`"metrics-router"`). See
-[Keyword query syntax](search.md#keyword-query-syntax-fts).
+**What you see.** More documents match such a query. A thought found only through the parts comes after every thought
+that the query's own words match, and when both kinds are returned its score is at most half of theirs (scaled down
+when needed, so it may not be a raw BM25 value). In a query of several words, a thought that holds the parts and
+another query word matches the query's own words, so it can still rank above the thought that holds the exact token.
+The order is the keyword arm's; in `search_hybrid()` and `recall()` the final order also weighs the other signals. The
+rule runs one way: a query for `metrics router` still does not find `metrics-router`. To keep exact matching, quote
+the word (`"metrics-router"`). See [Keyword query syntax](search.md#keyword-query-syntax-fts).
 
 **Behaviour change: a thought write that stores an off-grammar `scope` now raises.**
 
@@ -3495,8 +3501,9 @@ Review these behavior changes before deployment:
   `decay_multiplier = 0.0` on any edge deliberately, check those edges after
   upgrading and set the value again where it now reads `1.0`.
 - **Malformed FTS syntax gets one safe retry.** A failed expert `MATCH`
-  expression is retried through bare-query normalization before the FTS arm is
-  dropped; every failed first attempt increments `fts_match_failure_count`.
+  expression is retried through bare-query normalization, when that leaves a
+  term, before the FTS arm is dropped; every failed first attempt increments
+  `fts_match_failure_count`.
 - **Recency has two explicit modes.** Existing `current_cycle` behavior remains,
   with an optional runtime `cycle_provider`. Callers without a cognitive cadence
   can select transaction-time recency with `recency_now`; supplying both explicit

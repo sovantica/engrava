@@ -1974,7 +1974,7 @@ class SqliteEngravaCore:
         # bare-mode fallback retry ran. Surfaced read-only via
         # :attr:`fts_match_failure_count` so an operator can detect that any
         # query is silently taking the sanitizing fallback path rather than
-        # matching the expression as written.
+        # matching its normalized expression.
         self._fts_match_failure_count: int = 0
         # Count of vector-arm searches that degraded to an empty result because
         # the query vector had no usable cosine direction (empty, all-zero, or
@@ -2169,12 +2169,14 @@ class SqliteEngravaCore:
         """Return how many primary FTS5 ``MATCH`` executions have failed.
 
         Incremented once each time :meth:`search_fts` runs a normalized query
-        whose ``MATCH`` raises an ``OperationalError`` (a malformed FTS5
-        expression), *before* the bare-mode fallback retry. A non-zero, growing
+        whose ``MATCH`` raises an ``OperationalError`` (in practice, a malformed
+        FTS5 expression), *before* the bare-mode fallback retry. A non-zero, growing
         value signals that some queries are silently degrading to the
-        sanitizing fallback path instead of matching the expression as written
-        — useful as an operational health signal. The fallback still serves the
-        query, so a non-zero count never means results were lost.
+        sanitizing fallback path instead of matching their normalized expression,
+        which makes it an operational health signal. The fallback retries once
+        when the bare normalization of the query leaves a term; when it leaves
+        none (``"?"?``), or the retry fails too, the search returns no results,
+        and the count still rose.
 
         Returns:
             The cumulative primary-``MATCH`` failure count for this store
@@ -14328,16 +14330,27 @@ class SqliteEngravaCore:
         Bare natural-language queries are matched with ``OR`` semantics: a
         document is returned when it shares *any* content word with the query,
         and BM25 IDF weighting ranks documents that share the most distinctive
-        words first. Function words ("what", "was", "my") therefore never block
-        a match. Expert syntax — quoted phrases, uppercase ``AND``/``OR``/
-        ``NOT``, and the ``essence:``/``content:`` column filters — is preserved
-        and matched exactly as written.
+        words first (within each group below). Function words ("what", "was",
+        "my") therefore never block a match. A hyphenated or underscored word
+        in a bare query (``metrics-router``) also matches its parts
+        (``metrics``, ``router``): a thought found only through the parts comes
+        after every thought the query's own words match, and when both kinds
+        are returned its score is at most half of theirs (scaled down when
+        needed, so it may not be a raw BM25 value). Expert syntax (quoted
+        phrases, uppercase ``AND``/``OR``/``NOT``, and the ``essence:``/
+        ``content:`` column filters) runs as FTS5 syntax; when the normalized
+        expression fails, the search falls back as described below.
 
         Returns an empty list when the FTS5 index is unavailable (a database
-        that predates the migration has none), when the query
-        normalizes to no usable term, or when a malformed FTS5 expression slips
-        through; such errors are logged and degraded rather than propagated, so
-        a caller's other search arms can still serve the query.
+        that predates the migration has none) or when the query normalizes to
+        no usable term. A primary ``MATCH`` that raises ``OperationalError``
+        (in practice, a malformed FTS5 expression) is logged and counted
+        (:attr:`fts_match_failure_count`), not propagated: when the bare
+        normalization of the query leaves a term, the search is retried once
+        through that bare path and returns the retry's results (none if the retry
+        fails too); when it leaves none (``"?"?``) the list is empty and no second
+        statement runs. So a
+        caller's other search arms can still serve the query.
 
         Args:
             query: User-facing query string. Bare questions are OR-matched;
@@ -14363,9 +14376,13 @@ class SqliteEngravaCore:
                 public contract.
 
         Returns:
-            List of ``(thought_id, bm25_score)`` sorted by relevance
-            (higher = more relevant; ties broken by ``thought_id`` ascending
-            for a deterministic total order).
+            List of ``(thought_id, score)`` sorted by relevance (higher = more
+            relevant). A score is the BM25 score over the whole expression,
+            except that a thought found only through added parts, when the
+            returned rows also hold thoughts the query's own words match, may
+            carry a scaled-down score (see above). Equal raw scores within a
+            group are ordered by ``thought_id`` ascending, for a deterministic
+            total order.
 
         Raises:
             TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
@@ -14677,10 +14694,14 @@ class SqliteEngravaCore:
         """Hybrid search combining FTS5 + vector + recency + priority + graph signals.
 
         Calls ``search_fts()`` and ``search_similar()`` independently,
-        normalizes BM25 scores to ``[0, 1]`` via min-max, computes
-        exponential recency decay, applies priority boost, then adds
+        normalizes the keyword arm's scores to ``[0, 1]`` via min-max,
+        computes exponential recency decay, applies priority boost, then adds
         1-hop-weighted graph boost, and returns merged results
-        sorted by combined score.
+        sorted by combined score. The keyword arm's order and scores are
+        :meth:`search_fts`'s (BM25, except that a thought found only through
+        the parts of a hyphenated or underscored word comes after the exact
+        matches, its score scaled down when needed); the final order here also
+        weighs the other signals.
 
         Optional ``filters`` / ``visibility`` scope the ranked query to rows
         whose ``metadata`` satisfies a typed predicate. The predicate is

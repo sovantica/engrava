@@ -41,8 +41,9 @@ from engrava.infrastructure.sqlite.core.collapse import (
 )
 from engrava.infrastructure.sqlite.core.embedding_roles import _embed_query
 from engrava.infrastructure.sqlite.core.fts_query import (
+    _bare_fts_expressions,
+    _fts_exact_expression,
     _normalize_fts_query,
-    _normalize_fts_query_bare,
 )
 from engrava.infrastructure.sqlite.core.scoring import (
     _normalize_min_max,
@@ -188,6 +189,153 @@ def _archived_exclusion_sql(*, column: str, include_archived: bool) -> str:
     if include_archived:
         return ""
     return f" AND {column} != '{LifecycleStatus.ARCHIVED.value}'"
+
+
+def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str:
+    """Return the keyword search statement, with or without the exact-match flag.
+
+    The plain statement (``grouped=False``) matches one expression and orders by
+    BM25, then ``thought_id``. The grouped one is for a bare query whose expression
+    gained parts: it also selects ``exact_hit``, whether the row matches the query's
+    own terms without the parts, through an uncorrelated membership subquery over
+    the whole table (``essence`` and ``content``, no ``LIMIT``), and orders by that
+    flag first, so the ``LIMIT`` never gives a part-only row a slot ahead of an
+    exact match. Every filter stays in the outer ``WHERE``, so the flag is judged on
+    the rows that can be returned.
+
+    Parameters bind in statement order: the exact expression (grouped only), the
+    expression, the expiry instant, the filter parameters, the limit.
+
+    Args:
+        grouped: ``True`` for the statement with the exact-match flag.
+        archived_sql: The archived-exclusion clause (see
+            :func:`_archived_exclusion_sql`).
+        filter_sql: The ``AND``-prefixed caller filter, or the empty string.
+
+    Returns:
+        The SQL text.
+
+    """
+    exact_flag_sql = (
+        ", thought_fts.rowid IN "
+        "(SELECT rowid FROM thought_fts WHERE thought_fts MATCH ?) AS exact_hit"
+        if grouped
+        else ""
+    )
+    order_sql = (
+        "ORDER BY exact_hit DESC, score DESC, t.thought_id ASC "
+        if grouped
+        else "ORDER BY score DESC, t.thought_id ASC "
+    )
+    # bm25() returns negative values; negate so higher = more relevant.
+    return (
+        f"SELECT t.thought_id, -bm25(thought_fts) AS score{exact_flag_sql} "  # noqa: S608
+        "FROM thought_fts "
+        "JOIN thought t ON t.rowid = thought_fts.rowid "
+        "WHERE thought_fts MATCH ? "
+        "AND (t.expires_at IS NULL OR t.expires_at > ?) "
+        # Freshness floor: retired REFLECTIONs are excluded so a stale
+        # synthesis does not out-rank fresh relevant thoughts.
+        "AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE')"
+        # Archived-exclusion: forgotten (archived) thoughts leave the default
+        # candidate set unless the caller opts in via include_archived.
+        f"{archived_sql} "
+        f"{filter_sql}"
+        # Deterministic total order: the exact matches first (grouped only), then
+        # BM25, then canonical thought_id.
+        f"{order_sql}"
+        "LIMIT ?"
+    )
+
+
+def _fts_search_request(
+    expression: str,
+    exact: str | None,
+    *,
+    archived_sql: str,
+    filter_sql: str,
+    tail: tuple[object, ...],
+) -> tuple[str, tuple[object, ...]]:
+    """Return the statement and its parameters for one keyword ``MATCH`` attempt.
+
+    Args:
+        expression: The expression to ``MATCH``.
+        exact: The exact expression when ``expression`` gained parts, else ``None``
+            (the plain statement runs).
+        archived_sql: The archived-exclusion clause.
+        filter_sql: The ``AND``-prefixed caller filter, or the empty string.
+        tail: The parameters after the expressions: the expiry instant, the filter
+            parameters and the limit.
+
+    Returns:
+        The SQL text and its bound parameters, in statement order.
+
+    """
+    sql = _fts_search_sql(
+        grouped=exact is not None, archived_sql=archived_sql, filter_sql=filter_sql
+    )
+    if exact is None:
+        return sql, (expression, *tail)
+    return sql, (exact, expression, *tail)
+
+
+def _fts_search_results(rows: Iterable[sqlite3.Row], *, grouped: bool) -> list[tuple[str, float]]:
+    """Return ``(thought_id, score)`` for the rows of a keyword statement.
+
+    A plain statement's scores are its raw BM25 values. A grouped one's rows arrive
+    with the exact matches first.
+
+    Args:
+        rows: The statement's rows: ``thought_id`` and ``score``, and ``exact_hit``
+            when ``grouped``.
+        grouped: ``True`` when the statement was the grouped one.
+
+    Returns:
+        The ids with their scores, in the rows' order; the part-only scores of a
+        grouped statement scaled as described below.
+
+    """
+    fetched = list(rows)
+    results = [(row["thought_id"], float(row["score"])) for row in fetched]
+    if not grouped:
+        return results
+    return _scale_part_only_scores(results, [bool(row["exact_hit"]) for row in fetched])
+
+
+def _scale_part_only_scores(
+    results: Sequence[tuple[str, float]], exact_hits: Sequence[bool]
+) -> list[tuple[str, float]]:
+    """Scale the part-only scores of a grouped keyword statement's rows.
+
+    The rows arrive with the exact matches first. When the returned rows hold both
+    groups, ``m`` is the lowest score of the exact matches and ``M`` the highest
+    score of the part-only rows; if ``M > m / 2`` every part-only score ``s``
+    becomes ``(s / M) * (m / 2)``, so the group's highest is exactly ``m / 2`` and
+    its order is kept (two scores can become equal; the rows are not re-sorted).
+    Otherwise, and when the rows hold one group, no score changes: a score is
+    never raised. ``M > m / 2`` with ``m`` positive (``-bm25`` is positive) keeps
+    ``M`` non-zero.
+
+    Args:
+        results: The rows' ids and raw scores, exact matches first.
+        exact_hits: Per row, whether the exact expression matches it.
+
+    Returns:
+        The ids with their scores, in the rows' order.
+
+    """
+    exact_scores = [score for (_, score), hit in zip(results, exact_hits, strict=True) if hit]
+    part_scores = [score for (_, score), hit in zip(results, exact_hits, strict=True) if not hit]
+    if not exact_scores or not part_scores:
+        return list(results)
+    half_of_lowest_exact = min(exact_scores) / 2
+    highest_part = max(part_scores)
+    if highest_part <= half_of_lowest_exact:
+        return list(results)
+    return [
+        (thought_id, score if hit else (score / highest_part) * half_of_lowest_exact)
+        for (thought_id, score), hit in zip(results, exact_hits, strict=True)
+    ]
 
 
 def _compile_scoped_search_predicate(
@@ -868,7 +1016,12 @@ class RetrievalEngine:
             )
             return []
 
+        # A bare query whose expression gained parts also gives the exact
+        # expression (its own terms without the parts): the rows it matches rank
+        # first. An expert query runs its normalized expression ungrouped, and so
+        # does a bare one that adds no part.
         normalized_query = _normalize_fts_query(query)
+        exact_query = _fts_exact_expression(query)
         if not normalized_query:
             # The query held no indexable term (e.g. only punctuation); an empty
             # MATCH string is a syntax error in FTS5, so short-circuit to empty.
@@ -890,33 +1043,23 @@ class RetrievalEngine:
             column="t.lifecycle_status",
             include_archived=include_archived,
         )
-        # bm25() returns negative values; negate so higher = more relevant.
-        sql = (
-            "SELECT t.thought_id, -bm25(thought_fts) AS score "  # noqa: S608
-            "FROM thought_fts "
-            "JOIN thought t ON t.rowid = thought_fts.rowid "
-            "WHERE thought_fts MATCH ? "
-            "AND (t.expires_at IS NULL OR t.expires_at > ?) "
-            # Freshness floor: retired REFLECTIONs are excluded so a stale
-            # synthesis does not out-rank fresh relevant thoughts.
-            "AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE')"
-            # Archived-exclusion: forgotten (archived) thoughts leave the default
-            # candidate set unless the caller opts in via include_archived.
-            f"{archived_sql} "
-            f"{filter_sql}"
-            # Deterministic total order: BM25 first, then canonical thought_id.
-            "ORDER BY score DESC, t.thought_id ASC "
-            "LIMIT ?"
-        )
         now_iso = (
             _expiry_now
             if _expiry_now is not None
             else datetime.datetime.now(datetime.UTC).isoformat()
         )
+
+        request_tail = (now_iso, *filter_params, top_k)
+
         try:
             cursor = await self._core._db.execute(
-                sql,
-                (normalized_query, now_iso, *filter_params, top_k),
+                *_fts_search_request(
+                    normalized_query,
+                    exact_query,
+                    archived_sql=archived_sql,
+                    filter_sql=filter_sql,
+                    tail=request_tail,
+                )
             )
             rows = await cursor.fetchall()
         except OperationalError as exc:
@@ -951,16 +1094,24 @@ class RetrievalEngine:
                 type(exc).__name__,
                 getattr(exc, "sqlite_errorname", None),
             )
-            fallback_query = _normalize_fts_query_bare(query)
+            fallback_query, fallback_exact_query = _bare_fts_expressions(query)
             if not fallback_query:
                 await self._core._metrics.record_search_latency(
                     (_time.perf_counter() - _t_start) * 1000
                 )
                 return []
+            # The retry has its own exact expression: the fallback's own bare
+            # terms, without the parts it added.
+            exact_query = fallback_exact_query
             try:
                 cursor = await self._core._db.execute(
-                    sql,
-                    (fallback_query, now_iso, *filter_params, top_k),
+                    *_fts_search_request(
+                        fallback_query,
+                        exact_query,
+                        archived_sql=archived_sql,
+                        filter_sql=filter_sql,
+                        tail=request_tail,
+                    )
                 )
                 rows = await cursor.fetchall()
             except OperationalError as exc:  # pragma: no cover - unreachable for real input
@@ -988,7 +1139,7 @@ class RetrievalEngine:
                     (_time.perf_counter() - _t_start) * 1000
                 )
                 return []
-        results = [(row["thought_id"], float(row["score"])) for row in rows]
+        results = _fts_search_results(rows, grouped=exact_query is not None)
         await self._core._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
         return results
 

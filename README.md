@@ -174,10 +174,11 @@ cosine backend or the optional `sqlite-vec` backend (`pip install
 
 ### Full-Text Search (FTS5)
 
-SQLite FTS5 virtual table with BM25 ranking. Hybrid search combines vector
-similarity, text relevance, recency, priority, and graph connectivity. Signals
-that cannot run for a query are skipped and the remaining weights are
-redistributed.
+SQLite FTS5 virtual table with BM25 ranking (in a bare query, the thoughts found
+only through the parts of a hyphenated or underscored word come after the exact matches). Hybrid
+search combines vector similarity, text relevance, recency, priority, and graph
+connectivity. Signals that cannot run for a query are skipped and the remaining
+weights are redistributed.
 
 ### MindQL Query Language
 

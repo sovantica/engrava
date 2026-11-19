@@ -132,8 +132,14 @@ MOVED_NAMES = frozenset(
 #: real reader; the patch must target a collaborator module.
 COLLABORATOR_READ_NAMES = frozenset(
     {
-        # core/fts_query.py -- search_fts's two entry points, read by retrieval.py.
+        # core/fts_query.py -- read by retrieval.py's search_fts: the expression
+        # and the exact expression of a bare query. (_bare_fts_expressions is not
+        # listed: the two normalizers read it in fts_query and the retry reads it
+        # in retrieval, so a patch through either module reaches a real reader.)
         "_normalize_fts_query",
+        "_fts_exact_expression",
+        # core/fts_query.py -- re-exported by engrava_core; no src code calls it, so a
+        # patch through either module changes no search.
         "_normalize_fts_query_bare",
         # core/scoring.py -- read by retrieval.py's hybrid/vector/reflections-only arms.
         "_sort_scored_descending",

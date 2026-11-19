@@ -908,7 +908,7 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     ("docs/observability.md", "async def healthcheck", _invoke_healthcheck),
     ("docs/quickstart.md", 'recall("what does the user prefer?")', None),
     ("docs/quickstart.md", "Python's async ecosystem and rich ML libraries", None),
-    ("docs/quickstart.md", "returns (thought_id, bm25_score) tuples", None),
+    ("docs/quickstart.md", "search_fts returns (thought_id, score) tuples", None),
     ("docs/quickstart.md", "Found {len(result.rows)} thoughts", None),
     ("docs/recipes/index.md", "async def store_turn", _invoke_store_turn),
     ("docs/recipes/index.md", "async def context_for", _invoke_context_for),

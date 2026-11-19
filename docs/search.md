@@ -7,7 +7,7 @@ into a single ranked result list.
 
 | # | Signal | Weight key | Default | Source |
 |---|--------|------------|---------|--------|
-| 1 | **FTS5 keyword** | `default_fts_weight` | `0.30` | BM25 full-text score (min-max normalized) |
+| 1 | **FTS5 keyword** | `default_fts_weight` | `0.30` | `search_fts`'s score (min-max normalized): BM25, except for a hyphenated or underscored word, see [Keyword query syntax](#keyword-query-syntax-fts) |
 | 2 | **Vector similarity** | `default_vector_weight` | `0.55` | Cosine similarity from embedding search |
 | 3 | **Recency** | `default_recency_weight` | `0.10` | Exponential decay along one recency axis: cognitive-cycle (`current_cycle`) or transaction-time (`recency_now`); see [Two recency axes](#two-recency-axes) |
 | 4 | **Priority** | `default_priority_weight` | `0.05` | Boost multiplier per priority level (P1-P4) |
@@ -131,10 +131,12 @@ print(store.fts_match_failure_count)
 print(store.vector_arm_degradation_count)
 ```
 
-`fts_match_failure_count` increments before the one safe fallback retry whenever
-the primary normalized FTS5 `MATCH` expression fails. The fallback may still
-return valid matches; a non-zero count therefore means recovery occurred, not
-that the FTS arm was necessarily lost. `vector_arm_degradation_count` increments
+`fts_match_failure_count` increments whenever the primary normalized FTS5 `MATCH`
+expression fails, before the one safe fallback retry. The retry runs when the bare
+normalization leaves a term (`"?"?` leaves none, so that search returns no results
+and runs no second statement). A non-zero count means a primary statement failed,
+not that the FTS arm was lost: the retry can serve the query; if it fails too, the
+FTS arm returns no results. `vector_arm_degradation_count` increments
 only for degenerate vectors. A dimension mismatch is not counted because it is
 raised as a typed contract error.
 
@@ -242,7 +244,8 @@ automatically on what you type:
 **Bare queries are matched with `OR`.** A plain natural-language query like
 `what was my sister doing` is treated as a bag of words joined with `OR`, so a
 document matches when it shares **any** word. BM25's IDF weighting then ranks the
-documents that share the most *distinctive* words first, so common function words
+documents that share the most *distinctive* words first (within each of the two
+groups described below), so common function words
 (`what`, `was`, `my`) carry little weight and need no stopword list. The index
 does no stemming (`run` does not match `running`) and splits words on spaces and
 most punctuation, so part of an unspaced Chinese or Japanese run is not found.
@@ -255,20 +258,28 @@ hits = await store.search_fts("what was my sister doing", top_k=10)
 **A hyphenated or underscored word also matches its parts.** In a bare query, a word
 written with `-` or `_` is searched as written and by the parts between the
 separators too: `metrics-router` finds a thought that holds `metrics-router` and one
-that holds `metrics router`, and `snake_case` also finds `snake case`. The exact form
-usually ranks first where its parts are common words in your thoughts, but not
-always: on a small store, a thought that holds both parts can rank above it. The rule
-runs one way only: a query for the separate words (`metrics router`) does not find
-the joined token `metrics-router`. Expert syntax keeps exact matching: quote the word
-(`"metrics-router"`) to match only that exact token.
+that holds `metrics router`, and `snake_case` also finds `snake case`. A thought found
+only through the parts comes after every thought that the query's own words match.
+When both kinds are returned, its score is at most half of theirs; it is scaled down
+when needed, so it may not be a raw BM25 value. In a query of several words, a thought
+that holds the parts and another query word matches the query's own words, so it can
+still rank above the thought that holds the exact token. BM25 ranks within each of the
+two groups, so a thought that matches only an uninformative word of the query (`the` in
+`the metrics-router`) still ranks above one found only through the parts. In
+`search_hybrid()` this is the keyword arm's order; the final order also weighs the other
+signals. The rule runs one way only: a query for the separate words (`metrics router`)
+does not find the joined token `metrics-router`. Expert syntax keeps exact matching:
+quote the word (`"metrics-router"`) to match only that exact token.
 
-**Expert syntax is preserved unchanged.** If your query uses FTS5 operators, it is
-passed through as written:
+**Expert syntax runs as FTS5 syntax.** If your query uses FTS5 operators, engrava
+normalizes it token by token and runs the result as an FTS5 expression (if that
+expression fails, the one safe retry below runs instead). Write these forms:
 
 - **quoted phrases**: `"machine learning"` matches the exact phrase;
 - **uppercase booleans**: `AND`, `OR`, `NOT` (must be uppercase) compose terms,
-  e.g. `python AND NOT snake`;
-- **prefix**: a trailing `*` does prefix matching, e.g. `neur*`;
+  e.g. `python NOT snake`;
+- **prefix**: a `*` attached to the end of a term or phrase does prefix matching,
+  e.g. `neur*` or `"machine learn"*`;
 - **column filters**: `essence:` and `content:` restrict a term to that column,
   e.g. `content:berlin`.
 
@@ -277,13 +288,16 @@ rather than breaking the query: a contraction like `sister's` becomes `sister OR
 s`, so it still matches a stored `sister's dog`. Pasting a URL or a timestamp is
 safe too: only the real `essence:` / `content:` column filters are honoured, so
 `http://example.com` and `12:30` are treated as ordinary search terms (they do
-**not** become spurious `http:` / `12:` column filters). When a normalized
-full-text expression is a genuinely malformed FTS5 query, engrava logs a warning,
+**not** become spurious `http:` / `12:` column filters). When the primary statement
+raises `OperationalError` (in practice, a genuinely malformed FTS5 query), engrava logs a warning,
 increments the read-only `fts_match_failure_count` counter, and **retries once**
 through the bare normalization (unsafe characters dropped, wildcards collapsed to
 legal prefixes, any exposed `AND`/`OR`/`NOT` phrase-quoted so FTS5 cannot read it
-as an operator), which is always a valid MATCH; the FTS arm returns that query's
-matches (an empty set when the sanitized query matches nothing). See
+as an operator), which is always a valid MATCH. The retry runs when the bare
+normalization leaves a term (`"?"?` leaves none and returns no results without a
+second statement); the FTS arm then returns that query's matches (an empty set when
+the sanitized query matches nothing, or when the retry fails too). When the retry adds the parts of a hyphenated
+word, it ranks like a bare query. See
 [Observability signals](observability.md#observability-signals).
 
 ## Graph-Aware Ranking
@@ -648,7 +662,9 @@ filter.)
 > corpus statistics. A filter changes which rows are *eligible*, but does not
 > recompute term frequencies over the filtered subset; relative scores are
 > still computed against the whole corpus. This is the intended behaviour for a
-> query refinement within one memory.
+> query refinement within one memory. In a bare query with a hyphenated or underscored word, the
+> scores of the part-only thoughts can be scaled, relative to the rows returned, so a filter that
+> removes the only exact match can turn the surviving part-only scores from scaled to raw.
 >
 > **The limit of "an excluded row shapes nothing".** Because the statistics are
 > store-wide, a document the filter excludes can still change an included

@@ -718,8 +718,11 @@ class ReadOnlyEngrava(EngravaReadProtocol):
             include_archived: When ``True``, re-admit archived thoughts.
 
         Returns:
-            List of ``(thought_id, bm25_score)`` tuples sorted by relevance;
-            empty when the FTS5 index is unavailable.
+            List of ``(thought_id, score)`` tuples sorted by relevance;
+            empty when the FTS5 index is unavailable. A bare query's
+            hyphenated or underscored word also matches its parts, and a
+            thought found only through them follows the exact matches, its
+            score scaled down when needed, as in ``SqliteEngravaCore.search_fts``.
 
         """
         async with self._reading():

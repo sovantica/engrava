@@ -98,6 +98,8 @@ recency mode: pass `current_cycle`, configure a `cycle_provider`, or pass
 matches when it shares *any* word, and BM25 ranks the ones sharing the most
 distinctive words first (see [Keyword query syntax](search.md#keyword-query-syntax-fts)).
 This is what lets natural-language questions find relevant answers; it is not a bug.
+(A hyphenated or underscored word's part-only matches come after the exact ones, as that section
+describes; BM25 ranks within each of the two groups.)
 
 **Fix.** When you genuinely need every term, use FTS5 expert syntax explicitly:
 **uppercase** `AND` between the words, or a quoted phrase for an exact sequence:
@@ -118,14 +120,16 @@ to error or to be interpreted as an FTS column filter.
 
 **Cause / behaviour.** It does neither. Only the real `essence:` and `content:`
 column filters are honoured; any other `token:token` (a URL scheme, a clock time)
-is split into ordinary search terms, so the query is safe to run. When a
-normalized full-text expression is a genuinely malformed FTS5 query, engrava logs
-a warning, increments the read-only `fts_match_failure_count` counter, and
-**retries once** through the bare normalization (unsafe characters dropped,
+is split into ordinary search terms, so the query is safe to run. When the
+primary statement raises `OperationalError` (in practice, a genuinely malformed
+FTS5 query), engrava logs a warning, increments the read-only
+`fts_match_failure_count` counter, and **retries once** through the bare
+normalization (unsafe characters dropped,
 wildcards collapsed to legal prefixes, any exposed `AND`/`OR`/`NOT` phrase-quoted
-so FTS5 cannot read it as an operator), which is always a valid MATCH; the FTS arm
-returns that query's matches (an empty set when the sanitized query matches
-nothing). It does not raise. No action needed (this is the intended robustness)
+so FTS5 cannot read it as an operator), which is always a valid MATCH. The retry
+runs when the bare normalization leaves a term (`"?"?` leaves none and returns no
+results without a second statement); the FTS arm then returns that query's matches
+(an empty set when the sanitized query matches nothing, or when the retry fails too). It does not raise. No action needed (this is the intended robustness)
 though a rising `fts_match_failure_count` is how you see it happening. See
 [Keyword query syntax (FTS)](search.md#keyword-query-syntax-fts) and
 [Observability signals](observability.md#observability-signals).
