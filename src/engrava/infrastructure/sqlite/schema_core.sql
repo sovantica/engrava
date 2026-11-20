@@ -3,7 +3,11 @@
 --          idx_thought_type_id added next to idx_thought_updated_cycle and
 --          idx_thought_type, which stay; the three embedding_generation_*
 --          triggers and the two counters in _metadata that tell whether the
---          sqlite-vec index is current; no table or column changes);
+--          sqlite-vec index is current; the revision_floor value in _metadata
+--          and the six <table>_revision_floor_delete / _insert triggers on
+--          thought, edge and action that keep a row created again under the
+--          id of a deleted one above every revision a deleted row held; no
+--          table or column changes);
 --          core-21 (thought.revision / edge.revision / action.revision - the
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
 --          incremented atomically by every guarded UPDATE as part of the same
@@ -259,6 +263,68 @@ CREATE TRIGGER IF NOT EXISTS embedding_generation_delete
 BEFORE DELETE ON embedding BEGIN
     UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
     WHERE key = 'embedding_generation';
+END;
+
+-- -------------------------------------------------------------------
+-- Revision floor
+-- -------------------------------------------------------------------
+-- A new row starts at revision 0, so a row deleted and created again under the
+-- same id could be brought back to a revision an old token holds. The
+-- ``revision_floor`` value is the highest revision any deleted thought, edge or
+-- action held, or -1 while none has been deleted. Each delete trigger raises it,
+-- and never lowers it. Each insert trigger moves a new row that is at or below
+-- it to one above it, so a re-created row can never hold a revision that a row
+-- under its id held before. Both run for every delete and insert, a
+-- foreign-key cascade or a statement from outside engrava included. While the
+-- floor is -1 an insert is left as it is. The one UPDATE an insert trigger runs
+-- sets ``revision`` alone, so the full-text trigger, which fires on a change to
+-- essence or content, does not run. Values are decimal text.
+
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('revision_floor', '-1');
+
+CREATE TRIGGER IF NOT EXISTS thought_revision_floor_delete
+AFTER DELETE ON thought BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS thought_revision_floor_insert
+AFTER INSERT ON thought
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE thought
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE thought_id = NEW.thought_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS edge_revision_floor_delete
+AFTER DELETE ON edge BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS edge_revision_floor_insert
+AFTER INSERT ON edge
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE edge
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE edge_id = NEW.edge_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_revision_floor_delete
+AFTER DELETE ON action BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_revision_floor_insert
+AFTER INSERT ON action
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE action
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE action_id = NEW.action_id;
 END;
 
 -- -------------------------------------------------------------------

@@ -37,7 +37,14 @@ from tests._token_entity_support import (
     seed_graph,
     token_for_method,
 )
-from tests._token_support import EPOCH_KEY, count, intrude_after, intrude_before, set_epoch
+from tests._token_support import (
+    EPOCH_KEY,
+    count,
+    forget_the_revision_floor,
+    intrude_after,
+    intrude_before,
+    set_epoch,
+)
 from tests._token_support import connect as open_connection
 
 if TYPE_CHECKING:
@@ -121,9 +128,12 @@ def _compete(other: aiosqlite.Connection, method: str) -> Callable[[], Awaitable
 class TestARestoreInvalidatesEveryHeldToken:
     """Epoch inside the token: the same revision, a different epoch, stale."""
 
+    @pytest.mark.parametrize(
+        "floor_edited", [True, False], ids=["epoch-alone", "floor-lifts-the-row"]
+    )
     @pytest.mark.parametrize("method", ENTITY_METHODS)
     async def test_a_token_from_before_a_restore_into_the_same_database_is_stale(
-        self, stores: Stores, tmp_path: Path, method: str
+        self, stores: Stores, tmp_path: Path, method: str, *, floor_edited: bool
     ) -> None:
         store, db, _ = stores
         table, entity_id = TARGETS[method]
@@ -134,10 +144,19 @@ class TestARestoreInvalidatesEveryHeldToken:
         token = await token_for_method(store, method)
         held_revision = decode_revision_token(token).revision
         await _empty_the_graph(store)
+        if floor_edited:
+            # The deletes raised the revision floor to the revision the token names, so it is
+            # put back: the epoch alone has to refuse the token here.
+            await forget_the_revision_floor(db)
         await _cli(db, "restore", "-i", snapshot)
         restored = await entity_row(db, table, entity_id)
         assert restored is not None
-        assert restored["revision"] == held_revision == 1
+        assert held_revision == 1
+        if floor_edited:
+            assert restored["revision"] == held_revision
+        else:
+            # The floor is the revision the deletes removed, so the restored row goes above it.
+            assert restored["revision"] > held_revision
         assert await _stored_epoch(db) == "1"
         journal_before = await count(db, "journal_entry")
 

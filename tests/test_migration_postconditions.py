@@ -916,6 +916,12 @@ _REQUIRED_EFFECTS: dict[int, frozenset[Effect]] = {
             ("trigger", "embedding_generation_insert"),
             ("trigger", "embedding_generation_update"),
             ("trigger", "embedding_generation_delete"),
+            ("trigger", "thought_revision_floor_delete"),
+            ("trigger", "thought_revision_floor_insert"),
+            ("trigger", "edge_revision_floor_delete"),
+            ("trigger", "edge_revision_floor_insert"),
+            ("trigger", "action_revision_floor_delete"),
+            ("trigger", "action_revision_floor_insert"),
             ("data", "_metadata"),
         }
     ),

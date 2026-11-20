@@ -698,10 +698,12 @@ already contains a persisted sqlite-vec index.
 
 Every restore raises the target's restore epoch (a counter in `_metadata`, also
 recorded in the snapshot header) to one above both its own value and the
-snapshot's. A thought, edge or action the target held when the restore began
-comes back with a revision above the one it had, on a merge and under `--clear`
-alike. The first copy of any other row keeps the snapshot's revision, and a
-later copy of the same id in the same snapshot goes above the copy restored
+snapshot's. Every restored row comes back at the highest of three values: the
+snapshot's revision; one above the revision the target held for that id when the
+restore began, on a merge and under `--clear` alike; and, when the snapshot's
+revision is at or below the target's revision floor (the highest revision any
+deleted row held, which the deletes of `--clear` raise too), one above that floor.
+A later copy of the same id in the same snapshot goes above the copy restored
 before it. See [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore).
 
 `--service` resolves exactly as for [`snapshot`](#service-resolution): an explicit

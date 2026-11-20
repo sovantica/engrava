@@ -236,8 +236,10 @@ direct `append()` call as unmediated use of the connection.
   second determines the field's value, deterministically and without error.
 - **`StaleDataError` does not detect "someone else wrote it," in general.** See
   [Optimistic concurrency](#optimistic-concurrency-and-staledataerror) below for
-  what the `revision` guard actually rejects: it is a per-row write counter,
-  not a semantic-conflict detector, and it says nothing about two sessions
+  what the `revision` guard actually rejects: it is a per-row write counter (a
+  row deleted and created again under the same id starts above every revision a
+  deleted row held, so an old token is refused), not a semantic-conflict
+  detector, and it says nothing about two sessions
   writing contradictory content to two *different* rows. For a thought, an edge
   or an action, the opt-in [caller-held token](#the-caller-held-token) extends
   the check across two calls.
@@ -663,6 +665,27 @@ token raises `StaleDataError` instead, as above. `engrava restore` into the same
 makes these tokens stale through the epoch exactly as it does for a thought, and
 the guarded `UPDATE` of `update_edge` and `update_action` holds the epoch in the
 same statement too.
+
+**A row deleted and created again under the same id.** A token names one version of
+one row, and a row created again under the id of a deleted one is another row. The
+database keeps one revision floor in `_metadata`, the `revision_floor` value: every
+delete of a thought, an edge or an action raises it to the revision the deleted row
+held, when that is higher, and a row created at or below it starts one above it. So a
+new row starts above every revision a deleted row held, and a token read before the
+delete is refused with `StaleDataError`, however many writes follow the create. It
+holds for a thought, an edge and an action, and for each way a row can be deleted:
+`delete_thought` and `delete_edge`, the edges and actions that go with a thought,
+`engrava gc` and a plain SQL `DELETE`. The revision a new row starts at is not part of
+the contract: the token stays opaque, and after the first delete in a database a new
+row starts above every revision a deleted row held.
+
+**What that protects, and what it does not.** A token read inside a batch window
+(`suspend_auto_commit()`) or another transaction is valid only if that transaction
+commits. If it rolls back, the row the token names never existed, and a row created
+afterwards can take the same revision. The protection covers deletes made through
+engrava or a plain SQL `DELETE`. It does not cover a raw edit of `revision` or of
+`_metadata`, or a raw `REPLACE`: `revision` and `_metadata` belong to the engine, and
+such edits are not supported. A restore is covered by the epoch, as above.
 
 A database file copied back from a backup is not a restore the engine sees: its
 epoch is the backup's, so a token issued after the backup can validate against

@@ -41,7 +41,7 @@ from engrava import (
 from engrava.cli.main import cli
 from engrava.infrastructure.sqlite.centroid import CENTROID_MODEL_NAME
 from tests._token_support import connect as open_connection
-from tests._token_support import row_of, thought, token_for
+from tests._token_support import forget_the_revision_floor, row_of, thought, token_for
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -289,8 +289,11 @@ def _run_cli(path: str, *args: str) -> None:
 class TestRestoreIntoTheSameDatabase:
     """The epoch makes the token stale even when the restored row has the same revision."""
 
+    @pytest.mark.parametrize(
+        "floor_edited", [True, False], ids=["epoch-alone", "floor-lifts-the-row"]
+    )
     async def test_the_held_token_is_stale_for_a_row_restored_at_the_same_revision(
-        self, db: aiosqlite.Connection, tmp_path: Path
+        self, db: aiosqlite.Connection, tmp_path: Path, *, floor_edited: bool
     ) -> None:
         store = SqliteEngravaCore(db, journal_enabled=True)
         await store.create_thought(thought("t-1"))
@@ -303,10 +306,18 @@ class TestRestoreIntoTheSameDatabase:
         held = await row_of(db, "t-1")
         assert held is not None
         await store.delete_thought("t-1")
+        if floor_edited:
+            # The delete raised the revision floor to the revision the token names, so the floor
+            # is put back: the epoch alone has to refuse the token here.
+            await forget_the_revision_floor(db)
         await asyncio.to_thread(_run_cli, path, "restore", "-i", snapshot)
         restored = await row_of(db, "t-1")
         assert restored is not None
-        assert restored["revision"] == held["revision"]
+        if floor_edited:
+            assert restored["revision"] == held["revision"]
+        else:
+            # The floor is the revision the delete removed, so the restored row goes above it.
+            assert restored["revision"] > held["revision"]
 
         with pytest.raises(StaleDataError):
             await _write_with(store, "t-1", token)

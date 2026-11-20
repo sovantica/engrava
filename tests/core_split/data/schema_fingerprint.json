@@ -267,6 +267,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -300,6 +324,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -572,6 +608,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -605,6 +665,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -877,6 +949,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -910,6 +1006,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -1182,6 +1290,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -1215,6 +1347,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -1487,6 +1631,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -1520,6 +1688,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -1792,6 +1972,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -1825,6 +2029,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -2097,6 +2313,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -2130,6 +2370,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -2402,6 +2654,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -2435,6 +2711,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -2707,6 +2995,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -2740,6 +3052,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -3012,6 +3336,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -3045,6 +3393,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -3317,6 +3677,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -3350,6 +3734,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -3622,6 +4018,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -3655,6 +4075,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -3927,6 +4359,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -3960,6 +4416,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -4232,6 +4700,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -4265,6 +4757,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -4537,6 +5041,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -4570,6 +5098,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -4842,6 +5382,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -4875,6 +5439,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -5147,6 +5723,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -5180,6 +5780,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -5452,6 +6064,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -5485,6 +6121,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -5757,6 +6405,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -5790,6 +6462,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -6062,6 +6746,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -6095,6 +6803,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22
@@ -6367,6 +7087,30 @@
       ],
       [
         "trigger",
+        "action_revision_floor_delete",
+        "action",
+        "CREATE TRIGGER action_revision_floor_delete AFTER DELETE ON action BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "action_revision_floor_insert",
+        "action",
+        "CREATE TRIGGER action_revision_floor_insert AFTER INSERT ON action WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE action SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE action_id = NEW.action_id; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_delete",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_delete AFTER DELETE ON edge BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "edge_revision_floor_insert",
+        "edge",
+        "CREATE TRIGGER edge_revision_floor_insert AFTER INSERT ON edge WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE edge SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE edge_id = NEW.edge_id; END"
+      ],
+      [
+        "trigger",
         "embedding_generation_delete",
         "embedding",
         "CREATE TRIGGER embedding_generation_delete BEFORE DELETE ON embedding BEGIN UPDATE _metadata SET value = CAST(CAST(value AS INTEGER)+ 1 AS TEXT)WHERE key = 'embedding_generation'; END"
@@ -6400,6 +7144,18 @@
         "thought_fts_update",
         "thought",
         "CREATE TRIGGER thought_fts_update AFTER UPDATE OF essence,content ON thought BEGIN INSERT INTO thought_fts(thought_fts,rowid,essence,content)VALUES('delete',old.rowid,old.essence,old.content); INSERT INTO thought_fts(rowid,essence,content)VALUES(new.rowid,new.essence,new.content); END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_delete",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_delete AFTER DELETE ON thought BEGIN UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)WHERE key = 'revision_floor' AND CAST(value AS INTEGER)< OLD.revision; END"
+      ],
+      [
+        "trigger",
+        "thought_revision_floor_insert",
+        "thought",
+        "CREATE TRIGGER thought_revision_floor_insert AFTER INSERT ON thought WHEN NEW.revision <=(SELECT CAST(value AS INTEGER)FROM _metadata WHERE key = 'revision_floor')BEGIN UPDATE thought SET revision =(SELECT CAST(value AS INTEGER)+ 1 FROM _metadata WHERE key = 'revision_floor')WHERE thought_id = NEW.thought_id; END"
       ]
     ],
     "user_version": 22

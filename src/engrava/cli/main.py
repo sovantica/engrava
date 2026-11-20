@@ -144,8 +144,9 @@ _REVISION_KEY_COLUMN: dict[CoreTable, str] = {
     CoreTable.ACTION: "action_id",
 }
 
-# The transaction-local table that holds the revision floor a restore writes
-# above (see `_capture_revision_floor`). It lives in the TEMP schema, so it is
+# The transaction-local table that holds the per-id revision floor a restore writes
+# above (see `_capture_revision_floor`); it is not the database-wide ``revision_floor``
+# value in ``_metadata`` that the triggers keep. It lives in the TEMP schema, so it is
 # private to the restore's connection and a rollback removes it.
 _REVISION_FLOOR_TABLE = "temp._restore_revision_floor"
 
@@ -3245,6 +3246,15 @@ async def _insert_record_above_revision_floor(
     After the insert the floor for that id becomes the revision just stored, so
     a later copy of the same id in the same snapshot goes above this one.
 
+    The stored revision can be higher still. The ``AFTER INSERT`` trigger of each
+    of the three tables moves a row whose revision is at or below the database-wide
+    ``revision_floor`` in ``_metadata`` (raised by every delete, the deletes of
+    ``--clear`` included) to one above that value. So the revision a restored row
+    ends with is the highest of three values: the snapshot's, one above the
+    revision the target held for that id, and one above the target's
+    ``revision_floor`` when the snapshot's is at or below it. The row is read back
+    after the insert, so the per-id floor records the value that was stored.
+
     Args:
         conn: Open aiosqlite connection (inside the caller's transaction).
         record: A validated core-table record about to be inserted.
@@ -3581,6 +3591,10 @@ async def _import_records_to_db(
     A thought, edge or action the target held when the restore began comes back
     with a revision above the one it had, whatever path the restore takes (see
     :func:`_capture_revision_floor` and :func:`_insert_record_above_revision_floor`).
+    Any restored row whose revision is at or below the target's ``revision_floor``
+    (the highest revision any deleted row held, ``--clear`` included) is given one
+    above it, so a row the target never held can come back above the snapshot's
+    revision too.
 
     Args:
         conn: Open aiosqlite connection with schema applied.

@@ -590,7 +590,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         '"turn_index": 5',
         ("store.create_thought",),
     ),  # docs/api-reference.md:831
-    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3479
+    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3498
     (
         "docs/error-handling.md",
         "async def create_with_partial_state",
@@ -636,12 +636,12 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.get_thought",
             "store.update_thought",
         ),
-    ),  # docs/concurrency.md:418
+    ),  # docs/concurrency.md:420
     (
         "docs/concurrency.md",
         "write_lock_acquire_timeout_seconds=900",
         (),
-    ),  # docs/concurrency.md:392
+    ),  # docs/concurrency.md:394
     (
         "docs/extension-hooks.md",
         "RECENT_COMMAND = MindQLExtension",

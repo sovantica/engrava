@@ -70,7 +70,8 @@ async def _state(
     rows = [tuple(row) for row in await cursor.fetchall()]
     cursor = await store._db.execute(
         "SELECT key, value FROM _metadata "
-        "WHERE key NOT IN ('embedding_generation', 'vector_index_generation') ORDER BY key"
+        "WHERE key NOT IN "
+        "('embedding_generation', 'vector_index_generation', 'revision_floor') ORDER BY key"
     )
     return rows, [(row["key"], row["value"]) for row in await cursor.fetchall()]
 

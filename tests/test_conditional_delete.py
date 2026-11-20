@@ -29,7 +29,7 @@ from tests._conditional_delete_support import (
     statement_log,
 )
 from tests._token_support import connect as open_connection
-from tests._token_support import forge_token
+from tests._token_support import forge_token, forget_the_revision_floor
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -169,21 +169,39 @@ class TestAStaleToken:
 
 
 class TestARestoreInvalidatesTheToken:
+    @pytest.mark.parametrize("clear", [False, True], ids=["epoch-alone", "floor-lifts-the-row"])
     async def test_a_token_from_before_a_restore_into_the_same_database_is_refused_after_it(
-        self, target: Target, stores: Stores, tmp_path: Path
+        self, target: Target, stores: Stores, tmp_path: Path, *, clear: bool
     ) -> None:
         _, db, _ = stores
+        # Moved once first, so the row is at revision 1, above the 0 of the rows a merge restore
+        # replaces in passing: the foreign-key cascade of such a replace deletes their children
+        # and raises the floor to 0.
+        await target.move()
+        await db.commit()
         snapshot = str(tmp_path / "snapshot.jsonl")
         await run_cli(db, "snapshot", "-o", snapshot)
         token = await target.token()
         held_revision = decode_revision_token(token).revision
-        # The target does not hold the row at restore time, so the snapshot
-        # restores it at exactly the revision the token names.
+        assert held_revision == 1
         assert await target.delete() is True
-        await run_cli(db, "restore", "-i", snapshot, "--clear")
+        if clear:
+            # The delete raised the revision floor to the held revision, and ``--clear`` raises
+            # it again with its own deletes, so the restored row goes above the token's revision.
+            await run_cli(db, "restore", "-i", snapshot, "--clear")
+        else:
+            # The target does not hold the row at restore time, so the snapshot restores it at
+            # exactly the revision the token names, and the epoch alone has to refuse the token.
+            # The delete raised the floor to that revision, so the floor is put back first. A
+            # merge into the journalled target needs the flag, as the rows it still holds collide.
+            await forget_the_revision_floor(db)
+            await run_cli(db, "restore", "-i", snapshot, "--orphan-journal-entries")
         restored = await target.row()
         assert restored is not None
-        assert restored["revision"] == held_revision
+        if clear:
+            assert restored["revision"] > held_revision
+        else:
+            assert restored["revision"] == held_revision
         before = await target.state()
 
         with pytest.raises(StaleDataError):

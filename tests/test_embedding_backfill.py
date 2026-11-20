@@ -121,7 +121,8 @@ async def _tables(store: SqliteEngravaCore) -> dict[str, list[tuple[object, ...]
         "embedding": "SELECT * FROM embedding ORDER BY embedding_id",
         "metadata": (
             "SELECT * FROM _metadata "
-            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation') ORDER BY key"
+            "WHERE key NOT IN "
+            "('embedding_generation', 'vector_index_generation', 'revision_floor') ORDER BY key"
         ),
     }.items():
         cursor = await store._db.execute(query)

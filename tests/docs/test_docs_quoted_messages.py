@@ -1834,7 +1834,7 @@ def _ratio(candidate: str, message: str) -> float:
 def test_a_registered_sentence_in_one_cell_does_not_list_the_diagnostic_in_the_next(
     produced: dict[str, str | None], tmp_path: Path
 ) -> None:
-    """Control: the registered sentence of line 181 in one cell, the 0.868 diagnostic in the next.
+    """Control: the registered sentence of line 187 in one cell, the 0.868 diagnostic in the next.
 
     The sentence still resolves (its text and digest are unchanged) and lists its own cell. The
     diagnostic is on the same page line, but outside the sentence's span, so it is an unlisted copy.
@@ -1844,7 +1844,7 @@ def test_a_registered_sentence_in_one_cell_does_not_list_the_diagnostic_in_the_n
     edit_page(root, _BACKUP, _SENTENCE, f"{_SENTENCE} | {_DIAGNOSTIC}")
     with pytest.raises(
         AssertionError,
-        match=r"docs/backup-and-recovery\.md:181: this table-cell is a copy of the "
+        match=r"docs/backup-and-recovery\.md:187: this table-cell is a copy of the "
         r"flag-conflict message",
     ):
         check_candidates(root, listed, _raising(produced), prose=prose)
@@ -1862,7 +1862,7 @@ def test_a_registered_sentence_in_one_cell_does_not_list_an_anchor_in_the_next(
     edit_page(root, _BACKUP, _SENTENCE, f"{_SENTENCE} | Restore refused: snapshot line 2 collides")
     with pytest.raises(
         AssertionError,
-        match=r"docs/backup-and-recovery\.md:181: the restore-collision message is "
+        match=r"docs/backup-and-recovery\.md:187: the restore-collision message is "
         r"quoted or named here",
     ):
         check_candidates(root, listed, _raising(produced), prose=prose)
@@ -2040,7 +2040,7 @@ def test_the_registered_prose_sentence_is_a_site_the_search_needs() -> None:
     """Without its row, the sentence of ``docs/backup-and-recovery.md`` is a hit and fails."""
     listed = [resolve_site(REPO_ROOT, site) for site in SITES]
     with pytest.raises(
-        AssertionError, match=r"docs/backup-and-recovery\.md:181: the flag-conflict message"
+        AssertionError, match=r"docs/backup-and-recovery\.md:187: the flag-conflict message"
     ):
         check_candidates(REPO_ROOT, listed, {}, prose=())
 

@@ -2476,7 +2476,7 @@ class TestProviderMissingRequiredMember:
         # conformant provider would collide with a lock nobody agreed to.
         cursor = await db.execute(
             "SELECT key, value FROM _metadata "
-            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation')"
+            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation', 'revision_floor')"
         )
         assert await cursor.fetchall() == []
         assert excinfo.value.provider_class == "_PrivateDimensionProvider"
@@ -2501,7 +2501,7 @@ class TestProviderMissingRequiredMember:
 
         cursor = await db.execute(
             "SELECT key, value FROM _metadata "
-            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation')"
+            "WHERE key NOT IN ('embedding_generation', 'vector_index_generation', 'revision_floor')"
         )
         assert await cursor.fetchall() == []
         assert not isinstance(excinfo.value, EmbeddingProviderContractError)

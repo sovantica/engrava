@@ -45,12 +45,18 @@ both its own value and the one in the snapshot's header, so the epoch never
 moves backwards. A snapshot from 0.7.x has no such field; restoring one
 advances the target's epoch the same way.
 
-A restore also keeps revisions moving forward. A thought, edge or action the
-target held when the restore began comes back with a revision above the one it
-had, on a merge and under `--clear` alike: a thought the target held at
-revision 7 comes back at 8 from a snapshot that recorded 2. The first copy of
-any other row keeps the snapshot's revision, and a later copy of the same id in
-the same snapshot goes above the copy restored before it.
+A restore also keeps revisions moving forward. The database keeps one revision
+floor: the highest revision any deleted thought, edge or action held, or `-1`
+while nothing has been deleted. A row created at or below the floor starts one
+above it, and a restore writes its rows the same way. So every restored row comes
+back at the highest of three values: the revision in the snapshot; one above the
+revision the target held for that id when the restore began, on a merge and under
+`--clear` alike; and, when the snapshot's revision is at or below the target's
+floor, one above the floor. The deletes of `--clear` raise the floor too. A
+thought the target held at revision 7 comes back at 8 from a snapshot that
+recorded 2, as long as no row deleted from the target (the rows `--clear` removes
+included) ever held more than 7; if one held 9, it comes back at 10. A later copy
+of the same id in the same snapshot goes above the copy restored before it.
 
 > **A snapshot does NOT include the audit journal.** The `journal_entry` table
 > (the tamper-evident hash chain) is **not** exported by `engrava snapshot`, and

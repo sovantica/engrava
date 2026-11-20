@@ -31,6 +31,7 @@ from tests._token_support import (
     OMITTED,
     call,
     count,
+    forget_the_revision_floor,
     intrude_after,
     intrude_before,
     row_of,
@@ -85,9 +86,12 @@ async def _stored_epoch(db: aiosqlite.Connection) -> object:
 class TestARestoreInvalidatesEveryHeldToken:
     """Epoch inside the token: the same revision, a different epoch, stale."""
 
+    @pytest.mark.parametrize(
+        "floor_edited", [True, False], ids=["epoch-alone", "floor-lifts-the-row"]
+    )
     @pytest.mark.parametrize("method", METHODS)
     async def test_a_token_from_before_a_restore_into_the_same_database_is_stale(
-        self, stores: Stores, tmp_path: Path, method: str
+        self, stores: Stores, tmp_path: Path, method: str, *, floor_edited: bool
     ) -> None:
         store, db, _ = stores
         await seed(store, method)
@@ -96,13 +100,20 @@ class TestARestoreInvalidatesEveryHeldToken:
         await _cli(db, "snapshot", "-o", snapshot)
         token = await token_for(store)
         held_revision = decode_revision_token(token).revision
-        # The target does not hold the row at restore time, so the snapshot
-        # restores it at exactly the revision the token names.
         await store.delete_thought("t-1")
+        if floor_edited:
+            # The target does not hold the row at restore time, so the snapshot restores it at
+            # exactly the revision the token names. The delete raised the revision floor to
+            # that revision, so the floor is put back: the epoch alone has to refuse the token.
+            await forget_the_revision_floor(db)
         await _cli(db, "restore", "-i", snapshot)
         restored = await row_of(db)
         assert restored is not None
-        assert restored["revision"] == held_revision
+        if floor_edited:
+            assert restored["revision"] == held_revision
+        else:
+            # The floor is the revision the delete removed, so the restored row goes above it.
+            assert restored["revision"] > held_revision
         assert await _stored_epoch(db) == "1"
         before = restored
         journal_before = await count(db, "journal_entry")

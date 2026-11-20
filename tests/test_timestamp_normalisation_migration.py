@@ -169,8 +169,13 @@ _UNPARSEABLE = [
 ]
 
 
-#: The rows the 21 -> 22 step inserts into ``_metadata`` (the counters of embedding changes).
-_STEP_22_COUNTER_SEEDS = {"embedding_generation": "0", "vector_index_generation": "-1"}
+#: The rows the 21 -> 22 step inserts into ``_metadata``: the counters of embedding changes and
+#: the revision floor.
+_STEP_22_METADATA_SEEDS = {
+    "embedding_generation": "0",
+    "vector_index_generation": "-1",
+    "revision_floor": "-1",
+}
 
 
 async def _metadata_rows(db: aiosqlite.Connection) -> dict[str, str]:
@@ -512,8 +517,8 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
     ``total_changes`` counts the rows the migration actually changed, so a GLOB
     that failed to recognise a canonical value (and rewrote the whole store)
     is caught as surely as one that let a non-canonical value through. Besides the
-    rewrites, the ladder inserts the two embedding counters of the 21 -> 22 step
-    into ``_metadata``, and nothing else.
+    rewrites, the ladder inserts the three keys of the 21 -> 22 step into ``_metadata``
+    (the two embedding counters and the revision floor), and nothing else.
     """
     expected: dict[str, str] = {}
     rewrites_needed = 0
@@ -534,14 +539,14 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
 
     cursor = await v20_db.execute("SELECT thought_id, expires_at FROM thought")
     assert {str(row[0]): row[1] for row in await cursor.fetchall()} == expected
-    # Exactly the two counter keys were added to ``_metadata``, with their seed values.
+    # Exactly the three keys of the step were added to ``_metadata``, with their seed values.
     metadata_after = await _metadata_rows(v20_db)
     assert {
         key: value for key, value in metadata_after.items() if metadata_before.get(key) != value
-    } == _STEP_22_COUNTER_SEEDS
+    } == _STEP_22_METADATA_SEEDS
     assert metadata_before.items() <= metadata_after.items()
     # Every other change is a rewrite the oracle expected, and no more.
-    assert v20_db.total_changes - changes_before == rewrites_needed + len(_STEP_22_COUNTER_SEEDS)
+    assert v20_db.total_changes - changes_before == rewrites_needed + len(_STEP_22_METADATA_SEEDS)
 
 
 async def test_paging_continues_past_a_page_of_values_it_cannot_rewrite(

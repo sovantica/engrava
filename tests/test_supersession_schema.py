@@ -70,13 +70,15 @@ async def _head_database(path: Path) -> Path:
 async def _schema_and_rows(db: aiosqlite.Connection) -> tuple[list[tuple[object, ...]], ...]:
     """Every ``sqlite_master`` entry but an index, and every row of the three core tables.
 
-    The 22 step replaces two thought indexes with three, and adds three triggers
-    that count the changes to ``embedding``; the tests of those changes are in
-    ``test_hot_path_index_migration.py`` and ``test_embedding_change_counters.py``.
+    The 22 step replaces two thought indexes with three, adds three triggers
+    that count the changes to ``embedding``, and adds six that keep a re-created row above
+    the revision floor; the tests of those changes are in ``test_hot_path_index_migration.py``,
+    ``test_embedding_change_counters.py`` and ``test_revision_floor_migration.py``.
     """
     master = await db.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_master "
-        "WHERE type != 'index' AND name NOT LIKE 'embedding_generation_%' ORDER BY name"
+        "WHERE type != 'index' AND name NOT LIKE 'embedding_generation_%' "
+        "AND name NOT LIKE '%_revision_floor_%' ORDER BY name"
     )
     contents = [[tuple(row) for row in await master.fetchall()]]
     for table in ("thought", "edge", "embedding"):

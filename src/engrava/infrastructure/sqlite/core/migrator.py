@@ -11,7 +11,7 @@ than going through the facade's write-lock machinery -- schema creation and
 migration run once, before the store is handed to any other caller, so there
 is no concurrent guarded write for a transaction rule to protect against (see
 ``SqliteEngravaCore.ensure_schema``'s own docstring for the write-lock
-classification this depends on). The six methods that hold transaction
+classification this depends on). The seven methods that hold transaction
 control SQL, trigger DDL or a commit/rollback/executescript reference are
 named in ``tests/core_split/test_collaborator_architecture.py``'s allow-list;
 the write transactions themselves are taken and ended by
@@ -99,6 +99,22 @@ _EMBEDDING_GENERATION_SEEDS = (
     ("embedding_generation", "0"),
     ("vector_index_generation", "-1"),
 )
+
+#: The tables whose deletes raise the revision floor and whose inserts honour it,
+#: each with the primary key column the insert trigger finds its row by. Core-22
+#: creates two triggers on each, ``<table>_revision_floor_delete`` and
+#: ``<table>_revision_floor_insert``; ``schema_core.sql`` declares the same six.
+_REVISION_FLOOR_TABLES = (
+    ("thought", "thought_id"),
+    ("edge", "edge_id"),
+    ("action", "action_id"),
+)
+
+#: The ``_metadata`` key that holds the revision floor, and the value it is seeded
+#: with: -1 means that no delete has been recorded, so a store that never deletes
+#: a row keeps creating rows at revision 0.
+_REVISION_FLOOR_KEY = "revision_floor"
+_REVISION_FLOOR_SEED = "-1"
 
 
 def _check_constraints(declaration: str) -> list[str]:
@@ -1799,10 +1815,18 @@ class CoreSchemaMigrator:
         an ``embedding`` or a ``_metadata`` table (a partial bootstrap) is
         skipped.
 
+        **Revision floor.** Creates the two triggers on each of ``thought``,
+        ``edge`` and ``action`` that keep a row created again under the id of a
+        deleted one above every revision a deleted row held, and seeds the
+        ``revision_floor`` value in ``_metadata`` with -1 when it is absent. A
+        table that is missing gets no triggers, so a thought-only partial
+        bootstrap gets the ``thought`` pair and the seed. Deletes made before
+        the step are not recorded.
+
         Raises:
             CoreMigrationError: If a new index or trigger is missing after the
-                statements ran, if a counter key is missing, or if ``edge_type``
-                carries a ``CHECK`` constraint.
+                statements ran, if a counter key or the floor is missing, or if
+                ``edge_type`` carries a ``CHECK`` constraint.
 
         """
         if await self._table_exists("thought"):
@@ -1849,6 +1873,8 @@ class CoreSchemaMigrator:
                     await self._require_index(22, index_name)
         await self._add_embedding_generation_counters()
         await self._require_embedding_counters(22)
+        await self._add_revision_floor()
+        await self._require_revision_floor(22)
         if not await self._table_exists("edge"):
             return
         await self._require_edge_type_unrestricted(22)
@@ -1916,6 +1942,83 @@ class CoreSchemaMigrator:
             holds=present == len(keys),
             message=f"holds {present} of the {len(keys)} embedding counters",
         )
+
+    async def _add_revision_floor(self) -> None:
+        # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.
+        """Create the revision-floor triggers on each core table that exists and seed the floor.
+
+        The statements of the revision-floor part of :meth:`_migrate_core_v21_to_v22`,
+        run in that step's transaction. Idempotent: each trigger is created with
+        ``IF NOT EXISTS`` and a floor already there keeps its value. A database
+        without a ``_metadata`` table is left alone. A table that is absent gets
+        neither of its triggers: the base DDL is the only thing that creates it
+        from nothing, and it declares both.
+
+        The delete trigger raises the floor to the revision of the row it
+        removes, when that is higher. The insert trigger runs when the new row's
+        revision is at or below the floor, and sets it to one above the floor,
+        keyed by the primary key, so the one ``UPDATE`` it runs names
+        ``revision`` alone.
+        """
+        if not await self._table_exists("_metadata"):
+            return
+        await self._core._db.execute(
+            "INSERT OR IGNORE INTO _metadata (key, value) VALUES (?, ?)",
+            (_REVISION_FLOOR_KEY, _REVISION_FLOOR_SEED),
+        )
+        for table, key_column in _REVISION_FLOOR_TABLES:
+            if not await self._table_exists(table):
+                continue
+            await self._core._db.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {table}_revision_floor_delete "  # noqa: S608 - fixed names
+                f"AFTER DELETE ON {table} BEGIN "
+                "UPDATE _metadata SET value = CAST(OLD.revision AS TEXT) "
+                "WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision; "
+                "END"
+            )
+            await self._core._db.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {table}_revision_floor_insert "  # noqa: S608 - fixed names
+                f"AFTER INSERT ON {table} "
+                "WHEN NEW.revision <= "
+                "(SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor') "
+                "BEGIN "
+                f"UPDATE {table} SET revision = "
+                "(SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor') "
+                f"WHERE {key_column} = NEW.{key_column}; "
+                "END"
+            )
+
+    async def _require_revision_floor(self, target_version: int) -> None:
+        """Raise :class:`CoreMigrationError` unless the floor and each table's triggers are there.
+
+        Skipped for a database without a ``_metadata`` table. The two triggers
+        of a table are required only when that table exists, as
+        :meth:`_add_revision_floor` creates them.
+
+        Args:
+            target_version: The core schema version the calling step targets.
+
+        Raises:
+            CoreMigrationError: If the floor key is missing, or a trigger of a
+                table that exists is.
+
+        """
+        if not await self._table_exists("_metadata"):
+            return
+        present = await self._count(
+            "SELECT COUNT(*) FROM _metadata WHERE key = ?", (_REVISION_FLOOR_KEY,)
+        )
+        self._require_data(
+            target_version,
+            "_metadata",
+            holds=present == 1,
+            message=f"holds no {_REVISION_FLOOR_KEY} value",
+        )
+        for table, _ in _REVISION_FLOOR_TABLES:
+            if not await self._table_exists(table):
+                continue
+            await self._require_trigger(target_version, f"{table}_revision_floor_delete")
+            await self._require_trigger(target_version, f"{table}_revision_floor_insert")
 
     async def _normalise_stored_timestamps(self) -> None:
         # Write-lock classification: bucket 2 (schema bootstrap) -- see ensure_schema.

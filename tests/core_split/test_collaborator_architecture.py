@@ -18,10 +18,11 @@ Eight rules are enforced:
    docstring.
 2. No reference to an attribute named ``commit``, ``rollback`` or
    ``executescript`` (a call or a bare reference).
-3. Rules 1 and 2 are both exempted by a qualified-name allow-list: six
+3. Rules 1 and 2 are both exempted by a qualified-name allow-list: seven
    ``CoreSchemaMigrator`` methods (the foreign-key recreate step and its two
-   helpers, the FTS index rebuild, the embedding-counter addition, and the
-   bootstrap-shape check), each with its own reason.
+   helpers, the FTS index rebuild, the embedding-counter addition, the
+   revision-floor addition, and the bootstrap-shape check), each with its own
+   reason.
 4. A collaborator class's ``__init__`` assigns only the facade reference
    (``self._core``) and its own declared owned-state attributes --
    checked in **every method** of the class, not only ``__init__``, by one
@@ -123,7 +124,7 @@ _OWNED_STATE: dict[str, frozenset[str]] = {
 #: ``<module stem>.<function>``) exempted from the transaction-literal and
 #: commit/rollback/executescript rules. The schema migrator keeps its own DDL
 #: transactions, unlike every other collaborator, which goes through the
-#: facade's write-lock machinery instead: these six hold every
+#: facade's write-lock machinery instead: these seven hold every
 #: transaction-control site, each with its own reason.
 _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
     {
@@ -140,6 +141,9 @@ _TRANSACTION_ALLOWLIST: frozenset[str] = frozenset(
         # Creates the triggers that count changes to ``embedding``, whose own
         # trigger bodies contain literal ``BEGIN ... END`` DDL.
         "migrator.CoreSchemaMigrator._add_embedding_generation_counters",
+        # Creates the triggers that keep a re-created row above the revision floor,
+        # whose own trigger bodies contain literal ``BEGIN ... END`` DDL.
+        "migrator.CoreSchemaMigrator._add_revision_floor",
         # Owns the FK-recreate step's ``SAVEPOINT``/``ROLLBACK TO``/``RELEASE``,
         # nested in the write transaction ``_run_foreign_key_step`` opened.
         "migrator.CoreSchemaMigrator._recreate_child_tables_with_fk_atomically",
@@ -629,22 +633,34 @@ def test_every_collaborator_module_is_clean() -> None:
     )
 
 
-def test_the_allow_listed_trigger_creator_controls_no_transaction() -> None:
-    """The one allow-listed method that only holds trigger DDL has no transaction control.
+#: The allow-listed methods that only hold trigger DDL, each with the number of ``execute`` calls
+#: whose statement names a transaction: the embedding counters create three triggers through one
+#: call that formats the event in, and the revision floor creates a delete and an insert trigger
+#: for each table through two.
+_TRIGGER_CREATORS = (
+    ("_add_embedding_generation_counters", 1),
+    ("_add_revision_floor", 2),
+)
 
-    ``_add_embedding_generation_counters`` is on the allow-list because the trigger bodies it
-    creates contain the literal ``BEGIN ... END``. Being listed exempts the whole method from
-    the transaction rules, so this pins what the exemption is for: the step it belongs to runs
-    inside the write transaction that ``_apply_core_step`` opened, and the method must neither
-    commit, roll back nor run a script, and may name a transaction keyword only inside a
-    ``CREATE TRIGGER`` statement.
+
+@pytest.mark.parametrize(("method_name", "trigger_statements"), _TRIGGER_CREATORS)
+def test_the_allow_listed_trigger_creator_controls_no_transaction(
+    method_name: str, trigger_statements: int
+) -> None:
+    """An allow-listed method that only holds trigger DDL has no transaction control.
+
+    ``_add_embedding_generation_counters`` and ``_add_revision_floor`` are on the allow-list because
+    the trigger bodies they create contain the literal ``BEGIN ... END``. Being listed exempts the
+    whole method from the transaction rules, so this pins what the exemption is for: the step each
+    belongs to runs inside the write transaction that ``_apply_core_step`` opened, and the method
+    must neither commit, roll back nor run a script, and may name a transaction keyword only inside
+    a ``CREATE TRIGGER`` statement.
     """
     tree = ast.parse((_CORE_PACKAGE_DIR / "migrator.py").read_text(encoding="utf-8"))
     method = next(
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef)
-        and node.name == "_add_embedding_generation_counters"
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == method_name
     )
     forbidden = [
         node.attr
@@ -659,8 +675,8 @@ def test_the_allow_listed_trigger_creator_controls_no_transaction() -> None:
         if node.func.attr == "execute"
     ]
     naming_a_transaction = [text for text in statements if _TRANSACTION_TOKEN_RE.search(text)]
-    assert len(naming_a_transaction) == 1
-    assert "CREATE TRIGGER" in naming_a_transaction[0]
+    assert len(naming_a_transaction) == trigger_statements
+    assert all("CREATE TRIGGER" in text for text in naming_a_transaction)
 
 
 def test_collaborator_modules_are_discovered() -> None:

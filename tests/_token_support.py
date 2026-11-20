@@ -87,6 +87,23 @@ async def set_epoch(db: aiosqlite.Connection, value: object) -> None:
     await db.commit()
 
 
+async def forget_the_revision_floor(db: aiosqlite.Connection) -> None:
+    """Put the database-wide revision floor back to its seed, ``-1``, and commit.
+
+    A delete raises the floor to the revision of the row it removed, and a restore then puts a
+    row that is at or below the floor one above it. The restore tests that must see the epoch
+    alone refuse a token need the row back at exactly the token's revision, so they put the floor
+    back first. That is a raw edit of ``_metadata``, which the floor does not guard against.
+    Each of those tests has a case beside it, ``floor-lifts-the-row``, that restores without the
+    edit: ``tests/test_conditional_delete.py``, ``tests/test_expected_revision_epoch.py``,
+    ``tests/test_expected_revision_edges_actions_epoch.py`` and
+    ``tests/test_revision_token_matrix.py``. ``tests/test_revision_floor_restore.py`` holds the
+    restore rule itself.
+    """
+    await db.execute("UPDATE _metadata SET value = '-1' WHERE key = 'revision_floor'")
+    await db.commit()
+
+
 def forge_token(payload: object, *, prefix: str = "rv1.") -> str:
     """Build a token string around any JSON payload, bypassing the encoder."""
     text = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
