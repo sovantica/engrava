@@ -445,6 +445,8 @@ class TestTheDocumentedRecovery:
             assert repaired is not None
             assert repaired.provenance is None
             assert (await store.get_thought("healthy")) is not None
+            healthy = await store.get_thought("healthy")
+            assert getattr(healthy.provenance, "session_id", None) == "GOOD-SESSION-0001"
             assert indexed_expressions_evaluate(path, "bad")
             # The repaired row now takes every write that was blocked.
             await store.update_thought("bad", provenance=None, essence="repaired")

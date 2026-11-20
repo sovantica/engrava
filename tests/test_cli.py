@@ -52,6 +52,10 @@ _CORE_ID_QUERIES: tuple[tuple[str, str], ...] = (
     ("embedding", "SELECT embedding_id FROM embedding"),
 )
 
+# The documented repair for a stale full-text index, kept literal here so that a test can
+# compare it with the statement the troubleshooting page publishes.
+_FTS_REBUILD_STATEMENT = "INSERT INTO thought_fts(thought_fts) VALUES('rebuild');"
+
 
 def _missing_snapshot(tmp_path: Path) -> Path:
     """Build a ``--input`` path that is not there — the likeliest typo."""
@@ -3973,7 +3977,7 @@ class TestRestoreRebuildsFtsIndex:
 
         conn = sqlite3.connect(journalled_db)
         try:
-            conn.execute("INSERT INTO thought_fts(thought_fts) VALUES('rebuild');")
+            conn.execute(_FTS_REBUILD_STATEMENT)
             conn.commit()
         finally:
             conn.close()

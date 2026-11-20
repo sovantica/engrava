@@ -211,7 +211,7 @@ command-specific options.
 ```bash
 engrava --db engrava.db info
 # Database: engrava.db
-# Metrics schema version: 2 (database schema version: 22)
+# Metrics schema version: 3 (database schema version: 22)
 # Thoughts: 128 ({'OBSERVATION': 100, 'REFLECTION': 28})
 # ...
 ```
