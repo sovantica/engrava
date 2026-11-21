@@ -14329,17 +14329,20 @@ class SqliteEngravaCore:
 
         Bare natural-language queries are matched with ``OR`` semantics: a
         document is returned when it shares *any* content word with the query,
-        and BM25 IDF weighting ranks documents that share the most distinctive
-        words first (within each group below). Function words ("what", "was",
-        "my") therefore never block a match. A hyphenated or underscored word
-        in a bare query (``metrics-router``) also matches its parts
-        (``metrics``, ``router``): a thought found only through the parts comes
-        after every thought the query's own words match, and when both kinds
-        are returned its score is at most half of theirs (scaled down when
-        needed, so it may not be a raw BM25 value). Expert syntax (quoted
-        phrases, uppercase ``AND``/``OR``/``NOT``, and the ``essence:``/
-        ``content:`` column filters) runs as FTS5 syntax; when the normalized
-        expression fails, the search falls back as described below.
+        and BM25 generally weighs a rarer word more than a common one (within
+        each group below, an added part counting at half among the exact
+        matches). Function words ("what", "was", "my") therefore
+        never block a match. A hyphenated or underscored word in a bare query
+        (``metrics-router``) also matches its parts (``metrics``, ``router``):
+        a thought found only through the parts comes after every thought the
+        query's own words match, and when both kinds are returned its score is
+        at most half of theirs (scaled down when needed, so it may not be a raw
+        BM25 value). When the normalization adds parts, a thought the query's
+        own words match scores its BM25 over those words plus half its BM25
+        over the added parts. Expert syntax (quoted phrases,
+        uppercase ``AND``/``OR``/``NOT``, and the ``essence:``/``content:``
+        column filters) runs as FTS5 syntax; when the normalized expression
+        fails, the search falls back as described below.
 
         Returns an empty list when the FTS5 index is unavailable (a database
         that predates the migration has none) or when the query normalizes to
@@ -14378,11 +14381,19 @@ class SqliteEngravaCore:
         Returns:
             List of ``(thought_id, score)`` sorted by relevance (higher = more
             relevant). A score is the BM25 score over the whole expression,
-            except that a thought found only through added parts, when the
-            returned rows also hold thoughts the query's own words match, may
-            carry a scaled-down score (see above). Equal raw scores within a
-            group are ordered by ``thought_id`` ascending, for a deterministic
-            total order.
+            except when the bare normalization adds parts (on the first
+            attempt or on the retry). Then a thought the query's own words
+            match scores its BM25 over those words plus half its BM25 over the
+            added parts (it keeps its BM25 over the own words when it holds no
+            part), so its score can differ from a raw BM25 value. A thought
+            found only through the added parts keeps its BM25 over the whole
+            expression and, when the returned rows also hold thoughts the
+            query's own words match, may carry a scaled-down score (see
+            above). Within each group, equal scores are ordered by
+            ``thought_id`` ascending, for a deterministic total order: the
+            score the statement orders by is the one above among the exact
+            matches and the raw one among the part-only thoughts, and the
+            scaling keeps that order.
 
         Raises:
             TypeError: If ``top_k`` is a ``bool`` or not an ``int``.
@@ -14698,10 +14709,12 @@ class SqliteEngravaCore:
         computes exponential recency decay, applies priority boost, then adds
         1-hop-weighted graph boost, and returns merged results
         sorted by combined score. The keyword arm's order and scores are
-        :meth:`search_fts`'s (BM25, except that a thought found only through
-        the parts of a hyphenated or underscored word comes after the exact
-        matches, its score scaled down when needed); the final order here also
-        weighs the other signals.
+        :meth:`search_fts`'s (BM25, except that when the bare normalization
+        adds parts, on the first attempt or the retry, an exact match scores
+        its BM25 over the query's own words plus half its BM25 over the added
+        parts, and a thought found only through the added parts comes after
+        the exact matches, its score scaled down when needed); the final order
+        here also weighs the other signals.
 
         Optional ``filters`` / ``visibility`` scope the ranked query to rows
         whose ``metadata`` satisfies a typed predicate. The predicate is

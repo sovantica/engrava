@@ -41,8 +41,9 @@ from engrava.infrastructure.sqlite.core.collapse import (
 )
 from engrava.infrastructure.sqlite.core.embedding_roles import _embed_query
 from engrava.infrastructure.sqlite.core.fts_query import (
-    _bare_fts_expressions,
+    _bare_fts_expressions_with_parts,
     _fts_exact_expression,
+    _fts_parts_expression,
     _normalize_fts_query,
 )
 from engrava.infrastructure.sqlite.core.scoring import (
@@ -71,6 +72,10 @@ _SCORE_CHUNK_BYTES = 4 * 1024 * 1024
 # A scoring pass over at least this many float32 components (about 4 MiB of
 # vectors) runs in a worker thread so it does not hold the event loop.
 _SCORE_THREAD_COMPONENTS = 2**20
+
+# The weight of a hyphenated word's added parts inside the exact group of a
+# grouped keyword statement: a row's score there is ``own + weight * parts``.
+_FTS_PART_WEIGHT = 0.5
 
 
 def _score_rows_chunked(
@@ -192,22 +197,33 @@ def _archived_exclusion_sql(*, column: str, include_archived: bool) -> str:
 
 
 def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str:
-    """Return the keyword search statement, with or without the exact-match flag.
+    """Return the keyword search statement, with or without the exact-match group.
 
     The plain statement (``grouped=False``) matches one expression and orders by
     BM25, then ``thought_id``. The grouped one is for a bare query whose expression
-    gained parts: it also selects ``exact_hit``, whether the row matches the query's
-    own terms without the parts, through an uncorrelated membership subquery over
-    the whole table (``essence`` and ``content``, no ``LIMIT``), and orders by that
-    flag first, so the ``LIMIT`` never gives a part-only row a slot ahead of an
-    exact match. Every filter stays in the outer ``WHERE``, so the flag is judged on
-    the rows that can be returned.
+    gained parts. The outer ``MATCH`` is the whole expression (the candidates), and
+    two ``LEFT JOIN`` subqueries over the whole table (``essence`` and ``content``,
+    unlimited) give each candidate ``own``, its ``-bm25`` over the exact
+    expression (the query's own terms), and ``parts``, its ``-bm25`` over the added
+    parts alone. A row ``own`` matches is in the exact group (``exact_hit``) and
+    scores ``own + weight * parts``, with ``0`` for ``parts`` when no part matches
+    it; BM25 sums over the OR-ed phrases independently, so at ``weight = 1`` that is
+    the row's ``-bm25`` over the whole expression up to floating-point rounding (the
+    two sums add in a different order, so a near-tie of two rows can order
+    differently). Any other row is found only through the parts and scores its
+    ``-bm25`` over the whole expression, which for it is the parts' alone. The order
+    is the exact group first, then the score the statement returns (the weighted one
+    in the exact group, the raw one among the part-only rows), then ``thought_id``,
+    so the ``LIMIT`` never gives a part-only row a slot ahead of an exact match.
+    Every filter stays in the outer ``WHERE``, so the group is judged on the rows
+    that can be returned.
 
-    Parameters bind in statement order: the exact expression (grouped only), the
+    Parameters bind in statement order: the weight (grouped only), the exact
+    expression (grouped only), the parts expression (grouped only), the whole
     expression, the expiry instant, the filter parameters, the limit.
 
     Args:
-        grouped: ``True`` for the statement with the exact-match flag.
+        grouped: ``True`` for the statement with the exact-match group.
         archived_sql: The archived-exclusion clause (see
             :func:`_archived_exclusion_sql`).
         filter_sql: The ``AND``-prefixed caller filter, or the empty string.
@@ -216,9 +232,24 @@ def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str
         The SQL text.
 
     """
-    exact_flag_sql = (
-        ", thought_fts.rowid IN "
-        "(SELECT rowid FROM thought_fts WHERE thought_fts MATCH ?) AS exact_hit"
+    # bm25() returns negative values; negate so higher = more relevant.
+    score_sql = (
+        "CASE WHEN own.rid IS NULL THEN -bm25(thought_fts) "
+        "ELSE own.score + ? * COALESCE(parts.score, 0) END AS score, "
+        "own.rid IS NOT NULL AS exact_hit"
+        if grouped
+        else "-bm25(thought_fts) AS score"
+    )
+    # ``LIMIT -1 OFFSET 0`` is no limit. It keeps SQLite from flattening the two
+    # subqueries into the outer join, where each one reopens its FTS5 ``MATCH`` for
+    # every candidate row (measured on a store of 6000 thoughts: about 167 ms
+    # without the hint and 5 ms with it). With the hint each runs at most once, and
+    # the join compares rowids.
+    join_sql = (
+        "LEFT JOIN (SELECT rowid AS rid, -bm25(thought_fts) AS score FROM thought_fts "
+        "WHERE thought_fts MATCH ? LIMIT -1 OFFSET 0) AS own ON own.rid = thought_fts.rowid "
+        "LEFT JOIN (SELECT rowid AS rid, -bm25(thought_fts) AS score FROM thought_fts "
+        "WHERE thought_fts MATCH ? LIMIT -1 OFFSET 0) AS parts ON parts.rid = thought_fts.rowid "
         if grouped
         else ""
     )
@@ -227,11 +258,11 @@ def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str
         if grouped
         else "ORDER BY score DESC, t.thought_id ASC "
     )
-    # bm25() returns negative values; negate so higher = more relevant.
     return (
-        f"SELECT t.thought_id, -bm25(thought_fts) AS score{exact_flag_sql} "  # noqa: S608
+        f"SELECT t.thought_id, {score_sql} "  # noqa: S608
         "FROM thought_fts "
         "JOIN thought t ON t.rowid = thought_fts.rowid "
+        f"{join_sql}"
         "WHERE thought_fts MATCH ? "
         "AND (t.expires_at IS NULL OR t.expires_at > ?) "
         # Freshness floor: retired REFLECTIONs are excluded so a stale
@@ -242,7 +273,7 @@ def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str
         f"{archived_sql} "
         f"{filter_sql}"
         # Deterministic total order: the exact matches first (grouped only), then
-        # BM25, then canonical thought_id.
+        # the score, then canonical thought_id.
         f"{order_sql}"
         "LIMIT ?"
     )
@@ -251,6 +282,7 @@ def _fts_search_sql(*, grouped: bool, archived_sql: str, filter_sql: str) -> str
 def _fts_search_request(
     expression: str,
     exact: str | None,
+    parts: str | None,
     *,
     archived_sql: str,
     filter_sql: str,
@@ -262,6 +294,8 @@ def _fts_search_request(
         expression: The expression to ``MATCH``.
         exact: The exact expression when ``expression`` gained parts, else ``None``
             (the plain statement runs).
+        parts: The parts expression when ``expression`` gained parts, else ``None``;
+            given exactly when ``exact`` is.
         archived_sql: The archived-exclusion clause.
         filter_sql: The ``AND``-prefixed caller filter, or the empty string.
         tail: The parameters after the expressions: the expiry instant, the filter
@@ -276,14 +310,15 @@ def _fts_search_request(
     )
     if exact is None:
         return sql, (expression, *tail)
-    return sql, (exact, expression, *tail)
+    return sql, (_FTS_PART_WEIGHT, exact, parts, expression, *tail)
 
 
 def _fts_search_results(rows: Iterable[sqlite3.Row], *, grouped: bool) -> list[tuple[str, float]]:
     """Return ``(thought_id, score)`` for the rows of a keyword statement.
 
     A plain statement's scores are its raw BM25 values. A grouped one's rows arrive
-    with the exact matches first.
+    with the exact matches first, each scoring its own terms' BM25 plus the part
+    weight times its parts' BM25 (see :func:`_fts_search_sql`).
 
     Args:
         rows: The statement's rows: ``thought_id`` and ``score``, and ``exact_hit``
@@ -317,7 +352,8 @@ def _scale_part_only_scores(
     ``M`` non-zero.
 
     Args:
-        results: The rows' ids and raw scores, exact matches first.
+        results: The rows' ids and scores, exact matches first; a part-only row's is
+            its raw BM25 value.
         exact_hits: Per row, whether the exact expression matches it.
 
     Returns:
@@ -1018,10 +1054,12 @@ class RetrievalEngine:
 
         # A bare query whose expression gained parts also gives the exact
         # expression (its own terms without the parts): the rows it matches rank
-        # first. An expert query runs its normalized expression ungrouped, and so
-        # does a bare one that adds no part.
+        # first, each weighing the parts expression (the added parts alone) by
+        # _FTS_PART_WEIGHT. An expert query runs its normalized expression
+        # ungrouped, and so does a bare one that adds no part.
         normalized_query = _normalize_fts_query(query)
         exact_query = _fts_exact_expression(query)
+        parts_query = _fts_parts_expression(query)
         if not normalized_query:
             # The query held no indexable term (e.g. only punctuation); an empty
             # MATCH string is a syntax error in FTS5, so short-circuit to empty.
@@ -1056,6 +1094,7 @@ class RetrievalEngine:
                 *_fts_search_request(
                     normalized_query,
                     exact_query,
+                    parts_query,
                     archived_sql=archived_sql,
                     filter_sql=filter_sql,
                     tail=request_tail,
@@ -1094,20 +1133,23 @@ class RetrievalEngine:
                 type(exc).__name__,
                 getattr(exc, "sqlite_errorname", None),
             )
-            fallback_query, fallback_exact_query = _bare_fts_expressions(query)
+            fallback_query, fallback_exact_query, fallback_parts_query = (
+                _bare_fts_expressions_with_parts(query)
+            )
             if not fallback_query:
                 await self._core._metrics.record_search_latency(
                     (_time.perf_counter() - _t_start) * 1000
                 )
                 return []
-            # The retry has its own exact expression: the fallback's own bare
-            # terms, without the parts it added.
+            # The retry has its own exact expression, the fallback's own bare
+            # terms without the parts it added, and its own parts expression.
             exact_query = fallback_exact_query
             try:
                 cursor = await self._core._db.execute(
                     *_fts_search_request(
                         fallback_query,
                         exact_query,
+                        fallback_parts_query,
                         archived_sql=archived_sql,
                         filter_sql=filter_sql,
                         tail=request_tail,

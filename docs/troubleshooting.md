@@ -95,11 +95,13 @@ recency mode: pass `current_cycle`, configure a `cycle_provider`, or pass
 *some* of the words, not all of them.
 
 **Cause.** A **bare** keyword query is matched with `OR`, by design: a document
-matches when it shares *any* word, and BM25 ranks the ones sharing the most
-distinctive words first (see [Keyword query syntax](search.md#keyword-query-syntax-fts)).
+matches when it shares *any* word, and BM25 generally weighs a rarer word more than a common
+one (see [Keyword query syntax](search.md#keyword-query-syntax-fts); when a hyphenated word
+adds parts, the added parts count at half among the exact matches).
 This is what lets natural-language questions find relevant answers; it is not a bug.
 (A hyphenated or underscored word's part-only matches come after the exact ones, as that section
-describes; BM25 ranks within each of the two groups.)
+describes; each of the two groups is ordered by its own score, and among the exact ones an
+added part counts at half.)
 
 **Fix.** When you genuinely need every term, use FTS5 expert syntax explicitly:
 **uppercase** `AND` between the words, or a quoted phrase for an exact sequence:

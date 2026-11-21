@@ -21,9 +21,11 @@ import pytest
 
 from engrava.domain.enums import Priority, ThoughtType
 from tests.search_contract.exact_rank_support import (
+    PART_WEIGHT,
     PRIORITY_P2_FILTER,
     Doc,
     StatementTrace,
+    bound,
     expected_grouped,
     fillers,
     mark,
@@ -32,6 +34,7 @@ from tests.search_contract.exact_rank_support import (
 )
 
 _OWN = '"a-b"'
+_PARTS = "a OR b"
 _EXPANDED = '"a-b" OR a OR b'
 _PAST = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1)).isoformat()
 
@@ -99,7 +102,9 @@ class TestOtherExactMatchesRemain:
                 await mark(store, "ex-1", expires_at=_PAST)
             clause = PRIORITY_P2_FILTER if how == "filtered" else None
             raw = dict(await original_search(store, _EXPANDED, filter_clause=clause))
-            expected = await expected_grouped(store, _OWN, _EXPANDED, 10, filter_clause=clause)
+            expected = await expected_grouped(
+                store, _OWN, _PARTS, _EXPANDED, 10, filter_clause=clause
+            )
             results = await store.search_fts(query, top_k=10, _filter_clause=clause)
 
         assert unfiltered["ex-1"] < unfiltered["ex-2"] == raw["ex-2"]
@@ -133,8 +138,8 @@ class TestFilterParameters:
 
         assert [i for i, _ in results] == ["ex"]
         _, params = trace.calls[-1]
-        assert params[:2] == (_OWN, _EXPANDED)
-        assert params[3:] == ("OBSERVATION", "P2", 1)
+        assert bound(params) == (PART_WEIGHT, _OWN, _PARTS, _EXPANDED)
+        assert params[5:] == ("OBSERVATION", "P2", 1)
 
 
 class TestArchivedAndRetiredRows:
@@ -156,7 +161,9 @@ class TestArchivedAndRetiredRows:
             await mark(store, "arch-refl", lifecycle_status="ARCHIVED")
             default = await store.search_fts(query, top_k=10)
             results = await store.search_fts(query, top_k=10, include_archived=True)
-            expected = await expected_grouped(store, _OWN, _EXPANDED, 10, include_archived=True)
+            expected = await expected_grouped(
+                store, _OWN, _PARTS, _EXPANDED, 10, include_archived=True
+            )
 
         assert [i for i, _ in default] == ["part"]
         assert [i for i, _ in results] == ["arch-obs", "part"]
@@ -197,7 +204,7 @@ class TestArchivedAndRetiredRows:
             await mark(store, "part-refl-done", lifecycle_status="DONE")
             results = await store.search_fts(query, top_k=10, _filter_clause=PRIORITY_P2_FILTER)
             expected = await expected_grouped(
-                store, _OWN, _EXPANDED, 10, filter_clause=PRIORITY_P2_FILTER
+                store, _OWN, _PARTS, _EXPANDED, 10, filter_clause=PRIORITY_P2_FILTER
             )
 
         assert [i for i, _ in results] == ["refl-exact", "part-live"]
@@ -216,7 +223,9 @@ class TestArchivedAndRetiredRows:
             await mark(store, "part-archived", lifecycle_status="ARCHIVED")
             default = await store.search_fts(query, top_k=10)
             results = await store.search_fts(query, top_k=10, include_archived=True)
-            expected = await expected_grouped(store, _OWN, _EXPANDED, 10, include_archived=True)
+            expected = await expected_grouped(
+                store, _OWN, _PARTS, _EXPANDED, 10, include_archived=True
+            )
 
         assert [i for i, _ in default] == ["exact", "part-refl"]
         assert [i for i, _ in results] == ["exact", "part-archived", "part-refl"]

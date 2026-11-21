@@ -181,7 +181,11 @@ class TestScaling:
 
     @pytest.mark.parametrize("query", ["a-b a-b", '"a-b a-b"?'], ids=["primary", "retry"])
     async def test_a_part_score_exactly_at_half_keeps_its_raw_score(self, query: str) -> None:
-        """At ``M == m / 2`` nothing is scaled: every returned score equals its raw score."""
+        """At ``M == m / 2`` nothing is scaled: each row keeps the score its SQL gave it.
+
+        No exact row here holds a part, so every returned score also equals its raw score;
+        a first-group row that holds a part would keep its half-weight score.
+        """
         docs = [
             Doc("ab-1", "a-b"),
             Doc("ab-2", "a-b"),
@@ -286,23 +290,26 @@ class TestScaling:
 
 
 class TestInsideTheFirstGroup:
-    """The parts still weigh inside the first group: its order is BM25 over the whole expression."""
+    """The parts still weigh inside the first group, at half: ``own + 0.5 * parts``."""
 
     @pytest.mark.parametrize("query", ["a-b c", '"a-b c"?'], ids=["primary", "retry"])
-    async def test_the_order_is_the_expanded_expressions_not_the_exact_ones(
-        self, query: str
-    ) -> None:
-        """``d0`` (``a-b`` and a part) leads ``d1`` (``c``), though ``c`` beats ``a-b`` alone."""
+    async def test_the_order_is_the_own_score_plus_half_the_parts(self, query: str) -> None:
+        """``d0`` (``a-b`` and a part) leads ``d1`` (``c``), though ``c`` beats ``a-b`` alone.
+
+        Half of the part's BM25 is enough to lift ``d0`` over ``d1``, so the order is not
+        the exact expression's.
+        """
         docs = [Doc("d0", "a-b x b"), Doc("d1", "x c"), Doc("d2", "x a")]
         async with open_store(docs) as store:
-            expanded = dict(await original_search(store, '"a-b" OR c OR a OR b'))
             exact = dict(await original_search(store, '"a-b" OR c'))
+            parts = dict(await original_search(store, "a OR b"))
             results = await store.search_fts(query, top_k=10)
 
         assert exact["d1"] > exact["d0"]  # the order the exact expression alone would give
-        assert expanded["d0"] > expanded["d1"]
+        assert exact["d0"] + 0.5 * parts["d0"] > exact["d1"]
         assert [i for i, _ in results] == ["d0", "d1", "d2"]
-        assert results[:2] == [("d0", expanded["d0"]), ("d1", expanded["d1"])]
+        assert results[0] == ("d0", exact["d0"] + 0.5 * parts["d0"])
+        assert results[1] == ("d1", exact["d1"])
 
 
 # ---------------------------------------------------------------------------

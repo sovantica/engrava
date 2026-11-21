@@ -59,8 +59,8 @@ def _query_is_expert_syntax(query: str) -> bool:
 
     Bare natural-language queries (none of the above) are instead OR-joined so
     function words cannot block a match; BM25's IDF weighting handles
-    uninformative tokens at ranking time, within each of the two groups a
-    hyphenated or underscored word makes (see :func:`_bare_fts_expressions`).
+    uninformative tokens at ranking time, within each of the two groups that added
+    parts make (see :func:`_bare_fts_expressions`).
 
     Args:
         query: The raw user-facing query string.
@@ -123,8 +123,8 @@ def _normalize_fts_query(query: str) -> str:
       token expands to zero or more sanitized terms and the terms are joined
       with ``OR``. This lets a question match any document sharing a content
       word, instead of requiring every function word ("what", "was", "my") to
-      appear. BM25 IDF weighting keeps uninformative tokens from dominating the
-      ranking, so no stopword list is needed; the index does no stemming. A
+      appear. BM25 IDF weighting generally gives uninformative tokens less
+      weight, so no stopword list is needed; the index does no stemming. A
       fragment holding ``-`` or ``_`` (``metrics-router``) also contributes the
       parts between them as extra terms (``metrics``, ``router``), so a query
       for the joined word finds text that wrote the words apart. The search
@@ -172,6 +172,26 @@ def _fts_exact_expression(query: str) -> str | None:
     if _query_is_expert_syntax(query):
         return None
     return _bare_fts_expressions(query)[1]
+
+
+def _fts_parts_expression(query: str) -> str | None:
+    """Return the parts expression the exact group's rows are weighed by.
+
+    Along with :func:`_fts_exact_expression`: when the query is bare and its
+    expression gained parts, this is the added parts alone, OR-joined as the
+    expanded expression holds them.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        The parts expression, or ``None`` for an expert query and for a bare query
+        that adds no part.
+
+    """
+    if _query_is_expert_syntax(query):
+        return None
+    return _bare_fts_expressions_with_parts(query)[2]
 
 
 def _normalize_fts_query_bare(query: str) -> str:
@@ -351,7 +371,7 @@ def _fts_term_identity(term: str) -> str:
     """Return the key under which two emitted terms count as one term.
 
     The index uses the ``unicode61`` tokenizer, which folds case, so a part
-    that differs from a query term only by case (``Router`` beside a typed
+    that differs from a query term only by ASCII case (``Router`` beside a typed
     ``router``) is the same term to FTS5, and adding it would make BM25 weight
     that term twice. Only ASCII capitals are folded here: a wider fold can
     merge two terms the tokenizer keeps apart, and a merged term is a lost
@@ -368,7 +388,7 @@ def _fts_term_identity(term: str) -> str:
     return term.translate(_ASCII_LOWERCASE_TABLE)
 
 
-def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
+def _split_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> tuple[list[str], list[str]]:
     """Flatten bare terms and their parts into the terms of one query.
 
     Every term is emitted, in order, repeats and case
@@ -381,11 +401,13 @@ def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
         entries: The terms and parts of every fragment of the query, in order.
 
     Returns:
-        The query's terms, ready to be joined with ``OR``.
+        The query's terms, ready to be joined with ``OR``, and, among them, the
+        parts that were added, in the same order.
 
     """
     emitted = {_fts_term_identity(entry.term) for entry in entries}
     terms: list[str] = []
+    added: list[str] = []
     for entry in entries:
         terms.append(entry.term)
         for part in entry.parts:
@@ -393,35 +415,71 @@ def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
             if identity not in emitted:
                 emitted.add(identity)
                 terms.append(part)
-    return terms
+                added.append(part)
+    return terms, added
+
+
+def _expand_bare_fts_terms(entries: Sequence[_BareFtsTerm]) -> list[str]:
+    """Flatten bare terms and their parts into the terms of one query.
+
+    See :func:`_split_bare_fts_terms` for the rule.
+
+    Args:
+        entries: The terms and parts of every fragment of the query, in order.
+
+    Returns:
+        The query's terms, ready to be joined with ``OR``.
+
+    """
+    return _split_bare_fts_terms(entries)[0]
+
+
+def _bare_fts_expressions_with_parts(query: str) -> tuple[str, str | None, str | None]:
+    """Normalize a whole query through the bare path into its three MATCH expressions.
+
+    The first expression is the one a bare query (or the bare fallback) runs: the
+    terms of every token, OR-joined, with the parts of hyphenated and underscored
+    fragments added once (see :func:`_split_bare_fts_terms`). The second is the
+    *exact expression*: the query's own terms OR-joined in order, repeats, case and
+    prefix markers included, without any added part. The third is the *parts
+    expression*: the added parts alone, OR-joined in the order and the format the
+    first expression holds them. The second and the third are given only when at
+    least one part was added, because only then do the expressions match different
+    thoughts (``a-b A B`` adds none). :meth:`RetrievalEngine.search_fts` ranks the
+    thoughts the exact expression matches ahead of those found only through parts,
+    and weighs the parts of the first group from the third expression.
+
+    Args:
+        query: The raw user-facing query string.
+
+    Returns:
+        The expanded expression (the empty string when no indexable term remains),
+        the exact expression and the parts expression; the last two are ``None``
+        when no part was added.
+
+    """
+    entries = [entry for token in query.split() for entry in _bare_fts_token_terms(token)]
+    terms, added = _split_bare_fts_terms(entries)
+    expanded = " OR ".join(terms)
+    if not added:
+        return expanded, None, None
+    return expanded, " OR ".join(entry.term for entry in entries), " OR ".join(added)
 
 
 def _bare_fts_expressions(query: str) -> tuple[str, str | None]:
     """Normalize a whole query through the bare path into its MATCH expressions.
-
-    The first expression is the one a bare query (or the bare fallback) runs: the
-    terms of every token, OR-joined, with the parts of hyphenated and underscored
-    fragments added once (see :func:`_expand_bare_fts_terms`). The second is the
-    *exact expression*: the query's own terms OR-joined in order, repeats, case and
-    prefix markers included, without any added part. It is given only when at least
-    one part was added, because only then do the two expressions match different
-    thoughts (``a-b A B`` adds none). :meth:`RetrievalEngine.search_fts` ranks the
-    thoughts the exact expression matches ahead of those found only through parts.
 
     Args:
         query: The raw user-facing query string.
 
     Returns:
         The expanded expression (the empty string when no indexable term remains)
-        and the exact expression, or ``None`` when no part was added.
+        and the exact expression, or ``None`` when no part was added; see
+        :func:`_bare_fts_expressions_with_parts`.
 
     """
-    entries = [entry for token in query.split() for entry in _bare_fts_token_terms(token)]
-    terms = _expand_bare_fts_terms(entries)
-    expanded = " OR ".join(terms)
-    if len(terms) == len(entries):
-        return expanded, None
-    return expanded, " OR ".join(entry.term for entry in entries)
+    expanded, exact, _ = _bare_fts_expressions_with_parts(query)
+    return expanded, exact
 
 
 def _normalize_fts_token(token: str, *, expert: bool) -> list[str]:

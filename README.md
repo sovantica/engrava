@@ -174,8 +174,9 @@ cosine backend or the optional `sqlite-vec` backend (`pip install
 
 ### Full-Text Search (FTS5)
 
-SQLite FTS5 virtual table with BM25 ranking (in a bare query, the thoughts found
-only through the parts of a hyphenated or underscored word come after the exact matches). Hybrid
+SQLite FTS5 virtual table with BM25 ranking (when a bare query's hyphenated or underscored word
+adds parts, the added parts count at half among the exact matches, and the thoughts found only
+through them come after the exact matches). Hybrid
 search combines vector similarity, text relevance, recency, priority, and graph
 connectivity. Signals that cannot run for a query are skipped and the remaining
 weights are redistributed.

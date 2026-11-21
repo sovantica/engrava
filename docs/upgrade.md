@@ -1013,13 +1013,15 @@ dangling boolean such as `well-architected AND`, a column filter such as `conten
 **What changed.** The index keeps `-` and `_` inside a token, so a query for `metrics-router` used to match only the
 token `metrics-router` and missed text written `metrics router`. The word is now searched as written and by its
 parts: `metrics-router` becomes the exact token plus `metrics` and `router` as extra `OR` terms. A trailing `*` stays
-on the whole word and goes on the last part too. A part that is already one of the query's own terms is not added
-again. An expert query (quoted phrases, uppercase booleans, column filters) whose normalized expression FTS5 accepts,
+on the whole word and goes on the last part too.
+An expert query (quoted phrases, uppercase booleans, column filters) whose normalized expression FTS5 accepts,
 the index and the schema are unchanged.
 
 **What you see.** More documents match such a query. A thought found only through the parts comes after every thought
 that the query's own words match, and when both kinds are returned its score is at most half of theirs (scaled down
-when needed, so it may not be a raw BM25 value). In a query of several words, a thought that holds the parts and
+when needed, so it may not be a raw BM25 value). When parts are added, among the thoughts the query's own words match
+an added part counts at half: such a thought scores its BM25 over those words plus half its BM25 over the added
+parts, and keeps its BM25 over the own words when it holds no part. In a query of several words, a thought that holds the parts and
 another query word matches the query's own words, so it can still rank above the thought that holds the exact token.
 The order is the keyword arm's; in `search_hybrid()` and `recall()` the final order also weighs the other signals. The
 rule runs one way: a query for `metrics router` still does not find `metrics-router`. To keep exact matching, quote

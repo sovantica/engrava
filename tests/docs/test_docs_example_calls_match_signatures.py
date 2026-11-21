@@ -513,7 +513,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "utterance",
         ),
     ),  # docs/quickstart.md:97
-    ("docs/search.md", "priority_weight=0.05", ("store.search_hybrid",)),  # docs/search.md:452
+    ("docs/search.md", "priority_weight=0.05", ("store.search_hybrid",)),  # docs/search.md:458
     (
         "docs/search.md",
         "deployment runbook",
@@ -525,7 +525,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.recall",
             "store.search_hybrid",
         ),
-    ),  # docs/search.md:475
+    ),  # docs/search.md:481
     (
         "docs/search.md",
         "Composite unit key",
@@ -533,12 +533,12 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.recall",
             "store.search_hybrid",
         ),
-    ),  # docs/search.md:689
+    ),  # docs/search.md:695
     (
         "docs/search.md",
         "Keep up to 2 rows of each unit",
         ("store.search_hybrid",),
-    ),  # docs/search.md:743
+    ),  # docs/search.md:749
     (
         "docs/troubleshooting.md",
         'ThoughtType("BELIEF")',
@@ -548,7 +548,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "docs/troubleshooting.md",
         "one endpoint is missing",
         ("store.create_edge",),
-    ),  # docs/troubleshooting.md:318
+    ),  # docs/troubleshooting.md:320
     (
         "docs/api-reference.md",
         "from_thought_id=src_id",
@@ -590,7 +590,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         '"turn_index": 5',
         ("store.create_thought",),
     ),  # docs/api-reference.md:831
-    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3498
+    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3500
     (
         "docs/error-handling.md",
         "async def create_with_partial_state",
@@ -738,7 +738,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "result.backends_used  # preferred",
         (),
     ),  # docs/known-limitations.md:474
-    ("docs/observability.md", "engrava_search_p99_ms", ()),  # docs/observability.md:150
+    ("docs/observability.md", "engrava_search_p99_ms", ()),  # docs/observability.md:151
     (
         "docs/performance.md",
         "async def bulk_load",
@@ -803,7 +803,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.update_action",
         ),
     ),  # docs/recipes/index.md:162
-    ("docs/search.md", "include_reflections=False", ("store.search_hybrid",)),  # docs/search.md:852
+    ("docs/search.md", "include_reflections=False", ("store.search_hybrid",)),  # docs/search.md:858
     (
         "docs/search.md",
         "reflections rank near the top for broad queries",
@@ -811,8 +811,8 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.search_hybrid",
             "store.search_hybrid",
         ),
-    ),  # docs/search.md:867
-    ("docs/search.md", "reflections_evicted", ("store.search_hybrid",)),  # docs/search.md:908
+    ),  # docs/search.md:873
+    ("docs/search.md", "reflections_evicted", ("store.search_hybrid",)),  # docs/search.md:914
     (
         "docs/search.md",
         "search_reflections_only",
@@ -820,7 +820,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.get_thought",
             "store.search_reflections_only",
         ),
-    ),  # docs/search.md:925
+    ),  # docs/search.md:931
 )
 
 #: Bindable calls over the 83 blocks at the tip.

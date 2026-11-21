@@ -110,9 +110,10 @@ but a rising trend is worth an alert.
 **FTS query robustness.** The normalizer is built so ordinary text and **valid
 expert syntax** (quoted phrases, `*` prefixes, uppercase `AND`/`OR`/`NOT`,
 `essence:` / `content:` column filters) are ranked as the keyword arm ranks them
-(BM25; a bare query with a hyphenated or underscored word also groups its matches,
-see the Search page). The fallback runs when the primary statement raises
-`OperationalError`; the query is then retried once through the always-valid bare normalization when
+(BM25; a bare query whose hyphenated or underscored word adds parts also groups its matches
+and counts the added parts at half among the exact ones, see the Search page). The fallback
+runs when the primary statement raises `OperationalError`; the query is then retried once
+through the always-valid bare normalization when
 that leaves a term. See
 [Search: Keyword query syntax](search.md#keyword-query-syntax-fts).
 

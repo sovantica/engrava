@@ -1,13 +1,16 @@
 """Shared helpers for the tests of the exact-expression ranking in ``search_fts``.
 
 A bare keyword query whose expression gains parts (``well-architected`` also searches
-``well`` and ``architected``) returns the thoughts that its own terms match first, then
-the thoughts found only through the parts. The tests here need four things:
+``well`` and ``architected``) returns the thoughts that its own terms match first, each
+scoring its own terms' BM25 plus half its parts' BM25, then the thoughts found only
+through the parts. The tests here need five things:
 
 * small stores whose rows are given as ``(id, essence, content)``, with the fields the
   eligibility tests change (type, lifecycle, priority);
 * the keyword statement as it ran before the grouping, so a test can state the raw BM25
   scores and the raw order the grouped statement must start from;
+* the grouped statement as it ran before the parts were weighed, which a part weight of 1
+  reproduces up to floating-point rounding;
 * a record of the statements a search executes and their bound parameters, taken by
   wrapping ``execute`` on the store's connection, so no production code carries a hook;
 * the plain statement's text, so a test can tell the grouped statement from it.
@@ -20,7 +23,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, NamedTuple
 
 import aiosqlite
 
@@ -32,7 +36,8 @@ from engrava.domain.enums import (
     ThoughtType,
     ThoughtVisibility,
 )
-from engrava.domain.models.thought import ThoughtRecord
+from engrava.domain.models.thought import MetadataValue, ThoughtRecord
+from engrava.infrastructure.sqlite.core.retrieval import _scale_part_only_scores
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -53,6 +58,75 @@ _ORIGINAL_SQL = (
 )
 
 
+#: The grouped keyword statement as it ran before the parts were weighed: the exact
+#: group's rows scored by their BM25 over the whole expression. ``{filter}`` is the
+#: caller's clause; the exact expression is bound first.
+_UNWEIGHTED_GROUPED_SQL = (
+    "SELECT t.thought_id, -bm25(thought_fts) AS score, "
+    "thought_fts.rowid IN "
+    "(SELECT rowid FROM thought_fts WHERE thought_fts MATCH ?) AS exact_hit "
+    "FROM thought_fts "
+    "JOIN thought t ON t.rowid = thought_fts.rowid "
+    "WHERE thought_fts MATCH ? "
+    "AND (t.expires_at IS NULL OR t.expires_at > ?) "
+    "AND NOT (t.thought_type = 'REFLECTION' AND t.lifecycle_status != 'ACTIVE')"
+    " AND t.lifecycle_status != 'ARCHIVED' "
+    "{filter}"
+    "ORDER BY exact_hit DESC, score DESC, t.thought_id ASC "
+    "LIMIT ?"
+)
+
+#: The weight of the added parts inside the exact group, as the tests state it (not
+#: read from the implementation, so a change of the constant there is caught).
+PART_WEIGHT = 0.5
+
+
+class Bound(NamedTuple):
+    """The leading parameters of a grouped keyword statement, in binding order.
+
+    Args:
+        weight: The weight of the parts, as bound (a test checks its type).
+        exact: The exact expression.
+        parts: The parts expression.
+        expanded: The whole expression.
+    """
+
+    weight: object
+    exact: object
+    parts: object
+    expanded: object
+
+
+def limits(sql: str) -> list[str]:
+    """Return the operand of every ``LIMIT`` in a statement, in text order.
+
+    Args:
+        sql: The statement.
+
+    Returns:
+        ``["?"]`` for the plain statement. The grouped statement has two unlimited
+        subqueries (``-1``, which keeps SQLite from flattening them) and then the one
+        bound limit, so ``["-1", "-1", "?"]``. That holds when no caller filter brings a
+        ``LIMIT`` of its own: a compiled metadata filter's key lookup adds ``LIMIT 1``,
+        which gives ``["1", "?"]`` for the plain statement and
+        ``["-1", "-1", "1", "?"]`` for the grouped one.
+    """
+    return re.findall(r"LIMIT (-?\d+|\?)", sql)
+
+
+def bound(params: tuple[object, ...]) -> Bound:
+    """Read the weight and the three expressions off a grouped statement's parameters.
+
+    Args:
+        params: The parameters the statement was executed with.
+
+    Returns:
+        The first four, named, exactly as bound: nothing is coerced.
+    """
+    weight, exact, parts, expanded = params[:4]
+    return Bound(weight, exact, parts, expanded)
+
+
 @dataclasses.dataclass(frozen=True)
 class Doc:
     """A thought to store.
@@ -63,6 +137,10 @@ class Doc:
         essence: The ``essence`` when it differs from ``text``.
         thought_type: The thought type.
         priority: The priority, which the filter tests select on.
+        metadata: The thought's metadata, which a metadata filter selects on.
+        visibility: The thought's visibility column, which a visibility filter selects on.
+        valid_from: The start of the thought's valid interval, or ``None`` for open.
+        valid_until: The end of the thought's valid interval, or ``None`` for open.
     """
 
     thought_id: str
@@ -70,6 +148,10 @@ class Doc:
     essence: str | None = None
     thought_type: ThoughtType = ThoughtType.OBSERVATION
     priority: Priority = Priority.P2
+    metadata: dict[str, MetadataValue] | None = None
+    visibility: ThoughtVisibility = ThoughtVisibility.SELECTIVE
+    valid_from: str | None = None
+    valid_until: str | None = None
 
 
 def _record(doc: Doc) -> ThoughtRecord:
@@ -79,13 +161,16 @@ def _record(doc: Doc) -> ThoughtRecord:
         essence=doc.text if doc.essence is None else doc.essence,
         content=doc.text,
         priority=doc.priority,
+        metadata={} if doc.metadata is None else doc.metadata,
         lifecycle_status=LifecycleStatus.ACTIVE,
         created_cycle=0,
         updated_cycle=0,
         source="test",
         confidence=0.8,
         source_type=KnowledgeSource.EXPERIENCE,
-        visibility=ThoughtVisibility.SELECTIVE,
+        visibility=doc.visibility,
+        valid_from=doc.valid_from,
+        valid_until=doc.valid_until,
     )
 
 
@@ -208,47 +293,64 @@ async def original_search(
 
 
 def oracle(
-    candidates: list[tuple[str, float]], exact_ids: set[str], top_k: int
+    candidates: list[tuple[str, float]],
+    own: dict[str, float],
+    parts: dict[str, float],
+    top_k: int,
+    *,
+    weight: float = PART_WEIGHT,
 ) -> list[tuple[str, float]]:
-    """Group, cut and scale the candidates the way the keyword arm must.
+    """Weigh, group, cut and scale the candidates the way the keyword arm must.
+
+    A row the exact expression matches scores its exact BM25 plus ``weight`` times its
+    parts' BM25 (``0`` when no part matches it); any other row keeps its BM25 over the
+    whole expression. The exact rows come first, each group by score, then
+    ``thought_id`` in binary order.
 
     Args:
-        candidates: ``(id, score)`` for the expanded expression, in score order.
-        exact_ids: The ids the exact expression matches.
+        candidates: ``(id, score)`` for the expanded expression.
+        own: The score per id under the exact expression alone.
+        parts: The score per id under the parts expression alone.
         top_k: The limit.
+        weight: The weight of the parts inside the exact group.
 
     Returns:
         The expected ``(id, score)`` list.
     """
-    ordered = [c for c in candidates if c[0] in exact_ids] + [
-        c for c in candidates if c[0] not in exact_ids
+    scored = [
+        (i, own[i] + weight * parts.get(i, 0.0) if i in own else whole) for i, whole in candidates
     ]
-    cut = ordered[:top_k]
-    exact = [score for thought_id, score in cut if thought_id in exact_ids]
-    part = [score for thought_id, score in cut if thought_id not in exact_ids]
+    scored.sort(key=lambda item: (item[0] not in own, -item[1], item[0]))
+    cut = scored[:top_k]
+    exact = [score for thought_id, score in cut if thought_id in own]
+    part = [score for thought_id, score in cut if thought_id not in own]
     if not exact or not part or max(part) <= min(exact) / 2:
         return cut
     half, top = min(exact) / 2, max(part)
-    return [(i, s if i in exact_ids else (s / top) * half) for i, s in cut]
+    return [(i, s if i in own else (s / top) * half) for i, s in cut]
 
 
 async def expected_grouped(
     store: SqliteEngravaCore,
     own: str,
+    parts: str,
     expanded: str,
     top_k: int,
     *,
+    weight: float = PART_WEIGHT,
     include_archived: bool = False,
     filter_clause: tuple[str, list[object]] | None = None,
     now_iso: str | None = None,
 ) -> list[tuple[str, float]]:
-    """Return the grouped keyword results from two separate ``MATCH`` runs.
+    """Return the grouped keyword results from three separate ``MATCH`` runs.
 
     Args:
         store: The store to search.
         own: The exact expression (the query's own terms).
+        parts: The parts expression (the added parts alone).
         expanded: The expression with the added parts.
         top_k: The limit.
+        weight: The weight of the parts inside the exact group.
         include_archived: Whether archived rows stay eligible.
         filter_clause: The caller's ``(fragment, params)`` filter, if any.
         now_iso: The expiry instant; the host clock when ``None``.
@@ -256,6 +358,18 @@ async def expected_grouped(
     Returns:
         The expected ``(id, score)`` list.
     """
+    runs = [
+        dict(
+            await original_search(
+                store,
+                expression,
+                include_archived=include_archived,
+                filter_clause=filter_clause,
+                now_iso=now_iso,
+            )
+        )
+        for expression in (own, parts)
+    ]
     candidates = await original_search(
         store,
         expanded,
@@ -263,11 +377,41 @@ async def expected_grouped(
         filter_clause=filter_clause,
         now_iso=now_iso,
     )
-    exact = await original_search(
-        store, own, include_archived=include_archived, filter_clause=filter_clause, now_iso=now_iso
+    return oracle(candidates, runs[0], runs[1], top_k, weight=weight)
+
+
+async def unweighted_grouped_search(
+    store: SqliteEngravaCore,
+    own: str,
+    expanded: str,
+    top_k: int,
+    *,
+    filter_clause: tuple[str, list[object]] | None = None,
+) -> list[tuple[str, float]]:
+    """Run the grouped keyword statement as it ran before the parts were weighed.
+
+    Args:
+        store: The store to search.
+        own: The exact expression.
+        expanded: The expression with the added parts.
+        top_k: The limit.
+        filter_clause: The caller's ``(fragment, params)`` filter, if any.
+
+    Returns:
+        ``(thought_id, score)`` after the part-only scores were scaled, as the grouped
+        statement returned them.
+    """
+    fragment, params = filter_clause if filter_clause is not None else ("", [])
+    sql = _UNWEIGHTED_GROUPED_SQL.format(
+        filter=f"AND {fragment} " if filter_clause is not None else ""
     )
-    exact_ids = {thought_id for thought_id, _ in exact}
-    return oracle(candidates, exact_ids, top_k)
+    instant = datetime.datetime.now(datetime.UTC).isoformat()
+    cursor = await store._db.execute(sql, (own, expanded, instant, *params, top_k))
+    rows = await cursor.fetchall()
+    return _scale_part_only_scores(
+        [(row["thought_id"], float(row["score"])) for row in rows],
+        [bool(row["exact_hit"]) for row in rows],
+    )
 
 
 def original_statement(*, include_archived: bool = False, filtered: bool = False) -> str:

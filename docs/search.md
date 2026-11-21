@@ -7,7 +7,7 @@ into a single ranked result list.
 
 | # | Signal | Weight key | Default | Source |
 |---|--------|------------|---------|--------|
-| 1 | **FTS5 keyword** | `default_fts_weight` | `0.30` | `search_fts`'s score (min-max normalized): BM25, except for a hyphenated or underscored word, see [Keyword query syntax](#keyword-query-syntax-fts) |
+| 1 | **FTS5 keyword** | `default_fts_weight` | `0.30` | `search_fts`'s score (min-max normalized): BM25, except when the bare normalization adds the parts of a hyphenated or underscored word, see [Keyword query syntax](#keyword-query-syntax-fts) |
 | 2 | **Vector similarity** | `default_vector_weight` | `0.55` | Cosine similarity from embedding search |
 | 3 | **Recency** | `default_recency_weight` | `0.10` | Exponential decay along one recency axis: cognitive-cycle (`current_cycle`) or transaction-time (`recency_now`); see [Two recency axes](#two-recency-axes) |
 | 4 | **Priority** | `default_priority_weight` | `0.05` | Boost multiplier per priority level (P1-P4) |
@@ -243,10 +243,10 @@ automatically on what you type:
 
 **Bare queries are matched with `OR`.** A plain natural-language query like
 `what was my sister doing` is treated as a bag of words joined with `OR`, so a
-document matches when it shares **any** word. BM25's IDF weighting then ranks the
-documents that share the most *distinctive* words first (within each of the two
-groups described below), so common function words
-(`what`, `was`, `my`) carry little weight and need no stopword list. The index
+document matches when it shares **any** word. BM25 generally weighs a rarer word more
+than a common one (within each of the two groups described below, which also says how a
+hyphenated word's added parts count), so common function words
+(`what`, `was`, `my`) carry little weight where they are frequent in the store, and need no stopword list. The index
 does no stemming (`run` does not match `running`) and splits words on spaces and
 most punctuation, so part of an unspaced Chinese or Japanese run is not found.
 
@@ -258,18 +258,24 @@ hits = await store.search_fts("what was my sister doing", top_k=10)
 **A hyphenated or underscored word also matches its parts.** In a bare query, a word
 written with `-` or `_` is searched as written and by the parts between the
 separators too: `metrics-router` finds a thought that holds `metrics-router` and one
-that holds `metrics router`, and `snake_case` also finds `snake case`. A thought found
-only through the parts comes after every thought that the query's own words match.
-When both kinds are returned, its score is at most half of theirs; it is scaled down
-when needed, so it may not be a raw BM25 value. In a query of several words, a thought
-that holds the parts and another query word matches the query's own words, so it can
-still rank above the thought that holds the exact token. BM25 ranks within each of the
-two groups, so a thought that matches only an uninformative word of the query (`the` in
-`the metrics-router`) still ranks above one found only through the parts. In
-`search_hybrid()` this is the keyword arm's order; the final order also weighs the other
-signals. The rule runs one way only: a query for the separate words (`metrics router`)
-does not find the joined token `metrics-router`. Expert syntax keeps exact matching:
-quote the word (`"metrics-router"`) to match only that exact token.
+that holds `metrics router`, and `snake_case` also finds `snake case`. When the
+normalization adds parts, a thought found only through the added parts comes after every
+thought that the query's own words match, and an added part counts at half among the
+thoughts the query's own words match: such a thought scores its BM25 over those words
+plus half its BM25 over the added parts (a thought that holds no part keeps its BM25 over
+the own words), so its score can differ from a raw BM25 value. When both kinds are
+returned, a thought found only through the parts has a score at most half of theirs; it
+is scaled down when needed, so it may not be a raw BM25 value. In a query of several
+words, a thought that holds the parts and another query word matches the query's own
+words, so it can still rank above the thought that holds the exact token. Each group is
+ordered by its score, then by `thought_id`: the half-weight score among the exact
+matches, the raw BM25 among the thoughts found only through the parts. The two groups do
+not mix, so a thought that matches only an uninformative word of
+the query (`the` in `the metrics-router`) still ranks above one found only through the
+parts. In `search_hybrid()` this is the keyword arm's order; the final order also weighs
+the other signals. The rule runs one way only: a query for the separate words
+(`metrics router`) does not find the joined token `metrics-router`. Expert syntax keeps
+exact matching: quote the word (`"metrics-router"`) to match only that exact token.
 
 **Expert syntax runs as FTS5 syntax.** If your query uses FTS5 operators, engrava
 normalizes it token by token and runs the result as an FTS5 expression (if that

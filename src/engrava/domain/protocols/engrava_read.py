@@ -324,12 +324,14 @@ class EngravaReadProtocol(Protocol):
 
         Returns:
             List of ``(thought_id, score)`` tuples sorted by relevance
-            (higher score = more relevant).  The score is BM25, except in a
-            bare query with a hyphenated or underscored word: a thought found
-            only through the word's parts comes after every thought the
-            query's own words match, and when both kinds are returned its
-            score is at most half of theirs (scaled down when needed, so it
-            may not be a raw BM25 value).  Returns an empty
+            (higher score = more relevant).  The score is BM25, except when
+            the bare normalization adds parts, on the first attempt or the
+            retry: a thought the query's own words match scores its BM25 over
+            those words plus half its BM25 over the added parts, and a thought
+            found only through the added parts comes after every such thought;
+            when both kinds are returned its score is at most half of theirs
+            (scaled down when needed), so a score may not be a raw BM25
+            value.  Returns an empty
             list when the FTS5 index is not available (a database that has
             not been migrated has none).
 
