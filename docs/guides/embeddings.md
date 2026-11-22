@@ -108,7 +108,9 @@ it rolls back with the rest of that window. This is surfaced two ways:
   propagates directly, with no `WARNING` and without ever becoming
   `EmbeddingGenerationError`. A derived child's own embed failure does not
   reach the originating call at all: under the default derivation
-  `on_error="log"` gate, it is logged and derivation continues.
+  `on_error="log"` gate, it is logged and derivation continues (a
+  `CorruptRecordError`, or a failure that quarantines the connection, still
+  propagates).
 - Set `require_embedding: true` (YAML), `EmbeddingConfig(require_embedding=True)`
   or `require_embedding=True` (manual constructor)
   to turn that failure into a typed `EmbeddingGenerationError`: the explicit
@@ -167,8 +169,10 @@ REFLECTION you created yourself and a thought created with `auto_embed=False`. A
 thought is embedded when it owns at least one embedding row for itself, however
 many.
 
-A rising `missing` is the signal that auto-embed has been failing. Close the gap
-with `backfill_embeddings()`, which embeds exactly those thoughts, oldest first, in
+A rising `missing` can mean that auto-embed has been failing, or that thoughts
+were created with `auto_embed=False` or restored with `--skip-embeddings`. It can
+also be briefly non-zero while a new thought waits for its first vector.
+Close the gap with `backfill_embeddings()`, which embeds exactly those thoughts, oldest first, in
 batches, and reports what happened to each:
 
 ```python
@@ -181,7 +185,10 @@ second run with a working provider finds nothing to do. It builds each text and
 sends it the way auto-embed does, so the stored vector is the one auto-embed would
 have stored, and each vector goes through `store_embedding`, so the model identity
 lock and the width check apply. A failed provider call fails the thoughts of that
-batch and the run continues; a vector the store refuses fails that thought only;
+batch and the run continues; a vector the store refuses fails that thought only,
+and the run continues too. A `CorruptRecordError` the provider or the store
+raises by reading a damaged record, a quarantined connection the store call meets and an
+error outside those two calls stop the run;
 a model name stored in the database that is not the provider's raises
 `EmbeddingModelMismatchError` before the first provider call, with nothing written;
 `result.failed` maps each failed ID to the name of the error's class, and
@@ -256,9 +263,11 @@ model to run.
 **Who closes a provider.** A store closes the provider it built from `embeddings:`
 configuration, and only that one. A provider you construct and pass in is yours to
 close: the three remote providers (`OpenAICompatibleProvider`, `OllamaProvider`
-and `HuggingFaceProvider`) have an idempotent `await provider.aclose()` that closes
-the HTTP client they built; the provider can be used again afterwards, because
-the next call builds a new client. See
+and `HuggingFaceProvider`) have an idempotent `await provider.aclose()` that releases
+the client they built. The first two close their HTTP client; the Hugging Face
+hub shares one HTTP session per process, so `HuggingFaceProvider` has no
+connection of its own to close. The provider can be used again afterwards: it
+builds a new client when it next needs one. See
 [Deployment: Graceful shutdown](../deployment.md#graceful-shutdown).
 
 **Timeouts are phase timeouts.** The `timeout` argument of the remote providers is

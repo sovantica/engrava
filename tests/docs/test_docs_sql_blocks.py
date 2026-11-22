@@ -666,10 +666,10 @@ def test_the_autouse_fixture_alone_guards_the_process() -> None:
 def test_the_four_sql_fences_are_all_accounted_for() -> None:
     """Discovery finds the four fences; two run here, two are run by the files that name them."""
     assert [block.location for block, _d, _h in FENCE_ROWS] == [
-        "docs/data-lifecycle.md:369",
+        "docs/data-lifecycle.md:372",
         "docs/guides/migrating-from-other-memory.md:286",
-        "docs/upgrade.md:1052",
-        "docs/error-handling.md:363",
+        "docs/upgrade.md:1056",
+        "docs/error-handling.md:371",
     ]
     assert sum(how.startswith("elsewhere") for _b, _d, how in FENCE_ROWS) == 2
 
@@ -1130,10 +1130,10 @@ def test_a_database_path_that_is_a_directory_raises_sqlites_own_error(tmp_path: 
 def test_the_documented_sql_splits_into_the_statements_the_tip_has() -> None:
     """The statement counts of the fences and of the exempt arguments, all seven of them."""
     assert {block.location: len(split_statements(block.body)) for block, _d, _h in FENCE_ROWS} == {
-        "docs/data-lifecycle.md:369": 2,
+        "docs/data-lifecycle.md:372": 2,
         "docs/guides/migrating-from-other-memory.md:286": 1,
-        "docs/upgrade.md:1052": 1,
-        "docs/error-handling.md:363": 7,
+        "docs/upgrade.md:1056": 1,
+        "docs/error-handling.md:371": 7,
     }
     assert [len(split_statements(item.argument)) for item in EXEMPT_ARGUMENTS] == [1, 1, 1]
 

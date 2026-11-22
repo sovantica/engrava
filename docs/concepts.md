@@ -243,10 +243,10 @@ single-cycle store.
   recency. Supplying **both explicit** references
   (`current_cycle` *and* `recency_now`) raises `RecencyModeConflictError`: the
   two clocks are never silently combined.
-- **The caller owns "now".** engrava's core reads no wall clock in ranking, so
-  retrieval stays deterministic and replayable (same store + same `recency_now`
-  give the same ranking). A naive `recency_now` is interpreted as UTC (the host
-  timezone is never consulted); a malformed `recency_now` (or a non-positive
+- **The caller owns "now".** The recency term and expiry use the caller's
+  `recency_now`, not the host clock; the graph signal and candidate expansion
+  judge an edge's validity at the host clock's instant. A naive `recency_now` is
+  interpreted as UTC (the host timezone is never consulted); a malformed `recency_now` (or a non-positive
   `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`; a row with a
   missing or malformed `updated_at`/`created_at` is treated as maximally old.
 - **Expiry is judged at the same instant.** A `search_hybrid` / `recall` that

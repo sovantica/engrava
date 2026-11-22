@@ -1437,9 +1437,13 @@ class CorruptRecordError(EngravaError):
     provenance that is not a provenance object) never comes from engrava itself;
     it comes from a hand-edited or damaged database file. Every read that
     hydrates such a row raises this error, naming the row, and so does every
-    write that would change it other than a repair (``update_thought`` or
+    write that reads it to change it other than a repair (``update_thought`` or
     ``update_edge`` that replaces every damaged column, ``delete_thought``,
-    ``delete_edge``), before the call writes anything.
+    ``delete_edge``). Some writes do not raise it, among them the access
+    counters of ``record_access`` and ``flush_access_buffer``, which never read
+    the payload, and the retirement of a REFLECTION when a delete removes a
+    thought it summarises, which tolerates damaged payloads. The error-handling
+    guide names others and says what a call writes before it refuses.
 
     A journal entry that cannot be read (a text column that is not valid text in
     the database encoding or holds a BLOB, a ``delta`` that is not JSON) is the

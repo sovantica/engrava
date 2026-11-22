@@ -36,8 +36,7 @@ reflection content is built by a deterministic structural function; a custom
 signal registered via `custom_signals` runs whatever code it contains,
 including a call to an LLM. Consolidation is: scoring, and, conditional on
 gates, thresholds, and caps, promotion to priority boost, association edges,
-and reflections. With a fixed store, configuration, cycle, embedding inputs,
-and deterministic custom signals, its result is reproducible. Those are real
+and reflections. Those are real
 **mechanical** ranking effects, but Engrava makes **no claim that enabling
 dreaming improves retrieval accuracy. The v0.5/v0.6-candidate frozen synthetic
 snapshot measured aggregate recall@5 at `0.80` with Dreaming off and `0.70` with
@@ -438,8 +437,9 @@ A thought or edge whose `metadata_json` or `provenance` SQLite accepts but Engra
 UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) comes only from a
 hand-edited or damaged file. Until it is repaired, it stops every read that hydrates it (`get_thought()`, a
 `list_thoughts()` page that holds it, `get_edges()`, `list_edges()`, the commands built on them) and every write that
-would change it other than a repair, each with a `CorruptRecordError` naming the record. That includes expiry cleanup,
-hygiene, `confirm_thought()`, `supersede_thought()` and `engrava gc`, which refuse the whole batch they would have
+reads it to change it, other than a repair and the exceptions in
+[A damaged stored record](error-handling.md#a-damaged-stored-record), each with a `CorruptRecordError` naming the record. That includes expiry cleanup,
+hygiene, `confirm_thought()`, `supersede_thought()` and `engrava gc` (for its eligible thoughts; `--dry-run` does not check), which refuse the whole batch they would have
 written the record in. `count_thoughts()`, `engrava info` and search scoring do not hydrate and keep working.
 
 - **Find and repair.** The reads name the record; the snippet in

@@ -100,7 +100,10 @@ class EmbeddingBackfillResult:
             of the wrong width) fails that thought only. A thought that was
             edited or deleted while its batch was in flight, or that gained a
             vector from another writer, is skipped: it appears in neither
-            ``embedded`` nor ``failed``.
+            ``embedded`` nor ``failed``. Only a failed provider call or store
+            call is recorded here; a damaged record, a quarantined connection
+            the store call meets and an error outside those two calls end the
+            run instead.
         remaining: Thoughts that should own a vector and still do not once the
             run is over: the failed ones, the skipped ones, and the ones a
             ``limit`` kept the run from reaching.

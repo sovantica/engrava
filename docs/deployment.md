@@ -244,8 +244,10 @@ resolved from `config.embeddings` (through `from_config`, `open_store` or
 `open_read_only` with a `config`, or an `EngravaManager`) belongs to the store:
 `close()` awaits its `aclose()` after the connection is closed, also when that
 close failed or quarantined the store, and the same happens when an open fails
-after the provider was resolved. The remote providers close the HTTP client they
-built and stay usable, since the next call builds a new one. A provider you pass
+after the provider was resolved. The remote providers release the client they
+built and stay usable, since each builds a new one when it next needs one (the Hugging Face hub
+shares one HTTP session per process, so `HuggingFaceProvider` has no connection of
+its own to close). A provider you pass
 in (to the constructor, to `open_store(embedding_provider=...)`, or from a
 manager's `embedding_provider_factory`, which may return one object for several
 services) is yours: the store never closes it, so call `await provider.aclose()`

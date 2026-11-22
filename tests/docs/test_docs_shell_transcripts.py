@@ -73,10 +73,10 @@ TRANSCRIPTS = [block for block in BLOCKS if is_transcript(block)]
 #: The transcripts at the tip: ``docs/cli.md`` and ``docs/quickstart.md``.
 EXPECTED_TRANSCRIPTS = (
     "docs/cli.md:143",
-    "docs/cli.md:178",
-    "docs/cli.md:351",
-    "docs/cli.md:361",
-    "docs/cli.md:604",
+    "docs/cli.md:179",
+    "docs/cli.md:352",
+    "docs/cli.md:362",
+    "docs/cli.md:605",
     "docs/quickstart.md:344",
     "docs/quickstart.md:365",
 )

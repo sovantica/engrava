@@ -1096,7 +1096,7 @@ def test_cd_and_the_working_directory_check_work_in_a_root_with_a_space_and_a_qu
         run_synthetic(sandbox, [texts[-1]])
 
 
-@pytest.mark.parametrize("location", ["docs/cli.md:31", "docs/cli.md:651", "docs/cli.md:507"])
+@pytest.mark.parametrize("location", ["docs/cli.md:31", "docs/cli.md:652", "docs/cli.md:508"])
 def test_a_documented_block_runs_in_a_sandbox_whose_path_has_a_space_and_a_quote(
     docs_template: Path, tmp_path: Path, location: str
 ) -> None:

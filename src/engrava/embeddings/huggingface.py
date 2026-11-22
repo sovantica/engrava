@@ -117,7 +117,7 @@ class HuggingFaceProvider:
         client's own ``close()`` is called where the installed huggingface_hub
         has one; the hub shares one HTTP session per process, so there is no
         connection of this provider's own to close. The provider stays usable:
-        the next call builds a new client.
+        it builds a new client when it next needs one.
 
         """
         client, self._client = self._client, None

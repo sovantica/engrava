@@ -402,8 +402,9 @@ class EngravaReadProtocol(Protocol):
         reference — the cognitive ``current_cycle`` or the transaction-time
         ``recency_now``. An explicit ``recency_now`` takes precedence over a
         passive ``cycle_provider``; supplying both **explicit** references raises
-        ``RecencyModeConflictError``. The core reads no host clock: a missing
-        ``recency_now`` simply leaves the transaction axis off.
+        ``RecencyModeConflictError``. The recency score reads no host clock: a
+        missing ``recency_now`` simply leaves the transaction axis off. Expiry
+        uses ``recency_now`` when it is given; edge validity uses the host clock.
 
         Args:
             query_text: Text query for FTS5 keyword search.

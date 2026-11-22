@@ -22,8 +22,9 @@ questions. Keep them apart:
 
 - **Transaction time** is bookkeeping: Engrava supplies it when you omit it,
   ordinarily reflecting the order in which your system learned things. Both
-  fields are caller-settable, though, and an explicit update is not checked
-  against the previous value.
+  fields are caller-settable, though: `created_at` cannot be changed once set (an
+  update that tries raises `ValueError`), and an explicit `updated_at` is not
+  checked against the previous value.
 - **Valid time** is about the world, not your database. "The user lived in
   Berlin from January to June" is a statement about reality: it is true for a
   window that has nothing to do with when you happened to write it down. You set
@@ -177,7 +178,7 @@ right one is a modelling decision, not a performance one.
 |---|---|---|
 | Meaning | "This **was** true, and is now superseded." | "This should never have existed." |
 | Effect | Sets `valid_until`; the row stays on file | Removes the row entirely |
-| History | **Preserved**: fully auditable, still retrievable | Gone |
+| History | **Preserved**: fully auditable, still retrievable | Gone from the store; with journaling on, the journal keeps the deleted thought's before-image |
 | Past queries | A `valid_at` in the still-valid window **still finds it** | Finds nothing |
 | LLM / search | **None**: deterministic, valid-time only | n/a |
 
@@ -196,7 +197,8 @@ the instant you pass. It is:
 
 Reach for `invalidate` when reality changed (the user moved cities, a price was
 updated, a status closed). Reach for `delete` only when a fact was an outright
-mistake and you want it gone, history and all.
+mistake and you want it gone from the store, history and all (a journaled store
+still keeps the deleted thought's before-image in the audit trail).
 
 ## Supersede a fact
 

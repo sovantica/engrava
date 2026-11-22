@@ -226,8 +226,8 @@ called by core.
 Built-in `DreamingExtension` for periodic memory consolidation: scores
 thoughts via its default signals (no LLM calls), promotes high-value
 entries, and creates **REFLECTION thoughts** by clustering semantically
-related thoughts and computing centroid embeddings through a deterministic
-structural function, not an LLM. A custom signal you register with
+related thoughts and computing each cluster's centroid embedding through a
+deterministic structural function, not an LLM. A custom signal you register with
 `DreamingExtension` runs whatever code it contains. Available since 0.3.0.
 
 See [`docs/benchmarks.md`](https://github.com/sovantica/engrava/blob/main/docs/benchmarks.md) for reproducible

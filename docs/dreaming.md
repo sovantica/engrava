@@ -700,7 +700,10 @@ it could). Two algorithms are available via `DreamingGates.cluster_algorithm`:
   5,000, older edges of the partition may have been left out of clustering, and one `WARNING`
   per partition and run (logger `engrava.extensions.dreaming`) names the partition and the
   limit. The clusters, and so the reflections, are the same with or without the warning.
-- Deterministic via seeded PRNG (`seed=42` by default).
+- Shuffles with a seeded PRNG (`seed=42` by default) and breaks label ties by the
+  smallest label, but the order it shuffles starts from follows the order the
+  edges are read in, and the edges a run creates get random ids. Two runs on
+  identical stores can therefore cluster differently.
 - O(E * iterations), no external dependencies.
 - Works when the graph is dense enough to form communities.
 

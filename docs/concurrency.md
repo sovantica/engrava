@@ -1010,8 +1010,9 @@ second writer, so it does not fall under the single-writer limit in
   `-wal` itself. That is SQLite's locking, not a content write.
 - **A writer's changes after the open.** The reader sees each commit the writer
   makes as it happens, as any WAL reader does; it does not need to reopen. It
-  keeps no vector index of its own, so a vector search reads the `embedding` table
-  every time (see [Deployment](deployment.md#serving-a-database-read-only)).
+  never builds or repairs a vector index: a vector search uses an existing
+  sqlite-vec index only while it is current, and otherwise reads the `embedding`
+  table (see [Deployment](deployment.md#serving-a-database-read-only)).
 - **A schema behind this build** raises `SchemaVersionError` with reason
   `"behind_head_read_only"`; the reader never migrates.
 

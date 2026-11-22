@@ -2288,9 +2288,12 @@ def _lpa_clusters(
 ) -> list[frozenset[str]]:
     """Label Propagation Algorithm over an adjacency graph.
 
-    Deterministic via seeded random for shuffling order.  Each node
+    The node order is shuffled with a seeded random generator.  Each node
     takes the most common label among its neighbours; ties broken by
     smallest label string.  Convergence detected when no label changes.
+    The seed and the tie rule are fixed, but the shuffle starts from the
+    insertion order of *adjacency*, so the same graph inserted in another
+    order can give different clusters.
 
     Args:
         adjacency: Mapping of node_id → set of neighbour node_ids.

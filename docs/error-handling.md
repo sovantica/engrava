@@ -1,6 +1,6 @@
 # Error Handling and Recovery
 
-This guide describes the error and persistence contracts of Engrava v0.7. It is
+This guide describes the error and persistence contracts of Engrava v0.8. It is
 for application code that must decide whether to fix an input, retry a remote
 call, reconcile a partial write, or replace a store.
 
@@ -15,7 +15,7 @@ Engrava does not make every write idempotent.
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` catches it too | Refresh the edge id (list the thought's edges again) | No |
-| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file), or a journal entry has a column `journal.get_entries()` cannot read (`record_kind` is then `"journal_entry"`; `verify_journal()` reports the same row as a failed verification and does not raise). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that would change the row other than a repair, before that call writes anything. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
+| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file), or a journal entry has a column `journal.get_entries()` cannot read (`record_kind` is then `"journal_entry"`; `verify_journal()` reports the same row as a failed verification and does not raise). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that reads the row to change it, other than a repair and the exceptions listed under [A damaged stored record](#a-damaged-stored-record), which also says what a call writes before it refuses. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
@@ -175,7 +175,7 @@ These failures require a changed request, not backoff:
 - `DerivedRecordError` means a producer violated a derivation gate, named a
   scope other than its source's, or collided with an unrelated identity (or
   with a stored thought of another scope), or the source holds a scope outside
-  the grammar. The source thought is already durable on the
+  the grammar. The source's own write has already run on the
   automatic post-store path; some earlier derived children may also be durable.
 
 `JournalIntegrityError` and `ExtensionMigrationError` are operator failures,
@@ -252,16 +252,21 @@ that is not an integer anywhere in the journal is found before any row is read: 
 last entry's `sequence_number` and `entry_hash` to link the new entry; when either cannot be read, the write raises
 this error for that entry and writes nothing. See [Audit Trail](audit-trail.md#verifying-integrity).
 
-**Calls that refuse a damaged record**, before they write anything:
+**Calls that refuse a damaged record:**
 
 - every read that hydrates the row: `get_thought()`, `get_thought_versioned()`, `list_thoughts()` (any page that holds
   it), `get_edges()`, `list_edges()`, `get_edge_versioned()`, and the calls built on them. `get_thought()` and
   `get_thought_versioned()` stage no access for a record they refuse;
-- every write that would change the row, other than a repair, with journaling on or off: `update_thought()` and
+- every write that reads the row to change it, other than a repair and the exceptions named after this list, with
+  journaling on or off: `update_thought()` and
   `update_edge()` that do not replace every damaged column, `confirm_thought()`, `invalidate_thought()`,
   `restore_thought()`, `supersede_thought()` (on the predecessor), `cleanup_expired()` (both strategies),
   `run_hygiene()`, `retire_orphan_reflections()`, `derive_existing()`, and `create_action()` or `update_action()` whose
   terminal status would recompute a damaged source's outcome (the action is not written either);
+- these do NOT refuse: the access counters of `record_access()` and `flush_access_buffer()`, which never read the
+  payload, and the retirement of a REFLECTION when a delete removes a thought it summarises, which tolerates damaged
+  payloads (its journal entry names the damaged columns). A `gc` pass can
+  also delete a damaged edge of a thought it deletes;
 - `search_hybrid()` and `recall()` with a `collapse_key` that read a metadata value the driver cannot decode, MindQL
   when the driver cannot decode a value it returns, `engrava snapshot` and `engrava export` (see below);
 - `scope_partitions()` and so a dreaming run, for a `metadata` document it must decode to learn a scope (text SQLite
@@ -279,21 +284,22 @@ the columns under `damaged_columns`. `engrava restore` replaces a damaged row wi
 `engrava restore --clear` removes it, under the restore's usual journal gate and its `--orphan-journal-entries`
 override.
 
-**Units inside one call.** A call that refuses writes nothing: it checks before its first write.
+**Units inside one call.**
 
-- A single call is one unit. A standalone `cleanup_expired()` is the exception: it works in batches of 500 and each batch
-  is one unit, so a call that meets a damaged expired record refuses the batch that met it, and the batches committed
+- A standalone `cleanup_expired()` works in batches of 500 and each batch
+  is one unit, so a call that meets a damaged expired record selected for archive or deletion refuses the batch that met it, and the batches committed
   before it stay. Inside a caller's transaction or `suspend_auto_commit()` window it is one unit over every candidate.
 - `run_hygiene()` after it flushes the access buffer is one unit (the archive and GC stages share one check). The flush
   persists accesses recorded by earlier reads and may run before the refusal; that is bookkeeping, not a record write.
 - `create_thought()` and `update_thought()` commit their write first. The cadence auto-cleanup that follows works in
-  batches like a standalone `cleanup_expired()`: when it meets a damaged expired record, the batch that met it writes
-  nothing, the batches committed before it stay, it logs one WARNING naming the record, and the call returns its
-  record, because it has already succeeded. An explicit `cleanup_expired()` raises. When the update changed
+  batches like a standalone `cleanup_expired()`: when it meets a damaged expired record selected for archive or
+  deletion, the batch that met it writes
+  nothing, the batches committed before it stay, and it logs one WARNING naming the record. An explicit
+  `cleanup_expired()` raises. When the update changed
   a member's essence or content, the centroid rebind of the REFLECTIONs that summarise it is a unit of the same kind: it
   checks every such REFLECTION and each of their members before it replaces a centroid, and when it meets damage
-  present at that point it writes no centroid and logs one WARNING naming the record (kind, id, columns, cause types),
-  and `update_thought()` returns its record. Damage that appears after that check leaves the centroids already
+  present at that point it writes no centroid and logs one WARNING naming the record (kind, id, columns, cause
+  types). Damage that appears after that check leaves the centroids already
   replaced in place, each a complete effect. The derivation run after
   a `create_thought()` is a unit too: it checks every existing row a derived child would reuse before it writes the
   first child, and a damaged one raises whatever `on_error` says (it is never counted as a skip or a failure in
@@ -305,8 +311,10 @@ override.
   its journal entries, as on any other error that escapes mid-call. Damage that appears after that read is still
   raised, naming the record; the dream-edge and reflection stages roll back in their window, while promotions and
   sweep retirements already made stay, each a complete effect with its journal entry.
-- `engrava gc` refuses before it deletes anything, so the rows it removes and the journal entries it writes stay
-  aligned.
+- A real `engrava gc` pass (`--dry-run` does not check) whose eligible thoughts include a damaged one refuses
+  before it deletes anything (with
+  `--expired` and `ttl.strategy: delete`, an expiry pass that already ran stays committed if the archived pass meets
+  the damage), so the rows it removes and the journal entries it writes stay aligned.
 
 The one place that **skips** a damaged record is the by-hash duplicate scan (`create_thought(deduplicate=True)`,
 `get_or_create()`, `upsert_by_hash()`, `bulk_store(deduplicate=True)`): a damaged candidate cannot be the match, so it
@@ -397,7 +405,9 @@ record is neither wrapped nor counted as a failure: it propagates. Strict mode c
 the exception type, **not** the single-item commit boundary. A derived
 child's own embedding failure is a separate path: under the default
 `on_error="log"` derivation gate, it is logged and derivation continues, so
-the call that created or updated the source does not see it: see
+the call that created or updated the source does not see it (a
+`CorruptRecordError`, or a failure that quarantines the connection, still
+propagates): see
 [Derived records](#derived-records).
 
 For a search that only failed while generating its query vector, retrying the
@@ -562,22 +572,28 @@ catches the propagated exception and the outer window then exits cleanly, the
 batch's successful prefix commits along with the rest of the outer block's
 work instead of being rolled back.
 
-Automatic derivation runs only after the batch commits. A derivation failure can
+Automatic derivation runs only after the batch window has exited. A derivation failure can
 therefore leave the complete source batch durable and zero or more derived
 children durable. Reconcile sources by ID/content and use `derive_existing()` to
 complete deterministic derivation rather than blindly replaying `bulk_store()`.
 
 ### Derived records
 
-The source is durable before automatic derivation. Each derived child's row is
+Automatic derivation runs after a single-record create (`create_thought()`, `get_or_create()`,
+`upsert_by_hash()`, `supersede_thought()`) has run its own write and its `on_store` hook, or, for
+`bulk_store()`, once the batch window has exited. Each derived child's row is
 then committed as its own unit before its embedding and `DERIVED_FROM` edge are
 completed. Re-running `derive_existing(source_id)` reuses deterministic children
 and edges and fills missing enrichment, provided the producer obeys the
-deterministic content contract. A failed child undoes only its own failing
-step (the row and its journal entry, the edge and its journal entry, or an
-embedding attempt), never an earlier child's work, and never a caller's other
-pending writes when `derive_existing` runs inside the caller's own
-`suspend_auto_commit()` window or a raw `BEGIN`. When a step's own unwind
+deterministic content contract. Core attempts to roll a failed child step (the row and its
+journal entry, the edge and its journal entry, or an embedding attempt) back to its own
+savepoint while that savepoint exists, also when `derive_existing` runs inside the caller's own
+`suspend_auto_commit()` window or a raw `BEGIN`. SQLite can still end the whole
+transaction (a failed commit, a trigger's `RAISE(ROLLBACK)`, an `ON CONFLICT ROLLBACK`
+constraint), and then every pending write goes, the caller's included. An error that then escapes the
+outermost window (under `on_error="raise"`, or a `CorruptRecordError` under either
+policy) rolls back everything the window holds, earlier children included, unless the
+connection is quarantined. When a step's own unwind
 cannot itself be trusted to have completed, it terminally quarantines the
 connection; that is one of several causes, listed under
 [Terminal connection quarantine](#terminal-connection-quarantine).

@@ -4048,10 +4048,13 @@ async def _prepare_vector_index_purge(conn: aiosqlite.Connection) -> bool:
     it does, because the failure has to be refused while the store is still
     whole: continuing would strand the vectors of rows that are already gone,
     which is the state the purge exists to prevent. A pass that deletes nothing
-    — a dry run, an archiving expiry sweep, a collection with nothing to
-    collect — cannot strand a vector and is never refused for want of the
-    module. Loading twice on one connection is harmless, so the two passes ask
-    independently rather than sharing a resolution neither of them owns.
+    cannot strand a vector, and a dry run, an archiving expiry sweep and an
+    archived pass with no eligible row are not refused for want of the module.
+    A delete-strategy expiry pass whose expired rows are all pinned also
+    deletes nothing, but it still checks for the index first, so it is
+    refused when an index exists and the module cannot load. Loading twice on one
+    connection is harmless, so the two passes ask independently rather than
+    sharing a resolution neither of them owns.
 
     Args:
         conn: The command's open connection.
@@ -4125,9 +4128,10 @@ async def _gc_expired(
 
     Returns True when the caller should skip the subsequent archived-GC
     (i.e. archive strategy was used and thoughts were moved). A dry run
-    answers as the real run would, from the count it reports, so its
-    preview does not print a "Would delete" line for archived thoughts the
-    real run leaves alone.
+    assumes the archive succeeds: it answers from the count it reports, so
+    its preview does not print a "Would delete" line for archived thoughts
+    the real run leaves alone, and it differs from the real run when a
+    trigger vetoes every archive.
 
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
@@ -4184,8 +4188,9 @@ async def _gc_expired(
         click.echo(f"Would {ttl_cfg.strategy} {exp_count} expired thoughts.")
         if pinned_count:
             click.echo(f"Would keep {pinned_count} pinned thoughts with an expired TTL.")
-        # The same answer the real run gives: under ``archive`` with rows to move, the
-        # archived GC is skipped, so its preview must not promise a delete.
+        # The preview assumes the counted rows will be archived: under ``archive``
+        # with rows to move, the archived GC is skipped, so its preview must not
+        # promise a delete.
         return ttl_cfg.strategy == CleanupStrategy.ARCHIVE and exp_count > 0
 
     purge_vectors = False
@@ -4587,9 +4592,9 @@ async def _gc_archived(
         # ``BEGIN`` that fails outright leaves no transaction, and the
         # rollback is a no-op.
         await conn.execute("BEGIN IMMEDIATE")
-        # A damaged record in the deletion set refuses the whole pass before anything
-        # is deleted, with or without journaling, so the rows removed and the journal
-        # entries written stay aligned.
+        # A damaged eligible thought refuses the whole pass before anything is deleted,
+        # with or without journaling, so the rows removed and the journal entries
+        # written stay aligned.
         await _gc_refuse_damaged(conn, archived_filter, protect_params)
         purge_vectors = await _prepare_vector_index_purge(conn)
 

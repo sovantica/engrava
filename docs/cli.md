@@ -156,7 +156,8 @@ stored text). A `query` mutation also exits this way when the revision read afte
 record; the mutation has then already been applied, and no outcome row is printed. `recall` carries the kind in its
 `--json` error object (`"error": "corrupt_record"`); the other commands print
 `<command>: <database>: corrupt_record: <message>` on stderr. `snapshot` and `export` write no output file (an existing
-one stays byte-identical), `gc` deletes nothing and journals nothing, and `info` reads no payload and still succeeds.
+one stays byte-identical), the `gc` pass that meets the record deletes nothing and journals nothing (with `--expired` and
+`ttl.strategy: delete`, an expiry pass that already ran stays committed if the archived pass meets the record), and `info` reads no payload and still succeeds.
 `restore` replaces a damaged row with the snapshot's, and `restore --clear` removes it. A provenance SQLite itself
 cannot parse blocks a restore that would replace or clear that row: it exits `1` with `corrupt_record`, naming the row,
 and writes nothing (the recovery is on the page above).
@@ -908,8 +909,10 @@ With no expired rows to archive it falls through to collecting pre-existing
 >
 > Removing the rows without removing their vectors would strand those vectors in
 > an index nothing can then reach them through. Only *deleting* passes are
-> refused: `--dry-run` is never refused, and neither is a run with nothing to
-> delete. Read the archive strategy carefully, though: `gc --expired` under the
+> refused: `--dry-run` is never refused, and neither is a pass that finds no
+> expired rows or no archived rows to collect. A real `delete`-strategy expiry pass
+> checks for the index as soon as it finds an expired row, even when every one is pinned and
+> would be kept, so it can be refused too. Read the archive strategy carefully, though: `gc --expired` under the
 > default `ttl.strategy: archive` stops after archiving **only when it actually
 > archived something**. With no expired rows to archive it falls through to the
 > archived-collection pass, which *is* refused when there are archived rows to

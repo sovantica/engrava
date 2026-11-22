@@ -4186,7 +4186,7 @@ class SqliteEngravaCore:
         Note on the derived-records seam: a create issued inside this block does
         **not** auto-derive (the source is not yet durable and this block owns
         the transaction). ``bulk_store`` dispatches derivation itself, locally,
-        after its batch commits; a caller writing inside its own
+        once its batch window has exited; a caller writing inside its own
         ``suspend_auto_commit`` window triggers derivation via an explicit
         re-run/backfill (see :meth:`_dispatch_derivation`).
 
@@ -7488,8 +7488,8 @@ class SqliteEngravaCore:
         insert itself. :meth:`bulk_store` calls this method from *inside* its
         own batch transaction deliberately, with per-row auto-embed
         suppressed: it embeds the batch's new rows in one call still inside
-        that transaction, and dispatches derivation only after the batch
-        commits (inside an enclosing ``suspend_auto_commit()`` window the
+        that transaction, and dispatches derivation only once its batch
+        window has exited (inside an enclosing ``suspend_auto_commit()`` window the
         batch commits nothing and derivation is not dispatched there; see its
         own docstring and :meth:`_dispatch_derivation`). See
         ``docs/concurrency.md``'s nesting note for the general rule this is
@@ -7523,7 +7523,7 @@ class SqliteEngravaCore:
         # ``_dispatch_derivation`` returns early (after at most a cheap
         # enabled/capability check) unless the seam is enabled, the source's own
         # commit actually happened (it does not dispatch inside a suspended-commit
-        # window — ``bulk_store`` dispatches after its batch commits), and the
+        # window; ``bulk_store`` dispatches once its batch window has exited), and the
         # hooks object is a producer; so the disabled/absent path above yields
         # byte-identical persisted results (DB + journal). If ``on_store`` raised,
         # we never reach here and derivation does not run.
@@ -8120,10 +8120,9 @@ class SqliteEngravaCore:
         id.
 
         When the derived-records seam is active, derivation is dispatched
-        **locally after the batch commits**, once per genuinely newly-created
-        record (a dedup / hash hit never derives — it returns before the
-        dispatch), so derivation runs only on durably-committed inserts, off the
-        batch transaction.
+        **locally once the batch window has exited**, for each returned record
+        whose id the batch had not seen, in order until an error propagates, off
+        the batch transaction.
 
         Like :meth:`suspend_auto_commit`, this call briefly toggles
         store-instance state (the deferred-commit flag, and a flag that defers
@@ -8239,12 +8238,11 @@ class SqliteEngravaCore:
         ``Args`` — but here the seam call in phase 1 runs before phase 2's
         revalidation, on whatever ``thoughts`` was given, unvalidated. A
         seam call for item *m* raising anywhere in phase 1 (a validated
-        precondition or not) stops the whole batch there. Only
-        genuinely-inserted records — those whose id was absent before the
-        batch and not inserted earlier in it, i.e. dedup / hash hits excluded
-        — are collected as ``newly_created``. **After** the batch
-        commits and is durable (the ``async with`` has exited), derivation is
-        dispatched locally, per newly-created record, off the batch
+        precondition or not) stops the whole batch there. Only returned
+        records whose id was absent before the batch and not returned earlier
+        in it are collected as ``newly_created``. **After** the batch window
+        has exited (the ``async with``), derivation is dispatched locally, for
+        each collected record in order until an error propagates, off the batch
         transaction, each child its own guarded durable unit; a
         producer/child failure there can never roll back a committed source
         or child. There is no shared instance buffer —
@@ -8262,7 +8260,7 @@ class SqliteEngravaCore:
             deduplicate: Per-row content-hash deduplication toggle.
             embed_active: Whether auto-embed is active for this batch.
             derivation_active: Whether the derived-records seam is active (used to
-                collect the newly-created records for post-commit dispatch).
+                collect the records to derive once the batch window has exited).
 
         Returns:
             The persisted records in input order.
@@ -8296,8 +8294,8 @@ class SqliteEngravaCore:
             # here — and not yet inserted earlier in this same batch — are
             # freshly inserted, and thus the ones that need embedding and are
             # eligible for derivation. Taken whenever embedding OR the
-            # derived-records seam is active, so a dedup hit never derives
-            # even with auto-embed off.
+            # derived-records seam is active, so a returned id that existed
+            # before the batch does not derive, even with auto-embed off.
             pre_existing_ids: set[str] = set()
             if embed_active or derivation_active:
                 pre_existing_ids = await self._existing_thought_ids()
@@ -8350,8 +8348,9 @@ class SqliteEngravaCore:
             finally:
                 self._suppress_auto_embed = False
                 self._residue_snapshot = outer_residue_snapshot
-        # Batch committed and durable now — dispatch derivation locally, off the
-        # transaction, for the records this call genuinely newly-created.
+        # The batch window has exited: dispatch derivation locally, off the
+        # transaction, for each returned record whose id the batch had not seen;
+        # an error that propagates stops the loop.
         for record in newly_created:
             await self._dispatch_derivation(record)
         return persisted
@@ -8422,8 +8421,8 @@ class SqliteEngravaCore:
 
         Unlike :meth:`_dispatch_derivation` it does **not** early-return inside a
         caller-held ``suspend_auto_commit`` window (or a caller-held raw
-        ``BEGIN``): the source is already durable (stored by a prior committed
-        call), so there is no source-durability reason to defer. If a caller
+        ``BEGIN``): the source is already stored by an earlier call, so there is
+        no source-durability reason to defer. If a caller
         wraps it in an open transaction, the children simply join that
         transaction like any other write — but who then decides *when* that
         becomes durable depends on which kind of transaction it is. A
@@ -8438,18 +8437,17 @@ class SqliteEngravaCore:
         :meth:`_insert_derived_row` and :meth:`_insert_derived_edge` for the
         two steps that can trigger this.
 
-        **A failed child undoes only itself, in every transaction context** — see
-        :meth:`_persist_derived_child` for exactly what a failing step leaves
-        behind. Under ``DeriveGates.on_error="log"`` the dispatch logs the
-        failure and continues with the next child; the caller's other pending
-        writes in the same transaction are never touched. Under
-        ``on_error="raise"`` the error propagates after that per-step undo: if
-        the caller lets it escape an open ``suspend_auto_commit`` window
-        uncaught, the window rolls back everything it holds — its own normal
-        atomicity, not a behaviour unique to backfill — but if the caller
-        catches it inside the window, the window's other writes survive. The
-        already-committed **source thought is unaffected either way**. Outside a
-        suspend window each child commits as its own durable unit (per-child
+        Core attempts to roll a failed child step back to its own savepoint unit
+        while that savepoint exists (see :meth:`_persist_derived_child`); SQLite
+        can still end the whole transaction. Under ``DeriveGates.on_error="log"``
+        the dispatch logs and continues in the cases :meth:`_run_derivation` lists
+        (a ``CorruptRecordError`` or a quarantine propagates under either
+        policy). Under ``on_error="raise"`` the error
+        propagates: if the caller lets it escape the outermost open
+        ``suspend_auto_commit`` window uncaught, the window rolls back
+        everything it holds (its own normal atomicity, not a behaviour unique
+        to backfill) unless the connection is quarantined. Outside a suspend
+        window each child commits as its own durable unit (per-child
         isolation).
 
         Args:
@@ -8506,9 +8504,8 @@ class SqliteEngravaCore:
             return DeriveResult(thought_id=thought_id)
         if await self._has_outgoing_derived_edge(thought_id):
             return DeriveResult(thought_id=thought_id)
-        # Derive from the raw stored row (never on_retrieve-transformed), so the
-        # content — and thus the derived children — match the on-store path, which
-        # derives from the record as written. This also avoids buffering an access.
+        # Derive from the raw stored row (never on_retrieve-transformed). This also
+        # avoids buffering an access.
         source = self._row_to_thought(row)
         outcome = await self._derive_and_persist(producer, source, _ORIGIN_DERIVE_EXISTING)
         return DeriveResult(
@@ -8542,10 +8539,10 @@ class SqliteEngravaCore:
         return await cursor.fetchone() is not None
 
     async def _dispatch_derivation(self, source: ThoughtRecord) -> None:
-        """Persist an extension's derived records for a committed source thought.
+        """Persist an extension's derived records for a source thought.
 
-        Runs only when the seam is enabled, the source is durable (auto-commit is
-        not suspended), the recursion guard is clear, and the configured hooks
+        Runs only when the seam is enabled, auto-commit is not suspended, the
+        recursion guard is clear, and the configured hooks
         object implements
         :class:`~engrava.domain.protocols.derived_records.DerivedRecordProducerProtocol`.
         When any of those does not hold it returns without touching the store, so
@@ -8560,20 +8557,20 @@ class SqliteEngravaCore:
         ``_skip_auto_commit_depth`` — so a *different* task's open window (which
         holds no transaction this source's insert belongs to) is invisible here;
         see ``_current_auto_commit_window`` and ``_open_auto_commit_windows``.
-        ``bulk_store`` instead dispatches derivation locally, per newly-created
-        record, *after* its batch commits; a caller writing inside its own
+        ``bulk_store`` instead dispatches derivation locally, *after* its batch
+        window exits, for each returned record whose id the batch had not seen, in
+        order until an error propagates; a
+        caller writing inside its own
         ``suspend_auto_commit`` window triggers derivation via an explicit
-        re-run/backfill -- recoverability, not automatic recovery. A
-        dedup / hash hit never reaches this method (those return before the
-        dispatch call in ``create_thought``), so only genuine inserts derive.
+        re-run/backfill -- recoverability, not automatic recovery. In
+        ``create_thought`` a dedup / hash hit returns before the dispatch call.
 
         The recursion guard (:data:`_IN_DERIVATION`) is set for the whole
         dispatch — including any nested public write a (contract-violating)
         producer might issue — so derivation depth never exceeds one.
 
         Args:
-            source: The committed source thought to derive from (the record that
-                was persisted, i.e. the input to ``on_store``).
+            source: The source record to derive from.
 
         """
         if not self._derive_gates.enabled:
@@ -8585,7 +8582,7 @@ class SqliteEngravaCore:
             # Not yet durable inside THIS TASK's own suspended-commit window —
             # asked of the current task only (see `_current_auto_commit_window`),
             # so another task's open window never trips this. Do not dispatch
-            # and do not buffer — bulk_store dispatches locally post-commit, and
+            # and do not buffer; bulk_store dispatches locally after its window, and
             # a caller-held transaction triggers derivation via explicit backfill.
             return
         if not isinstance(self._hooks, DerivedRecordProducerProtocol):
@@ -8624,7 +8621,7 @@ class SqliteEngravaCore:
 
         Args:
             producer: The derived-record producer capability.
-            source: The durable source thought to derive from.
+            source: The source record to derive from.
             origin: Informational ``DeriveContext.origin`` label for this path.
 
         Returns:
@@ -8651,12 +8648,14 @@ class SqliteEngravaCore:
     ) -> _DerivationOutcome:
         """Invoke the producer and persist its derived records per-child.
 
-        Fail-open: the source is already durable, so any failure here never
-        rolls it back. ``CancelledError`` always propagates (it is not an
-        ``on_error`` case). Under ``on_error="log"`` a producer failure is
-        logged and skipped, and a per-child failure is logged and the remaining
-        children continue; under ``on_error="raise"`` the error re-raises after
-        the source is safe, aborting the remaining children.
+        ``CancelledError`` and ``CorruptRecordError`` always propagate (they are
+        not ``on_error`` cases), as does any ``BaseException`` that is not an
+        ``Exception``. Under ``on_error="log"`` any other producer exception is
+        logged and skipped, and any other ``Exception`` that
+        :meth:`_persist_derived_child` raises is logged and the remaining
+        children continue, unless it quarantined the connection (see below);
+        under ``on_error="raise"`` the error re-raises, aborting the remaining
+        children.
 
         **A quarantined connection is non-continuable under either policy.**
         Persisting a child uses failure-atomic units (:meth:`_write_readback_savepoint`
@@ -8670,7 +8669,7 @@ class SqliteEngravaCore:
 
         Args:
             producer: The derived-record producer capability.
-            source: The committed source thought.
+            source: The source record.
             ctx: The derivation context.
 
         Returns:
@@ -8743,7 +8742,7 @@ class SqliteEngravaCore:
         step reports that, per ``on_error``.
 
         Args:
-            source: The committed source thought.
+            source: The source record.
             records: The producer's bounded result.
 
         Returns:
@@ -8770,16 +8769,16 @@ class SqliteEngravaCore:
         Both the ``derive_records`` call **and** the consumption of its returned
         sequence run inside one fail-open guard: an exception raised while
         producing *or while iterating* the result (e.g. a lazy sequence that
-        raises mid-iteration) is, under ``on_error="log"``, logged and swallowed
-        with the source left durable; under ``on_error="raise"`` it re-raises
-        after the source is safe. ``CancelledError`` always propagates. At most
+        raises mid-iteration) is, under ``on_error="log"``, logged and swallowed;
+        under ``on_error="raise"`` it re-raises. ``CancelledError`` and
+        ``CorruptRecordError`` always propagate. At most
         ``max_derived_per_source + 1`` items are pulled, so a lazy or unbounded
         sequence cannot flood the store; an over-cap return is rejected — before
         any child is written — per ``on_error``.
 
         Args:
             producer: The derived-record producer capability.
-            source: The committed source thought.
+            source: The source record.
             ctx: The derivation context.
             on_error: The active failure policy (``"raise"`` / ``"log"``).
 
@@ -8852,20 +8851,21 @@ class SqliteEngravaCore:
         Per-child transaction isolation: a child's **row** commits as its own
         durable unit; its enrichment (embedding, ``DERIVED_FROM`` edge) completes
         afterward, so a child may be durably present yet not-yet-enriched — a
-        recoverable partial state, not atomic enrichment. **A failed step
-        undoes only itself, in every transaction context — including inside a
-        caller's own ``suspend_auto_commit`` window or raw ``BEGIN``.** The row
+        recoverable partial state, not atomic enrichment. Core attempts to roll a
+        failed step back to its own savepoint unit while that savepoint exists, in
+        a caller's
+        ``suspend_auto_commit`` window or raw ``BEGIN`` too. The row
         insert and its journal append (:meth:`_insert_derived_row`) are one
         :meth:`_write_readback_savepoint` unit; the ``DERIVED_FROM`` edge insert
         and its append (:meth:`_insert_derived_edge`) are another. The embed step
         needs no unit of its own: a provider failure writes nothing, and a failed
-        :meth:`store_embedding` unwinds through that method's own unit. Either
-        way, a failure there never touches the row step 1 already wrote. No step
-        ever rolls back more than its own pending write — never an earlier
-        child's work, and never a caller's other writes in the same transaction.
+        :meth:`store_embedding` unwinds through that method's own unit. SQLite
+        can still end the whole transaction (a failed commit, a trigger's
+        ``RAISE(ROLLBACK)``, an ``ON CONFLICT ROLLBACK`` constraint), and then
+        every pending write goes, the caller's included.
 
         Args:
-            source: The committed source thought.
+            source: The source record.
             record: The producer-owned derived record.
             ctx: The derivation context.
 
@@ -8907,13 +8907,13 @@ class SqliteEngravaCore:
         child = self._build_derived_thought(record, child_id, ctx, source, scope)
         reused_foreign = False
         collision = "derived record identity collides with an unrelated stored thought"
-        # Each step below undoes only itself on failure — no compensating
+        # Each step below relies on its own savepoint on failure; no compensating
         # rollback here at all. `_insert_derived_row` and `_insert_derived_edge`
         # each wrap their own insert + journal append in their own
-        # `_write_readback_savepoint` unit (see their docstrings), so a failure
-        # unwinds exactly that step's pending write, in every transaction
-        # context, including inside a caller's own `suspend_auto_commit` window
-        # or raw `BEGIN`. The embed step below needs no unit of its own: a
+        # `_write_readback_savepoint` unit (see their docstrings), which attempts to
+        # roll a failed step back while its savepoint exists, in a caller's own
+        # `suspend_auto_commit` window or raw `BEGIN` too (SQLite can still end
+        # the whole transaction). The embed step below needs no unit of its own: a
         # provider failure raises before writing anything, and a failed
         # `store_embedding` unwinds through that method's own unit. Every
         # `async with self._write_lock:` here is a re-entrant no-op once
@@ -9315,7 +9315,8 @@ class SqliteEngravaCore:
         not checked, and the check does not read the provider's ``dimension``,
         which a lazy provider cannot answer before its first embedding.
 
-        **Outcomes are per item, and the run goes on.** A provider failure
+        **Outcomes are per item: a failed provider call or store call is
+        recorded, and the run goes on.** A provider failure
         fails every thought of its batch, and the run continues with the next
         batch. A store refusal (a vector of the wrong width, a stored
         dimension or document-prefix fingerprint that differs) fails that
@@ -9324,8 +9325,10 @@ class SqliteEngravaCore:
         stored vector is committed on its own, so an exception or a
         cancellation ends the run with what it had stored kept; inside a
         ``suspend_auto_commit()`` window, that window's exit decides. A closed
-        or quarantined connection ends the run with its own error instead of
-        being reported thought by thought.
+        connection, a quarantined connection the store call meets, a damaged
+        record, and an error outside those two calls (the provider's
+        ``model_name``, for one) end the run with
+        their own error instead of being reported thought by thought.
 
         Args:
             batch_size: How many thoughts go to the provider in one call; at
@@ -9346,7 +9349,8 @@ class SqliteEngravaCore:
             EmbeddingModelMismatchError: When the model name stored in
                 ``_metadata`` is not the provider's; raised before the first
                 provider call.
-            ConnectionQuarantinedError: When the connection has been quarantined.
+            ConnectionQuarantinedError: When the connection is quarantined; one that
+                the embedding call itself raises fails its batch instead.
             CorruptRecordError: When a provider, or a ``store_embedding`` override, reads a
                 damaged stored record. It propagates; it is never counted in ``failed``.
 
@@ -13038,8 +13042,9 @@ class SqliteEngravaCore:
 
         Raises:
             CorruptRecordError: If a REFLECTION, or a member of one, has a
-                ``metadata_json`` that cannot become metadata. It is raised before
-                any centroid is replaced. :meth:`update_thought`, which runs this
+                ``metadata_json`` that cannot become metadata. Damage found by the
+                initial check is raised before any centroid is replaced.
+                :meth:`update_thought`, which runs this
                 after its own write, reports it as a WARNING instead (see
                 :meth:`_rebind_after_write`).
 

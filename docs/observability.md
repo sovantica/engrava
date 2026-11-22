@@ -229,7 +229,7 @@ SQL queries.
 | Storage growth | `storage.db_bytes`, `storage.total_bytes` | size approaches your disk budget, or grows unexpectedly fast |
 | WAL not checkpointing | `storage.wal_bytes` | the WAL keeps growing and never shrinks (checkpoints not happening) |
 | Search latency | `search_latency.p95_ms` / `p99_ms` | p95/p99 exceeds your budget: often the sign you've passed the brute-force vector ceiling (see [Performance](performance.md)) |
-| Embedding gap | `embeddings.missing` (when `embeddings` is not `None`) | the count rises or stays above zero: auto-embed has been failing, so those thoughts are invisible to vector search; run `backfill_embeddings()` (see [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)) |
+| Embedding gap | `embeddings.missing` (when `embeddings` is not `None`) | the count rises or stays above zero, which can mean auto-embed has been failing or is off, or a restore used `--skip-embeddings` (it can also be briefly non-zero while a new thought waits for its first vector); those thoughts are invisible to vector search; run `backfill_embeddings()` (see [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)) |
 | Expired backlog | `count_thoughts(include_expired=True)` - `count_thoughts()` | the number of expired-but-not-cleaned thoughts grows (run `engrava gc --expired`): see [Data Lifecycle](data-lifecycle.md) |
 | Audit integrity | `store.journal.verify_integrity()` (journaling only) | the chain fails verification (tampering or corruption): see [Audit Trail](audit-trail.md) |
 

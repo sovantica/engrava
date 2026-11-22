@@ -51,8 +51,8 @@ goes to the NumPy scan as well. See
 Without the `vec` extra, vector search is a **brute-force cosine scan done
 with NumPy**: a `search_similar` call, or a `search_hybrid` call whose
 vector arm is active, decodes the eligible embeddings and computes cosine
-similarity over all of them in one vectorised batch (not a per-embedding
-Python loop). A `search_hybrid` call with no active vector arm (no
+similarity over all of them in vectorised chunks of about 4 MiB of float64
+(not a per-embedding Python loop). A `search_hybrid` call with no active vector arm (no
 embedding provider and no explicit `query_vector`, or simply a `vector_weight`
 of `0.0`, which skips the arm outright, regardless of what's configured)
 skips this step entirely; with no FTS arm either, the call serves the

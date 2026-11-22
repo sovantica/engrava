@@ -191,9 +191,10 @@ transaction-time axis makes "recently written" rankable even on a store where
 every row shares one cognitive cycle (the common case for externally-written
 memories): the signal cycle-recency cannot express there.
 
-`recency_now` is a caller-supplied ISO-8601 instant: engrava's core reads **no
-wall clock** in ranking, so retrieval stays deterministic and replayable (same
-store + same `recency_now` yields the same ranking). A naive value is interpreted as UTC
+`recency_now` is a caller-supplied ISO-8601 instant. The recency term and expiry
+use it and **not the host clock**; the graph signal and candidate expansion
+judge an edge's validity at the host clock's instant (see below).
+A naive value is interpreted as UTC
 (the host timezone is never consulted); a malformed `recency_now` (or a
 non-positive `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`. A row
 whose `updated_at`/`created_at` is missing or malformed is treated as maximally

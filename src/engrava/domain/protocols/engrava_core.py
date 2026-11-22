@@ -660,7 +660,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         **independently of** ``DeriveGates.enabled`` (the master switch that
         governs only the automatic on-store trigger) — so an existing base can
         be backfilled without committing to automatic derivation on every future
-        write. When no producer capability is registered it is a clean no-op.
+        write. When no producer capability is registered it is a clean no-op for
+        a readable source; a damaged source raises either way.
 
         Idempotent by construction: because derived-child identity is content-
         addressed and insertion is conflict-as-reuse, re-running it converges

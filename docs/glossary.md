@@ -131,8 +131,9 @@ both stored bounds and excludes a record where either is open. See
 
 When Engrava *recorded or last changed* a fact: the `created_at` / `updated_at`
 bookkeeping timestamps. Engrava supplies these when you omit them, but both are
-caller-settable fields, and updating one explicitly is not checked against the
-previous value; contrast with [valid time](#valid-time) (the real-world axis
+caller-settable fields: `created_at` cannot be changed once set (an update that
+tries raises `ValueError`), and an explicit `updated_at` is not checked against
+the previous value; contrast with [valid time](#valid-time) (the real-world axis
 you set) and the [cycle](#cycle) (the logical agent clock). See
 [The Bi-temporal Model](bitemporal.md).
 

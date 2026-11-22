@@ -27,7 +27,7 @@ Imports flow **downward only**:
 +----------------------------------------------------+
 ```
 
-- **Domain** (`src/engrava/domain/`): stdlib + Pydantic only.
+- **Domain** (`src/engrava/domain/`): stdlib, Pydantic and `typing_extensions` only.
   Frozen models, `@runtime_checkable` Protocols, zero infra imports.
 - **Infrastructure** (`src/engrava/infrastructure/`): SQLite
   implementation of domain protocols.
@@ -59,7 +59,7 @@ The primary store implementation.  Provides:
 - Full-text search (FTS5)
 - Hybrid search (5-signal fusion, see below)
 - **Derived records**: an optional producer capability can emit bounded child
-  thoughts after a source is durable; core owns child identity, persistence,
+  thoughts for a source thought; core owns child identity, persistence,
   and optional `DERIVED_FROM` provenance edges. Existing stores can be
   backfilled explicitly with `derive_existing()`.
 - **Memory Hygiene**: an opt-in forgetting pass, built-in scoring makes no LLM

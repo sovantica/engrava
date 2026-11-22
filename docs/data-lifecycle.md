@@ -202,13 +202,14 @@ engrava gc --expired --dry-run  # preview only, changes nothing
 engrava gc                      # delete ARCHIVED thoughts + their edges/embeddings/actions
 ```
 
-**`--dry-run` follows the real run's stop condition under
+**`--dry-run` assumes the archive succeeds under
 `ttl.strategy: archive`.** A real `gc --expired` run stops after archiving
 when it archived at least one row (below), and `--dry-run` stops at the same
 point: it prints the "Would archive" line and no "Would delete" line for
-archived rows. When there is nothing to archive (no expired rows, or only
-pinned ones), both go on to the archived-collection step, and the preview
-prints it.
+archived rows. If a trigger vetoes every archive, the real run archives
+nothing and goes on to collect. When there is
+nothing to archive (no expired rows, or only pinned ones), both go on to the
+archived-collection step, and the preview prints it.
 
 - **With `ttl.strategy: delete`:** the expired rows are deleted outright, and the
   same pass then garbage-collects any pre-existing `ARCHIVED` thoughts.
@@ -260,8 +261,10 @@ refused thought delete or TTL row exits `0`; a refused REFLECTION retirement in 
 >
 > Removing the rows without removing their vectors would strand those vectors in
 > an index nothing can then reach them through. Only *deleting* passes are
-> refused: `--dry-run` is never refused, and neither is a run with nothing to
-> delete. Read the archive strategy carefully, though: `gc --expired` under the
+> refused: `--dry-run` is never refused, and neither is a pass that finds no
+> expired rows or no archived rows to collect. A real `delete`-strategy expiry pass
+> checks for the index as soon as it finds an expired row, even when every one is pinned and
+> would be kept, so it can be refused too. Read the archive strategy carefully, though: `gc --expired` under the
 > default `ttl.strategy: archive` stops after archiving **only when it actually
 > archived something**. With no expired rows to archive it falls through to the
 > archived-collection pass, which *is* refused when there are archived rows to

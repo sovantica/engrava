@@ -10,8 +10,8 @@ No, not on its own, and no API key is needed to run it. It stores and
 retrieves what your agent gives it; deciding *what* to remember (extraction,
 summarisation) is your agent's job, above the storage layer. The one feature
 that synthesises new thoughts, [dreaming](dreaming.md), scores candidates
-via its default signals (no LLM calls) and builds `REFLECTION` content with
-a deterministic structural function (clustering, centroids, keyword counts),
+via its default signals (no LLM calls) and builds `REFLECTION` content from
+each cluster's member records,
 with no LLM involved in either. A custom scoring signal you register runs
 whatever code it contains, including a call to an LLM, if you write one that
 does. See [Non-goals](positioning.md#non-goals).

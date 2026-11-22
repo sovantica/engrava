@@ -412,10 +412,8 @@ def build_reflection_content_v2(
 ) -> ReflectionContentV2:
     """Build a v2 REFLECTION content dict from a cluster.
 
-    Pure function: identical inputs produce byte-identical output (the
-    *now* parameter must be supplied for deterministic tests; in
-    production the dreaming extension passes the current cycle's UTC
-    timestamp).
+    For deterministic output, supply *now*. Production omits it, so
+    ``created_at`` is the host clock's time.
 
     Args:
         cluster: Member ThoughtRecords (post-clustering).  Real class

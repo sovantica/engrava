@@ -56,8 +56,8 @@ class TestTheDeploymentPage:
 
 
 class TestTheDataLifecyclePage:
-    def test_the_dry_run_is_documented_as_following_the_stop_condition(self) -> None:
+    def test_the_dry_run_is_documented_as_assuming_the_archive_succeeds(self) -> None:
         text = _text("data-lifecycle.md")
 
         assert "does not mirror the real run's stop condition" not in text
-        assert "`--dry-run` follows the real run's stop condition" in text
+        assert "`--dry-run` assumes the archive succeeds" in text

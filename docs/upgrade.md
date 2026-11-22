@@ -145,7 +145,9 @@ engrava --db my-data.db migrate
   refusal follows any other reason `sqlite-vec` fails to load: an unsupported
   build, an OS error, a SQLite error, not only a missing extra. Reinstall as
   `pip install 'engrava[vec]'` and retry. `--dry-run` is never refused, and
-  neither is a run with nothing to delete; but `gc --expired` under the default
+  neither is a pass that finds no expired rows or no archived rows to collect;
+  a real `delete`-strategy expiry pass checks for the index as soon as it finds an expired row,
+  even when every one is pinned, so it can be refused too; and `gc --expired` under the default
   `ttl.strategy: archive` stops after archiving only when it actually archived
   something, and with no expired rows falls through to the archived-collection
   pass, which *is* refused when there are archived rows to collect. See
@@ -355,7 +357,8 @@ fully-indexed schema, by `from_thought_id` without that index).
 **What you see.** Rows that tie on `created_cycle` can come back in a different relative order than before.
 Dreaming's LPA clustering builds its adjacency map by walking `list_edges()` in this order, so a dreaming run on
 a store whose dream edges tie on `created_cycle` can group nodes into different clusters on the first run after
-this upgrade; later runs are deterministic (no longer query-plan-dependent) either way. If your own code paginates
+this upgrade. The order is now fixed for fixed edge ids, where it followed the query plan; clustering is still not
+reproducible across runs, because the edges a run creates get random ids. If your own code paginates
 `list_edges()` and depends on tied rows keeping their previous relative order, re-check it against the new,
 explicit order.
 
@@ -389,7 +392,7 @@ pages now partition the result. A `FIND` with no `ORDER BY` returns its first ro
 bounded candidate reads of dreaming (`candidates_limit`) take the highest ids among rows that tie on
 `updated_cycle`, so on a store with more eligible candidates than the bound, the first run after this upgrade
 can promote different thoughts and form different clusters (and so store different reflections) than the last
-run before it; later runs are deterministic either way. The same holds when the whole pool fits the bound but
+run before it. The same holds when the whole pool fits the bound but
 the promotion caps leave fewer slots than there are tied candidates: the highest ids among the tied ones are
 promoted, highest id first, where before the choice followed the unspecified order. `get_edges(limit=n)` keeps the highest ids among
 edges of equal weight when the bound cuts a tied run.
@@ -449,7 +452,8 @@ the `created_at` guard, the lifecycle transition and the field checks.
 
 **What to do.** Correct the name. A subclass whose records declare an input alias overrides `update_thought()` (see
 [Subclassing SqliteEngravaCore](extensions.md#subclassing-sqliteengravacore)).
-`ThoughtRecord.evolve()` is unchanged: it returns a copy and still ignores a name it does not know.
+`ThoughtRecord.evolve()` still returns a copy, and now refuses a name it does not know in the same way, with
+`ValueError`.
 
 **Behaviour change: deduplication hits and `confirm_thought()` no longer refresh `updated_at`.**
 
@@ -560,8 +564,8 @@ to check.
 **What changed.** `get_thoughts(thought_ids)` on `SqliteEngravaCore` and `ReadOnlyEngrava` returns one entry per input
 id, in input order, with `None` where a thought is not found. It reads every chunk of ids first, then maps the rows,
 then stages the accesses once, then runs the `on_retrieve` hooks, so it differs from a loop of `get_thought()` calls in
-the ways [Reading many thoughts by id](api-reference.md#reading-many-thoughts-by-id) lists. A `str`, `bytes` or
-non-`str` element raises `TypeError`. The README example and the API reference use it; the other examples still loop
+the ways [Reading many thoughts by id](api-reference.md#reading-many-thoughts-by-id) lists. A single `str` or `bytes`
+instead of a sequence, or an element that is not a `str`, raises `TypeError`. The README example and the API reference use it; the other examples still loop
 `get_thought()`, which stays correct.
 
 **What to do.** To use it: replace a loop that fetches the ids a search returned with one call, and pair the result
@@ -1256,19 +1260,20 @@ or damaged file. Nobody else sees a difference.
 
 **What changed.** Every read that hydrates such a row used to fail with a bare decoding or validation error that named
 no row and could quote the stored text, and a write could change it. It now raises `CorruptRecordError`, naming the kind,
-id, columns and cause types and never the stored text, and every write that would change the row other than a repair
-raises it too, before it writes anything. `update_thought()` and `update_edge()` with a replacement for every damaged
+id, columns and cause types and never the stored text, and every write that reads the row to change it, other than a repair
+and the exceptions the error-handling page lists, raises it too; that page also says what a call writes before it refuses. `update_thought()` and `update_edge()` with a replacement for every damaged
 column, `delete_thought()` and `delete_edge()` stay usable as the repair. The by-hash duplicate scan skips a damaged
 candidate and logs one WARNING per row and call. MindQL and a search with a `collapse_key` raise it for a value the driver cannot
 decode. `engrava snapshot` and `engrava export` raise it at the first damaged record and leave no output file, where
 they used to fail with a driver error that quoted the value or, for a payload stored as a BLOB, write it as base64 (a
 snapshot taken before 0.8.0 that holds such a payload restores it as base64 text, which reads then name as damaged).
-The CLI reports it as the error kind `corrupt_record` (exit `1`). `engrava gc` refuses before it deletes anything.
+The CLI reports it as the error kind `corrupt_record` (exit `1`). A real `engrava gc` pass (`--dry-run` does not check) whose eligible thoughts include a damaged one refuses
+before it deletes anything.
 A dreaming run no longer skips a thought whose `metadata` cannot be decoded: it raises, naming the thought, at
 discovery or when the thought's scope partition is read. The orphan sweep raises for a damaged REFLECTION or member
 too, before it writes anything (for damage present when it starts). The centroid rebind that follows an `update_thought()` of a member's content makes the
-same check, but it rides on a write that has already succeeded: like the cadence auto-cleanup, it writes no centroid
-and logs one WARNING naming the record, and `update_thought()` returns its record.
+same check, but it rides on a write that has already succeeded: if the initial check finds damage, it writes no
+centroid and logs one WARNING naming the record.
 
 **What you see.** A healthy store behaves as before. For a damaged one, run the check in
 [A damaged stored record](error-handling.md#a-damaged-stored-record) to list the records, then repair or delete each, or
@@ -1393,7 +1398,8 @@ the original. See [Error Handling](error-handling.md).
 is not UTF-8) exit `1` with one line naming the subcommand and the path, where they printed a raw traceback. An
 extension that fails to load is logged as one warning with a description and a plain file, line and function stack,
 not a full traceback. Under `ttl.strategy: archive`, `gc --expired --dry-run` with expired rows to archive no longer
-prints a "Would delete" line for archived thoughts, because the real run skips that step. Messages for ordinary
+prints a "Would delete" line for archived thoughts, because the real run skips that step (the preview assumes the
+archive goes through; a trigger that vetoes every archive makes the real run differ). Messages for ordinary
 errors read as before.
 
 **What you see.** See [CLI](cli.md) and [Data lifecycle](data-lifecycle.md).
@@ -1567,8 +1573,9 @@ that catches the exception an Ollama call raises.
 **What changed.**
 
 - `OllamaProvider`, `OpenAICompatibleProvider` and `HuggingFaceProvider` have an idempotent `await provider.aclose()`
-  that closes the HTTP client the provider built. The provider can be used again afterwards: the next call builds a
-  new client. A store closes the provider it resolved from configuration when it closes, when an open fails after the
+  that releases the client the provider built (the Hugging Face hub shares one HTTP session per process, so
+  `HuggingFaceProvider` has no connection of its own to close). The provider can be used again afterwards: it
+  builds a new client when it next needs one. A store closes the provider it resolved from configuration when it closes, when an open fails after the
   provider was resolved, and in `engrava restore --re-embed`; the wait is bounded by `close_timeout_seconds` and
   shielded from your cancellation, so a `close()` of a store that owns a provider can take up to four times
   `close_timeout_seconds` (120 seconds at the default) where it took three. A provider you pass in is never closed by
@@ -1588,8 +1595,8 @@ that catches the exception an Ollama call raises.
 - `HuggingFaceProvider.embed_batch` makes its requests one await at a time, so cancelling the awaiting task stops the
   batch after the request in flight, where it used to send every remaining request.
 
-**What you see.** Nothing, for a store you close and a provider you pass. A provider taken from a store before it
-closed has had its client closed, and builds a new one on its next call. See
+**What you see.** Nothing, for a store you close and a provider you pass. A remote provider the store resolved from configuration,
+taken from it before it closed, has had its client released, and builds a new one when it next needs one. See
 [Deployment: Graceful shutdown](deployment.md#graceful-shutdown) and the [embeddings guide](guides/embeddings.md#providers).
 
 **Behaviour change: the embedding-mismatch messages name a way out, and a reflection centroid no longer leans toward

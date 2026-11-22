@@ -64,9 +64,11 @@ async def derive_records(
 ) -> Sequence[DerivedRecord]: ...
 ```
 
-- Called **only after the source thought is durable**, and only when the seam
-  is enabled (`DeriveGates.enabled`). If `on_store` raises, derivation never
-  runs.
+- On the automatic path, called **only after a single-record create's own write and its `on_store`
+  hook have returned** (`create_thought()`, `get_or_create()` or `upsert_by_hash()` on a miss, the
+  successor of `supersede_thought()`), or, for `bulk_store()`, once its batch window has exited, for
+  each returned id the batch had not seen, in order, stopping at the first error that propagates; and
+  only when the seam is enabled (`DeriveGates.enabled`). If `on_store` raises, derivation never runs.
 - The producer describes **what** to derive; core owns **how** it is persisted.
   A `DerivedRecord` carries only producer-owned fields: a non-empty `content`,
   `thought_type`, `priority`, a `metadata` payload, and the
@@ -107,11 +109,13 @@ scope outside the grammar. When an existing row is reused, with or without the p
 the source's; otherwise it is an identity collision and no edge is attached. The content comparison runs only for a
 record that attaches the edge.
 
-**When derivation fires.** Only on a **durably auto-committed** create: a normal
-`create_thought` (dispatched inline right after its own commit) or a `bulk_store`
-insert (dispatched after the batch commits, per genuinely-new record: dedup /
-hash hits are excluded). A create issued **inside a caller-held
-`suspend_auto_commit()` window does not auto-derive**: the caller owns that open
+**When derivation fires.** Only on an auto-committing create: a single-record create
+(`create_thought()`, `get_or_create()` or `upsert_by_hash()` on a miss, the successor of
+`supersede_thought()`; dispatched inline after its own write and `on_store` hook; a hash
+hit does not derive) or a `bulk_store()` call (dispatched once the batch window has
+exited, for each returned id the batch had not seen, stopping at the first error that
+propagates). A create issued **inside a caller-held `suspend_auto_commit()` window does
+not auto-derive**: the caller owns that open
 transaction and the source is not yet durable; trigger derivation with an
 explicit re-run / backfill once your transaction has committed. This is
 recoverability by explicit backfill, not automatic recovery.
@@ -122,8 +126,8 @@ Configure the seam with `DeriveGates` (or the `derive:` YAML section):
 
 | Gate | Default | Meaning |
 |------|---------|---------|
-| `enabled` | `False` | Master switch. When off, the persisted results (DB + journal) are byte-identical to a store without the seam. |
-| `on_error` | `"log"` | `"log"` records a failure with ordinary logging and continues with the remaining children; `"raise"` re-raises after the source is durable, aborting the rest. |
+| `enabled` | `False` | Switch of the automatic on-store trigger. When off, no write derives. An explicit `derive_existing()` ignores this switch. |
+| `on_error` | `"log"` | `"log"` records a failure with ordinary logging and continues with the remaining children (a `CorruptRecordError`, or a failure that quarantines the connection, still propagates); `"raise"` re-raises, aborting the rest. |
 | `max_derived_per_source` | `32` | Core reads at most this many + 1 items and rejects an over-cap (or lazy/unbounded) return before any child is written. |
 
 Durability is decoupled from derivation: the source is **always** durable even
@@ -267,7 +271,8 @@ print(result.thought_id, result.created, result.reused, result.skipped)
   and `max_derived_per_source`, but **independent of `DeriveGates.enabled`**
   (that master switch governs only the automatic on-store trigger), so you can
   backfill once without committing to automatic derivation on every future write.
-  With no producer registered it is a clean no-op.
+  With no producer registered it is a no-op for a readable source; a damaged source
+  still raises `CorruptRecordError` first.
 - Raises `SourceThoughtNotFoundError` when `thought_id` does not exist (a
   precondition failure, distinct from the clean empty result returned for an
   ineligible, already-derived source). Raises `DerivedRecordError` if the
@@ -285,10 +290,15 @@ print(result.thought_id, result.created, result.reused, result.skipped)
   plain address is skipped in every scope, so a child an earlier release wrote into a scope is still recognised.
 - Unlike the automatic on-store trigger, `derive_existing` does not defer inside
   a caller-held `suspend_auto_commit()` window (or a raw `BEGIN`): the source is
-  already durable, so the children simply join that transaction. A failed child
-  undoes only its own failing step (its row, its edge, or an embedding attempt):
-  never an earlier child's work, and never the caller's other pending writes
-  in the same transaction, under either `on_error` policy. Who decides *when*
+  already stored, so the children simply join that transaction. Under either
+  `on_error` policy, core attempts to roll a failed child step (its row, its edge,
+  or an embedding attempt) back to its own savepoint while that savepoint exists. SQLite
+  can still end the whole transaction (a failed commit, a trigger's `RAISE(ROLLBACK)`,
+  an `ON CONFLICT ROLLBACK` constraint), and then every pending write goes, the
+  caller's included. An error that then
+  escapes the outermost `suspend_auto_commit()` window (under `on_error="raise"`,
+  or a `CorruptRecordError` under either policy) rolls back everything the window
+  holds, earlier children included, unless the connection is quarantined. Who decides *when*
   that becomes durable differs by transaction kind: a `suspend_auto_commit()`
   window suppresses every write's own auto-commit, so nothing commits before
   the window's own single, final commit; a raw `BEGIN` does not, so a child's

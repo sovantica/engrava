@@ -1074,7 +1074,8 @@ class LifecycleService:
         on restore) and clears ``expires_at`` so the thought is no longer subject
         to TTL. The hygiene loop is the only archival flow that *stamps*
         ``archived_at`` (and ``archived_at_cycle``): TTL archival
-        (:meth:`cleanup_expired`) actively clears both back to ``NULL``, and a
+        (:meth:`cleanup_expired`) actively clears both back to ``NULL`` on a row it
+        archives (a row that is already archived keeps both), and a
         never-hygiene-archived row keeps them ``NULL``, so ``archived_at_cycle IS
         NOT NULL`` marks exactly a row whose *current* archival was performed by
         hygiene. Like every model field, both markers are still writable through a

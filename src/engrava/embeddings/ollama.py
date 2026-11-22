@@ -127,7 +127,7 @@ class OllamaProvider:
         """Close the HTTP client this provider built, if it built one.
 
         Idempotent, and a no-op for a provider that never made a request. The
-        provider stays usable: the next call builds a new client.
+        provider stays usable: it builds a new client when it next needs one.
 
         """
         client, self._client = self._client, None

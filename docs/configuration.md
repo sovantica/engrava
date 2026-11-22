@@ -383,8 +383,11 @@ behaviour.
   the extra, a `gc` pass that is about to physically delete stops before
   deleting anything and exits `1` (`Install 'engrava[vec]' and retry`), because
   removing the rows without removing their vectors would strand those vectors in
-  the index. `--dry-run` is never refused, and neither is a run with nothing to
-  delete, but note that `gc --expired` under the default `ttl.strategy: archive`
+  the index. `--dry-run` is never refused, and neither is a pass that finds no
+  expired rows or no archived rows to collect, but a real `delete`-strategy expiry pass
+  checks for the index as soon as it finds an expired row, even when every one is pinned, so it
+  can be refused too.
+  Note also that `gc --expired` under the default `ttl.strategy: archive`
   stops after archiving only when it actually archived something, and with no
   expired rows falls through to the archived-collection pass, which *is* refused
   when there are archived rows to collect. See
@@ -672,8 +675,8 @@ seam is inert even when enabled. See [Extension hooks](extension-hooks.md#1a-der
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | `bool` | `false` | Run the configured producer after a durably auto-committed source create. This gate controls the automatic on-store trigger; explicit `derive_existing()` backfill remains available when a producer is present. |
-| `on_error` | `str` | `"log"` | `"log"` records an ordinary application log and continues; `"raise"` propagates after the source is already durable and stops the remaining children. `CancelledError` always propagates. |
+| `enabled` | `bool` | `false` | Run the configured producer after an auto-committing source create. This gate controls the automatic on-store trigger; explicit `derive_existing()` backfill remains available when a producer is present. |
+| `on_error` | `str` | `"log"` | `"log"` records an ordinary application log and continues (a `CorruptRecordError`, or a failure that quarantines the connection, still propagates); `"raise"` propagates and stops the remaining children. `CancelledError` always propagates. |
 | `max_derived_per_source` | `int` | `32` | Positive upper bound on records consumed from one producer call. An over-cap or lazy/unbounded result is rejected before any child is written. |
 
 ```yaml
