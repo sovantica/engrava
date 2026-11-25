@@ -1,7 +1,7 @@
 """Build structural REFLECTION content (schema v2) from a clustered thought set.
 
-Public surface is :func:`build_reflection_content_v2`, a pure
-deterministic function the dreaming extension calls once per cluster
+Public surface is :func:`build_reflection_content_v2`, a structural
+function the dreaming extension calls once per cluster
 on its way to creating the corresponding REFLECTION thought.
 
 The v2 schema is additive over the v1 layout (3 fields:

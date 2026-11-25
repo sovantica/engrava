@@ -438,7 +438,7 @@ def test_a_changed_query_count_fails_naming_the_fence(tmp_path: Path) -> None:
     edited.append(
         FenceSpec(spec.rel, spec.anchor, block_digest(block.block.body), spec.count, spec.rows)
     )
-    with pytest.raises(AssertionError, match=r"docs/mindql\.md:190: the fence holds 4 queries"):
+    with pytest.raises(AssertionError, match=r"docs/mindql\.md:191: the fence holds 4 queries"):
         check_counts(blocks, edited)
 
 
@@ -518,7 +518,7 @@ def test_a_read_replaced_by_a_failing_query_fails_naming_the_fence_and_the_query
     assert len(block.queries) == 2
     runs = run_query_blocks(query_sandbox(seeded_database, tmp_path / "sandbox"), [block])
     with pytest.raises(
-        AssertionError, match=r"docs/mindql\.md:204: the query 'SELECT missing_column FROM thought'"
+        AssertionError, match=r"docs/mindql\.md:205: the query 'SELECT missing_column FROM thought'"
     ):
         check_query_outcomes(runs, SPECS, [block])
 

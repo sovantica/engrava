@@ -193,8 +193,8 @@ memories): the signal cycle-recency cannot express there.
 
 `recency_now` is a caller-supplied ISO-8601 instant. The recency term and expiry
 use it and **not the host clock**; the graph signal and candidate expansion
-judge an edge's validity at the host clock's instant (see below).
-A naive value is interpreted as UTC
+skip an edge whose `valid_until` is at or before the host clock's instant (they
+do not check `valid_from`; see below). A naive value is interpreted as UTC
 (the host timezone is never consulted); a malformed `recency_now` (or a
 non-positive `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`. A row
 whose `updated_at`/`created_at` is missing or malformed is treated as maximally

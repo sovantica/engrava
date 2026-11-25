@@ -7,7 +7,7 @@ hooks object and Engrava handles the persistence of the returned
 guarded, per-child lifecycle. The source-store control flow is never altered
 and no store handle is ever handed to the producer — the producer describes
 *what* to derive; core owns *how* it is persisted (identity, timestamps,
-cycle, lifecycle status, and the single provenance edge).
+cycle, lifecycle status, and the optional provenance edge).
 
 Stability
 ---------

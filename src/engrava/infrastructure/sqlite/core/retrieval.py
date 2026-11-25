@@ -1785,7 +1785,8 @@ class RetrievalEngine:
         are skipped to guard against single-link chaining pathology
         (giant clusters whose centroid is too generic to be useful as an
         expansion seed).
-        Only lineage edges still valid at ``now_iso`` are followed or counted,
+        Only lineage edges whose ``valid_until`` is after ``now_iso`` (or unset)
+        are followed or counted,
         as the graph boost reads edges: a source whose edge has ended
         (``valid_until`` at or before that instant) is neither pulled nor
         counted toward the ceiling.

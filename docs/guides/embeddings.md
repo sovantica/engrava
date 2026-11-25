@@ -18,15 +18,16 @@ works.
 
 ## Two things a provider gives you
 
-1. **Ingest-time embedding**: with `auto_embed=True`, every thought is embedded
-   on write, so it becomes findable by meaning. When the `essence` is just the
-   leading prefix of `content` (a common convention, e.g. `essence = content[:200]`),
-   only `content` is embedded: the redundant prefix is dropped so it can't dominate
-   the vector. A genuinely distinct `essence` is still embedded alongside `content`.
-   **`restore --re-embed` does not apply this dedup**: it always embeds
-   `essence + "\n" + content`, unconditionally. For a corpus using the
-   `essence = content[:200]` convention, a re-embedded restore is therefore
-   *not* vector-identical to the corpus it replaces.
+1. **Ingest-time embedding**: with `auto_embed=True`, Engrava tries to embed a
+   thought when it is created and again when its essence or content changes, so it
+   becomes findable
+   by meaning. When the `essence` is just the leading prefix of `content` (a common
+   convention, e.g. `essence = content[:200]`), only `content` is embedded: the
+   redundant prefix is dropped so it can't dominate the vector. A genuinely distinct
+   `essence` is still embedded alongside `content`. **`restore --re-embed` does not
+   apply this dedup**: it always embeds `essence + "\n" + content`, unconditionally.
+   For a corpus using the `essence = content[:200]` convention, a re-embedded restore
+   is therefore not guaranteed to be vector-identical to the corpus it replaces.
 2. **Query-time embedding**: at search time the query must also be a vector.
    `search_hybrid` takes the query *text* and, when a provider is configured,
    **the vector weight is positive** and the text is not blank, embeds it
@@ -161,13 +162,11 @@ async def strict_ingest(provider: object, text: str) -> None:
 `await store.metrics()` reports how much of memory is embedded. Its `embeddings`
 section counts the thoughts that should own a vector (`eligible`), those that do
 (`embedded`) and those that do not (`missing`), and names the model and vector
-width the store recorded (`model_name`, `dimension`). `engrava info` prints the
-same figures. The section is `None` for a store with no provider and no embedding
-row. A REFLECTION that dreaming wrote is in neither count, because dreaming stores
-its vector as a centroid of its members; every other thought is, including a
-REFLECTION you created yourself and a thought created with `auto_embed=False`. A
-thought is embedded when it owns at least one embedding row for itself, however
-many.
+width the store recorded (`model_name`, `dimension`). The section is `None` for a
+store with no provider and no embedding row. A REFLECTION with `source_type`
+`DREAMING` or an outgoing `CONSOLIDATED_FROM` edge is in neither count; every other
+thought is, a thought created with `auto_embed=False` included. A thought is
+embedded when it owns at least one embedding row for itself, however many.
 
 A rising `missing` can mean that auto-embed has been failing, or that thoughts
 were created with `auto_embed=False` or restored with `--skip-embeddings`. It can
@@ -182,8 +181,7 @@ print(len(result.embedded), result.failed, result.remaining)
 
 The run is idempotent: a thought that has a vector is never embedded again, so a
 second run with a working provider finds nothing to do. It builds each text and
-sends it the way auto-embed does, so the stored vector is the one auto-embed would
-have stored, and each vector goes through `store_embedding`, so the model identity
+sends it the way auto-embed does, and each vector goes through `store_embedding`, so the model identity
 lock and the width check apply. A failed provider call fails the thoughts of that
 batch and the run continues; a vector the store refuses fails that thought only,
 and the run continues too. A `CorruptRecordError` the provider or the store
@@ -202,9 +200,9 @@ reference](../api-reference.md#embedding-operations) for the details.
 all-or-nothing when it owns that transaction outright (nested inside a
 caller's own `suspend_auto_commit()`, a caught failure can still commit the
 batch's already-inserted rows; see the [API reference](../api-reference.md))
-and, when `auto_embed` is on, embeds them all in **one** batch provider call (using
-the role-aware `embed_document_batch` when the provider exposes it, else
-`embed_batch`). Whether that call saves round trips depends on the provider:
+and, when `auto_embed` is on, embeds the rows it inserted, if any, in **one** batch provider
+call (using the role-aware `embed_document_batch` when the provider implements `RoleAwareEmbeddingProvider`,
+else `embed_batch`). Whether that call saves round trips depends on the provider:
 `OllamaProvider` sends the whole batch in one request and retries it when it
 fails transiently, `OpenAICompatibleProvider` sends it in as few requests as the
 API's limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
@@ -214,8 +212,7 @@ and retries a request that fails transiently, and
 still calls the underlying API or callback once per text, in order. Cancelling
 the awaiting task stops either loop after the request or callback already in
 flight; nothing is sent after it. A custom provider
-can implement a genuine batch. The stored vectors are identical to embedding
-each thought individually. `get_or_create` and
+can implement a genuine batch. `get_or_create` and
 `upsert_by_hash` are content-hash convenience writes over the same
 deduplication: see [the write-API guide](agent-memory.md) and the
 [API reference](../api-reference.md).

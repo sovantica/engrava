@@ -301,8 +301,8 @@ consequence if either one expires:**
   owned connection; a caller-managed store has none of its own to attempt.
 - **The physical-close wait's bound expiring** has a lasting consequence
   too, as the flush's recovery running out does: the store is left
-  permanently unusable (every further operation on it raises
-  `ConnectionQuarantinedError`) because the worker's last operation never
+  permanently unusable (every further operation on it that reaches the database
+  raises `ConnectionQuarantinedError`) because the worker's last operation never
   reported and the connection's true state can no longer be trusted. A
   second `close()` call is the one exception with a timing-dependent outcome: while the abandoned physical close is still
   pending, it waits out its own bound on that same close and raises
@@ -380,7 +380,7 @@ a retrieval sidecar, an MCP server in read-only mode) opens it with
 [`open_read_only()`](api-reference.md#open-a-store-from-a-path). The connection is
 a SQLite `mode=ro` connection, so the process needs no write access to the
 database file, and the open never switches the journal mode, migrates, or
-creates a file.
+creates the database file.
 
 - **File and directory permissions.** A rollback-journal database opens with read
   permission on the file alone, even in a directory the process cannot write. A

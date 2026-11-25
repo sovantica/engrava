@@ -118,12 +118,13 @@ with `max_promoted_per_run: 20` and three scopes, a run can promote up to 60 tho
 A partition with no ACTIVE candidate does nothing.
 
 **Scopes outside the grammar are skipped.** A stored `scope` that is not within the
-grammar (a number, a boolean, an object, an off-grammar string; only hand-written SQL can
-leave one) forms a partition that has no valid scope for a REFLECTION to carry, and so does
-an empty `metadata` document, which reads as empty metadata but has no scope. A run does not
-promote, link or cluster those thoughts; it logs one `INFO` line per run naming how many such
-partitions it skipped. Consolidation resumes once their scope is valid (see
-[Upgrading](upgrade.md#version-notes) for how to list them).
+grammar (a number, a boolean, an object, an off-grammar string; a write before 0.8.0, a
+restore or hand-written SQL can leave one) forms a partition that has no valid scope for a
+REFLECTION to carry, and so does an empty string stored as `metadata_json`, which reads as
+empty metadata
+but has no scope. A run does not promote, link or cluster those thoughts; it logs one `INFO`
+line per run naming how many such partitions it skipped. Consolidation resumes once their
+scope is valid (see [Upgrading](upgrade.md#version-notes) for how to list them).
 
 **A damaged document is not a scope: it stops the run.** A `metadata` document that cannot
 become metadata (text that is not JSON, JSON that is not an object, a list as a value, text
@@ -138,7 +139,7 @@ listed under the partition that scope names, which is where a read meets it: the
 partition's candidates raises. A partition that ran before the one that meets the record keeps
 its effects. The orphan sweep decodes the scope of each REFLECTION and of each member the same
 way, and raises for a damaged one before it writes anything. The centroid rebind that follows
-an `update_thought()` of a member's content makes the same check, but it rides on a write that
+an `update_thought()` that re-embeds a member makes the same check, but it rides on a write that
 has already succeeded, so it writes no centroid and logs one `WARNING` naming the record instead
 of raising. These guarantees cover damage present when the unit's first read runs. Damage that
 appears afterwards is still raised, naming the record; the dream-edge and reflection stages roll
@@ -852,9 +853,8 @@ first:
   `CONSOLIDATED_FROM` edge away with it, so a REFLECTION whose sources were all
   hard-deleted (rather than archived) is left with zero resolvable edges. This
   is retired exactly like the all-non-`ACTIVE` case, but **only** for a
-  REFLECTION dreaming itself created (`source_type` is `DREAMING`): one with
-  no edges that was not created by dreaming (for example built directly
-  through the API) is left alone; that guard keeps a malformed or legacy zero-edge REFLECTION
+  REFLECTION whose `source_type` is `DREAMING`: one with no edges and another
+  `source_type` is left alone; that guard keeps a malformed or legacy zero-edge REFLECTION
   from being wrongly swept.
 
 **A hard delete retires the REFLECTIONs the thought fed.** When a thought is hard-deleted
@@ -872,10 +872,11 @@ Retirement is not erasure: search never returns the retired REFLECTION, with or 
 REFLECTION too (`engrava gc` collects it). A trigger that refuses the retirement refuses
 the delete as well, so a delete that is vetoed, or fails, retires nothing.
 
-A REFLECTION's centroid follows the same rule. When a member is re-embedded, the
-centroid is recomputed from the members that are in the REFLECTION's scope; a member
-that has moved to another scope no longer moves it, and when no member is left in
-scope the centroid stays as it was (the sweep retires the REFLECTION at its next run).
+A REFLECTION's centroid follows the same rule. When `update_thought()` re-embeds a
+member (a change to its essence or content), the centroid is recomputed from the
+vectors of the members in the REFLECTION's scope, when any has one; a member that has moved to another scope
+is left out of it, and when no member is left in scope the centroid stays as it
+was.
 
 **Protection applies here too.** A pinned REFLECTION, or one at a priority in
 `protected_priorities` (default `P1`), is never retired by this sweep: see
@@ -971,11 +972,11 @@ store that uses only the default scope is one partition and the result is its ow
 | `edges_created` | New dream-created ASSOCIATED edges |
 | `reflections_created` | New REFLECTION thoughts |
 | `promotion_capped` | Whether the P1 fraction of any partition prevented a promotion |
-| `p1_fraction_after` | P1 share of the whole store after the run |
+| `p1_fraction_after` | P1 share after the run's promotions, over the unexpired thoughts counted when the run began (REFLECTIONs the run creates are not counted) |
 | `orphans_retired` | ACTIVE REFLECTIONs archived by the [orphan sweep](#orphan-sweep) (no live source in their scope, or all sources were hard-deleted), excluding protected ones |
 | `active_signal_weights` | Effective weights after flat-signal redistribution: the partition's own when exactly one partition ran, empty when several ran (each outcome in `partitions` has its own) |
 | `flat_signals` | Configured signals dropped as inactive for this run (see [Signals](#signals)): the partition's own when exactly one partition ran, empty when several ran |
-| `partitions` | One `PartitionOutcome` per partition that ran, in run order: `scope` (`None` for the default scope), `candidates_evaluated`, `promoted_ids`, `promotion_capped`, its own `p1_fraction_after` (the share of the partition's thoughts at P1), `active_signal_weights` and `flat_signals`. Empty for a run that found no candidate |
+| `partitions` | One `PartitionOutcome` per partition that ran, in run order: `scope` (`None` for the default scope), `candidates_evaluated`, `promoted_ids`, `promotion_capped`, its own `p1_fraction_after` (the partition's P1 share after its promotions, over its unexpired thoughts counted before them), `active_signal_weights` and `flat_signals`. Empty for a run that found no candidate |
 
 ### Querying reflections
 

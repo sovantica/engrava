@@ -245,8 +245,9 @@ single-cycle store.
   two clocks are never silently combined.
 - **The caller owns "now".** The recency term and expiry use the caller's
   `recency_now`, not the host clock; the graph signal and candidate expansion
-  judge an edge's validity at the host clock's instant. A naive `recency_now` is
-  interpreted as UTC (the host timezone is never consulted); a malformed `recency_now` (or a non-positive
+  skip an edge whose `valid_until` is at or before the host clock's instant (they do not
+  check `valid_from`). A naive `recency_now` is interpreted as UTC (the host
+  timezone is never consulted); a malformed `recency_now` (or a non-positive
   `recency_now_half_life` given with it) raises `InvalidRecencyArgumentError`; a row with a
   missing or malformed `updated_at`/`created_at` is treated as maximally old.
 - **Expiry is judged at the same instant.** A `search_hybrid` / `recall` that
@@ -415,8 +416,8 @@ index and no migration.
   does not stop a caller from reading another scope, and a search without a filter ranks across every scope. When
   isolation has to hold, give each tenant its own store file
   ([`EngravaManager`](concurrency.md#per-service-isolation)).
-- **Restore.** `engrava restore` puts a snapshot's rows back exactly as the snapshot holds them, an off-grammar scope
-  included, because a backup has to restore what it holds.
+- **Restore.** `engrava restore` does not check the scope of a snapshot's rows: it puts each back with the scope the
+  snapshot holds, an off-grammar one included, because a backup has to restore what it holds.
 
 ## Reliability: `confidence` vs `confirmation_count`
 

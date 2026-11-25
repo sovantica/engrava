@@ -444,11 +444,12 @@ class JournalWriter:
             )
 
         The digest is the lowercase hex SHA-256 of that text encoded as UTF-8. Every
-        element is a JSON string, an integer or ``null``, so two different rows never
-        share a preimage (``None`` and ``""`` differ, and text cannot move across a
-        field boundary), and the preimage is ASCII whatever the database's text
-        encoding is. ``delta_text`` is the text stored in the ``delta`` column, not
-        the decoded value: rewriting it to an equal JSON value changes the hash.
+        element is a JSON string, an integer or ``null``, so different values of the
+        hashed columns never share a preimage (``None`` and ``""`` differ, and text
+        cannot move across a field boundary), and the preimage is ASCII whatever the
+        database's text encoding is. ``delta_text`` is the text stored in the ``delta``
+        column, not the decoded value: rewriting it to an equal JSON value changes the
+        hash.
 
         Args:
             sequence_number: The entry's sequence number.
@@ -502,7 +503,7 @@ class JournalWriter:
         """Record a mutation as a new hash-linked journal entry.
 
         Computes the SHA-256 hash (:meth:`compute_entry_hash`, which binds every
-        column of the row), links to the previous entry, and
+        column of the row but the hash itself), links to the previous entry, and
         inserts atomically.  The caller is responsible for committing
         the transaction (or relying on the store's ``_maybe_commit``).
 
@@ -613,11 +614,11 @@ class JournalWriter:
 
         **Two hash formats.** An entry is in the second format when its stored hash
         equals :meth:`compute_entry_hash` over its stored row: that hash binds every
-        column, encodes the field boundaries and binds the stored ``delta`` text, so
-        a file edit of any column of such an entry fails verification. An entry
-        written before 0.8.0 is accepted in the first format when its hash equals
-        :meth:`compute_hash` and no second-format entry came before it; it carries
-        that format's limits (see :meth:`compute_hash`) and is counted in
+        column but the hash itself, encodes the field boundaries and binds the stored
+        ``delta`` text, so a file edit of any column of such an entry fails
+        verification. An entry written before 0.8.0 is accepted in the first format when
+        its hash equals :meth:`compute_hash` and no second-format entry came before it;
+        it carries that format's limits (see :meth:`compute_hash`) and is counted in
         ``legacy_entries`` of the result. A first-format entry after a second-format
         one is reported as such. The parent link is checked across the change of
         format.

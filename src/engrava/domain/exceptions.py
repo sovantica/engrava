@@ -169,7 +169,7 @@ class StaleDataError(EngravaError):
     Right after reading the row, before any write is attempted, the engine
     compares the token with the row: if the token's ``revision`` is not the
     row's, or the token's restore epoch is not the database's (``engrava
-    restore`` ran since the token was issued), the write is refused with this
+    restore`` completed since the token was issued), the write is refused with this
     error even though the row may be unchanged, as when only the epoch moved.
     That check follows the argument checks (an engine-owned field, a token
     that cannot belong to the call) and comes before every validation that
@@ -178,13 +178,13 @@ class StaleDataError(EngravaError):
     to another entity, raises :class:`InvalidRevisionTokenError` instead.
 
     A conditional delete (``delete_thought`` or ``delete_edge`` given an
-    ``expected_revision``) raises it when the row is gone, has changed, or the
-    restore epoch moved since the token was issued: with a token an absent row
-    is stale, not ``False``. Nothing is deleted when it is raised. A trigger
-    that vetoes such a delete is not stale only while the row is still at the
-    token's revision and the restore epoch is unchanged: then nothing moved and
-    the delete returns ``False`` as an unconditional one does. A veto after
-    which either has changed is stale.
+    ``expected_revision``) raises it when the row is gone, its ``revision``
+    moved, or the restore epoch moved since the token was issued: with a token
+    an absent row is stale, not ``False``. Nothing is deleted when it is raised.
+    A trigger that vetoes such a delete is not stale only while the row is still
+    at the token's revision and the restore epoch is unchanged: then nothing
+    moved and the delete returns ``False`` as an unconditional one does. A veto
+    after which either has changed is stale.
 
     Args:
         entity_type: Type of entity (e.g., 'ThoughtRecord').
@@ -1207,16 +1207,17 @@ class ConnectionQuarantinedError(EngravaError):
     in the derived-records seam, and the unwind ultimately failed, so the
     connection may still hold an open transaction. Continuing to use such a
     connection could flush an orphaned partial write or run later operations on
-    an indeterminate transaction, so every public operation fails fast with
-    this error instead. The condition is terminal for the store instance: a new
-    store over a fresh connection must be constructed to recover.
+    an indeterminate transaction, so every public operation that reaches the
+    database fails fast with this error instead. The condition is terminal for
+    the store instance: a new store over a fresh connection must be constructed
+    to recover.
 
     Scope: quarantine revokes *admission* — every NEW operation on the store or
-    its journal fails fast with this error, so no write/commit can flush an
-    orphaned transaction. It does not retract an operation already admitted
-    before revocation: a reader admitted just before revocation may complete its
-    in-flight read on the pre-revocation connection (a possibly-stale read,
-    never a commit).
+    its journal that reaches the database fails fast with this error, so no
+    write/commit can flush an orphaned transaction. It does not retract an
+    operation already admitted before revocation: a reader admitted just before
+    revocation may complete its in-flight read on the pre-revocation connection
+    (a possibly-stale read, never a commit).
 
     Args:
         reason: Human-readable description of why the connection was quarantined.
@@ -1434,16 +1435,18 @@ class CorruptRecordError(EngravaError):
     A stored ``metadata_json`` or ``provenance`` that SQLite accepts but engrava
     cannot decode (invalid UTF-8, JSON that is not an object, a nested array, an
     integer past Python's digit limit, nesting past the recursion limit, a
-    provenance that is not a provenance object) never comes from engrava itself;
-    it comes from a hand-edited or damaged database file. Every read that
-    hydrates such a row raises this error, naming the row, and so does every
-    write that reads it to change it other than a repair (``update_thought`` or
-    ``update_edge`` that replaces every damaged column, ``delete_thought``,
-    ``delete_edge``). Some writes do not raise it, among them the access
-    counters of ``record_access`` and ``flush_access_buffer``, which never read
-    the payload, and the retirement of a REFLECTION when a delete removes a
-    thought it summarises, which tolerates damaged payloads. The error-handling
-    guide names others and says what a call writes before it refuses.
+    provenance that is not a provenance object) can come from a hand-edited or
+    damaged database file, or from a restored snapshot (``engrava restore``
+    checks the type of these columns, not their content). Every read that
+    hydrates such a row raises this error, naming the row, and so does
+    every write that reads it to change it other than a repair
+    (``update_thought`` or ``update_edge`` that replaces every damaged column,
+    ``delete_thought``, ``delete_edge``). Some writes do not raise it, among
+    them the access counters of ``record_access`` and ``flush_access_buffer``,
+    which never read the payload, and the retirement of a REFLECTION when a
+    delete removes a thought it summarises, which tolerates damaged payloads.
+    The error-handling guide names others and says what a call writes before it
+    refuses.
 
     A journal entry that cannot be read (a text column that is not valid text in
     the database encoding or holds a BLOB, a ``delta`` that is not JSON) is the

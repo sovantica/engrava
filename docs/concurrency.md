@@ -128,7 +128,8 @@ between them. For a thought, an edge or an action you can
 opt in to close that gap with a revision token: read with
 `get_thought_versioned` (or `get_edge_versioned`, `get_action_versioned`), write
 with `expected_revision`, and the write is refused with `StaleDataError` if the
-row changed in between (see [the caller-held token](#the-caller-held-token)
+row's `revision` moved in between (see
+[the caller-held token](#the-caller-held-token)
 and [the safe idioms](#the-safe-idioms) below). Without the token nothing
 changes. It also does not reach across connections (a second store on the same
 database file is unaffected, see
@@ -220,7 +221,7 @@ direct `append()` call as unmediated use of the connection.
   write: it does not, and cannot, cover a gap between two calls your own code
   makes (`get_thought` then, later, `update_thought`). For a thought, an edge or
   an action, the opt-in [caller-held token](#the-caller-held-token) refuses the
-  second call if the row changed in between; for any row, see
+  second call if the row's `revision` moved in between; for any row, see
   [the safe idioms](#the-safe-idioms) for the caller-owned-lock pattern that
   closes that gap within one process.
 - **`get_or_create` / `upsert_by_hash` have this same kind of gap internally,
@@ -507,9 +508,9 @@ record together with a `RevisionToken`, in a `Versioned(record, token)`
 envelope, and the four thought writes `update_thought`, `restore_thought`,
 `invalidate_thought` and `upsert_by_hash` take it back as the keyword-only
 `expected_revision`, as does `supersede_thought`, which takes the predecessor's
-token. The write is then refused with `StaleDataError` if the thought changed
-since the read. Read, think, write, and on `StaleDataError`
-read again:
+token. The write is then refused with `StaleDataError` if the thought's
+`revision` moved since the read (a confirmation or a recorded access does not
+move it). Read, think, write, and on `StaleDataError` read again:
 
 ```python
 from engrava import StaleDataError
@@ -624,8 +625,8 @@ The order is the one above for the arguments: a token that cannot belong to the
 call raises `InvalidRevisionTokenError` before anything is read or opened.
 Then **an absent row is stale, not `False`**: the row you hold is gone, so the
 call raises `StaleDataError`, deletes nothing, and for a thought does not sweep
-orphaned child rows. A row that changed, or a restore since the read, raises
-`StaleDataError` the same way. Without a token, deleting an
+orphaned child rows. A row whose `revision` moved, or a completed restore since the read,
+raises `StaleDataError` the same way. Without a token, deleting an
 absent id returns `False` and sweeps.
 
 One outcome is not an error. If a `BEFORE DELETE` trigger vetoes the delete
@@ -644,13 +645,13 @@ hygiene archival, TTL archival (`cleanup_expired`) and
 `retire_orphan_reflections`. Engine bookkeeping does not: a confirmation
 (`confirm_thought`, or a deduplication hit), `record_access`,
 `flush_access_buffer`, an action's outcome score landing on its thought, and
-the rebind of a reflection's centroid when one of its members is re-embedded
-all leave a held token valid. `engrava restore` into the same database makes
-every held token stale, because it raises the restore epoch, including for a
-row the snapshot restores at the very revision the token names. The guarded
-`UPDATE` also requires the stored restore epoch to be what the check saw, in
-the same statement, so a restore that commits between the check and the write
-cannot slip through.
+the rebind of a reflection's centroid when `update_thought()` re-embeds one of
+its members all leave a held token valid. `engrava restore` into the same
+database makes every held token stale, because it raises the restore epoch,
+including for a row the snapshot restores at the very revision the token names.
+The guarded `UPDATE` also requires the stored restore epoch to be what the check
+saw, in the same statement, so a restore that commits between the check and the
+write cannot slip through.
 
 For an edge or an action, any guarded write bumps its `revision` and makes the
 held token stale: an `update_edge` that changes a column, an `invalidate_edge`

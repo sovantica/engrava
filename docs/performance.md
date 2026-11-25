@@ -147,9 +147,9 @@ extensions:
 ```
 
 **3. Open the store with `from_config`.** On open, Engrava creates the `vec0`
-virtual table and **backfills every existing embedding into it automatically**
-(idempotent: safe to run repeatedly). From then on, new writes keep the index
-in sync.
+virtual table and **backfills the existing embeddings of stored thoughts into it
+automatically** (idempotent: safe to run repeatedly). From then on, new writes
+keep the index in sync.
 
 ```python
 from engrava import SqliteEngravaCore
@@ -237,8 +237,8 @@ not configure any of this:
   | `idx_thought_type_id` | `thought(thought_type, thought_id DESC, lifecycle_status, expires_at)` | an id order with a `thought_type` equality, and a count over a type |
 
   `list_thoughts` ends every order with `thought_id` descending (see
-  [Order and paging](api-reference.md#order-and-paging)), and a MindQL `FIND` ends
-  its order with the id column (see [the id tiebreak](mindql.md#order-by)). A page
+  [Order and paging](api-reference.md#order-and-paging)), and the order of a MindQL
+  `FIND` includes the id column (see [the id tiebreak](mindql.md#order-by)). A page
   is read in index order with no sort, so it costs the rows on the page whatever
   share of the thoughts the type is and however many thoughts share a cycle, for
   these combinations of order and filter and no others:

@@ -158,8 +158,8 @@ total = await store.count_thoughts(valid_time=march)
 
 On search the predicate is applied before ranking, so the top results are filled
 from the facts that pass (see [Scoped retrieval](search.md#scoped-retrieval)); on
-listing it is applied before `LIMIT` and `OFFSET`, so a count equals the rows over
-every page. Passing no `valid_time` changes nothing.
+listing it is applied before `LIMIT` and `OFFSET`, so on an unchanged, decodable result a count
+equals the rows over every page. Passing no `valid_time` changes nothing.
 
 The timestamps follow the rule above: a value with no offset is UTC, and an
 unparseable one raises `ValueError`. There is one difference from MindQL, which

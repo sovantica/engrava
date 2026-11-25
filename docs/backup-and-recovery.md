@@ -209,13 +209,13 @@ alter the statements that run.
 
 What restore does **not** do is vouch for the *content* of a snapshot from
 someone else. The thought text, metadata, and other values are restored
-verbatim (the revision is the exception, as described above), so a snapshot
-obtained from an untrusted third party is untrusted data in your database:
-treat it with the same caution as any external import.
-Restore a snapshot you trust the origin of; if you must ingest an external one,
-review it first. Restore also assumes the file is **not being modified while it
-runs**; point it at a completed backup, not a snapshot that is still being
-written.
+as the snapshot holds them (the revision can rise, as described above, and
+some timestamps are rewritten in canonical form), so a snapshot obtained from an untrusted
+third party is untrusted data in your database: treat it with the same caution
+as any external import. Restore a snapshot you trust the origin of; if you must
+ingest an external one, review it first. Restore also assumes the file is **not
+being modified while it runs**; point it at a completed backup, not a snapshot
+that is still being written.
 
 ## Physical file backup (WAL-safe)
 

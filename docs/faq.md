@@ -78,7 +78,7 @@ is not covered by default: serialise that yourself when tasks genuinely compete
 for a row, or, for a thought, an edge or an action, opt in to a revision token
 (read with `get_thought_versioned()`, `get_edge_versioned()` or
 `get_action_versioned()`, write with `expected_revision=`) and the later write
-is refused with `StaleDataError` if the row changed in between. See
+is refused with `StaleDataError` if the row's `revision` moved in between. See
 [Concurrency](concurrency.md#many-async-tasks-one-store) and
 [the caller-held token](concurrency.md#the-caller-held-token).
 

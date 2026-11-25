@@ -5,11 +5,9 @@ counts) and for ``SqliteEngravaCore.backfill_embeddings`` (the work list), so
 the number a snapshot reports as missing is the number a backfill works
 through.
 
-A thought is **eligible** unless it is a REFLECTION that dreaming wrote:
+A thought is **eligible** unless it is a REFLECTION with one of two marks:
 ``thought_type = 'REFLECTION'`` and either ``source_type = 'DREAMING'`` or at
-least one outgoing ``CONSOLIDATED_FROM`` edge. Dreaming stores such a
-thought's vector as a centroid of its members and owns recomputing it, so its
-text is never embedded in its place. A REFLECTION a caller created directly is
+least one outgoing ``CONSOLIDATED_FROM`` edge. Any other REFLECTION is
 eligible like any other thought. A thought is **embedded** when it owns at
 least one ``embedding`` row with ``owner_type = 'THOUGHT'``, however many it
 owns.

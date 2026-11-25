@@ -455,7 +455,7 @@ class _DerivationOutcome:
         created: Children newly inserted this dispatch.
         reused: Children that already existed and were reused (conflict-as-reuse).
         skipped: Children whose persistence failed under ``on_error="log"`` and
-            were left for a later re-run (the source stays durable).
+            were left for a later re-run.
 
     """
 
@@ -1138,10 +1138,9 @@ async def _embed_documents_batch(provider: object, texts: list[str]) -> list[lis
     full :class:`RoleAwareEmbeddingProvider` capability encodes every text with
     its document-role prefix via ``embed_document_batch``; any other provider
     (including one that implements the capability only partially) falls back to
-    plain ``embed_batch`` — byte-identical to the per-document path. Dispatch
-    keys off the same whole-capability check as :func:`_embed_document`, so the
-    single-item and batch paths can never disagree about whether a provider is
-    prefixed, and the produced vectors match per-document embedding exactly.
+    plain ``embed_batch``. Dispatch keys off the same whole-capability check as
+    :func:`_embed_document`, so the single-item and batch paths can never
+    disagree about whether a provider is prefixed.
 
     The number of vectors returned is compared with the number of texts once,
     here, before any caller pairs vectors with rows.
@@ -1933,7 +1932,8 @@ class SqliteEngravaCore:
         # hold an open transaction. Quarantine has three parts:
         #   * the flag makes guarded entry points + ``_maybe_commit`` fail fast;
         #   * ``_db`` is swapped for a ``_QuarantinedConnection`` proxy so every
-        #     core-initiated op raises regardless of physical close; and
+        #     database access through the proxy raises regardless of physical
+        #     close; and
         #   * the shared revocation token (below) is revoked, so the
         #     JournalWriter's methods that check it raise.
         # Never cleared — recovery requires a fresh connection + store.
@@ -4159,7 +4159,8 @@ class SqliteEngravaCore:
 
         Batches every write in the block into one transaction. Clean exit
         commits once; an escaping exception attempts an outermost rollback.
-        If rollback fails, quarantine revokes further core operations.
+        If rollback fails, quarantine revokes database access for further core
+        operations.
 
         **One writer for the duration of the window.** This method takes
         :attr:`_write_lock` for its entire duration, so a *different* task
@@ -4531,7 +4532,8 @@ class SqliteEngravaCore:
         failure path), there is nothing left to unwind and the original
         exception propagates unchanged. If an unwind statement fails, recovery
         cannot be proven, so the connection is quarantined via
-        :meth:`_quarantine_connection` -- every later write then fails fast
+        :meth:`_quarantine_connection` -- every later write that reaches the
+        database then fails fast
         with :class:`ConnectionQuarantinedError` instead of ever reaching a
         commit that could make the dangling write durable. The original error
         still propagates, chained from the failure, unless the failure is a
@@ -4968,7 +4970,7 @@ class SqliteEngravaCore:
            :class:`JournalWriter`'s ``append``, ``verify_integrity`` and
            ``get_entries`` check it and raise :class:`ConnectionQuarantinedError`.
         3. Detach the real connection, swap in a :class:`_QuarantinedConnection`
-           proxy (so every core-initiated op raises), and schedule a **bounded,
+           proxy (so every database access through it raises), and schedule a **bounded,
            detached** best-effort close for resource cleanup — unless
            :meth:`close` already started (or is starting) that same physical
            close, in which case this step defers to it entirely rather than
@@ -5391,8 +5393,8 @@ class SqliteEngravaCore:
         * If the rollback *also* fails, the connection's state cannot be
           trusted, so it is quarantined via :meth:`_quarantine_connection` —
           mirroring :meth:`_write_readback_savepoint`'s own unwind-failure
-          handling — so every later write fails fast with
-          :class:`ConnectionQuarantinedError` instead of ever reaching a
+          handling -- so every later write that reaches the database fails
+          fast with :class:`ConnectionQuarantinedError` instead of ever reaching a
           commit that could flush the orphaned transaction. A second
           interrupt raised by the rollback propagates as itself, ahead of the
           commit failure, exactly as in :meth:`_write_readback_savepoint`. A
@@ -7782,8 +7784,9 @@ class SqliteEngravaCore:
         confirmation-counting of repeated sightings.
 
         **A token held across calls (opt-in).** With ``expected_revision`` the
-        caller asserts that a row holding this content exists and has not
-        changed since the token was read, so only the exploratory probe runs
+        caller asserts that a row holding this content exists and its
+        ``revision`` has not moved since the token was read, so only the
+        exploratory probe runs
         and the call never inserts. In order: a token that is malformed, of an
         unknown version or for another entity type is refused before anything
         is read; the candidate's own metadata and provenance are validated as
@@ -7847,7 +7850,8 @@ class SqliteEngravaCore:
                 read-to-write window, so a competing edit to a field this
                 upsert also writes that landed earlier is overwritten silently
                 rather than reported here, unless ``expected_revision`` is
-                given, which reports any change since the token was read.
+                given, which reports a moved ``revision`` or restore epoch since
+                the token was read.
             WriteContentionError: The cross-connection write lock could not be
                 acquired after retrying (see :meth:`_begin_dedup_write_lock`).
             ConnectionQuarantinedError: When the connection has been quarantined.
@@ -8107,11 +8111,11 @@ class SqliteEngravaCore:
           the existing record that ``thoughts[i]`` collapsed onto).
 
         When auto-embed is active, the per-thought embed is suppressed during
-        the insert loop and all thoughts are embedded in **one** batch provider
+        the insert loop and the newly inserted thoughts are embedded in **one**
+        batch provider
         call afterwards (role-aware ``embed_document_batch`` when the provider
         exposes it, else ``embed_batch``; dispatched exactly like the
-        single-item path), still inside the same transaction. The resulting
-        vectors are byte-identical to embedding each thought individually. A
+        single-item path), still inside the same transaction. A
         deduplication hit is not re-embedded (its content is unchanged), so only
         the genuinely-inserted thoughts are batch-embedded. "Genuinely inserted"
         is decided by row existence (a snapshot of the stored ids taken before
@@ -8384,7 +8388,7 @@ class SqliteEngravaCore:
         the on-store path uses (:meth:`_derive_and_persist` →
         :meth:`_persist_derived_child`). Because backfilled children share the
         on-store path's exact content-addressed identity, guarded lifecycle, and
-        ``DERIVED_FROM`` edge, a backfill **converges** with the on-store path:
+        optional ``DERIVED_FROM`` edge, a backfill **converges** with the on-store path:
         its output is byte-identical to what an on-store write would have produced
         for the same content, so backfilled and auto-derived records dedup against
         one another. This convergence holds for producers that respect the
@@ -8409,7 +8413,7 @@ class SqliteEngravaCore:
         guard as the on-store path, so a producer's own nested public write
         (including a nested ``derive_existing``) never re-dispatches — depth stays
         at most one — and a ``derive_existing`` invoked from within a derivation is
-        a no-op. A source that is itself a derived record is never re-derived: it
+        a no-op. A source recognised as a derived record is not re-derived: it
         carries an outgoing ``DERIVED_FROM`` edge, or (a child persisted without
         that edge, ``DerivedRecord.attach_provenance_edge=False``) its id equals
         the content address of its own content. The content-address check costs
@@ -8491,7 +8495,7 @@ class SqliteEngravaCore:
         if not isinstance(self._hooks, DerivedRecordProducerProtocol):
             return DeriveResult(thought_id=thought_id)
         producer: DerivedRecordProducerProtocol = self._hooks
-        # A source that is itself a derived record is never re-derived. A derived
+        # A source recognised as a derived record is not re-derived. A derived
         # child's id is the content address of its content (scoped, outside the
         # default scope), which marks one stored without its provenance edge and
         # costs no query; an outgoing DERIVED_FROM edge is the structural marker
@@ -8518,12 +8522,12 @@ class SqliteEngravaCore:
     async def _has_outgoing_derived_edge(self, thought_id: str) -> bool:
         """Return whether *thought_id* is itself a derived record.
 
-        A derived child is linked to its source by an outgoing ``DERIVED_FROM``
-        edge (derived → source), so an outgoing edge of that type is the
-        structural marker that a thought was produced by the derived-records seam.
-        The explicit backfill entry point consults this to skip a source that is
-        itself a derived record. The query is index-backed (``idx_edge_type_from``)
-        and short-circuits on the first match.
+        A derived child whose record asks for it is linked to its source by an
+        outgoing ``DERIVED_FROM`` edge (derived -> source), so an outgoing edge of
+        that type is the structural marker that a thought was produced by the
+        derived-records seam. The explicit backfill entry point consults this to
+        skip a source that is itself a derived record. The query is index-backed
+        (``idx_edge_type_from``) and short-circuits on the first match.
 
         Args:
             thought_id: The candidate source thought id.
@@ -8663,9 +8667,9 @@ class SqliteEngravaCore:
         :meth:`store_embedding`); when a unit's own unwind cannot be trusted it
         quarantines the connection and re-raises the child's original error. Seeing
         the connection quarantined after a child failure means every later write
-        would fail fast anyway, so the remaining children are never attempted and
-        the original error always propagates — logged first under ``"log"``, since
-        that policy would otherwise swallow it.
+        that reaches the database would fail fast anyway, so the remaining children
+        are never attempted and the original error always propagates -- logged first
+        under ``"log"``, since that policy would otherwise swallow it.
 
         Args:
             producer: The derived-record producer capability.
@@ -8835,10 +8839,10 @@ class SqliteEngravaCore:
         colliding with an existing row is reused, not re-inserted.
 
         Enrichment (embedding + edge) is completion-driven, not insert-driven:
-        the embedding is generated whenever the persisted row has none yet, and
+        the embedding is generated only when the persisted row has none yet, and
         the edge insert is conflict-safe. So a re-run over a child that committed
         but never got enriched — e.g. a crash or cancellation between the child's
-        commit and its post-commit embedding/edge — completes the enrichment
+        commit and its post-commit embedding/edge -- can complete the enrichment
         idempotently -- recoverability, not atomic enrichment.
 
         Enrichment always targets the **stored** row's own content, never the
@@ -8848,8 +8852,9 @@ class SqliteEngravaCore:
         the embedding is computed from the re-read stored row — a producer-content
         vector is never attached to a row whose content differs.
 
-        Per-child transaction isolation: a child's **row** commits as its own
-        durable unit; its enrichment (embedding, ``DERIVED_FROM`` edge) completes
+        Per-child transaction isolation: outside a caller's open transaction, a
+        child's **row** commits as its own durable unit; its enrichment
+        (any embedding, and the ``DERIVED_FROM`` edge if the record asks for it) completes
         afterward, so a child may be durably present yet not-yet-enriched — a
         recoverable partial state, not atomic enrichment. Core attempts to roll a
         failed step back to its own savepoint unit while that savepoint exists, in
@@ -9285,25 +9290,23 @@ class SqliteEngravaCore:
         again, so a second run with a working provider has nothing to do.
 
         **Which thoughts.** Every thought that owns no ``embedding`` row with
-        ``owner_type = 'THOUGHT'``, except a REFLECTION that dreaming wrote (its
-        ``source_type`` is ``DREAMING``, or it has an outgoing
-        ``CONSOLIDATED_FROM`` edge): dreaming stores that thought's vector as a
-        centroid of its members and owns recomputing it. A REFLECTION a caller
-        made, and a thought created with ``auto_embed=False``, are embedded
-        like any other. Candidates are read a page at a time, oldest
-        ``created_at`` first, never as a whole table; each page scans the
-        thought table, since ``created_at`` has no index.
+        ``owner_type = 'THOUGHT'``, except a REFLECTION whose ``source_type`` is
+        ``DREAMING`` or that has an outgoing
+        ``CONSOLIDATED_FROM`` edge). Any other REFLECTION, and a thought created
+        with ``auto_embed=False``, are embedded like any other. Candidates are
+        read a page at a time, oldest ``created_at`` first, never as a whole
+        table; each page scans the thought table, since ``created_at`` has no
+        index.
 
         **How.** The text of each thought is built as auto-embed builds it, each
-        batch is embedded through the document-role route (so the vectors equal
-        the ones auto-embed stores), and each vector is stored through
-        :meth:`store_embedding`: the model identity lock, the width check and
-        the vector index apply to it as to any stored vector. The provider is
-        called without the write lock held; the lock is taken for each
-        thought's check-and-store only. Immediately before storing, the
-        thought's text is read again, as auto-embed does: a thought edited or
-        deleted since the read, or one that has gained a vector since, is
-        skipped and stores nothing (it appears in neither ``embedded`` nor
+        batch is embedded through the document-role route, and each vector is
+        stored through :meth:`store_embedding`: the model identity lock, the
+        width check and the vector index apply to it as to any stored vector.
+        Backfill itself takes the write lock only for each thought's
+        check-and-store. Immediately before storing, the
+        thought is read again, as auto-embed does: one that is missing, is no longer
+        eligible, has a vector, or differs in essence or content from the batch's
+        read is skipped and stores nothing (the skip adds nothing to ``embedded`` or
         ``failed``). With journaling on, a stored vector journals as
         :meth:`store_embedding` does, which is not at all.
 
@@ -9360,8 +9363,8 @@ class SqliteEngravaCore:
             0
 
         """
-        # Write-lock classification: the provider call runs outside
-        # _write_lock; each thought's re-read and store runs under it.
+        # Write-lock classification: backfill calls the provider before taking
+        # _write_lock itself; each thought's re-read and store runs under it.
         batch_size = require_positive_int(batch_size, "batch_size")
         max_attempts = None if limit is None else require_nonneg_int(limit, "limit")
         provider = self._embedding_provider
@@ -9991,7 +9994,8 @@ class SqliteEngravaCore:
         The caller-held half of optimistic concurrency: keep the token, and pass
         it back as ``expected_revision`` to a later write on this thought. The
         write is then refused with :class:`~engrava.domain.exceptions.StaleDataError`
-        if the thought changed in between, instead of only guarding the window
+        if the thought's ``revision`` moved in between (a confirmation or a
+        recorded access does not move it), instead of only guarding the window
         inside one call.
 
         Behaves like :meth:`get_thought` in every other respect: it buffers an
@@ -10189,8 +10193,9 @@ class SqliteEngravaCore:
         **A token held across calls (opt-in).** ``expected_revision`` takes the
         token a :meth:`get_thought_versioned` read returned. The update is then
         refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
-        thought changed since that read, or if ``engrava restore`` ran on the
-        database since then, whatever the call itself would have done. The
+        thought's ``revision`` moved since that read, or if ``engrava restore``
+        completed on the database since then, whatever the call itself would have
+        done. The
         order of refusals is fixed: the engine-owned fields, then a token that
         cannot belong to this call
         (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
@@ -10396,8 +10401,9 @@ class SqliteEngravaCore:
 
         **A token held across calls (opt-in).** With ``expected_revision`` the
         restore is refused with
-        :class:`~engrava.domain.exceptions.StaleDataError` if the thought
-        changed (or ``engrava restore`` ran) since the token was read. The check
+        :class:`~engrava.domain.exceptions.StaleDataError` if the thought's
+        ``revision`` moved (or ``engrava restore`` completed) since the token was read.
+        The check
         follows the argument checks and comes before the ``ARCHIVED`` check, so
         a thought that is no longer archived because it changed reports
         ``StaleDataError``, not
@@ -10465,9 +10471,9 @@ class SqliteEngravaCore:
 
         **A token held across calls (opt-in).** With ``expected_revision`` the
         call is refused with
-        :class:`~engrava.domain.exceptions.StaleDataError` if the thought
-        changed (or ``engrava restore`` ran) since the token was read. The
-        token is checked at this method's first read, before the interval
+        :class:`~engrava.domain.exceptions.StaleDataError` if the thought's
+        ``revision`` moved (or ``engrava restore`` completed) since the token was
+        read. The token is checked at this method's first read, before the interval
         ordering, which depends on the stored row, and is then forwarded to
         :meth:`update_thought`, whose own check and epoch-atomic guard catch a
         change between the two reads and the write. The malformed-token and
@@ -10581,9 +10587,9 @@ class SqliteEngravaCore:
                 ``None`` (the default) means now.
             expected_revision: Keyword-only. A token from
                 :meth:`get_thought_versioned` for the predecessor. The call is
-                refused if the predecessor changed (or ``engrava restore`` ran)
-                since the token was read. ``None`` (the default) skips the
-                check.
+                refused if the predecessor's ``revision`` moved (or ``engrava
+                restore`` completed) since the token was read. ``None`` (the
+                default) skips the check.
 
         Returns:
             A frozen :class:`~engrava.domain.models.supersession.SupersessionResult`
@@ -10831,15 +10837,17 @@ class SqliteEngravaCore:
                 ``ValidTime.within`` or ``ValidTime.between`` and meaning what the
                 MindQL predicate of that name means. ``None`` leaves the result
                 unchanged. Applied in the ``WHERE`` clause, before
-                ``ORDER BY``/``LIMIT``/``OFFSET``, so every page is full and
-                ``count_thoughts(valid_time=...)`` equals the rows over all pages.
+                ``ORDER BY``/``LIMIT``/``OFFSET``, so on an unchanged, decodable
+                result ``count_thoughts(valid_time=...)`` equals the
+                rows over all pages.
             order_by: What the listing is ordered by, newest first.
                 ``"updated_cycle"`` (the default) orders by the cognitive
                 cycle of the last update; ``"updated_at"`` and ``"created_at"``
                 order by wall time. Every order ends with ``thought_id``
                 descending, so rows that tie on the order key come back in a
                 fixed order and consecutive ``limit``/``offset`` pages
-                partition the filtered set with no gap or overlap. A row whose
+                partition the filtered set with no gap or overlap while its rows
+                and their order do not change between them. A row whose
                 ``updated_at`` or ``created_at`` is ``NULL`` (a legacy row)
                 sorts after every row that has one. The default
                 ``updated_cycle`` order is read through an index that holds
@@ -10995,8 +11003,8 @@ class SqliteEngravaCore:
                 :class:`~engrava.domain.models.filters.MetadataFilter` — the
                 same metadata predicate ``list_thoughts(filters=...)`` takes.
                 ``None`` (or an empty filter) leaves the count unchanged, so
-                ``count_thoughts(filters=f, ...)`` always equals the total
-                number of matching rows across every page
+                ``count_thoughts(filters=f, ...)`` equals, on an unchanged,
+                decodable result, the total number of matching rows across every page
                 ``list_thoughts(filters=f, ...)`` would return under the same
                 filter, not just one page's length. Only ``filters``,
                 ``valid_time``, ``visibility`` and ``exclude_visibility`` are
@@ -11005,8 +11013,9 @@ class SqliteEngravaCore:
                 is out of scope.
             valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
                 the same valid-time predicate ``list_thoughts(valid_time=...)``
-                takes, so the count equals the rows over every page of that
-                listing. ``None`` leaves the count unchanged.
+                takes, so on an unchanged, decodable result the count equals the
+                rows over every page of that listing. ``None`` leaves the count
+                unchanged.
 
         Returns:
             Number of thoughts matching the filters.
@@ -11549,9 +11558,9 @@ class SqliteEngravaCore:
         **A token held across calls (opt-in).** ``expected_revision`` takes the
         token a :meth:`get_edge_versioned` read returned. The update is then
         refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
-        edge changed since that read, or if ``engrava restore`` ran on the
-        database since then, whatever the call itself would have done. The
-        order of refusals is fixed, as in :meth:`update_thought`: the
+        edge's ``revision`` moved since that read, or if ``engrava restore`` completed
+        on the database since then, whatever the call itself would have done.
+        The order of refusals is fixed, as in :meth:`update_thought`: the
         engine-owned fields, then a token that cannot belong to this call
         (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
         an absent edge (``EdgeNotFoundError``, as without a token), then a stale
@@ -11915,14 +11924,14 @@ class SqliteEngravaCore:
 
         **A token held across calls (opt-in).** With ``expected_revision`` the
         call is refused with
-        :class:`~engrava.domain.exceptions.StaleDataError` if the edge changed
-        (or ``engrava restore`` ran) since the token was read. The token is
-        checked at this method's first read, before the interval ordering,
-        which depends on the stored row, and is then forwarded to
-        :meth:`update_edge`, whose own check and epoch-atomic guard catch a
-        change between the two reads and the write. The malformed-token and
-        malformed-``valid_until`` refusals are argument checks and come first,
-        in that order.
+        :class:`~engrava.domain.exceptions.StaleDataError` if the edge's
+        ``revision`` moved (or ``engrava restore`` completed) since the token was
+        read. The token is checked at this method's first read, before the
+        interval ordering, which depends on the stored row, and is then
+        forwarded to :meth:`update_edge`, whose own check and epoch-atomic guard
+        catch a change between the two reads and the write. The malformed-token
+        and malformed-``valid_until`` refusals are argument checks and come
+        first, in that order.
 
         Args:
             edge_id: UUID of the edge to invalidate.
@@ -11969,8 +11978,8 @@ class SqliteEngravaCore:
         token, and pass it back as ``expected_revision`` to a later
         :meth:`update_edge` or :meth:`invalidate_edge` on this edge. The write
         is then refused with :class:`~engrava.domain.exceptions.StaleDataError`
-        if the edge changed in between. See :meth:`get_thought_versioned` for
-        what the token is.
+        if the edge's ``revision`` moved in between. See
+        :meth:`get_thought_versioned` for what the token is.
 
         This reads one edge by id; ``get_edges`` and ``list_edges`` return
         lists. Like them it runs no retrieval hook and
@@ -12449,7 +12458,8 @@ class SqliteEngravaCore:
         Returns:
             List of matching edge records, ordered by ``created_cycle`` DESC,
             then ``edge_id`` DESC (so consecutive pages partition the
-            filtered set with no gap or overlap).
+            filtered set with no gap or overlap while it does not change
+            between them).
 
         Raises:
             TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
@@ -13014,8 +13024,7 @@ class SqliteEngravaCore:
         one scope (``metadata["scope"]``; absent is the default scope), and a
         member that has since moved to another scope no longer feeds its
         centroid, whatever vector it now holds. When no member is left in scope
-        the centroid stays as it is, and the orphan sweep retires the REFLECTION
-        at its next run.
+        the centroid stays as it is.
 
         **Same asynchronous-completion shape as the auto-embed above, closed
         differently.** Like :meth:`_auto_embed_thought`, this runs outside
@@ -15874,10 +15883,10 @@ class SqliteEngravaCore:
         **A token held across calls (opt-in).** ``expected_revision`` takes the
         token a :meth:`get_action_versioned` read returned. The update is then
         refused with :class:`~engrava.domain.exceptions.StaleDataError` if the
-        action changed since that read, or if ``engrava restore`` ran on the
-        database since then, whatever the call itself would have done. The
-        order of refusals is fixed, as in :meth:`update_thought`: a token that
-        cannot belong to this call
+        action's ``revision`` moved since that read, or if ``engrava restore``
+        completed on the database since then, whatever the call itself would have
+        done. The order of refusals is fixed, as in :meth:`update_thought`: a
+        token that cannot belong to this call
         (:class:`~engrava.domain.exceptions.InvalidRevisionTokenError`), then
         an absent action (``ActionNotFoundError``, as without a token), then a
         stale token (compared right after the row is read), and only then the
@@ -16185,8 +16194,8 @@ class SqliteEngravaCore:
         The caller-held half of optimistic concurrency, for actions: keep the
         token, and pass it back as ``expected_revision`` to a later
         :meth:`update_action` on this action. The write is then refused with
-        :class:`~engrava.domain.exceptions.StaleDataError` if the action changed
-        in between, an update that changes nothing included. See
+        :class:`~engrava.domain.exceptions.StaleDataError` if the action's
+        ``revision`` moved in between, an update that changes nothing included. See
         :meth:`get_thought_versioned` for what the token is.
 
         This reads one action by id; :meth:`get_actions` returns the list
@@ -17052,7 +17061,7 @@ def _validate_thought_scope(metadata: dict[str, MetadataValue]) -> None:
     ``^[a-z0-9][a-z0-9_.:-]{0,63}$``; an absent key and ``null`` are the default
     scope. Run next to :func:`_validate_metadata` by every API write of thought
     metadata. Never run on edge metadata (an edge has no scope), and never on a
-    whole-store copy, which restores rows verbatim.
+    whole-store copy, which restores each row's scope as the snapshot holds it.
 
     Args:
         metadata: The thought metadata, already shape-checked by

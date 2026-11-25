@@ -8,8 +8,9 @@ the pragmas, the wiring, the migration and the failure cleanup are not a second
 copy.
 
 :func:`open_read_only` opens the same file read-only at the SQLite level: a
-``mode=ro`` connection that never switches the journal mode, migrates, creates a
-file or writes, and yields a :class:`~engrava.infrastructure.read_only_store.ReadOnlyEngrava`.
+``mode=ro`` connection that never switches the journal mode, migrates, creates the
+database file or writes database content, and yields a
+:class:`~engrava.infrastructure.read_only_store.ReadOnlyEngrava`.
 
 Both openers are context managers only, with no awaited form: the store is
 closed when the block ends, and the exit rules are the store's own (a failure of
@@ -227,11 +228,11 @@ async def open_read_only(
 
     The connection is a SQLite ``mode=ro`` connection, so SQLite itself refuses
     a write. The open never switches the journal mode, never calls
-    ``ensure_schema()`` or an extension migration, never creates a file, and
-    never writes the database's content. SQLite's own sidecar files (``-shm``
-    and ``-wal``) may be created beside a WAL database in a writable directory:
-    that is SQLite's locking, not a content write. Reads stage no access-count
-    write, and every write method on the yielded view raises
+    ``ensure_schema()`` or an extension migration, never creates the database
+    file, and never writes the database's content. SQLite's own sidecar files
+    (``-shm`` and ``-wal``) may be created beside a WAL database in a writable
+    directory: that is SQLite's locking, not a content write. Reads stage no
+    access-count write, and every write method on the yielded view raises
     :class:`~engrava.domain.exceptions.ReadOnlyViolationError`.
 
     With ``vector_backend`` set to ``sqlite-vec``, the store binds the database's

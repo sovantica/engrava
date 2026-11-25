@@ -4,8 +4,8 @@ A read made with ``get_thought_versioned``, ``get_edge_versioned`` or
 ``get_action_versioned`` returns the record together with a
 :data:`RevisionToken`. The caller keeps the token, and a later write passes it
 back as ``expected_revision``: the engine then refuses the write with
-:class:`~engrava.domain.exceptions.StaleDataError` if the row changed in
-between. The token is not a field of any domain model, so a record's
+:class:`~engrava.domain.exceptions.StaleDataError` if the row's ``revision``
+moved in between. The token is not a field of any domain model, so a record's
 ``model_dump()``, equality, hooks and serialization are the same with or
 without one.
 """

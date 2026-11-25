@@ -74,7 +74,8 @@ class _PartitionRun:
         scores: Promotion score of every candidate.
         skipped_gate_count: Candidates that failed a gate.
         promotion_capped: Whether promotion stopped at the P1 promotion budget.
-        p1_fraction_after: The partition's P1 fraction after the pass.
+        p1_fraction_after: The partition's P1 fraction after the pass's
+            promotions, over its unexpired thoughts counted before them.
         active_signal_weights: Redistributed signal weights over the partition.
         flat_signals: Configured signals found inactive in the partition.
         edges_created: Dream edges created for the partition's promotions.
@@ -322,9 +323,9 @@ class DreamingExtension:
         materialises new REFLECTION thoughts from qualifying clusters, when
         ``config.gates.enable_reflections``; and — unconditionally, gated by
         neither of those two flags nor by Memory Hygiene — sweeps orphaned
-        REFLECTIONs, flipping any whose entire ``CONSOLIDATED_FROM`` source
-        set has left ``ACTIVE`` from ``ACTIVE`` to ``ARCHIVED``. The sweep is
-        this method's only data-archiving step.
+        REFLECTIONs, flipping any unprotected one whose entire
+        ``CONSOLIDATED_FROM`` source set has left ``ACTIVE`` from ``ACTIVE`` to
+        ``ARCHIVED``. The sweep is this method's only data-archiving step.
 
         Args:
             store: A store implementing the Dreaming capability protocol.

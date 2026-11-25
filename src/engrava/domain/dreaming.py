@@ -96,8 +96,9 @@ class PartitionOutcome:
         promoted_ids: Thought IDs promoted in this partition.
         promotion_capped: Whether promotion in this partition stopped at the
             P1 promotion budget.
-        p1_fraction_after: Fraction of this partition's thoughts at P1 after
-            the run.
+        p1_fraction_after: Fraction at P1 after the run's promotions, over
+            the partition's unexpired thoughts counted before them
+            (REFLECTIONs the run creates are not counted).
         active_signal_weights: Effective per-signal weights over this
             partition's candidates, after inactive signal redistribution.
         flat_signals: Sorted names of configured signals that were inactive
@@ -139,7 +140,9 @@ class ConsolidationResult:
             clusters during this run.
         promotion_capped: Whether promotion stopped at the P1 promotion budget in
             any partition.
-        p1_fraction_after: Fraction of the whole store at P1 after this run.
+        p1_fraction_after: Fraction at P1 after this run's promotions, over
+            the store's unexpired thoughts counted when the run began
+            (REFLECTIONs the run creates are not counted).
         orphans_retired: Number of orphaned reflections retired this run.
         active_signal_weights: Effective per-signal weights after inactive
             signal redistribution. The partition's own when exactly one

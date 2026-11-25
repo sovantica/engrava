@@ -97,10 +97,10 @@ class EmbeddingBackfillResult:
         failed: For each thought the run tried and could not embed, its ID
             mapped to the name of the error's class. A provider failure fails
             every thought of that batch; a store refusal (for example a vector
-            of the wrong width) fails that thought only. A thought that was
-            edited or deleted while its batch was in flight, or that gained a
-            vector from another writer, is skipped: it appears in neither
-            ``embedded`` nor ``failed``. Only a failed provider call or store
+            of the wrong width) fails that thought only. A thought that, when
+            rechecked before its store, is missing, is no longer eligible, has a vector or
+            differs in essence or content from the batch's read is skipped, which adds nothing to
+            ``embedded`` or ``failed``. Only a failed provider call or store
             call is recorded here; a damaged record, a quarantined connection
             the store call meets and an error outside those two calls end the
             run instead.

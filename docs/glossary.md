@@ -59,8 +59,8 @@ The periodic, off-the-hot-path consolidation process you invoke with
 corresponding gates, thresholds, caps, embeddings, and feature settings
 permit, may **promote** important ones, link related ones with edges, and
 cluster them into reflections. The default scoring signals make no LLM
-calls, and reflection content is built by a deterministic structural
-function, but a custom signal you register (`DreamingExtension`'s
+calls, and reflection content is built by a structural function, but a custom
+signal you register (`DreamingExtension`'s
 `custom_signals`) runs whatever code it contains, including a call to an
 LLM. See [Dreaming](dreaming.md).
 

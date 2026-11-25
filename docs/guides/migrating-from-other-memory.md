@@ -182,8 +182,9 @@ So the import dispatches no derivation at all: not for the rows it inserts, and
 not for the ones it collapses. Run `derive_existing(thought_id)` over the
 imported sources once the
 import block has exited: it attaches the same `DERIVED_FROM` edge back to the
-source. See `derive_existing` for what else it guarantees about a backfilled
-record, and under which conditions.
+source where the record asks for one (`attach_provenance_edge`). See
+`derive_existing` for what else it guarantees about a backfilled record, and
+under which conditions.
 
 ```python
 async def bulk_import_and_derive(store, items: list[dict[str, str]]) -> int:

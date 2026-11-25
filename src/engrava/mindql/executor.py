@@ -182,10 +182,11 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
 # than the caller's object (see :func:`_guard_table`).
 _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
 
-# Each table's primary-key column. A FIND ends its ORDER BY with this column,
-# descending unless _TIEBREAK_FOLLOWS says otherwise, so that rows tied on every
-# sort key still come back in a fixed order and consecutive LIMIT/OFFSET pages
-# partition the result. Every value must also be in the table's column allowlist.
+# Each table's primary-key column. A FIND ends its ORDER BY with this column (unless
+# the query names it already), descending unless _TIEBREAK_FOLLOWS says otherwise,
+# so that rows tied on every sort key still come back in a fixed order and
+# consecutive LIMIT/OFFSET pages partition a result that does not change between
+# them. Every value must also be in the table's column allowlist.
 _ID_COLUMNS: dict[str, str] = {
     "thought": "thought_id",
     "edge": "edge_id",
@@ -1047,7 +1048,7 @@ class MindQLExecutor:
         otherwise :data:`DEFAULT_FIND_LIMIT` so an unqualified FIND cannot run
         an unbounded scan. When an OFFSET is present without an explicit LIMIT,
         the default cap is applied as the LIMIT (SQLite requires a LIMIT for
-        OFFSET). ORDER BY is emitted before LIMIT/OFFSET and always ends with
+        OFFSET). ORDER BY is emitted before LIMIT/OFFSET and always includes
         the table's id column (see :meth:`_build_order_by`).
 
         Both bounds are interpolated rather than bound as parameters, so each
@@ -1110,7 +1111,7 @@ class MindQLExecutor:
             query: Parsed FIND query.
 
         Returns:
-            The ``" ORDER BY ..."`` fragment; it always ends with the table's
+            The ``" ORDER BY ..."`` fragment; it always includes the table's
             id column.
 
         Raises:

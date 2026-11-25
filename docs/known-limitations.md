@@ -32,7 +32,7 @@ level that holds an escaped NUL character is read as the shorter key there.
 ## Dreaming / consolidation: mechanism, not a proven retrieval lift
 
 The built-in `DreamingExtension`'s default signals make no LLM calls, and
-reflection content is built by a deterministic structural function; a custom
+reflection content is built by a structural function; a custom
 signal registered via `custom_signals` runs whatever code it contains,
 including a call to an LLM. Consolidation is: scoring, and, conditional on
 gates, thresholds, and caps, promotion to priority boost, association edges,
@@ -247,8 +247,9 @@ one call and a write in a later one are covered by none of this unless you opt
 in: for a thought, an edge or an action, a revision token from
 `get_thought_versioned()`, `get_edge_versioned()` or `get_action_versioned()`,
 passed back as `expected_revision`, makes the later write raise `StaleDataError`
-if the row changed in between. The calls without it behave as described above, and
-the token does not make a second writer on one file a supported topology. See
+if the row's `revision` moved in between. The calls without it behave as
+described above, and the token does not make a second writer on one file a
+supported topology. See
 [Optimistic concurrency](concurrency.md#optimistic-concurrency-and-staledataerror)
 for the full contract.
 
@@ -434,10 +435,10 @@ on stderr that the schema is behind rather than staying silent about it.
 ## A damaged stored record stops what reads or writes it
 
 A thought or edge whose `metadata_json` or `provenance` SQLite accepts but Engrava cannot turn into its record (invalid
-UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) comes only from a
-hand-edited or damaged file. Until it is repaired, it stops every read that hydrates it (`get_thought()`, a
-`list_thoughts()` page that holds it, `get_edges()`, `list_edges()`, the commands built on them) and every write that
-reads it to change it, other than a repair and the exceptions in
+UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) can come from a
+hand-edited or damaged file, or from a restored snapshot. Until it is repaired, it stops every read that hydrates it
+(`get_thought()`, a `list_thoughts()` page that holds it, `get_edges()`, `list_edges()`, the commands built on them)
+and every write that reads it to change it, other than a repair and the exceptions in
 [A damaged stored record](error-handling.md#a-damaged-stored-record), each with a `CorruptRecordError` naming the record. That includes expiry cleanup,
 hygiene, `confirm_thought()`, `supersede_thought()` and `engrava gc` (for its eligible thoughts; `--dry-run` does not check), which refuse the whole batch they would have
 written the record in. `count_thoughts()`, `engrava info` and search scoring do not hydrate and keep working.

@@ -74,8 +74,8 @@ top result for the shipped query is `My favorite color is teal.`.
 Dreaming is engrava's offline consolidation step. Between
 interactions the engine reviews the thoughts that have proven
 durable (confirmed and revisited over time) and groups related
-memories into **REFLECTION** nodes: deterministic, structural
-summaries that record which observations were grouped and the
+memories into **REFLECTION** nodes: structural summaries that record which
+observations were grouped and the
 keywords distilled from them. It uses no language model and
 touches no network. Dreaming is deliberately conservative: a
 brand-new store of one-off facts has nothing to consolidate yet;

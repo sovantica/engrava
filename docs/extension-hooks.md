@@ -88,8 +88,8 @@ async def derive_records(
 Derivation is **source-first, per-child, deferred, and non-atomic**. For each
 returned record, in producer order, core runs the same lifecycle an ordinary
 thought gets: insert, commit, auto-embed, then (if requested) attach the single
-`DERIVED_FROM` provenance edge (from derived to source). A child's **row** commits as
-its own durable unit; its enrichment (embedding, edge) completes afterward, so a
+`DERIVED_FROM` provenance edge (from derived to source). Outside a caller's open transaction, a
+child's **row** commits as its own durable unit; its enrichment (embedding, edge) completes afterward, so a
 child can be durably present yet not-yet-enriched: a recoverable partial state,
 not atomic enrichment. A crash mid-family leaves a **partial but regenerable**
 result, recovered by re-running derivation (deterministic content-hash ids make a
@@ -97,7 +97,7 @@ re-run idempotent: existing children/edges are reused, missing ones filled).
 
 The `DERIVED_FROM` edge records **content-level** provenance ("this content was
 produced by deriving from the source"), so a child that reuses an existing row
-is linked, not duplicated.
+is linked (when the record asks for the edge), not duplicated.
 
 **Scope.** A derived child takes its **source's** scope (`metadata["scope"]`; see
 [Memory scopes](concepts.md#memory-scopes)), and its identity includes it. In the default scope the id is the
@@ -130,10 +130,12 @@ Configure the seam with `DeriveGates` (or the `derive:` YAML section):
 | `on_error` | `"log"` | `"log"` records a failure with ordinary logging and continues with the remaining children (a `CorruptRecordError`, or a failure that quarantines the connection, still propagates); `"raise"` re-raises, aborting the rest. |
 | `max_derived_per_source` | `32` | Core reads at most this many + 1 items and rejects an over-cap (or lazy/unbounded) return before any child is written. |
 
-Durability is decoupled from derivation: the source is **always** durable even
-when a producer or a child fails. With `on_error="raise"` the caller may see an
-error *while the source persists* (durability != API success). `CancelledError`
-always propagates, regardless of `on_error`.
+Durability is decoupled from derivation: a source written in its own transaction
+stays durable when a producer or a child fails; inside a caller's
+`suspend_auto_commit()` window, the source belongs to the caller's transaction.
+With `on_error="raise"`
+the caller may see an error *while the source persists* (durability != API
+success). `CancelledError` always propagates, regardless of `on_error`.
 
 ### 1A.4 Example: a deterministic, dependency-free producer
 
@@ -278,7 +280,7 @@ print(result.thought_id, result.created, result.reused, result.skipped)
   ineligible, already-derived source). Raises `DerivedRecordError` if the
   producer's return violates the seam's deterministic contract (over cap, an
   identity collision, or a scope rule, see [1A.2](#1a2-persistence-model)) under `on_error="raise"`.
-- A source that is itself a derived record is never re-derived. A backfill recognises one by an outgoing
+- A source recognised as a derived record is not re-derived. A backfill recognises one by an outgoing
   `DERIVED_FROM` edge, or, for a child stored without its edge (`attach_provenance_edge=False`, which is
   `attach_edges=False` on the shipped producer), because its id is the content address of its own content. The
   second test holds for a child as the seam wrote it: once the child's content is edited its id no longer matches,

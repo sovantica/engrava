@@ -222,7 +222,7 @@ embeddings, action creation, and read-derived access telemetry are outside the
 chain.
 
 Within the entries it does cover, the chain binds **ordering and content**. An entry written by 0.8.0 or later
-(hash format 2) is bound in every column: `sequence_number`, `parent_hash`, `mutation_type`, `target_id`,
+(hash format 2) is bound in every column but the hash itself: `sequence_number`, `parent_hash`, `mutation_type`, `target_id`,
 the stored `delta` text, and also `entry_id` and `created_at`. The preimage is a compact JSON array of a
 format tag, the version and those columns, so it encodes where each field ends: no text can move across a
 field boundary, an absent `target_id` differs from an empty one, and rewriting the stored `delta` to an

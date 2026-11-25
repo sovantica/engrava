@@ -1744,7 +1744,7 @@ class CoreSchemaMigrator:
         """Add three thought indexes, admit ``SUPERSEDES`` and count embedding changes (core-22).
 
         **Thought indexes.** ``list_thoughts`` ends every order with
-        ``thought_id`` descending, and a ``FIND`` ends its own with the id column,
+        ``thought_id`` descending, and the order of a ``FIND`` includes the id column,
         so the single-column ``idx_thought_updated_cycle`` and
         ``idx_thought_type`` left that last key to a sort. A store whose thoughts
         share one cycle, or a type filter on a type that most thoughts have,

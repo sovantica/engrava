@@ -290,9 +290,9 @@ def first_pair_wins(pairs: list[tuple[str, object]]) -> dict[str, object]:
     Pass it as ``object_pairs_hook`` when decoding a stored ``metadata_json``, so
     a hydrated record agrees with every ``json_extract``-based filter and lookup.
     Python's own decoder keeps the **last** value of a repeated key, SQLite the
-    first. Only hand-written SQL can store a repeated key (a Python ``dict`` has
-    none), so a document without one decodes to the same dict as Python's own
-    decoder returns.
+    first. Only hand-written SQL or a restored snapshot can store a repeated key
+    (a Python ``dict`` has none), so a document without one decodes to the same
+    dict as Python's own decoder returns.
 
     Args:
         pairs: The key and value pairs of one object, in document order.
@@ -351,8 +351,8 @@ def scope_key_of_json(
     within its own recursion limit, which no record can hold either. A valid
     document that is not an object has no ``scope`` key, as ``json_extract``
     reads it, so it is the default scope. A document that repeats the ``scope``
-    key (only hand-written SQL can store one) is read as ``json_extract`` reads
-    it: the first one counts.
+    key (only hand-written SQL or a restored snapshot can store one) is read as
+    ``json_extract`` reads it: the first one counts.
 
     This module is pure, so it cannot ask SQLite how deep it reads. The limit
     differs between SQLite releases (2000 levels before 3.42, 1000 since) and a

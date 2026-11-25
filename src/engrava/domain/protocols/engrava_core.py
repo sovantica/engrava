@@ -143,10 +143,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         :meth:`create_thought`.
 
         With ``expected_revision`` the caller asserts that a row holding this
-        content exists and has not changed since the token was read: the call
-        then never inserts, and raises
+        content exists and its ``revision`` has not moved since the token was
+        read: the call then never inserts, and raises
         :class:`~engrava.domain.exceptions.StaleDataError` when no row has this
-        content or the matched row has changed (a no-op included), and
+        content or the matched row's ``revision`` moved (a no-op included), and
         :class:`~engrava.domain.exceptions.InvalidRevisionTokenError` when the
         token names another row.
 
@@ -187,9 +187,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         ``suspend_auto_commit()`` window, a caught failure can still commit the
         batch's already-inserted rows along with the caller's own work — see
         the concrete store's ``bulk_store`` docstring for the full mechanics.
-        The returned list is in input order. When auto-embed is active, all
-        inserted thoughts are embedded in a single batch provider call,
-        producing vectors byte-identical to per-thought embedding.
+        The returned list is in input order. When auto-embed is active, the
+        inserted thoughts, if any, are embedded in a single batch provider call.
 
         Args:
             thoughts: The thoughts to persist, in order (empty list ⇒ ``[]``).
@@ -282,10 +281,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         records carry extra fields accepts them.
 
         With ``expected_revision`` (a token from a versioned read of this
-        thought) the update is also refused if the thought changed since that
-        read. That check follows the argument checks (the engine-owned fields
-        and the token's own validity) and comes before every validation that
-        depends on the stored row.
+        thought) the update is also refused if the thought's ``revision`` moved
+        since that read. That check follows the argument checks (the
+        engine-owned fields and the token's own validity) and comes before every
+        validation that depends on the stored row.
 
         Args:
             thought_id: UUID of the thought to update.
@@ -330,9 +329,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             thought_id: UUID of the archived thought to restore.
             current_cycle: Optional cycle to stamp as the new ``updated_cycle``.
             expected_revision: Keyword-only. A token from a versioned read of
-                this thought. The restore is refused if the thought changed
-                since that read; the check comes before the ``ARCHIVED`` check.
-                ``None`` (the default) skips the check.
+                this thought. The restore is refused if the thought's
+                ``revision`` moved since that read; the check comes before the
+                ``ARCHIVED`` check. ``None`` (the default) skips the check.
 
         Returns:
             The restored thought record (``lifecycle_status`` is ``ACTIVE``).
@@ -374,8 +373,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
                 value (a value without an offset is UTC). ``None`` (the
                 default) means now.
             expected_revision: Keyword-only. A token from a versioned read of
-                the predecessor. The call is refused if it changed since that
-                read. ``None`` (the default) skips the check.
+                the predecessor. The call is refused if its ``revision`` moved
+                since that read. ``None`` (the default) skips the check.
 
         Returns:
             The stored predecessor, the stored successor and the lineage edge.
@@ -418,9 +417,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             thought_id: UUID of the thought to delete.
             expected_revision: Keyword-only. A token from a versioned read of
-                this thought. The delete is refused if the thought changed, or
-                is gone, since that read. ``None`` (the default) skips the
-                check.
+                this thought. The delete is refused if the thought's
+                ``revision`` moved, or it is gone, since that read. ``None``
+                (the default) skips the check.
 
         Returns:
             True if the thought was deleted. False if it was not found (without
@@ -509,10 +508,10 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         with :class:`ValueError`, and nothing is written.
 
         With ``expected_revision`` (a token from a versioned read of this edge)
-        the update is also refused if the edge changed since that read, an
-        update that changes nothing included. That check follows the argument
-        checks (the engine-owned fields and the token's own validity) and comes
-        before every validation that depends on the stored row.
+        the update is also refused if the edge's ``revision`` moved since that
+        read, an update that changes nothing included. That check follows the
+        argument checks (the engine-owned fields and the token's own validity)
+        and comes before every validation that depends on the stored row.
 
         Args:
             edge_id: UUID of the edge to update.
@@ -550,8 +549,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Args:
             edge_id: UUID of the edge to delete.
             expected_revision: Keyword-only. A token from a versioned read of
-                this edge. The delete is refused if the edge changed, or is
-                gone, since that read. ``None`` (the default) skips the check.
+                this edge. The delete is refused if the edge's ``revision``
+                moved, or it is gone, since that read. ``None`` (the default)
+                skips the check.
 
         Returns:
             True if the edge was deleted. False if it was not found (without
@@ -614,9 +614,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         """Advance a stored action's status and/or verification status.
 
         With ``expected_revision`` (a token from a versioned read of this
-        action) the update is also refused if the action changed since that
-        read. That check comes before the no-op short-circuit, so a stale token
-        is refused even for an update that changes nothing.
+        action) the update is also refused if the action's ``revision`` moved
+        since that read. That check comes before the no-op short-circuit, so a
+        stale token is refused even for an update that changes nothing.
 
         Args:
             action_id: UUID of the action to update.
@@ -650,7 +650,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         configured producer capability and persist every returned child through
         the **same** core-owned per-child lifecycle the on-store path uses
         (content-addressed identity, per-child commit, auto-embed, conflict-as-
-        reuse, and the single ``DERIVED_FROM`` provenance edge). It exists so a
+        reuse, and the ``DERIVED_FROM`` provenance edge where the record asks for
+        one). It exists so a
         base built *before* a producer was installed can be enriched
         retroactively, and because backfilled children share the on-store path's
         exact identity they **converge** with it (deduped, idempotent).
@@ -665,8 +666,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
 
         Idempotent by construction: because derived-child identity is content-
         addressed and insertion is conflict-as-reuse, re-running it converges
-        (already-present children are reused, missing ones filled). A source that
-        is itself a derived record is never re-derived (a clean, empty result).
+        (already-present children are reused, missing ones filled). A source
+        recognised as a derived record is not re-derived (a clean, empty result).
 
         Stability: additive public method under the ``X.Y.x`` guarantee — it is a
         write entry point, so it belongs to the writable core, never a read-only

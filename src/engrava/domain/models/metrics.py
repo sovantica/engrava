@@ -59,9 +59,8 @@ class EmbeddingCoverage:
     """How many thoughts that should own a vector do, and which model made them.
 
     A thought is *eligible* when it is expected to own a vector: every thought
-    except a REFLECTION that dreaming wrote (one whose ``source_type`` is
-    ``DREAMING``, or that has an outgoing ``CONSOLIDATED_FROM`` edge), because
-    dreaming stores that thought's vector as a centroid of its members. A
+    except a REFLECTION whose ``source_type`` is ``DREAMING`` or that has an
+    outgoing ``CONSOLIDATED_FROM`` edge. A
     thought is *embedded* when it owns at least one ``embedding`` row with
     ``owner_type = 'THOUGHT'``, however many it owns. Dreaming reflections
     count in neither ``eligible`` nor ``embedded``.

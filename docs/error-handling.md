@@ -15,7 +15,7 @@ Engrava does not make every write idempotent.
 | `ConfigError`, validation `ValueError`, invalid filter/recency/cycle, dimension or prefix mismatch | Rejected at a validation boundary in the usual path | Correct the configuration or arguments | No |
 | `ThoughtNotFoundError`, `ActionNotFoundError`, `SourceThoughtNotFoundError`, `ReferentialIntegrityError` | Required data is absent | Refresh identifiers or create the missing parent deliberately | No |
 | `EdgeNotFoundError` | `update_edge()` or `invalidate_edge()` named an edge id that is not stored; nothing was written. It is also a `ValueError`, so a handler for the bare `ValueError` catches it too | Refresh the edge id (list the thought's edges again) | No |
-| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (a hand-edited or damaged file), or a journal entry has a column `journal.get_entries()` cannot read (`record_kind` is then `"journal_entry"`; `verify_journal()` reports the same row as a failed verification and does not raise). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that reads the row to change it, other than a repair and the exceptions listed under [A damaged stored record](#a-damaged-stored-record), which also says what a call writes before it refuses. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
+| `CorruptRecordError` | A stored thought or edge has a `metadata_json` or `provenance` that SQLite accepts but Engrava cannot turn into its record (for example a hand-edited or damaged file, or a restored snapshot), or a journal entry has a column `journal.get_entries()` cannot read (`record_kind` is then `"journal_entry"`; `verify_journal()` reports the same row as a failed verification and does not raise). It names `record_kind`, `record_id`, `columns` and `cause_types`, never the stored text. Every read that hydrates the row raises it, and so does every write that reads the row to change it, other than a repair and the exceptions listed under [A damaged stored record](#a-damaged-stored-record), which also says what a call writes before it refuses. `repair_blocked` is `True` only when the repair itself would fail inside SQLite | Find the record, then replace the damage or delete it (see [A damaged stored record](#a-damaged-stored-record)); with `repair_blocked`, follow the recovery there | No, not until it is repaired |
 | `DuplicateEdgeError` | The requested directed, typed relationship already exists | Treat the write as idempotent success or choose a different direction/type | No |
 | `InvalidTransitionError`, `ReadOnlyViolationError` | Requested operation is not allowed in the current state/view | Change the requested transition or use a writable capability | No |
 | `ReadOnlyOpenError` | `open_read_only()` refused the open: the database file does not exist (a read-only open never creates one), or the database is in WAL mode in a directory this process cannot write with no writer holding it open, so SQLite cannot create the `-shm` file a reader needs; nothing was written | Create the database first, or make the directory writable, open it while the writing application holds it open, or switch it to the rollback journal; the message names the cause | No, not until the cause is fixed |
@@ -23,7 +23,7 @@ Engrava does not make every write idempotent.
 | `InvalidRevisionTokenError` | An `expected_revision` token cannot belong to the call: it is malformed, has an unknown version prefix, or was issued for another entity type or another id; rejected before anything was read or written (in `upsert_by_hash()`, after the content-hash probe, with nothing written) | Pass the unchanged token a versioned read of the same entity returned | No |
 | `MalformedRestoreEpochError` | The database's stored restore epoch (the `restore_epoch` row of `_metadata`) is not a non-negative integer. Raised by `get_thought_versioned()`, `get_edge_versioned()` and `get_action_versioned()` and, with `expected_revision`, by the four thought writes, `supersede_thought()` (on the predecessor's token), `update_edge()`, `invalidate_edge()`, `update_action()` and the two deletes, before anything is written (for the two deletes, at their initial read: a value that turns malformed after it raises `StaleDataError`); `engrava restore` reports it as a CLI error (exit `1`) instead. The file is corrupt, not the call | Stop using tokens on this database, correct the row to the highest epoch the database has reached (the message names the key), or restore from a backup | No |
 | `SupersessionError` | `supersede_thought()` refused the call before any write; `reason` names the check (`self_supersession`, `predecessor_superseded`, `predecessor_closed`, `instant_before_start`, `successor_valid_from_mismatch`, `successor_interval_inverted` or `successor_exists`). Nothing was written | Fix the argument or the stored state the reason names: a successor id that is new, an instant inside the predecessor's valid time, a predecessor that has no successor yet. After `predecessor_superseded`, supersede the successor instead | No |
-| `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the thought, edge or action changed, or `engrava restore` ran, since the read that issued it); a conditional delete (`delete_thought()` or `delete_edge()` with `expected_revision`) raises it when the row is gone or has changed, because an absent row is stale there, not `False`; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone; for a delete, decide again whether it is still wanted | No, not without re-reading |
+| `StaleDataError` | The guarded update matched no row: another guarded write bumped the row's `revision` in between, **or deleted the row**; with `expected_revision`, also your token is stale (the row's `revision` moved, or an `engrava restore` into the database completed, since the read that issued it); a conditional delete (`delete_thought()` or `delete_edge()` with `expected_revision`) raises it when the row is gone or its `revision` moved, because an absent row is stale there, not `False`; **nothing** of the rejected update was written | Re-read, recompute the intended change, then issue a new update, and handle the row being gone; for a delete, decide again whether it is still wanted | No, not without re-reading |
 | Remote embedding timeout, network error, `408`, `409`, `425`, `429`, or selected `5xx` | Depends on the operation; a single thought/update may already be committed | Let the provider exhaust its bounded retry policy, then reconcile by thought ID | Not the whole write blindly |
 | SQLite `OperationalError` containing `locked` or `busy` | The operation did not complete successfully; reconcile durable state when the write boundary is ambiguous | Reduce writer contention or increase `busy_timeout`; retry only an operation known to converge | Only with operation-specific proof |
 | `WriteContentionError` | The call could not get the cross-connection write lock, after `busy_timeout` and, for the dedup calls, the store's own bounded retries, and for a `revision`-guarded update the retries of its guarded statement within `busy_timeout` (or, for an opening `ensure_schema()` or `engrava migrate`, the open's 60-second budget, with `operation` naming the step); the failed attempt wrote nothing | Retry the call; if it keeps recurring, remove the contention (see SQLite lock contention below) | Yes, the call itself |
@@ -128,15 +128,15 @@ These failures require a changed request, not backoff:
   bumped the row's `revision` between your read and your write, or the row was
   deleted in that window. The error does not say which, and nothing of the
   rejected update was written. With `expected_revision` it also means your
-  token is stale: the thought, edge or action changed, or `engrava restore` ran
-  on the database, since the versioned read that issued it. A
+  token is stale: the row's `revision` moved, or an `engrava restore` into the database completed
+  since the versioned read that issued it. A
   conditional delete (`delete_thought()` or `delete_edge()` with
-  `expected_revision`) raises it too, when the row is gone or has changed since
-  the read: with a token an absent row is stale, not `False`, and nothing is
-  deleted. A trigger that vetoes such a delete is not stale only while the row
-  is still at the token's revision and the restore epoch is unchanged, because
-  then nothing moved: the call returns `False`, as an unconditional delete
-  does, with the trigger's own writes undone. It is
+  `expected_revision`) raises it too, when the row is gone or its `revision`
+  moved since the read: with a token an absent row is stale, not `False`, and
+  nothing is deleted. A trigger that vetoes such a delete is not stale only
+  while the row is still at the token's revision and the restore epoch is
+  unchanged, because then nothing moved: the call returns `False`, as an
+  unconditional delete does, with the trigger's own writes undone. It is
   recoverable only through a new
   read-modify-write cycle: re-read the record, recompute the change, and do not
   replay stale `changes` without checking the newer record. Do not assume the
@@ -228,12 +228,12 @@ The complete exception surface is listed in the
 
 ## A damaged stored record
 
-Engrava never writes a thought or edge it cannot read back, so a row whose `metadata_json` or `provenance` cannot become
-its record comes from a hand-edited or damaged database file. SQLite accepts such a row; Engrava does not. A payload is
-**damaged** when it is not valid text in the database encoding, is not a JSON object (an array, a number, `null`), holds
-a value a record cannot (a nested array, an integer past Python's digit limit, nesting past the recursion limit, an
-embedded NUL), or, for `provenance`, is not a provenance object. Any other failure on a row (an unknown enum value, a bad
-cycle) is not this error.
+A row whose `metadata_json` or `provenance` cannot become its record can come from a hand-edited or damaged database
+file, or from a restored snapshot (`engrava restore` checks the type of these columns, not their content).
+A payload is **damaged** when it is not valid text in the database encoding, is not a JSON object (an array, a number,
+`null`), holds a value a record cannot (a nested array, an integer past Python's digit limit, nesting past the recursion
+limit, an embedded NUL), or, for `provenance`, is not a provenance object. Any other failure on a row (an unknown enum
+value, a bad cycle) is not this error.
 
 `CorruptRecordError` (a plain `EngravaError`, not a `ValueError`) carries `record_kind` (`"thought"`, `"edge"` or
 `"journal_entry"`), `record_id`, `columns` (the damaged payload columns) and `cause_types` (the type names of the decoding failures, for
@@ -295,15 +295,15 @@ override.
   batches like a standalone `cleanup_expired()`: when it meets a damaged expired record selected for archive or
   deletion, the batch that met it writes
   nothing, the batches committed before it stay, and it logs one WARNING naming the record. An explicit
-  `cleanup_expired()` raises. When the update changed
-  a member's essence or content, the centroid rebind of the REFLECTIONs that summarise it is a unit of the same kind: it
+  `cleanup_expired()` raises. When `update_thought()`
+  re-embeds a member, the centroid rebind of the REFLECTIONs that summarise it is a unit of the same kind: it
   checks every such REFLECTION and each of their members before it replaces a centroid, and when it meets damage
   present at that point it writes no centroid and logs one WARNING naming the record (kind, id, columns, cause
   types). Damage that appears after that check leaves the centroids already
   replaced in place, each a complete effect. The derivation run after
   a `create_thought()` is a unit too: it checks every existing row a derived child would reuse before it writes the
   first child, and a damaged one raises whatever `on_error` says (it is never counted as a skip or a failure in
-  `DeriveResult`), as does a producer that reads a damaged record; the committed source stands.
+  `DeriveResult`), as does a producer that reads a damaged record; a source committed in its own transaction stands.
 - `consolidate()` works one scope partition at a time, and runs promotion, dream edges and reflections of a partition,
   then the orphan sweep and the optional hygiene pass, as separate units. Each reads what it will decode before its
   first write (promotion: the partition's candidate read; the sweep: every REFLECTION and member), so the unit that
@@ -581,9 +581,9 @@ complete deterministic derivation rather than blindly replaying `bulk_store()`.
 
 Automatic derivation runs after a single-record create (`create_thought()`, `get_or_create()`,
 `upsert_by_hash()`, `supersede_thought()`) has run its own write and its `on_store` hook, or, for
-`bulk_store()`, once the batch window has exited. Each derived child's row is
-then committed as its own unit before its embedding and `DERIVED_FROM` edge are
-completed. Re-running `derive_existing(source_id)` reuses deterministic children
+`bulk_store()`, once the batch window has exited. Outside a caller's open transaction, each
+derived child's row is then committed as its own unit before any embedding and, if requested, its
+`DERIVED_FROM` edge are completed. Re-running `derive_existing(source_id)` reuses deterministic children
 and edges and fills missing enrichment, provided the producer obeys the
 deterministic content contract. Core attempts to roll a failed child step (the row and its
 journal entry, the edge and its journal entry, or an embedding attempt) back to its own
@@ -789,7 +789,7 @@ metrics-level signals.
 `ConnectionQuarantinedError` means Engrava could not prove that a rollback or
 unwind it depends on completed, or that the connection's last operation ever
 reported. The old connection may have an indeterminate open transaction, so the
-store revokes all new operations and replaces its internal connection with a
+store revokes database access for new operations and replaces its internal connection with a
 failing proxy. This state never clears. Any of these triggers it:
 
 - the savepoint unwind of a guarded write (`update_thought`,
@@ -815,13 +815,13 @@ failing proxy. This state never clears. Any of these triggers it:
 The call that triggered the quarantine can surface its original error (or a
 cancellation, or a second `KeyboardInterrupt` or `SystemExit`, that outranks
 it); a `close()` whose bound expired raises `ConnectionQuarantinedError` itself. Once quarantine is installed, the next
-newly-admitted public operation raises `ConnectionQuarantinedError`. This
-includes a writer already queued on the failed window's lock: it cannot commit
-that window's abandoned writes. Retirement does not wait for physical close,
-which may fail or remain pending; a concurrent `close()`, on an owned store or on
-one built with the manual constructor, shares that same physical-close task under
-its existing bound. A separately retained caller-owned raw connection is outside
-the core admission guarantee.
+newly-admitted public operation that reaches the database raises
+`ConnectionQuarantinedError`. This includes a writer already queued on the failed
+window's lock: it cannot commit that window's abandoned writes. Retirement does
+not wait for physical close, which may fail or remain pending; a concurrent
+`close()`, on an owned store or on one built with the manual constructor, shares
+that same physical-close task under its existing bound. A separately retained
+caller-owned raw connection is outside the core admission guarantee.
 
 Close the old store, open a new one, and inspect durable state before deciding
 what to repeat:

@@ -5,8 +5,9 @@ A reference consumer of the derived-records extension seam
 that runs purely on the stored text — no model, no network, no external service:
 it splits a stored thought's ``content`` into structural segments and returns one
 record per segment, each asking for a child thought linked back to the source with
-a ``DERIVED_FROM`` edge. Children are content-addressed, so the children stored are
-one per *distinct* segment content (see :class:`StructuralSplitProducer`).
+a ``DERIVED_FROM`` edge (unless ``attach_edges`` is off). Children are
+content-addressed, so the children stored are one per *distinct* segment content
+(see :class:`StructuralSplitProducer`).
 
 Two zero-dependency split modes ship (:class:`SplitMode`):
 
@@ -243,7 +244,7 @@ class StructuralSplitProducer(DefaultEngravaHooks):
         """Split the source content into segments and return one record each.
 
         Args:
-            thought: The committed source thought.
+            thought: The stored source thought.
             ctx: Stable derivation context (unused by this producer).
 
         Returns:

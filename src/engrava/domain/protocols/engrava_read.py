@@ -186,7 +186,8 @@ class EngravaReadProtocol(Protocol):
         access buffering included). The token names the stored row and the
         database's restore epoch; pass it, unchanged, as ``expected_revision``
         to a later write on this thought to have the write refused if the
-        thought changed in between.
+        thought's ``revision`` moved in between (a confirmation or a recorded
+        access does not move it).
 
         Args:
             thought_id: UUID of the thought to retrieve.
@@ -248,8 +249,9 @@ class EngravaReadProtocol(Protocol):
                 ``"updated_cycle"`` (the default), ``"updated_at"`` or
                 ``"created_at"``. Every order ends with ``thought_id``
                 descending, so tied rows come back in a fixed order and
-                ``limit``/``offset`` pages partition the result. An unknown
-                value raises ``ValueError``.
+                ``limit``/``offset`` pages partition the result while it does
+                not change between them. An unknown value raises
+                ``ValueError``.
             limit: Maximum number of results to return.
                 An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``
@@ -404,7 +406,8 @@ class EngravaReadProtocol(Protocol):
         passive ``cycle_provider``; supplying both **explicit** references raises
         ``RecencyModeConflictError``. The recency score reads no host clock: a
         missing ``recency_now`` simply leaves the transaction axis off. Expiry
-        uses ``recency_now`` when it is given; edge validity uses the host clock.
+        uses ``recency_now`` when it is given; edge validity (``valid_until``
+        only) uses the host clock.
 
         Args:
             query_text: Text query for FTS5 keyword search.
@@ -555,8 +558,8 @@ class EngravaReadProtocol(Protocol):
         returns for it (no retrieval hook runs and no access is buffered). The
         token names the stored row and the database's restore epoch; pass it,
         unchanged, as ``expected_revision`` to a later ``update_edge`` or
-        ``invalidate_edge`` on this edge to have the write refused if the edge
-        changed in between.
+        ``invalidate_edge`` on this edge to have the write refused if the
+        edge's ``revision`` moved in between.
 
         Args:
             edge_id: UUID of the edge to retrieve.
@@ -648,7 +651,8 @@ class EngravaReadProtocol(Protocol):
         returns for it (no retrieval hook runs and no access is buffered). The
         token names the stored row and the database's restore epoch; pass it,
         unchanged, as ``expected_revision`` to a later ``update_action`` on this
-        action to have the write refused if the action changed in between.
+        action to have the write refused if the action's ``revision`` moved in
+        between.
 
         Args:
             action_id: UUID of the action to retrieve.

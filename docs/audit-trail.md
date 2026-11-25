@@ -151,7 +151,7 @@ version `2`, and every column of the row but the hash itself, in this order:
 written with `json.dumps(..., ensure_ascii=True, separators=(",", ":"), allow_nan=False)`. `delta` there
 is the exact text stored in the `delta` column (a `json.dumps(delta, sort_keys=True)` object dump), not its
 decoded value, and `target_id` and `parent_hash` are JSON `null` when absent. Every element is a JSON
-string, an integer or `null`, so no two different rows share a preimage: no text can move across a field
+string, an integer or `null`, so different values of the hashed columns give different preimages: no text can move across a field
 boundary, and an absent `target_id` differs from an empty one. The preimage is ASCII whatever the
 database's text encoding is, so the hash of a row is the same in all three.
 `JournalWriter.compute_entry_hash(...)` (a static method) computes it from the stored column values, for
@@ -437,14 +437,15 @@ from that entry's own stored data: there is no secret key, HMAC, signature, or
 external anchor.
 
 **What it protects against (in scope):** the **ordering and content** of the entries still on disk. For an
-entry written by 0.8.0 or later (hash format 2) that is every column of the row, `entry_id` and `created_at`
-included: all of them are in the hash preimage, so none can be changed without breaking the chain unless the
-affected hashes are recomputed. For an entry written before 0.8.0 (hash format 1) it is the five fields of
-that format's preimage, with the limits below.
+entry written by 0.8.0 or later (hash format 2) that is every column of the row but the hash itself,
+`entry_id` and `created_at` included: all of them are in the hash preimage, so none can be changed without
+breaking the chain unless the affected hashes are recomputed. For an entry written before 0.8.0 (hash
+format 1) it is the five fields of that format's preimage, with the limits below.
 
 **Format 2.** The preimage is a compact JSON array of the format tag, the version and every column but the
 hash (see [the schema note](#the-journalentry-schema)). Every element is a JSON string, an integer or
-`null`, so the encoding itself marks where each field ends and no two rows share a preimage. That holds for
+`null`, so the encoding itself marks where each field ends and different values of the hashed columns give
+different preimages. That holds for
 every entry, including one a caller writes through `JournalWriter.append()` directly, and the stored `delta`
 text is hashed as it is stored.
 

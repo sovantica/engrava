@@ -300,7 +300,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "ProvenanceContext",
             "store.create_thought",
         ),
-    ),  # docs/api-reference.md:341
+    ),  # docs/api-reference.md:344
     (
         "docs/api-reference.md",
         "provenance_filter=MetadataFilter",
@@ -309,7 +309,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "MetadataFilter",
             "store.list_thoughts",
         ),
-    ),  # docs/api-reference.md:370
+    ),  # docs/api-reference.md:373
     (
         "docs/api-reference.md",
         "keep up to 2 rows per turn instead of 1",
@@ -319,7 +319,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "VisibilityQueryFilter",
             "store.recall",
         ),
-    ),  # docs/api-reference.md:617
+    ),  # docs/api-reference.md:618
     (
         "docs/api-reference.md",
         "advance the STORED action through its lifecycle",
@@ -331,7 +331,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.update_action",
             "store.update_action",
         ),
-    ),  # docs/api-reference.md:1022
+    ),  # docs/api-reference.md:1023
     (
         "docs/api-reference.md",
         'search_hybrid("query text"',
@@ -339,12 +339,12 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.get_thoughts",
             "store.search_hybrid",
         ),
-    ),  # docs/api-reference.md:1100
+    ),  # docs/api-reference.md:1101
     (
         "docs/api-reference.md",
         'metadata = percept(source_id="user-1"',
         ("percept",),
-    ),  # docs/api-reference.md:1143
+    ),  # docs/api-reference.md:1144
     (
         "docs/api-reference.md",
         "store.execute_mindql",
@@ -376,7 +376,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "class DerivedRecordProducerProtocol(Protocol)",
         (),
     ),  # docs/api-reference.md:1277
-    ("docs/api-reference.md", "async def search_hybrid(", ()),  # docs/api-reference.md:540
+    ("docs/api-reference.md", "async def search_hybrid(", ()),  # docs/api-reference.md:541
     (
         "docs/audit-trail.md",
         "Tampering or corruption detected at sequence",
@@ -415,7 +415,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "DreamingExtension",
             "DreamingGates",
         ),
-    ),  # docs/dreaming.md:166
+    ),  # docs/dreaming.md:167
     (
         "docs/dreaming.md",
         "store.consolidate(current_cycle=1)",
@@ -423,7 +423,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "SqliteEngravaCore.from_config",
             "store.consolidate",
         ),
-    ),  # docs/dreaming.md:215
+    ),  # docs/dreaming.md:216
     (
         "docs/dreaming.md",
         "store.attach_dreaming_extension(ext)",
@@ -431,7 +431,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.attach_dreaming_extension",
             "store.consolidate",
         ),
-    ),  # docs/dreaming.md:192
+    ),  # docs/dreaming.md:193
     (
         "docs/extension-hooks.md",
         "class RecencyBoostHooks",
@@ -439,7 +439,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "SqliteEngravaCore",
             "store.ensure_schema",
         ),
-    ),  # docs/extension-hooks.md:418
+    ),  # docs/extension-hooks.md:430
     ("docs/extensions.md", "def mindql_extension_registry", ()),  # docs/extensions.md:13
     (
         "docs/extensions.md",
@@ -463,7 +463,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "DreamingExtension",
         ),
     ),  # docs/extensions.md:177
-    ("docs/guides/embeddings.md", "query_prefix=", ()),  # docs/guides/embeddings.md:497
+    ("docs/guides/embeddings.md", "query_prefix=", ()),  # docs/guides/embeddings.md:503
     (
         "docs/guides/migrating-from-other-memory.md",
         "async def bulk_import_and_derive",
@@ -473,7 +473,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.derive_existing",
             "store.suspend_auto_commit",
         ),
-    ),  # docs/guides/migrating-from-other-memory.md:189
+    ),  # docs/guides/migrating-from-other-memory.md:190
     (
         "docs/memory-hygiene.md",
         "never auto-archived or auto-GC'd",
@@ -494,9 +494,9 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "MindQLExecutor",
             "MindQLQuery",
         ),
-    ),  # docs/mindql.md:223
-    ("docs/mindql.md", "EXPLAIN FIND thoughts", ()),  # docs/mindql.md:267
-    ("docs/mindql.md", "MindQLParseError as exc", ("parse",)),  # docs/mindql.md:461
+    ),  # docs/mindql.md:224
+    ("docs/mindql.md", "EXPLAIN FIND thoughts", ()),  # docs/mindql.md:268
+    ("docs/mindql.md", "MindQLParseError as exc", ("parse",)),  # docs/mindql.md:462
     (
         "docs/observability.md",
         "print(metrics.thoughts.total)",
@@ -556,7 +556,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "EdgeRecord",
             "store.create_edge",
         ),
-    ),  # docs/api-reference.md:423
+    ),  # docs/api-reference.md:426
     (
         "docs/api-reference.md",
         "consolidated_member_ids(reflection_id)",
@@ -567,7 +567,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.reflections_consolidated_from",
             "store.thought_exists_by_source",
         ),
-    ),  # docs/api-reference.md:451
+    ),  # docs/api-reference.md:454
     (
         "docs/api-reference.md",
         "for record in many_records",
@@ -575,7 +575,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.create_thought",
             "store.suspend_auto_commit",
         ),
-    ),  # docs/api-reference.md:656
+    ),  # docs/api-reference.md:657
     (
         "docs/api-reference.md",
         "Raises ReadOnlyViolationError",
@@ -584,13 +584,13 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "ro.create_thought",
             "ro.get_thought",
         ),
-    ),  # docs/api-reference.md:712
+    ),  # docs/api-reference.md:713
     (
         "docs/api-reference.md",
         '"turn_index": 5',
         ("store.create_thought",),
-    ),  # docs/api-reference.md:831
-    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3500
+    ),  # docs/api-reference.md:832
+    ("docs/upgrade.md", "def dimension(self) -> int:", ()),  # docs/upgrade.md:3509
     (
         "docs/error-handling.md",
         "async def create_with_partial_state",
@@ -598,7 +598,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.create_thought",
             "store.get_thought",
         ),
-    ),  # docs/error-handling.md:445
+    ),  # docs/error-handling.md:455
     (
         "docs/error-handling.md",
         "async def repair_embedding",
@@ -607,7 +607,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.get_thought",
             "store.store_embedding",
         ),
-    ),  # docs/error-handling.md:465
+    ),  # docs/error-handling.md:475
     (
         "docs/error-handling.md",
         "async def store_atomically",
@@ -617,7 +617,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.create_thought",
             "store.suspend_auto_commit",
         ),
-    ),  # docs/error-handling.md:600
+    ),  # docs/error-handling.md:616
     (
         "docs/extension-hooks.md",
         "-> Sequence[DerivedRecord]: ...",
@@ -627,7 +627,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "docs/extension-hooks.md",
         "store.derive_existing(thought_id)",
         ("store.derive_existing",),
-    ),  # docs/extension-hooks.md:251
+    ),  # docs/extension-hooks.md:257
     ("docs/audit-trail.md", 'target_id="thought-001"', ()),  # docs/audit-trail.md:235
     (
         "docs/concurrency.md",
@@ -636,17 +636,17 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.get_thought",
             "store.update_thought",
         ),
-    ),  # docs/concurrency.md:420
+    ),  # docs/concurrency.md:421
     (
         "docs/concurrency.md",
         "write_lock_acquire_timeout_seconds=900",
         (),
-    ),  # docs/concurrency.md:394
+    ),  # docs/concurrency.md:395
     (
         "docs/extension-hooks.md",
         "RECENT_COMMAND = MindQLExtension",
         ("MindQLExtension",),
-    ),  # docs/extension-hooks.md:469
+    ),  # docs/extension-hooks.md:481
     (
         "docs/extension-hooks.md",
         'extensions={"RECENT": RECENT_COMMAND}',
@@ -654,12 +654,12 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "MindQLExecutor",
             "parse",
         ),
-    ),  # docs/extension-hooks.md:501
+    ),  # docs/extension-hooks.md:513
     (
         "docs/extension-hooks.md",
         "def test_my_hooks_satisfy_protocol",
         (),
-    ),  # docs/extension-hooks.md:519
+    ),  # docs/extension-hooks.md:531
     (
         "docs/extensions.md",
         'executor = MindQLExecutor(conn, extensions={"STATS": STATS_COMMAND})',
@@ -719,7 +719,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "docs/guides/embeddings.md",
         "result = await store.backfill_embeddings(",
         ("store.backfill_embeddings",),
-    ),  # docs/guides/embeddings.md:175
+    ),  # docs/guides/embeddings.md:178
     (
         "docs/guides/embeddings.md",
         "the query text is embedded for you",
@@ -727,17 +727,17 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "store.search_hybrid",
             "store.search_hybrid",
         ),
-    ),  # docs/guides/embeddings.md:455
+    ),  # docs/guides/embeddings.md:461
     (
         "docs/guides/embeddings.md",
         "required - no auto-embed here",
         ("store.search_similar",),
-    ),  # docs/guides/embeddings.md:477
+    ),  # docs/guides/embeddings.md:483
     (
         "docs/known-limitations.md",
         "result.backends_used  # preferred",
         (),
-    ),  # docs/known-limitations.md:474
+    ),  # docs/known-limitations.md:475
     ("docs/observability.md", "engrava_search_p99_ms", ()),  # docs/observability.md:151
     (
         "docs/performance.md",
