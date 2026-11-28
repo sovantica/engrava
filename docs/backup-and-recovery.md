@@ -47,16 +47,16 @@ advances the target's epoch the same way.
 
 A restore also keeps revisions moving forward. The database keeps one revision
 floor: the highest revision any deleted thought, edge or action held, or `-1`
-while nothing has been deleted. A row created at or below the floor starts one
-above it, and a restore writes its rows the same way. So every restored row comes
-back at the highest of three values: the revision in the snapshot; one above the
-revision the target held for that id when the restore began, on a merge and under
-`--clear` alike; and, when the snapshot's revision is at or below the target's
-floor, one above the floor. The deletes of `--clear` raise the floor too. A
-thought the target held at revision 7 comes back at 8 from a snapshot that
-recorded 2, as long as no row deleted from the target (the rows `--clear` removes
-included) ever held more than 7; if one held 9, it comes back at 10. A later copy
-of the same id in the same snapshot goes above the copy restored before it.
+while nothing has been deleted. A row created at or below the floor starts above
+it, and a restore writes its thoughts, edges and actions the same way. The
+deletes of `--clear` raise the floor too. So every restored thought, edge or
+action comes back at or above the revision in the snapshot, and above the
+revision the target held for that id when the restore began, on a merge and
+under `--clear` alike.
+A thought the target held at revision 7 comes back above 7 from a snapshot that
+recorded 2.
+A later copy of the same id in the same snapshot goes above the copy restored
+before it.
 
 > **A snapshot does NOT include the audit journal.** The `journal_entry` table
 > (the tamper-evident hash chain) is **not** exported by `engrava snapshot`, and

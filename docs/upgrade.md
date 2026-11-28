@@ -495,12 +495,12 @@ compares a restored row's `revision` with the value in the snapshot file.
 `_metadata` table, `0` until a restore has written into the database. Every `engrava restore` raises the target's
 epoch to one above both its own value and the snapshot's. A 0.7.x restore ignores the new field, and a 0.7.x
 snapshot, which lacks it, restores as before and advances the epoch like any other. The schema version does not
-change. A restore also writes revisions above the target's: a thought, edge or action the target held when the
-restore began, and a repeated copy of an id within one snapshot, come back above the earlier revision. Any other
-row keeps the snapshot's revision, unless that revision is at or below the target's revision floor (the highest revision
-any deleted row held, which the deletes of `--clear` raise too), in which case it starts just above the floor. Every
-restored row takes the highest of three values: the snapshot's revision, one above the revision the target held for that
-id, and one above the target's revision floor when the snapshot's revision is at or below it.
+change. A restore also writes revisions above the target's: a thought, edge or action the
+target held when the restore began, and a repeated copy of an id within one snapshot, come
+back above the earlier revision. Every restored thought, edge or action comes back at or
+above the snapshot's revision, and one written at or below the target's revision floor (the
+highest revision any deleted row held, which the deletes of `--clear` raise too) starts
+above the floor.
 
 **What you see.** A restored row's `revision` can be higher than the one in the snapshot file. Nothing else in a
 restore's output changes. A restore takes longer, because keeping revisions moving forward costs two extra
@@ -911,7 +911,7 @@ which no release has shipped. The step also creates six triggers, `thought_revis
 `thought_revision_floor_insert`, `edge_revision_floor_delete`, `edge_revision_floor_insert`,
 `action_revision_floor_delete` and `action_revision_floor_insert`, and seeds the `revision_floor` value in `_metadata`
 with `-1`. Each delete trigger raises that value to the revision of the row it removes, when that is higher, and each
-insert trigger moves a new row whose revision is at or below it to one above it, so a row created again under the id of
+insert trigger moves a new row whose revision is at or below it above the floor, so a row created again under the id of
 a deleted one starts above every revision a deleted row held and a [revision token](concurrency.md#the-caller-held-token)
 read before the delete is refused. Until the first delete the triggers change nothing. Deletes made before the step are
 not recorded, which loses nothing a caller holds, since tokens exist only from this release. A database without an `edge`

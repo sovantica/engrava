@@ -671,7 +671,7 @@ same statement too.
 one row, and a row created again under the id of a deleted one is another row. The
 database keeps one revision floor in `_metadata`, the `revision_floor` value: every
 delete of a thought, an edge or an action raises it to the revision the deleted row
-held, when that is higher, and a row created at or below it starts one above it. So a
+held, when that is higher, and a row created at or below it starts above it. So a
 new row starts above every revision a deleted row held, and a token read before the
 delete is refused with `StaleDataError`, however many writes follow the create. It
 holds for a thought, an edge and an action, and for each way a row can be deleted:
