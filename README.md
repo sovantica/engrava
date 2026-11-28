@@ -2,7 +2,7 @@
 
 > The memory database for AI agents.
 >
-> Graph memory, hybrid search, and an optional tamper-evident journal. Runs on SQLite. No server required. No LLM in the core write path.
+> A queryable memory graph with bi-temporal valid-time predicates - in an in-process Python library over one SQLite file, with no generative-model call in the core write path.
 
 [![CI](https://github.com/sovantica/engrava/actions/workflows/ci.yml/badge.svg)](https://github.com/sovantica/engrava/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/engrava.svg)](https://pypi.org/project/engrava/)
