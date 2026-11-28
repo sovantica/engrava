@@ -1358,8 +1358,8 @@ class CoreSchemaMigrator:
                 f"CREATE INDEX IF NOT EXISTS idx_{table}_valid_from ON {table}(valid_from)"
             )
             await self._core._db.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{table}_valid_until "
-                f"ON {table}(valid_until) WHERE valid_until IS NOT NULL"
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_valid_until ON {table}(valid_until)\n"
+                "    WHERE valid_until IS NOT NULL"
             )
             await self._core._db.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{table}_valid_range "
@@ -1547,12 +1547,12 @@ class CoreSchemaMigrator:
         await self._add_column_if_absent("thought", "provenance", "TEXT")
         await self._require_column(17, "thought", "provenance")
         await self._core._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_thought_prov_session "
-            "ON thought(json_extract(provenance, '$.session_id'))"
+            "CREATE INDEX IF NOT EXISTS idx_thought_prov_session\n"
+            "    ON thought(json_extract(provenance, '$.session_id'))"
         )
         await self._core._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_thought_prov_actor "
-            "ON thought(json_extract(provenance, '$.actor_id'))"
+            "CREATE INDEX IF NOT EXISTS idx_thought_prov_actor\n"
+            "    ON thought(json_extract(provenance, '$.actor_id'))"
         )
         for index_name in ("idx_thought_prov_session", "idx_thought_prov_actor"):
             await self._require_index(17, index_name)
@@ -1844,19 +1844,20 @@ class CoreSchemaMigrator:
             can_type_id = has["thought_type"] and has_status_and_expiry
             if can_cycle_id:
                 await self._core._db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_thought_cycle_id "
-                    "ON thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)"
+                    "CREATE INDEX IF NOT EXISTS idx_thought_cycle_id\n"
+                    "    ON thought(updated_cycle DESC, thought_id DESC, "
+                    "lifecycle_status, expires_at)"
                 )
             if can_type_cycle_id:
                 await self._core._db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_thought_type_cycle_id "
-                    "ON thought(thought_type, updated_cycle DESC, thought_id DESC, "
+                    "CREATE INDEX IF NOT EXISTS idx_thought_type_cycle_id\n"
+                    "    ON thought(thought_type, updated_cycle DESC, thought_id DESC, "
                     "lifecycle_status, expires_at)"
                 )
             if can_type_id:
                 await self._core._db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_thought_type_id "
-                    "ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at)"
+                    "CREATE INDEX IF NOT EXISTS idx_thought_type_id\n"
+                    "    ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at)"
                 )
             if has["thought_type"]:
                 await self._core._db.execute("DROP INDEX IF EXISTS idx_thought_type")
@@ -1904,10 +1905,10 @@ class CoreSchemaMigrator:
             return
         for name, event in _EMBEDDING_GENERATION_TRIGGERS:
             await self._core._db.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {name} "  # noqa: S608 - fixed names
-                f"BEFORE {event} ON embedding BEGIN "
-                "UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
-                "WHERE key = 'embedding_generation'; "
+                f"CREATE TRIGGER IF NOT EXISTS {name}\n"  # noqa: S608 - fixed names
+                f"BEFORE {event} ON embedding BEGIN\n"
+                "    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)\n"
+                "    WHERE key = 'embedding_generation';\n"
                 "END"
             )
         for key, value in _EMBEDDING_GENERATION_SEEDS:
@@ -1970,21 +1971,24 @@ class CoreSchemaMigrator:
             if not await self._table_exists(table):
                 continue
             await self._core._db.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {table}_revision_floor_delete "  # noqa: S608 - fixed names
-                f"AFTER DELETE ON {table} BEGIN "
-                "UPDATE _metadata SET value = CAST(OLD.revision AS TEXT) "
-                "WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision; "
+                "CREATE TRIGGER IF NOT EXISTS "  # noqa: S608 - fixed names
+                f"{table}_revision_floor_delete\n"
+                f"AFTER DELETE ON {table} BEGIN\n"
+                "    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)\n"
+                "    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;\n"
                 "END"
             )
             await self._core._db.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {table}_revision_floor_insert "  # noqa: S608 - fixed names
-                f"AFTER INSERT ON {table} "
+                "CREATE TRIGGER IF NOT EXISTS "  # noqa: S608 - fixed names
+                f"{table}_revision_floor_insert\n"
+                f"AFTER INSERT ON {table}\n"
                 "WHEN NEW.revision <= "
-                "(SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor') "
-                "BEGIN "
-                f"UPDATE {table} SET revision = "
-                "(SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor') "
-                f"WHERE {key_column} = NEW.{key_column}; "
+                "(SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')\n"
+                "BEGIN\n"
+                f"    UPDATE {table}\n"
+                "    SET revision = "
+                "(SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')\n"
+                f"    WHERE {key_column} = NEW.{key_column};\n"
                 "END"
             )
 

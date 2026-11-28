@@ -642,6 +642,12 @@ _TRIGGER_CREATORS = (
     ("_add_revision_floor", 2),
 )
 
+#: ``_TRANSACTION_TOKEN_RE`` for a statement's ``ast.unparse`` source, which spells a newline as the
+#: two characters ``\n``: a keyword at the start of a line follows the ``n`` and still counts.
+_UNPARSED_TRANSACTION_TOKEN_RE = re.compile(
+    r"(?:\b|(?<=\\n))(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b", re.IGNORECASE
+)
+
 
 @pytest.mark.parametrize(("method_name", "trigger_statements"), _TRIGGER_CREATORS)
 def test_the_allow_listed_trigger_creator_controls_no_transaction(
@@ -674,7 +680,9 @@ def test_the_allow_listed_trigger_creator_controls_no_transaction(
         if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
         if node.func.attr == "execute"
     ]
-    naming_a_transaction = [text for text in statements if _TRANSACTION_TOKEN_RE.search(text)]
+    naming_a_transaction = [
+        text for text in statements if _UNPARSED_TRANSACTION_TOKEN_RE.search(text)
+    ]
     assert len(naming_a_transaction) == trigger_statements
     assert all("CREATE TRIGGER" in text for text in naming_a_transaction)
 

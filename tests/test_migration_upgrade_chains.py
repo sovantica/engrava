@@ -428,9 +428,9 @@ async def _seed_legacy_rows(db: aiosqlite.Connection) -> None:
 def _norm_sql(sql: str) -> str:
     """Collapse whitespace and tighten spacing around ``(`` ``)`` ``,``.
 
-    ``sqlite_master.sql`` preserves the original statement text, so the fresh
-    multi-line ``schema_core.sql`` DDL and the single-line migration DDL differ
-    only in benign whitespace. Normalising both to a canonical spacing lets a
+    ``sqlite_master.sql`` keeps the layout a statement was written in, so the
+    seed fixtures' DDL and the fresh multi-line ``schema_core.sql`` DDL can differ
+    in benign whitespace alone. Normalising both to a canonical spacing lets a
     real structural divergence (a renamed column, a changed predicate) still be
     caught while cosmetic layout differences are ignored.
 
@@ -919,6 +919,110 @@ async def test_fresh_equals_migrated_strict_column_order_public_range(seed_versi
             assert migrated_shape.columns_ordered[table] == fresh_shape.columns_ordered[table]
     finally:
         await fresh.close()
+        await migrated.close()
+
+
+async def _sqlite_master_sql(db: aiosqlite.Connection) -> dict[tuple[str, str], str]:
+    """Return each ``sqlite_master`` object that has SQL text, keyed by type and name."""
+    cur = await db.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+    return {(str(row["type"]), str(row["name"])): str(row["sql"]) for row in await cur.fetchall()}
+
+
+#: The blanks, empty statements and SQL comments a traced statement can start with; SQLite stores
+#: none of them.
+_LEADING_BLANKS_AND_COMMENTS_RE = re.compile(r"\A(?:\s+|;|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
+
+#: An SQL comment, which a statement may hold between its keywords.
+_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+#: A ``CREATE INDEX`` or ``CREATE TRIGGER`` statement and the name of what it makes.
+_CREATE_INDEX_OR_TRIGGER_RE = re.compile(
+    r"CREATE\s+(?:UNIQUE\s+|TEMP\s+|TEMPORARY\s+)?(?:INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[\"`\[]?\w+[\"`\]]?\s*\.\s*)?[\"`\[]?(?P<name>\w+)",
+    re.IGNORECASE,
+)
+
+
+def _index_and_trigger_statements(statements: list[str]) -> dict[str, list[str]]:
+    """Map each index or trigger the traced ``statements`` create to the text of each ``CREATE``.
+
+    Leading blanks, ``;`` and comments, and the closing ``;``, are dropped, since SQLite stores none
+    of them.
+    A statement is recognised with its comments read as blanks, so a comment between its keywords
+    does not hide it; the text kept is the statement itself.
+    """
+    created: dict[str, list[str]] = {}
+    for statement in statements:
+        body = _LEADING_BLANKS_AND_COMMENTS_RE.sub("", statement, count=1).rstrip()
+        body = body.removesuffix(";").rstrip()
+        match = _CREATE_INDEX_OR_TRIGGER_RE.match(_SQL_COMMENT_RE.sub(" ", body))
+        if match:
+            created.setdefault(match.group("name"), []).append(body)
+    return created
+
+
+async def _traced_ensure_schema(db: aiosqlite.Connection) -> list[str]:
+    """Run ``ensure_schema`` on ``db`` and return every statement it ran, in order."""
+    statements: list[str] = []
+    await db.set_trace_callback(statements.append)
+    try:
+        await SqliteEngravaCore(db).ensure_schema()
+    finally:
+        await db.set_trace_callback(None)
+    return statements
+
+
+@pytest.mark.parametrize("seed_version", list(range(12, 22)))
+async def test_a_migrated_index_or_trigger_keeps_the_fresh_text_public_range(
+    seed_version: int,
+) -> None:
+    """A migration creates each index and trigger with the text a fresh bootstrap gives it.
+
+    SQLite keeps the layout of a ``CREATE INDEX`` or ``CREATE TRIGGER`` (its line breaks and
+    spacing) in ``sqlite_master.sql``, so a step that writes one in another layout than
+    ``schema_core.sql`` leaves an upgraded database whose text differs from a fresh one, and the
+    normalised parity above does not see it. Two checks, each against the fresh database: every
+    ``CREATE`` for an index or trigger the trace of the migration shows, a recreation or one that
+    finds the object already there included, is the statement the fresh bootstrap runs for that
+    name; and every index or trigger whose stored text is new or other than the seed's after the
+    migration is stored as in the fresh database.
+    """
+    fresh = await aiosqlite.connect(":memory:")
+    fresh.row_factory = aiosqlite.Row
+    seed_only = await aiosqlite.connect(":memory:")
+    seed_only.row_factory = aiosqlite.Row
+    migrated = await aiosqlite.connect(":memory:")
+    migrated.row_factory = aiosqlite.Row
+    try:
+        fresh_created = {
+            name: texts[0]
+            for name, texts in _index_and_trigger_statements(
+                await _traced_ensure_schema(fresh)
+            ).items()
+        }
+        await _bootstrap_core_at_version(seed_only, seed_version)
+        await _bootstrap_core_at_version(migrated, seed_version)
+        migrated_created = _index_and_trigger_statements(await _traced_ensure_schema(migrated))
+        assert migrated_created, "the migration created no index or trigger to compare"
+        assert [
+            name
+            for name, texts in sorted(migrated_created.items())
+            if any(text != fresh_created.get(name) for text in texts)
+        ] == []
+
+        seeded_sql = await _sqlite_master_sql(seed_only)
+        fresh_sql = await _sqlite_master_sql(fresh)
+        migrated_sql = await _sqlite_master_sql(migrated)
+        changed = [
+            key
+            for key, sql in sorted(migrated_sql.items())
+            if key[0] in {"index", "trigger"} and seeded_sql.get(key) != sql
+        ]
+        assert changed, "no index or trigger is new after the migration, so nothing was compared"
+        assert [key for key in changed if migrated_sql[key] != fresh_sql.get(key)] == []
+    finally:
+        await fresh.close()
+        await seed_only.close()
         await migrated.close()
 
 
