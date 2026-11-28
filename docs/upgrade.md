@@ -1043,13 +1043,13 @@ already refused anywhere in metadata, and still is. A store that never writes a 
 affected.
 
 **What changed.** `create_thought()`, `remember()`, `get_or_create()`, `upsert_by_hash()` and `bulk_store()` used to
-store those values. They now raise `ValueError`, naming the value, and write nothing (`bulk_store()` rolls the
-batch back, as for any other validation error). `update_thought()` does the same when the call passes `metadata`; an
-update that passes none, such as a priority change, leaves a stored off-grammar scope as it is. Edge metadata is not
-checked, and `engrava restore` does not check the scope of a snapshot's rows. Rows that are already stored are
-not rewritten. `engrava remember` with a `--meta` value the store refuses (an off-grammar `scope`, or metadata over
-the size limit) now exits `2` with the error kind `invalid_metadata`, before the database is opened; it used to exit
-`1` as `unexpected_error`. See [Memory scopes](concepts.md#memory-scopes).
+store those values. They now raise `ValueError`, naming the value, and write nothing (`bulk_store()` rolls the batch
+back, as for any other validation error). `update_thought()` does the same when the call passes `metadata`; an update
+that passes none, such as a priority change, leaves a stored off-grammar scope as it is. Edge metadata is not checked,
+and `engrava restore` does not check the scope of a snapshot's rows. Rows that are already stored are not rewritten.
+`engrava remember` with a `--meta` value the store refuses (an off-grammar `scope`, or metadata over the size limit) now
+exits `2` as `invalid_metadata`, before the database is opened. Oversized or non-UTF-8 metadata used to exit `1` as
+`unexpected_error`; any other off-grammar scope was accepted (exit `0`). See [Memory scopes](concepts.md#memory-scopes).
 
 **What you see.** A write that used to succeed raises `ValueError`. To list the rows that already hold an off-grammar
 scope, run this against the store file; a row whose `metadata_json` is not valid JSON is skipped, as it has no scope
