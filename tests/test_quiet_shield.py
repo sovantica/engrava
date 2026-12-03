@@ -413,7 +413,11 @@ class TestTheShieldsParts:
     async def test_the_waiter_stays_listed_as_awaiting_the_inner_until_the_inner_ends(
         self, shield: str
     ) -> None:
-        """Listed while it waits, still listed after it was cancelled and left, gone at the end."""
+        """Listed while it waits, still listed after it was cancelled and left, gone at the end.
+
+        ``asyncio.shield`` did the same up to Python 3.14.7. From 3.14.8 it drops the waiter as
+        soon as the waiter leaves, so the stdlib case expects that there.
+        """
         which = _quiet_shield if shield == "helper" else asyncio.shield
         inner: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
@@ -434,7 +438,10 @@ class TestTheShieldsParts:
         listed_after_the_inner_ended = set(inner._asyncio_awaited_by or ())  # type: ignore[attr-defined]
 
         assert listed_while_waiting == {task}
-        assert listed_after_the_waiter_left == {task}
+        if shield == "stdlib" and sys.version_info >= (3, 14, 8):
+            assert listed_after_the_waiter_left == set()
+        else:
+            assert listed_after_the_waiter_left == {task}
         assert listed_after_the_inner_ended == set()
 
 

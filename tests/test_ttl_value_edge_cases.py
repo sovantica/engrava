@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import datetime
+import reprlib
 import sqlite3
 import types
 from typing import TYPE_CHECKING
@@ -258,14 +259,27 @@ class _Nameless(metaclass=_NamelessMeta):
     """A value whose type cannot be introspected by name."""
 
 
+def _reprlib_shows_an_int_past_the_digit_limit() -> bool:
+    """Whether this Python's ``reprlib`` describes an int past the digit limit by its size.
+
+    Newer releases do (3.13 and 3.14 here); older ones (3.11 and 3.12) raise the int's own
+    ``ValueError``, and the message falls back to a fixed text.
+    """
+    try:
+        reprlib.repr([10**5000])
+    except ValueError:
+        return False
+    return True
+
+
 @pytest.mark.parametrize("entry", _ENTRY_POINTS)
 @pytest.mark.parametrize(
     "ttl",
     [[10**5000], (10**5000,), {"seconds": -(10**5000)}],
     ids=["list", "tuple", "dict"],
 )
-class TestAValueThatCannotBePrintedStillNamesTheArgument:
-    async def test_the_message_falls_back_to_a_fixed_text(
+class TestAnIntPastTheDigitLimitInsideAValueStillNamesTheArgument:
+    async def test_the_message_shows_the_int_by_its_size_or_falls_back_to_a_fixed_text(
         self, make_store: MakeStore, entry: Entry, ttl: object
     ) -> None:
         store = await make_store(0)
@@ -273,7 +287,11 @@ class TestAValueThatCannotBePrintedStillNamesTheArgument:
         with pytest.raises(ValueError, match="expires_after_seconds") as excinfo:
             await entry(store, _thought("new", "fresh content"), ttl)  # type: ignore[arg-type]
 
-        assert "an unprintable value" in str(excinfo.value)
+        message = str(excinfo.value)
+        if _reprlib_shows_an_int_past_the_digit_limit():
+            assert "instance with roughly" in message
+        else:
+            assert "an unprintable value" in message
         assert await _row_count(store) == 0
 
 
