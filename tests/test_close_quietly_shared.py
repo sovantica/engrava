@@ -111,7 +111,7 @@ class TestOneImplementation:
         assert "Try" not in walked["cli/main.py"]
         assert "Try" in walked["infrastructure/sqlite/core/_cleanup.py"]
         shared_source = ast.unparse(found["infrastructure/sqlite/core/_cleanup.py"])
-        assert "asyncio.shield" in shared_source
+        assert "_quiet_shield(close_task)" in shared_source
         assert "asyncio.sleep(0)" in shared_source
         assert "asyncio" not in ast.unparse(found["cli/main.py"])
 

@@ -34,6 +34,7 @@ from engrava.config import (
 )
 from engrava.config_validation import ConfigError
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure._quiet_shield import _quiet_shield
 from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.contention import ContentionBudget
@@ -216,8 +217,9 @@ class EngravaManager:
         # the creation: under the lock when it publishes the store, and
         # without waiting for the lock when the creation ends without one
         # (see ``_abandon_creation``). Every other caller awaits the future
-        # through ``asyncio.shield``, so a waiter's cancellation never
-        # cancels it. A creator that is cancelled resolves it with
+        # through the private shield (``_quiet_shield``: ``asyncio.shield``
+        # without 3.14's log of a later failure), so a waiter's cancellation
+        # never cancels it. A creator that is cancelled resolves it with
         # ``_CreationAbandonedError``, not with its own ``CancelledError``.
         self._creating: dict[str, asyncio.Future[SqliteEngravaCore]] = {}
         self._lock = asyncio.Lock()
@@ -322,7 +324,7 @@ class EngravaManager:
                 # Shielded: cancelling this call ends this call's wait and
                 # nothing else. The creation it shares with its creator and
                 # every other waiter carries on.
-                return await asyncio.shield(pending)
+                return await _quiet_shield(pending)
             except _CreationAbandonedError:
                 # The creating call was cancelled before it had a store, and
                 # it has already unregistered that creation. Start over:
@@ -502,7 +504,7 @@ class EngravaManager:
             # is shielded so that cancelling this call never cancels the
             # creation it waits on.
             try:
-                await asyncio.shield(pending)
+                await _quiet_shield(pending)
             except CorruptRecordError as error:
                 # A damaged record the creation met (its embedding provider
                 # factory read one, say) belongs to the creator, which has it
@@ -1078,7 +1080,7 @@ class EngravaManager:
         cancelled: asyncio.CancelledError | None = None
         while not creating.done():
             try:
-                await asyncio.shield(creating)
+                await _quiet_shield(creating)
             except CorruptRecordError:
                 # The creation's own failure, read and reported by the caller from the
                 # future (``close_all`` logs it once, by its fixed text).

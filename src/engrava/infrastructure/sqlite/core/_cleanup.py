@@ -27,6 +27,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure._quiet_shield import _quiet_shield
 from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
 from engrava.infrastructure.sqlite.core._logging import CORE_LOGGER_NAME
 
@@ -90,8 +91,12 @@ async def _close_quietly(
     in flight is a ``BaseException``, skips that handler, and can leave
     the close abandoned mid-way with aiosqlite's worker thread
     still alive. The close is run as its own task and shielded so that
-    cancelling *this* coroutine does not also cancel the close itself;
-    the shield alone would not be enough, though, since it only stops the
+    cancelling *this* coroutine does not also cancel the close itself.
+    The shield is :func:`~engrava.infrastructure._quiet_shield._quiet_shield`,
+    not :func:`asyncio.shield`: on Python 3.14 that logs a later failure of a
+    close still pending when the cancelled waiter's callback runs, a record
+    of its own besides whatever this function reports. The shield
+    alone would not be enough, though, since it only stops the
     cancellation from reaching the close, not from being re-thrown into
     this coroutine before the close finishes running. So on cancellation
     this explicitly awaits the same task again -- cancellation-proof,
@@ -140,7 +145,7 @@ async def _close_quietly(
     report = log_failure if log_failure is not None else _log_close_failure
     try:
         close_task = asyncio.ensure_future(conn.close())
-        await asyncio.shield(close_task)
+        await _quiet_shield(close_task)
     except asyncio.CancelledError:
         try:
             await close_task
