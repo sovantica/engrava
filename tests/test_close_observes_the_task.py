@@ -13,16 +13,15 @@ is what propagates.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import gc
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 import pytest
 
 from engrava import SqliteEngravaCore
+from tests._aiosqlite_worker import stop_worker, wait_for_worker_exit
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -93,24 +92,6 @@ async def _make_store(
     gate = _GatedClose(conn, fail_message=fail_message)
     monkeypatch.setattr(conn, "close", gate)
     return store, conn, gate
-
-
-async def _worker_stopped(conn: aiosqlite.Connection) -> bool:
-    """Wait briefly for the connection's worker thread to exit, then report it."""
-    deadline = time.monotonic() + 2.0
-    while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
-        await asyncio.sleep(0.01)
-    return not conn._thread.is_alive()
-
-
-async def _stop_worker(conn: aiosqlite.Connection) -> None:
-    """Never leave a non-daemon worker thread running past a test."""
-    if conn._thread.is_alive():
-        stopped = conn.stop()
-        if stopped is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stopped, timeout=5)
-        conn._thread.join(timeout=5)
 
 
 async def _let_go_of_the_close_task(store: SqliteEngravaCore) -> None:
@@ -208,9 +189,9 @@ async def test_a_close_failure_under_a_drain_cancellation_is_logged_not_raised(
         assert records[0].exc_info is None
         assert f"{_FAILURE_LOG}: RuntimeError: physical close failed;" in records[0].getMessage()
         assert gate.calls == 1
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
 
 
 async def test_a_clean_close_under_a_drain_cancellation_logs_nothing(
@@ -228,9 +209,9 @@ async def test_a_clean_close_under_a_drain_cancellation_logs_nothing(
         assert loop_errors.unretrieved() == []
         assert _failure_logs(caplog) == []
         assert gate.calls == 1
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
 
 
 async def test_a_close_failure_under_a_flush_and_a_drain_cancellation_is_logged_not_raised(
@@ -267,9 +248,9 @@ async def test_a_close_failure_under_a_flush_and_a_drain_cancellation_is_logged_
         assert loop_errors.unretrieved() == []
         assert len(_failure_logs(caplog)) == 1
         assert gate.calls == 1
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -295,9 +276,9 @@ async def test_a_close_failure_with_no_cancellation_still_raises(
 
         assert loop_errors.unretrieved() == []
         assert _failure_logs(caplog) == []
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
 
 
 async def test_a_close_failure_under_a_flush_cancellation_is_logged_not_raised(
@@ -330,9 +311,9 @@ async def test_a_close_failure_under_a_flush_cancellation_is_logged_not_raised(
 
         assert loop_errors.unretrieved() == []
         assert len(_failure_logs(caplog)) == 1
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
 
 
 async def test_a_call_that_does_not_own_the_close_task_does_not_report_its_failure(
@@ -363,6 +344,6 @@ async def test_a_call_that_does_not_own_the_close_task_does_not_report_its_failu
         assert loop_errors.unretrieved() == []
         assert _failure_logs(caplog) == []
         assert gate.calls == 1
-        assert await _worker_stopped(conn)
+        assert await wait_for_worker_exit(conn)
     finally:
-        await _stop_worker(conn)
+        await stop_worker(conn)
