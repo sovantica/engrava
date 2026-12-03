@@ -16,7 +16,13 @@ from engrava.domain.scope import MALFORMED_SCOPE_KEY, scope_key_of_json, scope_k
 from engrava.infrastructure.sqlite import engrava_core, json_depth
 from engrava.infrastructure.sqlite.engrava_core import _scope_key_of_stored
 from engrava.infrastructure.sqlite.json_depth import probe_json_max_depth, sqlite_json_max_depth
-from tests._json_nesting_support import SHAPES, nested_arrays, with_siblings
+from tests._json_nesting_support import (
+    SHAPES,
+    nested_arrays,
+    python_decodes,
+    scope_a_where_decoded,
+    with_siblings,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -112,7 +118,12 @@ class TestTheMeasurementIsKept:
 
 
 class TestThePartitionKeyAgreesWithJsonValid:
-    """Around the measured limit, the key is malformed exactly when ``json_valid`` says 0."""
+    """Around the measured limit, the key is malformed where ``json_valid`` says 0.
+
+    Where it says 1 the key is malformed only for a document the interpreter cannot decode
+    within its recursion limit (Python 3.11 near 1000 levels), so a document ``json_valid``
+    accepts keeps its scope only where ``json.loads`` decodes it here.
+    """
 
     @pytest.mark.parametrize("shape", sorted(SHAPES))
     @pytest.mark.parametrize("padded", [False, True], ids=["bare", "with-siblings"])
@@ -123,31 +134,36 @@ class TestThePartitionKeyAgreesWithJsonValid:
         document = with_siblings(SHAPES[shape], depth, limit) if padded else SHAPES[shape](depth)
 
         valid = _sqlite_valid(document)
+        malformed = not valid or not python_decodes(document)
 
         assert valid == (offset <= 0)
-        assert scope_key_of_json(document, max_depth=limit).is_malformed == (not valid)
-        assert _scope_key_of_stored(document, codec="utf-8").is_malformed == (not valid)
+        assert scope_key_of_json(document, max_depth=limit).is_malformed == malformed
+        assert _scope_key_of_stored(document, codec="utf-8").is_malformed == malformed
 
     def test_a_stored_document_at_the_limit_keeps_its_scope(self) -> None:
         limit = sqlite_json_max_depth()
         at_the_limit = SHAPES["scope-beside-a-deep-key"](limit)
         one_too_deep = SHAPES["scope-beside-a-deep-key"](limit + 1)
 
-        assert _scope_key_of_stored(at_the_limit, codec="utf-8") == scope_key_of_value("a")
+        assert _scope_key_of_stored(at_the_limit, codec="utf-8") == scope_a_where_decoded(
+            at_the_limit
+        )
         assert _scope_key_of_stored(one_too_deep, codec="utf-8") == MALFORMED_SCOPE_KEY
 
     @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
     def test_a_blob_in_a_utf16_database_follows_the_same_limit(self, codec: str) -> None:
         limit = sqlite_json_max_depth()
-        at_the_limit = SHAPES["scope-beside-a-deep-key"](limit).encode(codec)
-        one_too_deep = SHAPES["scope-beside-a-deep-key"](limit + 1).encode(codec)
+        at_the_limit = SHAPES["scope-beside-a-deep-key"](limit)
+        one_too_deep = SHAPES["scope-beside-a-deep-key"](limit + 1)
 
-        assert _scope_key_of_stored(at_the_limit, codec=codec) == scope_key_of_value("a")
-        assert _scope_key_of_stored(one_too_deep, codec=codec) == MALFORMED_SCOPE_KEY
+        assert _scope_key_of_stored(at_the_limit.encode(codec), codec=codec) == (
+            scope_a_where_decoded(at_the_limit)
+        )
+        assert _scope_key_of_stored(one_too_deep.encode(codec), codec=codec) == MALFORMED_SCOPE_KEY
 
 
 class TestTheStoreUsesTheMeasuredLimit:
-    @pytest.mark.parametrize("limit", [1000, 1500, 2000])
+    @pytest.mark.parametrize("limit", [3, 1000, 1500, 2000])
     def test_a_stubbed_limit_moves_the_boundary(
         self, monkeypatch: pytest.MonkeyPatch, limit: int
     ) -> None:
@@ -155,8 +171,24 @@ class TestTheStoreUsesTheMeasuredLimit:
         monkeypatch.setattr(engrava_core, "sqlite_json_max_depth", lambda: limit)
         shape = SHAPES["scope-beside-a-deep-key"]
 
-        within = _scope_key_of_stored(shape(limit), codec="utf-8")
+        at_the_limit = shape(limit)
+
+        within = _scope_key_of_stored(at_the_limit, codec="utf-8")
         past = _scope_key_of_stored(shape(limit + 1), codec="utf-8")
+
+        assert within == scope_a_where_decoded(at_the_limit)
+        assert past == MALFORMED_SCOPE_KEY
+
+    @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+    def test_a_utf16_blob_follows_a_stubbed_limit(
+        self, monkeypatch: pytest.MonkeyPatch, codec: str
+    ) -> None:
+        """A limit shallow enough that every interpreter decodes the documents on both sides."""
+        monkeypatch.setattr(engrava_core, "sqlite_json_max_depth", lambda: 3)
+        shape = SHAPES["scope-beside-a-deep-key"]
+
+        within = _scope_key_of_stored(shape(3).encode(codec), codec=codec)
+        past = _scope_key_of_stored(shape(4).encode(codec), codec=codec)
 
         assert within == scope_key_of_value("a")
         assert past == MALFORMED_SCOPE_KEY

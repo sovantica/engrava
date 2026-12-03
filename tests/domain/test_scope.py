@@ -38,6 +38,8 @@ from engrava.domain.scope import (
 from tests._json_nesting_support import (
     SHAPES,
     nested_objects,
+    python_decodes,
+    scope_a_where_decoded,
     scope_beside_a_deep_key,
     with_siblings,
 )
@@ -428,6 +430,10 @@ class TestTheNestingLimitOfSqliteJson:
 
     The limit is a parameter: it differs between SQLite releases, and this module reads
     no database. The tests against ``json_valid`` itself are in ``test_json_depth``.
+
+    A document the interpreter cannot decode within its recursion limit is malformed too
+    (Python 3.11 near 1000 levels), so a document within the limit is expected to keep its
+    scope only where ``json.loads`` decodes it here.
     """
 
     @pytest.mark.parametrize("limit", [3, 1000, 1500, 2000])
@@ -443,17 +449,19 @@ class TestTheNestingLimitOfSqliteJson:
 
         key = scope_key_of_json(document, max_depth=limit)
 
-        assert key.is_malformed == (offset > 0)
+        assert key.is_malformed == (offset > 0 or not python_decodes(document))
 
     def test_the_default_limit_is_the_one_of_sqlite_3_42_and_later(self) -> None:
+        at_the_limit = scope_beside_a_deep_key(1000)
+
         assert _DEFAULT_JSON_MAX_DEPTH == 1000
-        assert not scope_key_of_json(scope_beside_a_deep_key(1000)).is_malformed
+        assert scope_key_of_json(at_the_limit) == scope_a_where_decoded(at_the_limit)
         assert scope_key_of_json(scope_beside_a_deep_key(1001)).is_malformed
 
     def test_a_valid_document_at_the_limit_keeps_its_scope(self) -> None:
         document = scope_beside_a_deep_key(1500)
 
-        assert scope_key_of_json(document, max_depth=1500) == scope_key_of_value("a")
+        assert scope_key_of_json(document, max_depth=1500) == scope_a_where_decoded(document)
         assert scope_key_of_json(document) == MALFORMED_SCOPE_KEY
 
     def test_the_document_one_level_too_deep_is_the_malformed_key_with_no_selector(self) -> None:

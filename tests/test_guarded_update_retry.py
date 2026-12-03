@@ -231,8 +231,14 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
 
 
 async def guarded(awaitable: Awaitable[object]) -> object:
-    """Run a call under the watchdog: expiry fails the test and cancels the call."""
-    return await asyncio.wait_for(awaitable, timeout=WATCHDOG_SECONDS)
+    """Run a call under the watchdog: expiry fails the test and cancels the call.
+
+    The call stays in the caller's task, as ``asyncio.timeout`` runs it. Python 3.11's
+    ``asyncio.wait_for`` runs it in a task of its own, and inside ``suspend_auto_commit()``
+    that task would wait on a write lock the caller's task holds.
+    """
+    async with asyncio.timeout(WATCHDOG_SECONDS):
+        return await awaitable
 
 
 class TestInjectedBusyThenWinnerCommits:

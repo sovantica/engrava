@@ -7,8 +7,8 @@ engrava on its own, as a task queue's worker would.
 Every wait in this file is bounded. The pool is never used as a context manager, because leaving
 that block waits for the workers without a limit. ``run_in_workers`` waits for the results up to a
 timeout and then, in a ``finally``, terminates, kills and joins every worker it started, each join
-bounded, before the non-blocking shutdown. A worker that never returns costs the timeout plus that
-bounded cleanup.
+bounded, before the non-blocking shutdown, and after it waits, bounded too, until none of them is
+still listed as a child. A worker that never returns costs the timeout plus that bounded cleanup.
 """
 
 from __future__ import annotations
@@ -92,6 +92,26 @@ def stop_workers(workers: list[BaseProcess]) -> None:
             worker.join(STOP_BOUND_SECONDS)
 
 
+def started_since(before: set[BaseProcess]) -> list[BaseProcess]:
+    """The children listed now that were not listed in ``before``."""
+    return [worker for worker in multiprocessing.active_children() if worker not in before]
+
+
+def reap_workers(before: set[BaseProcess]) -> None:
+    """Wait until no child started since ``before`` is listed, for at most ``STOP_BOUND_SECONDS``.
+
+    A stopped worker can stay listed for a moment after ``stop_workers`` and the executor's
+    shutdown. The executor's manager thread reaps a worker that dies, too, and the exit is
+    recorded on the process object only after that thread's own ``waitpid`` returns; a ``join``
+    that loses the race finds nothing to wait for, so it returns at once with the worker still
+    listed. A worker that is still running after the stop pass stays listed, and the caller's
+    check on the children reports it once the bound has passed.
+    """
+    deadline = time.monotonic() + STOP_BOUND_SECONDS
+    while started_since(before) and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
 def run_in_workers(
     tasks: list[tuple[Callable[..., object], tuple[object, ...]]], timeout: float
 ) -> list[BaseException | None]:
@@ -111,8 +131,9 @@ def run_in_workers(
             raise TimeoutError(message)
         return [future.exception(timeout=0) for future in futures]
     finally:
-        stop_workers([w for w in multiprocessing.active_children() if w not in before])
+        stop_workers(started_since(before))
         pool.shutdown(wait=False, cancel_futures=True)
+        reap_workers(before)
 
 
 def test_errors_raised_in_a_worker_arrive_with_their_type_and_attributes() -> None:
