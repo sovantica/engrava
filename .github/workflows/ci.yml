@@ -78,9 +78,6 @@ jobs:
   dependency-audit:
     name: Dependency CVE audit
     runs-on: ubuntu-latest
-    env:
-      # The auditor lives in its own environment, outside the one it audits.
-      AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -101,12 +98,19 @@ jobs:
       # pip-audit is installed into a venv of its own and pointed at the audited
       # environment's site-packages. Installing it into the audited environment
       # would let its own dependencies (requests, certifi, urllib3, ...) upgrade a
-      # pinned, vulnerable distribution before the audit looks at it.
+      # pinned, vulnerable distribution before the audit looks at it. The venv
+      # lives under runner.temp, outside the audited environment; each step that
+      # uses it names it, because the runner context is available in a step's
+      # env and not in a job's.
       - name: Install pip-audit in its own environment
+        env:
+          AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
         run: |
           python -m venv "${AUDIT_VENV}"
           "${AUDIT_VENV}/bin/pip" install pip-audit
       - name: Run pip-audit
+        env:
+          AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
         run: |
           audited_purelib="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
           "${AUDIT_VENV}/bin/pip-audit" --strict --path "${audited_purelib}"
@@ -278,13 +282,13 @@ jobs:
   # versions with the floors, because a step that missed the file (or a test
   # dependency that wants a newer runtime dependency) would otherwise let the
   # suite run above the floors while this job claims it ran at them. Same cache
-  # warm-up and offline rules as the `test` job.
+  # warm-up and offline rules as the `test` job. The constraints file lives under
+  # runner.temp; each step that uses it names it, because the runner context is
+  # available in a step's env and not in a job's.
   min-versions:
     name: Minimum dependency versions
     needs: warm-hf-cache
     runs-on: ubuntu-latest
-    env:
-      CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
     steps:
       - uses: actions/checkout@v7
         with:
@@ -300,10 +304,16 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-${{ runner.os }}-sentence-transformers-minilm-l6-l12-v1
       - name: Write the floor constraints
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
         run: python scripts/floor_constraints.py > "${CONSTRAINTS_FILE}"
       - name: Install CPU-only torch
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
         run: python -m pip install -c "${CONSTRAINTS_FILE}" --no-deps torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install dependencies
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
         run: pip install -c "${CONSTRAINTS_FILE}" -e ".[dev]"
       - name: Check CPU-only torch
         run: python scripts/check_cpu_only_torch.py

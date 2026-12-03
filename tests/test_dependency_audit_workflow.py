@@ -94,9 +94,14 @@ def _step_index(name: str) -> int:
 
 
 def test_the_auditor_gets_a_venv_under_the_runner_temp_directory() -> None:
-    env = _job().get("env")
-    assert isinstance(env, dict)
-    assert env.get("AUDIT_VENV", "").startswith(RUNNER_TEMP_EXPRESSION + "/"), (
+    # The runner context is available in a step's env and not in a job's, so each step that
+    # uses the venv names it, and every one names the same path.
+    assert "AUDIT_VENV" not in _job().get("env", {})
+    using = [s for s in _steps() if any("${AUDIT_VENV}" in c for c in _commands(s))]
+    assert [s.get("name") for s in using] == [INSTALL_STEP, AUDIT_STEP]
+    paths = {s.get("env", {}).get("AUDIT_VENV", "") for s in using}
+    assert len(paths) == 1
+    assert paths.pop().startswith(RUNNER_TEMP_EXPRESSION + "/"), (
         "the auditor's venv must live under runner.temp, outside the audited environment"
     )
     creations = [c for _, c in _all_commands() if re.search(r"\bvenv\b", c)]
@@ -188,8 +193,8 @@ def _build_audited_environment(root: Path) -> Path:
 
 def _step_environment(bin_dir: Path, runner_temp: Path) -> dict[str, str]:
     """Return the environment a step of the job sees, with the audited interpreter first on PATH."""
-    job_env = _job()["env"]
-    audit_venv = job_env["AUDIT_VENV"].replace(RUNNER_TEMP_EXPRESSION, str(runner_temp))
+    step_env = _step(INSTALL_STEP)["env"]
+    audit_venv = step_env["AUDIT_VENV"].replace(RUNNER_TEMP_EXPRESSION, str(runner_temp))
     assert "${{" not in audit_venv, f"unevaluated expression left in {audit_venv!r}"
     env = {k: v for k, v in os.environ.items() if k not in {"VIRTUAL_ENV", "PYTHONPATH"}}
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"

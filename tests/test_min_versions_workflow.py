@@ -83,9 +83,14 @@ def test_the_job_runs_on_the_lowest_supported_python() -> None:
 
 
 def test_the_floors_are_written_by_the_generator_before_any_install() -> None:
-    env = _job().get("env")
-    assert isinstance(env, dict)
-    assert env.get("CONSTRAINTS_FILE", "").startswith(RUNNER_TEMP_EXPRESSION + "/")
+    # The runner context is available in a step's env and not in a job's, so each step that
+    # uses the constraints file names it, and every one names the same path.
+    assert "CONSTRAINTS_FILE" not in _job().get("env", {})
+    using = [s for s in _steps() if any("${CONSTRAINTS_FILE}" in c for c in _commands(s))]
+    paths = {s.get("env", {}).get("CONSTRAINTS_FILE", "") for s in using}
+    assert using
+    assert len(paths) == 1
+    assert paths.pop().startswith(RUNNER_TEMP_EXPRESSION + "/")
     written = _index_of_command(WRITE_COMMAND)
     installs = [i for i, c in _all_commands() if re.search(r"\bpip install\b", c)]
 
