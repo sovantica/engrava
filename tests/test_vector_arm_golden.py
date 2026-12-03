@@ -40,6 +40,16 @@ _VECTORS: dict[str, list[float]] = {
 
 _QUERY = [1.0, 1.0, 0.0, 0.0]
 
+#: The cosine of ``[1, 0, 0, 0]`` with ``[1, 1, 0, 0]``.
+_SCALAR_SCORE = 0.7071067811865475
+
+#: Under NumPy's weak promotion (the default from NumPy 2) a Python ``float`` meets a ``float32``
+#: or ``float16`` scalar in the scalar's own precision; under legacy promotion (the default in
+#: NumPy 1.x) the scalar is promoted to float64. The arm returns what the per-score comparison
+#: returns under either, so the narrow-scalar case pins the weak-promotion result only where this
+#: NumPy applies it, which the comparison below shows.
+_NUMPY_JUDGES_IN_THE_SCALARS_PRECISION = not float(_SCALAR_SCORE) > np.float32(0.70710677)
+
 
 def _thought(thought_id: str) -> ThoughtRecord:
     return ThoughtRecord(
@@ -154,12 +164,14 @@ def test_every_case_has_a_golden() -> None:
 
 
 async def test_a_numpy_scalar_threshold_is_judged_in_its_own_precision(tmp_path: Path) -> None:
-    """A narrow NumPy threshold meets the score at its own width.
+    """A narrow NumPy threshold meets the score as ``float(score) > threshold`` does.
 
-    The cosine of ``[1, 0, 0, 0]`` with ``[1, 1, 0, 0]`` is 0.7071067811865475. Against a
-    ``float32`` (or ``float16``) threshold that rounds to the same value, the comparison
-    runs in the threshold's precision and finds no score above it; a Python ``float``
-    threshold with the same digits is compared in float64 and finds one.
+    The cosine of ``[1, 0, 0, 0]`` with ``[1, 1, 0, 0]`` is 0.7071067811865475. Under NumPy's
+    weak promotion (the default from NumPy 2) that float meets a ``float32`` (or ``float16``)
+    threshold that rounds to the same value in the threshold's precision and finds no score
+    above it; under legacy promotion (the default in NumPy 1.x) the threshold is promoted to
+    float64 and finds one. A Python ``float`` threshold with the same digits is compared in
+    float64 under either and finds one.
     """
     db = await aiosqlite.connect(str(tmp_path / "scalar.db"))
     db.row_factory = aiosqlite.Row
@@ -170,10 +182,14 @@ async def test_a_numpy_scalar_threshold_is_judged_in_its_own_precision(tmp_path:
         await s.store_embedding("a", [1.0, 0.0, 0.0, 0.0], model_name="test")
         query = [1.0, 1.0, 0.0, 0.0]
 
-        assert await s.search_similar(query, top_k=5, threshold=np.float32(0.70710677)) == []  # type: ignore[arg-type]
-        assert await s.search_similar(query, top_k=5, threshold=np.float16(0.7071)) == []  # type: ignore[arg-type]
+        for threshold in (np.float32(0.70710677), np.float16(0.7071)):
+            got = await s.search_similar(query, top_k=5, threshold=threshold)  # type: ignore[arg-type]
+
+            assert got == ([("a", _SCALAR_SCORE)] if float(_SCALAR_SCORE) > threshold else [])
+            if _NUMPY_JUDGES_IN_THE_SCALARS_PRECISION:
+                assert got == []
         assert await s.search_similar(query, top_k=5, threshold=0.70710677) == [
-            ("a", 0.7071067811865475)
+            ("a", _SCALAR_SCORE)
         ]
     finally:
         await db.close()

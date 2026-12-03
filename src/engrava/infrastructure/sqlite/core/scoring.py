@@ -112,8 +112,11 @@ def _scores_above(scores: npt.NDArray[np.float64], threshold: float) -> npt.NDAr
     comparison as ``float(score) > threshold`` only when the threshold is a Python
     ``float``, or an ``int`` a float64 holds exactly. Any other threshold (a NumPy
     scalar of any width, a ``bool``, a larger ``int``, a ``Decimal``, a
-    ``Fraction``) is compared per score with that very expression, so it is judged
-    in its own precision and range.
+    ``Fraction``) is compared per score with that very expression, so the mask is
+    what ``float(score) > threshold`` returns for each score. For a ``float32`` or
+    ``float16`` threshold NumPy decides that comparison: under its weak promotion
+    (the default from NumPy 2) it runs in the threshold's own precision, and under
+    legacy promotion (the default in NumPy 1.x) the threshold is promoted to float64.
     """
     kind = type(threshold)
     if kind is float or (kind is int and abs(threshold) <= _EXACT_INT_THRESHOLD):

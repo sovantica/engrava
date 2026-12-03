@@ -175,6 +175,13 @@ class TestNanAndInfinity:
 #: The cosine of ``[1, 0, 0, 0]`` with ``[1, 1, 0, 0]``, as the arm computes it.
 _REPRO_SCORE = 0.7071067811865475
 
+#: Under NumPy's weak promotion (the default from NumPy 2) a Python ``float`` meets a ``float32``
+#: or ``float16`` scalar in the scalar's own precision; under legacy promotion (the default in
+#: NumPy 1.x) the scalar is promoted to float64. The per-score comparison gives either result, and
+#: so does the arm, so the narrow-scalar cases pin the weak-promotion result only where this
+#: NumPy applies it, which the comparison below shows.
+_NUMPY_JUDGES_IN_THE_SCALARS_PRECISION = not float(_REPRO_SCORE) > np.float32(0.70710677)
+
 _BASE_SCORES = [
     0.0,
     -0.0,
@@ -265,17 +272,35 @@ class TestEveryKindOfThreshold:
             _select_top_scored(["a", "b"], scores, Decimal("0.25"), 5)  # type: ignore[arg-type]
 
     def test_a_float32_threshold_is_judged_in_float32(self) -> None:
+        """Judged as the per-score comparison judges it.
+
+        That is float32 under weak promotion (the default from NumPy 2), and float64 under
+        legacy promotion (the default in NumPy 1.x).
+        """
         scores = np.array([_REPRO_SCORE])
+        threshold = np.float32(0.70710677)
 
-        got = _select_top_scored(["a"], scores, np.float32(0.70710677), 5)  # type: ignore[arg-type]
+        got = _select_top_scored(["a"], scores, threshold, 5)  # type: ignore[arg-type]
 
-        assert got == []
+        assert got == _reference(["a"], scores, threshold, 5)
+        if _NUMPY_JUDGES_IN_THE_SCALARS_PRECISION:
+            assert got == []
         assert _select_top_scored(["a"], scores, 0.70710677, 5) == [("a", _REPRO_SCORE)]
 
     def test_a_float16_threshold_is_judged_in_float16(self) -> None:
-        scores = np.array([0.7071])
+        """Judged as the per-score comparison judges it.
 
-        assert _select_top_scored(["a"], scores, np.float16(0.7071), 5) == []  # type: ignore[arg-type]
+        That is float16 under weak promotion (the default from NumPy 2), and float64 under
+        legacy promotion (the default in NumPy 1.x).
+        """
+        scores = np.array([0.7071])
+        threshold = np.float16(0.7071)
+
+        got = _select_top_scored(["a"], scores, threshold, 5)  # type: ignore[arg-type]
+
+        assert got == _reference(["a"], scores, threshold, 5)
+        if _NUMPY_JUDGES_IN_THE_SCALARS_PRECISION:
+            assert got == []
         assert _select_top_scored(["a"], scores, 0.707, 5) == [("a", 0.7071)]
 
     def test_an_int_beyond_float64_range_is_compared_exactly(self) -> None:
