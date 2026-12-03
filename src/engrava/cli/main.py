@@ -4136,8 +4136,8 @@ async def _gc_expired(
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
     (see its docstring). When the loaded config enables the journal, the
-    store built below journals this pass's archive/delete the way it already
-    journals every other mutation.
+    store built below journals this pass's archive/delete the way
+    ``cleanup_expired()`` journals its own.
     """
     from engrava.config import (  # noqa: PLC0415
         HygienePolicyConfig,

@@ -15299,8 +15299,8 @@ class SqliteEngravaCore:
         deleted since it was buffered; access counts are best-effort).
 
         Access counts are high-volume regenerable telemetry, so these updates
-        are **not** written to the hash-chain journal — a deliberate exception
-        to the journal-every-mutation rule. A crash before a flush undercounts,
+        are **not** written to the hash-chain journal, unlike the thought
+        writes it records. A crash before a flush undercounts,
         which self-heals as access continues.
 
         Called automatically at the start of a dreaming consolidation cycle

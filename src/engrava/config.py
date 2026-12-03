@@ -1503,8 +1503,8 @@ class ServicesConfig:
 class JournalConfig:
     """Configuration for the hash-chain audit journal.
 
-    When ``enabled`` is ``True``, every mutation (INSERT/UPDATE/DELETE)
-    on thoughts and edges is recorded as a hash-linked journal entry.
+    When ``enabled`` is ``True``, thought and edge mutations
+    (INSERT/UPDATE/DELETE) are recorded as hash-linked journal entries.
     When ``False`` (default), the journal table exists but is never
     written to — zero runtime overhead.
 

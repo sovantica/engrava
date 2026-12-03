@@ -55,7 +55,7 @@ journal-specific code.
 ## What gets recorded
 
 When journaling is enabled, the store records a journal entry **automatically**
-on every mutation of a thought or edge (and on an action state-transition); you
+on the thought and edge mutations below (and on an action state-transition); you
 do not call the journal yourself. The recorded `mutation_type` values are:
 
 | `mutation_type` | When |
@@ -112,8 +112,8 @@ that pass.)
 
 Deleting a thought also removes its incident edges, embeddings, and actions
 through database cascades (and purges its vector-index row). When deletion goes
-through a journaled store path, the only entry for that operation is
-`DELETE_THOUGHT`: cascade-removed edges do not receive `DELETE_EDGE` entries,
+through a journaled store path, it records `DELETE_THOUGHT` (and an `UPDATE_THOUGHT`
+for each REFLECTION the delete retires): cascade-removed edges get no `DELETE_EDGE`,
 and cascade-removed embeddings, actions, and vector-index rows receive no
 separate journal entry. Embedding/vector mutations and action creation/deletion
 are outside journal coverage generally; only action status and verification
@@ -232,7 +232,7 @@ Use `store.journal.get_entries(...)` to read the trail. All filters are
 optional; results are ordered by `sequence_number` ascending.
 
 ```python
-# Everything that ever happened to one thought:
+# Up to 100 journal entries with this target ID (of any entity type):
 history = await store.journal.get_entries(target_id="thought-001")
 for entry in history:
     print(entry.sequence_number, entry.mutation_type, entry.created_at)

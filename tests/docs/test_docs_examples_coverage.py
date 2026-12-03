@@ -357,7 +357,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
         'target_id="thought-001"',
         CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
         "needs a journal_enabled=True store; get_entries asserted in the journal test",
-        "bc37ceb9874dd152",
+        "51a4ab24aa75716d",
     ),
     (
         "docs/concurrency.md",
