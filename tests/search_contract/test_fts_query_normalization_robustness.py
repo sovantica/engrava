@@ -14,11 +14,11 @@ normalization path:
   ``count += 1``); here the whole point is that the bare class never touches the
   fallback at all.
 
-* **The bare path is always valid FTS5, even for exposed operators.** FTS5
+* **The bare path emits valid FTS5, even for exposed operators.** FTS5
   reads an uppercase ``AND``/``OR``/``NOT`` as a boolean *operator*, never a
   term. When such a keyword is exposed as a whole ``*``-delimited segment of a
   sanitized fragment (``NOT`` alone, ``field*NOT``, or a dangling operator at
-  the tail of an expert query), the bare normalizer now phrase-quotes it
+  the tail of an expert query), the bare normalizer phrase-quotes it
   (``"NOT"``) so the emitted ``MATCH`` is valid and still matches the same
   case-folded documents. This closes the one class that could otherwise make
   *both* the primary and the sanitizing bare fallback raise — the branch
@@ -185,7 +185,7 @@ _BARE_NL_CORPUS: tuple[BareCase, ...] = (
 )
 
 
-class TestBareTrailingPunctuationRegression:
+class TestBareTrailingPunctuation:
     """Bare '?'/punctuation NL queries stay safe on the primary path."""
 
     @pytest.mark.parametrize("case", _BARE_NL_CORPUS, ids=lambda case: case.query)
@@ -301,9 +301,9 @@ class TestExposedBooleanOperatorNormalization:
         case: OperatorCase,
         fts5_probe: Callable[[str], Awaitable[None]],
     ) -> None:
-        """The real bare-normalizer output parses as valid FTS5 (never a syntax error).
+        """For each case, the real bare-normalizer output parses as FTS5 (no syntax error).
 
-        This is the discriminating check for the always-valid bare-path
+        This is the discriminating check for the valid-bare-path
         invariant: without operator neutralization the output would be a bare
         ``NOT`` / ``field*NOT`` and this ``MATCH`` would raise.
         """

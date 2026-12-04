@@ -9,15 +9,15 @@ Short answers to the questions that come up most. For "something is broken" see
 No, not on its own, and no API key is needed to run it. It stores and
 retrieves what your agent gives it; deciding *what* to remember (extraction,
 summarisation) is your agent's job, above the storage layer. The one feature
-that synthesises new thoughts — [dreaming](dreaming.md) — scores candidates
-via its default signals (no LLM calls) and builds `REFLECTION` content with
-a deterministic structural function (clustering, centroids, keyword counts),
+that synthesises new thoughts, [dreaming](dreaming.md), scores candidates
+via its default signals (no LLM calls) and builds `REFLECTION` content from
+each cluster's member records,
 with no LLM involved in either. A custom scoring signal you register runs
 whatever code it contains, including a call to an LLM, if you write one that
 does. See [Non-goals](positioning.md#non-goals).
 
 An API key is only relevant if **you** choose a remote embedding provider (e.g.
-an OpenAI-compatible endpoint) — and that's for embeddings, not for any
+an OpenAI-compatible endpoint), and that's for embeddings, not for any
 Engrava-side reasoning. See the [Embeddings guide](guides/embeddings.md).
 
 ## Does it need network access or any running service?
@@ -37,9 +37,13 @@ egress is unacceptable. See [Security](security.md).
 ## Are embeddings required?
 
 No. Without an embedding provider and without an explicit `query_vector`,
-search runs on FTS5/BM25 (keyword), priority, and recency signals — semantic
-vector matching is skipped. A caller-supplied `query_vector` still activates
-it with no provider configured. Add a provider (local or remote) when you
+semantic vector matching is skipped and search runs on its other signals,
+keyword (FTS5/BM25) matching among them by default. A caller-supplied `query_vector` still activates it with no provider
+configured, but only with a positive `vector_weight`; at `0.0` the vector arm
+is skipped outright and the vector you passed is never read. With neither
+arm left, the call falls back to a query-less window instead (see
+[search.md](search.md#graceful-degradation)), which does not match the
+query. Add a provider (local or remote) when you
 want the store to generate vectors for you. See the
 [Embeddings guide](guides/embeddings.md). Note that storing on write only embeds
 when you set both `embedding_provider=...` **and** `auto_embed=True`.
@@ -60,7 +64,7 @@ depends on query shape, term frequency, and match count. See
 ## Can multiple processes or tasks use the same store at once?
 
 **Tasks: yes, with limits.** Share one store across the tasks of one event
-loop — WAL lets readers and a single writer coexist, and a task-reentrant write
+loop: WAL lets readers and a single writer coexist, and a task-reentrant write
 lock makes each guarded write's own read and write one critical section, so a
 genuinely concurrent task's whole operation does not land in the middle of
 another's, except that `get_or_create` and `upsert_by_hash` release the lock
@@ -70,12 +74,16 @@ same row leave only the later one's value; that is not a race, just two edits
 to one field. The limits: one store used from several event loops is not
 supported (use one store per loop), and a read-modify-write *your own code*
 spans across two separate calls (`get_thought()` now, `update_thought()` later)
-is not covered — serialise that yourself when tasks genuinely compete for a
-row. See
-[Concurrency](concurrency.md#many-async-tasks-one-store).
+is not covered by default: serialise that yourself when tasks genuinely compete
+for a row, or, for a thought, an edge or an action, opt in to a revision token
+(read with `get_thought_versioned()`, `get_edge_versioned()` or
+`get_action_versioned()`, write with `expected_revision=`) and the later write
+is refused with `StaleDataError` if the row's `revision` moved in between. See
+[Concurrency](concurrency.md#many-async-tasks-one-store) and
+[the caller-held token](concurrency.md#the-caller-held-token).
 
 **Processes: no.** Only one store may *write* a given database file; any number
-may read it. This is not a contention trade-off you can tune away — the locks
+may read it. This is not a contention trade-off you can tune away: the locks
 that order engrava's own operations stop at the store instance. A guarded update
 whose read-to-write window another writer's guarded write lands in raises
 `StaleDataError` instead of silently overwriting that write (the write that
@@ -86,7 +94,7 @@ multi-worker setups, give each writer its own database file via `EngravaManager`
 (each has its own lock).
 
 See [Concurrency](concurrency.md) for the full contract,
-[Known Limitations → Concurrent Write Safety](known-limitations.md#concurrent-write-safety)
+[Known Limitations: Concurrent Write Safety](known-limitations.md#concurrent-write-safety)
 for the short version, and the
 [migration guide's scoping section](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy)
 for the isolation options.
@@ -122,14 +130,14 @@ the store to surface and link what matters: it promotes important thoughts to P1
 builds associative edges, and clusters related thoughts into
 [`REFLECTION`](concepts.md) summaries. It is not useful on a tiny or write-once
 store. Run it periodically (every N cycles, a cron
-job, or manually) — never on the hot CRUD path. For single-write batch ingest,
+job, or manually): never on the hot CRUD path. For single-write batch ingest,
 keep `allow_zero_confirmation=True` or nothing will ever pass the confirmation
 gate. See the agent loop's
 [consolidation cadence](guides/agent-memory.md) pattern.
 
 ## What is a "cycle" and do I have to manage it?
 
-A cycle is a **consumer-owned monotonic logical clock** — your agent's tick.
+A cycle is a **consumer-owned monotonic logical clock**: your agent's tick.
 Engrava never advances or persists it for you; pass `current_cycle` explicitly or
 configure a runtime `cycle_provider` for read/eligibility paths. It drives
 cognitive-cycle recency and the dreaming age gate. On restart, recover its
@@ -138,7 +146,7 @@ and edge creation cycles rather than only thought creation.
 
 The recency weight, like every hybrid-search default, comes from
 `SearchConfig`, whichever way the store was built; see
-[Hybrid Search → Signal model](search.md#signal-model).
+[Hybrid Search: Signal model](search.md#signal-model).
 Recency is inactive only when a query has no explicit `current_cycle`, no
 explicit transaction-time `recency_now`, and no configured cycle provider. An
 explicit `recency_now` suppresses a passive provider; supplying both explicit
@@ -148,16 +156,16 @@ cycle (for example always `0`, while never advancing
 thought's age collapses to the same value, and the dreaming age gate never opens.
 Advance the cycle each turn when your application has a meaningful cadence; use
 `recency_now` when it does not. See
-[Core Concepts → Cycle](concepts.md) and the related
+[Core Concepts: Cycle](concepts.md) and the related
 [Troubleshooting entry](troubleshooting.md#dreaming-promotes-nothing-consolidation-is-inert).
 
 ## How do I back up the database safely?
 
 Because Engrava uses WAL mode, a naive copy of just the `.db` file can miss
-in-flight data in the `-wal` file. Use a WAL-safe approach — checkpoint then
+in-flight data in the `-wal` file. Use a WAL-safe approach: checkpoint then
 copy, `VACUUM INTO`, or SQLite's backup API. Note that a logical snapshot does
 **not** include the audit journal. See
-[Backup & Recovery](backup-and-recovery.md) for the current backup guidance —
+[Backup & Recovery](backup-and-recovery.md) for the current backup guidance:
 both backup kinds, the WAL-safe procedure, and restore.
 
 ## Is the audit trail tamper-proof?
@@ -167,12 +175,16 @@ SHA-256 hash chain: it detects changed retained journal rows and broken links
 when the affected hashes are not recomputed. It cannot detect self-consistent
 tail removal without an external high-water mark/tail anchor, and it does not
 reconcile live thought or edge rows against journal history. It covers entry
-**ordering and content**, not entry **timestamps**: neither `created_at` nor
-`entry_id` is in the hash preimage, so a journal with every timestamp rewritten
-still verifies. A rewrite across a `get_entries(since=...)` lower bound also
-changes that window either way — downward hides an entry from it, upward plants
-one inside it — so a time-bounded query is no safer than the timestamps it reads.
-A write-capable
+**ordering and content**. An entry written by 0.8.0 or later is bound in every
+column, `created_at` and `entry_id` included, so rewriting a timestamp, an id or a
+field boundary fails verification. An entry written before 0.8.0 keeps the older
+hash, which leaves `created_at` and `entry_id` out, so a journal of such entries with
+every timestamp rewritten still verifies; `legacy_entries` in the verification
+result counts them. A rewrite across a `get_entries(since=...)` lower bound
+changes that window either way, downward hiding an entry from it and upward
+planting one inside it, because the query reads the stored timestamps without
+checking a hash: verify first, and do not rely on a time-bounded query alone for
+a journal that holds older entries. A write-capable
 actor who rewrites the file and recomputes the chain is also out of scope. Treat
 it as integrity evidence with OS file permissions and periodic off-box
 checkpointing, not as a cryptographic guarantee against a privileged attacker.

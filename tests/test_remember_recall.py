@@ -331,7 +331,7 @@ async def test_remember_defaults_metadata_to_empty(fts_store: SqliteEngravaCore)
 
 
 # ---------------------------------------------------------------------------
-# Test 6 — protocol parity (amended): methods on core + protocol, dedup wiring
+# Test 6 -- protocol parity: methods on core + protocol, dedup wiring
 # ---------------------------------------------------------------------------
 
 

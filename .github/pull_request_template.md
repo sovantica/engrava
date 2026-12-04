@@ -35,18 +35,18 @@ for branch and commit conventions.
 
 **Quality gates:**
 
-- [ ] Tests added/updated (coverage ≥ 90% for new code)
+- [ ] Tests added/updated (coverage >= 90% for new code)
 - [ ] `ruff check` + `ruff format --check` clean
 - [ ] `mypy --strict` clean
 - [ ] Docs updated (README / docs / docstrings) if user-facing
-- [ ] `## [Unreleased]` in `CHANGELOG.md` updated if change is non-trivial *(optional — semantic-release will auto-fill from commits)*
+- [ ] `## [Unreleased]` in `CHANGELOG.md` updated if change is non-trivial *(optional, semantic-release will auto-fill from commits)*
 
 **Discipline (CI will block if violated):**
 
 - [ ] Commit messages follow Conventional Commits and use only public-facing terminology
 - [ ] Branch name follows `<type>/<kebab-description>` (`BRANCHING.md`)
 - [ ] PR title and body describe the change in public-domain terms
-- [ ] No breaking changes — OR — `!` in type AND `BREAKING CHANGE:` footer
+- [ ] No breaking changes, or `!` in type AND `BREAKING CHANGE:` footer
 
 ## Breaking changes
 

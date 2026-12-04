@@ -512,7 +512,7 @@ class TestConfirmationCounter:
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
     ) -> None:
-        """The bump moves the count and the stamp, and nothing else in the row.
+        """The bump moves the count and nothing else in the row.
 
         The blast-radius half is asserted over every column; the count value is
         what makes the bump relative rather than absolute.
@@ -533,7 +533,7 @@ class TestConfirmationCounter:
 
         after = dict(await _row(db, "thought", "thought_id", "t-1"))
         changed = {key for key in before if before[key] != after[key]}
-        assert changed == {"confirmation_count", "updated_at"}
+        assert changed == {"confirmation_count"}
         assert after["confirmation_count"] == 2
 
     async def test_returned_record_carries_the_persisted_count(
@@ -784,10 +784,10 @@ class TestUpdateEdge:
     ) -> None:
         """A no-op ``update_edge`` (no journal) has nothing of its own to commit.
 
-        Mirrors the ``delete_thought`` defect this pins in
+        Mirrors the ``delete_thought`` case pinned in
         ``tests/test_referential_integrity.py``: the caller opens a
         transaction, makes its own pending edit, then calls a store method
-        that — on this branch — writes nothing at all. That method must not
+        that writes nothing at all. That method must not
         reach out and commit the caller's unrelated pending work.
         """
         await self._seed(store)
@@ -813,32 +813,28 @@ class TestUpdateEdge:
             "update_edge() must not have committed it on their behalf"
         )
 
-    async def test_no_op_update_still_commits_when_journaled(
+    async def test_no_op_update_journals_nothing_when_journaled(
         self,
         journaling_store: SqliteEngravaCore,
         db: aiosqlite.Connection,
     ) -> None:
-        """A no-op ``update_edge`` still journals (before == after) when enabled.
+        """A no-op ``update_edge`` appends no journal entry, even when journaling is enabled.
 
-        That journal entry is itself a real row insert on this connection, so
-        unlike the un-journaled no-op above, this call *does* have something
-        of its own to make durable — the call must still commit here.
+        The edit changes nothing, so there is no mutation to record and the
+        call has nothing of its own to make durable.
         """
         await self._seed(journaling_store)
 
         returned = await journaling_store.update_edge("e-1")
 
         assert returned.weight == 0.5
-        assert db.in_transaction is False, (
-            "a no-op update_edge() that journaled a before==after entry must "
-            "still commit that entry"
-        )
+        assert db.in_transaction is False
         assert journaling_store._journal is not None
         entries = await journaling_store._journal.get_entries(
             target_id="e-1",
             mutation_type="UPDATE_EDGE",
         )
-        assert len(entries) == 1
+        assert entries == []
 
     async def test_update_of_an_edge_deleted_before_the_write_raises(
         self,
@@ -847,8 +843,8 @@ class TestUpdateEdge:
         """An edge deleted between the read and the write is not reported as updated.
 
         The guarded ``UPDATE`` matches no row (the row is gone), which is
-        exactly what ``StaleDataError`` means now that the write carries a
-        ``revision`` guard — see ``update_thought`` for why this error does
+        exactly what ``StaleDataError`` means for a write that carries a
+        ``revision`` guard -- see ``update_thought`` for why this error does
         not distinguish "moved" from "gone".
         """
         await self._seed(store)
@@ -915,9 +911,9 @@ class TestUpdateEdgeWroteAnythingDiscrimination:
                 await (await db.execute("SELECT COUNT(*) FROM journal_entry")).fetchone()
             )[0]
 
-            returned = await store.update_edge("e-1")
+            returned = await store.update_edge("e-1", weight=0.9)
 
-            assert returned.weight == 0.5
+            assert returned.weight == 0.9
 
             other = await aiosqlite.connect(str(db_path))
             try:
@@ -1098,8 +1094,8 @@ class TestUpdateAction:
         """An action deleted between the read and the write is not reported as updated.
 
         The guarded ``UPDATE`` matches no row (the row is gone), which is
-        exactly what ``StaleDataError`` means now that the write carries a
-        ``revision`` guard — see ``update_thought`` for why this error does
+        exactly what ``StaleDataError`` means for a write that carries a
+        ``revision`` guard -- see ``update_thought`` for why this error does
         not distinguish "moved" from "gone". ``ActionNotFoundError`` remains
         what the *initial* read raises, before any guarded write is attempted.
         """

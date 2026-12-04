@@ -131,6 +131,58 @@ def test_simple_agent_runs_to_completion() -> None:
     assert "Done." in result.stdout
 
 
+# Shipped scripts that cannot run unattended, mapped to why. Each is skipped by
+# ``test_every_shipped_example_script_exits_zero``. Empty: every script
+# runs without a terminal, a network or credentials.
+_CANNOT_RUN_UNATTENDED: dict[str, str] = {}
+
+# Shipped scripts that need the ``embeddings-local`` extra to run at all; they
+# skip, like the marker tests above, when it is not installed.
+_NEEDS_LOCAL_EMBEDDINGS = frozenset({"quickstart.py"})
+
+
+def _shipped_example_scripts() -> list[str]:
+    """Return the name of every ``examples/*.py`` script, sorted."""
+    return sorted(path.name for path in EXAMPLES_DIR.glob("*.py"))
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(name, marks=requires_local_embeddings)
+        if name in _NEEDS_LOCAL_EMBEDDINGS
+        else name
+        for name in _shipped_example_scripts()
+    ],
+)
+def test_every_shipped_example_script_exits_zero(script: str) -> None:
+    """Every script under ``examples/`` runs to a clean exit.
+
+    The marker tests above name the scripts one by one, so a script added to
+    ``examples/`` without a test of its own would ship unrun. This test is
+    parametrised over the directory itself: a new script is run, and a failing
+    one fails under its own name, unless it is listed in
+    ``_CANNOT_RUN_UNATTENDED`` with a reason.
+    """
+    if script in _CANNOT_RUN_UNATTENDED:
+        pytest.skip(_CANNOT_RUN_UNATTENDED[script])
+    result = _run_example(script)
+    assert result.returncode == 0, (
+        f"{script} exited {result.returncode}; stdout=\n{result.stdout}\nstderr=\n{result.stderr}"
+    )
+
+
+def test_example_script_registries_name_only_shipped_scripts() -> None:
+    """Every registry key names a script that ``examples/`` ships.
+
+    A key left behind after its script is renamed or removed would exempt
+    nothing, and would hide that the exemption is gone.
+    """
+    shipped = set(_shipped_example_scripts())
+    stale = (set(_CANNOT_RUN_UNATTENDED) | _NEEDS_LOCAL_EMBEDDINGS) - shipped
+    assert not stale, f"registered scripts that examples/ does not ship: {sorted(stale)}"
+
+
 def test_dreaming_benefit_script_not_shipped() -> None:
     """The fresh-store dreaming walkthrough script is not part of the public surface.
 
@@ -139,8 +191,7 @@ def test_dreaming_benefit_script_not_shipped() -> None:
     ``test_quickstart_does_not_promise_a_reflection``.
     """
     assert not (EXAMPLES_DIR / "dreaming_benefit.py").exists(), (
-        "examples/dreaming_benefit.py must not be shipped — "
-        "the fresh-store dreaming walkthrough was dropped"
+        "examples/dreaming_benefit.py must not be shipped"
     )
 
 

@@ -7,12 +7,11 @@ destructive or read:
 
 * a **destructive** command (``gc``, ``restore``) refuses outright on any
   schema that is not exactly head — below head because deleting through an
-  engine that does not understand the schema it is deleting from is how the
-  vector-resurrection defect (see ``test_referential_integrity.py``'s
+  engine that does not understand the schema it is deleting from is how a
+  vector outlives its thought (see ``test_referential_integrity.py``'s
   ``TestDeletionOnAPreCascadeSchema`` and ``test_sqlite_vec.py``'s
-  ``TestVectorOwnershipIsTheThoughtNotTheEmbeddingRow``) reached a user in
-  the first place, and above head because this build cannot understand it
-  either;
+  ``TestVectorOwnershipIsTheThoughtNotTheEmbeddingRow``), and above head
+  because this build cannot understand it either;
 * a **read** command (``info``, ``verify``, ``export``, ``snapshot``,
   ``recall`` without ``--config``, and a ``query`` that parses as
   ``FIND``/``COUNT``/``SELECT``) warns on stderr and proceeds on a behind
@@ -23,7 +22,7 @@ destructive or read:
   head, and create one that is absent or zero-byte at head;
 * ``query`` classifies the *parsed* command, not the CLI command name — an
   ``EXTENSION`` command can write, so it is refused on a behind schema like
-  any other destructive operation (there is today no read-only accessor for
+  any other destructive operation (there is no read-only accessor for
   it to run under).
 
 ``gc``'s own behind-schema refusal is covered directly in
@@ -62,7 +61,7 @@ if TYPE_CHECKING:
 
 #: The schema version the "behind" fixture is stamped at — well below head,
 #: and (per test_deletion_blast_radius.py's own fixture) genuinely
-#: pre-cascade, so it is representative of the real defect shape rather than
+#: pre-cascade, so it is representative of a real behind schema rather than
 #: an arbitrary "not head" number.
 _BEHIND_VERSION = 11
 
@@ -232,7 +231,7 @@ def test_query_extension_refuses_on_a_behind_schema(
 ) -> None:
     """An EXTENSION command is refused like a destructive one on a behind schema.
 
-    There is today no read-only accessor an extension handler could be
+    There is no read-only accessor an extension handler could be
     restricted to, so the gate treats any EXTENSION command as capable of
     writing and refuses it exactly like a destructive built-in — never mind
     that this particular handler only reads.
@@ -273,7 +272,7 @@ def test_gc_refuses_on_an_ahead_schema(runner: CliRunner, tmp_path: Path) -> Non
 
 # ---------------------------------------------------------------------------
 # restore: destructive; a pre-existing behind or ahead target refuses, a
-# fresh target still bootstraps exactly as before
+# fresh target bootstraps
 # ---------------------------------------------------------------------------
 
 

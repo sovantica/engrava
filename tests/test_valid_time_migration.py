@@ -179,7 +179,7 @@ async def test_migrate_v12_to_v13_adds_columns_to_both_tables(
     assert "valid_from" not in await _table_columns(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     thought_cols = await _table_columns(fresh_db, "thought")
     edge_cols = await _table_columns(fresh_db, "edge")
@@ -193,7 +193,7 @@ async def test_migrate_v12_to_v13_creates_all_six_indexes(
     """Three partial indexes per table are created (six total)."""
     await _bootstrap_core_at_v12(fresh_db)
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     for index_name in _ALL_VALID_INDEXES:
         assert await _index_exists(fresh_db, index_name), index_name
@@ -207,7 +207,7 @@ async def test_migrate_v12_to_v13_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v12_to_v13()
+        await store._migrator._migrate_core_v12_to_v13()
 
     # Exactly one occurrence of each valid-time column per table.
     for table in ("thought", "edge"):
@@ -236,7 +236,7 @@ async def test_migrate_v12_to_v13_backfills_thought_from_created_at(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT created_at, valid_from, valid_until FROM thought WHERE thought_id = ?",
@@ -265,7 +265,7 @@ async def test_migrate_v12_to_v13_does_not_fabricate_for_null_created_at(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT created_at, valid_from FROM thought WHERE thought_id = ?",
@@ -299,7 +299,7 @@ async def test_migrate_v12_to_v13_leaves_all_edges_null(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     cursor = await fresh_db.execute(
         "SELECT valid_from, valid_until FROM edge WHERE edge_id = ?",
@@ -343,7 +343,7 @@ async def test_migrate_v12_to_v13_tolerates_absent_edge_table(
     }
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()  # must not raise
+    await store._migrator._migrate_core_v12_to_v13()  # must not raise
 
     thought_cols = await _table_columns(fresh_db, "thought")
     assert {"valid_from", "valid_until"} <= thought_cols
@@ -378,7 +378,7 @@ async def test_migrate_v12_to_v13_preserves_row_counts(
     edges_before = await _row_count(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v12_to_v13()
+    await store._migrator._migrate_core_v12_to_v13()
 
     assert await _row_count(fresh_db, "thought") == thoughts_before == 3
     assert await _row_count(fresh_db, "edge") == edges_before == 2
@@ -396,7 +396,7 @@ async def test_ensure_schema_fresh_db_lands_at_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "thought")
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "edge")
     for index_name in _ALL_VALID_INDEXES:
@@ -413,7 +413,7 @@ async def test_ensure_schema_from_v12_to_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "thought")
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "edge")
 
@@ -424,12 +424,12 @@ async def test_ensure_schema_idempotent_at_head(
     """Repeated ``ensure_schema`` calls stay at v13 without error."""
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
 
     for _ in range(3):
         await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
 
 
 async def test_ensure_schema_from_v12_backfills_and_preserves_counts(
@@ -463,7 +463,7 @@ async def test_ensure_schema_from_v12_backfills_and_preserves_counts(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert await _row_count(fresh_db, "thought") == 2
     assert await _row_count(fresh_db, "edge") == 1
 
@@ -504,7 +504,7 @@ async def test_cascade_from_any_version_to_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "thought")
     assert {"valid_from", "valid_until"} <= await _table_columns(fresh_db, "edge")
 
@@ -532,7 +532,7 @@ async def test_fresh_equals_migrated_schema(table: str) -> None:
         await _bootstrap_core_at_v12(migrated)
         await SqliteEngravaCore(migrated).ensure_schema()
 
-        assert await _user_version(fresh) == await _user_version(migrated) == 21
+        assert await _user_version(fresh) == await _user_version(migrated) == 22
         assert await _table_info(fresh, table) == await _table_info(migrated, table)
         assert await _index_names(fresh, table) == await _index_names(migrated, table)
     finally:
@@ -608,11 +608,12 @@ async def test_edge_round_trip_preserves_valid_time(
         source="test",
     )
     await store.create_thought(parent)
+    await store.create_thought(parent.model_copy(update={"thought_id": "t-child"}))
 
     edge_with_valid = EdgeRecord(
         edge_id="e-valid",
         from_thought_id="t-parent",
-        to_thought_id="t-parent",
+        to_thought_id="t-child",
         edge_type=EdgeType.ASSOCIATED,
         weight=0.5,
         created_cycle=1,
@@ -628,7 +629,7 @@ async def test_edge_round_trip_preserves_valid_time(
     edge_without_valid = EdgeRecord(
         edge_id="e-none",
         from_thought_id="t-parent",
-        to_thought_id="t-parent",
+        to_thought_id="t-child",
         edge_type=EdgeType.CONSOLIDATED_FROM,
         weight=0.5,
         created_cycle=1,

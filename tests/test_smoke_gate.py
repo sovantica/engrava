@@ -193,9 +193,10 @@ class TestEvaluateLongmemevalRecall:
         The maintainer calibration on the upstream LongMemEval oracle
         variant in substring mode (top_k=5, dreaming ON) measured
         aggregate_score = 0.3835 on the 498-question subset (two
-        questions excluded for the engrava-FTS5 follow-up). The shipped
+        questions excluded: the ids in
+        ``LONGMEMEVAL_EXCLUDED_QUESTION_IDS``). The shipped
         floor must sit at or below that value — a higher value would be
-        a guess, not an empirical floor.
+        a guess, not a calibrated floor.
         """
         floor = smoke_gate_module.LONGMEMEVAL_RECALL_AT_5_FLOOR  # type: ignore[attr-defined]
         assert floor is not None, "LONGMEMEVAL_RECALL_AT_5_FLOOR must be set to a calibrated value"
@@ -205,11 +206,8 @@ class TestEvaluateLongmemevalRecall:
         self,
         smoke_gate_module: object,
     ) -> None:
-        """Every excluded id must be a known LongMemEval-oracle FTS-crasher."""
+        """The excluded ids are exactly the two pinned here."""
         excluded = smoke_gate_module.LONGMEMEVAL_EXCLUDED_QUESTION_IDS  # type: ignore[attr-defined]
-        # Known crashers identified during calibration. If the set
-        # changes, the FTS normaliser follow-up note must change with
-        # it.
         assert excluded == frozenset({"352ab8bd", "gpt4_59149c77"})
 
 

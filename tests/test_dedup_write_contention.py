@@ -332,9 +332,8 @@ async def test_hit_path_journal_entry_is_committed_with_the_confirmation_bump(
     (deduplicate=True)`` hit path) orders ``UPDATE -> read-back ->
     journal.append() -> _maybe_commit()`` specifically so the single commit at
     the end covers the journal entry too. Getting that order wrong (committing
-    before the journal append, as an earlier version of this guard's fix did)
-    leaves the append's own INSERT sitting in a fresh, uncommitted transaction
-    that nothing then closes.
+    before the journal append) leaves the append's own INSERT sitting in a
+    fresh, uncommitted transaction that nothing then closes.
 
     Verified from the outside: a **second, independent connection** to the
     same file can see the journal row after the call returns. An uncommitted
@@ -444,9 +443,8 @@ async def test_upsert_by_hash_noop_first_in_suspend_window_releases_the_lock(
     window has touched the connection yet), so ``opened_transaction`` is
     ``True`` and :meth:`SqliteEngravaCore._end_exploratory_probe` must roll
     it back -- even though a ``suspend_auto_commit()`` window is nominally
-    still open around it. This is the exact case an earlier, rejected version
-    of that method got wrong (gating the rollback on
-    ``not self._skip_auto_commit`` in addition to ``opened_transaction``): it
+    still open around it. Gating the rollback on ``not self._skip_auto_commit``
+    in addition to ``opened_transaction`` would get this case wrong: it
     would hold this reservation for the *entire remaining duration of the
     window*, not merely until the next write, because ``_skip_auto_commit``
     is ``True`` for the window's whole span regardless of which call opened
@@ -515,10 +513,10 @@ async def test_cancellation_inside_the_probe_releases_the_write_lock(db_path: st
         started = asyncio.Event()
         orig_probe = store._get_thought_by_content_hash
 
-        async def slow_probe(content_hash: str) -> ThoughtRecord | None:
+        async def slow_probe(content_hash: str, *, scope: str | None) -> ThoughtRecord | None:
             started.set()
             await asyncio.sleep(10)  # cancelled long before this would return
-            return await orig_probe(content_hash)
+            return await orig_probe(content_hash, scope=scope)
 
         store._get_thought_by_content_hash = slow_probe  # type: ignore[method-assign]
 

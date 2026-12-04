@@ -66,3 +66,5 @@ This repository uses a feature → release → integration (release-trigger) →
 ## Releases
 
 This repo uses semantic-release driven by Conventional Commit history. Release notes are auto-generated; you don't need to hand-edit `CHANGELOG.md` — semantic-release will do that during the release process.
+
+A commit marked as breaking (a `!` after the type, plus a `BREAKING CHANGE:` footer) releases a minor while `release-target.json` declares a version below 1.0.0, and a major from 1.0.0. `.releaserc.json` holds one static rule for it, `minor` today; the branch that declares 1.0.0 changes that rule to `major`, and `tests/test_breaking_change_rule.py` fails until it does.

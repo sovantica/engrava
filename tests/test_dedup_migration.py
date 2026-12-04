@@ -3,13 +3,12 @@
 Exercises both the ``_migrate_core_v9_to_v10`` helper directly (the
 unit-level invariants — idempotence, ALTER + INDEX presence) and the
 full ``ensure_schema`` cascade so that DBs at every supported source
-version converge on the current user_version with the new column
-populated by fresh inserts.
+version converge on the current user_version with the ``content_hash``
+column populated by fresh inserts.
 
 Final-state user_version assertions track the latest core schema
-revision (currently 11 — see ``_migrate_core_v10_to_v11``); the
-``content_hash`` invariants pinned by this module remain valid because
-the cascade always walks through v9->v10 before reaching the head.
+revision; the ``content_hash`` invariants pinned by this module remain
+valid because the cascade always walks through v9->v10 before reaching the head.
 """
 
 from __future__ import annotations
@@ -119,7 +118,7 @@ async def test_migrate_v9_to_v10_adds_column_and_index(
     assert not await _index_exists(fresh_db, "idx_thought_content_hash")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v9_to_v10()
+    await store._migrator._migrate_core_v9_to_v10()
 
     cols_after = await _table_columns(fresh_db, "thought")
     assert "content_hash" in cols_after
@@ -134,7 +133,7 @@ async def test_migrate_v9_to_v10_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v9_to_v10()
+        await store._migrator._migrate_core_v9_to_v10()
 
     cols = await _table_columns(fresh_db, "thought")
     assert "content_hash" in cols
@@ -157,7 +156,7 @@ async def test_migrate_v9_to_v10_preserves_existing_rows(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v9_to_v10()
+    await store._migrator._migrate_core_v9_to_v10()
 
     cursor = await fresh_db.execute(
         "SELECT thought_id, content, content_hash FROM thought WHERE thought_id = ?",
@@ -182,7 +181,7 @@ async def test_ensure_schema_fresh_db_starts_at_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "content_hash" in await _table_columns(fresh_db, "thought")
     assert await _index_exists(fresh_db, "idx_thought_content_hash")
 
@@ -197,7 +196,7 @@ async def test_ensure_schema_from_v9_to_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "content_hash" in await _table_columns(fresh_db, "thought")
     assert await _index_exists(fresh_db, "idx_thought_content_hash")
 
@@ -212,7 +211,7 @@ async def test_ensure_schema_from_v9_idempotent(
     for _ in range(3):
         await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
 
 
 async def test_ensure_schema_at_head_skips_all_migration_branches(
@@ -221,11 +220,11 @@ async def test_ensure_schema_at_head_skips_all_migration_branches(
     """Already-migrated DB stays at head across repeat ``ensure_schema`` calls."""
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()  # bootstrap fresh -> head
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
 
     # Re-run; helpers should not fire (idempotent on user_version branch).
     await store.ensure_schema()
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "content_hash" in await _table_columns(fresh_db, "thought")
 
 

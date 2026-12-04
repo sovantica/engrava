@@ -27,6 +27,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from engrava.infrastructure.sqlite.aiosqlite_connect import read_write_target
 from engrava.infrastructure.sqlite.engrava_core import _close_quietly
 
 
@@ -75,7 +76,7 @@ async def backfill(db_path: Path, batch_size: int = 1000) -> int:
         raise ValueError(msg)
 
     total_updated = 0
-    db = await aiosqlite.connect(str(db_path))
+    db = await aiosqlite.connect(read_write_target(db_path))
     try:
         while True:
             cursor = await db.execute(

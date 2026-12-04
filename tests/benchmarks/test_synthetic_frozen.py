@@ -2,7 +2,7 @@
 
 Two binding invariants the CI MUST enforce on every run:
 
-* ``test_frozen_synthetic_v1_unchanged`` — the committed JSON file
+* ``test_frozen_synthetic_v1_matches_the_regenerated_dataset`` -- the committed JSON file
   is byte-identical to live regeneration from the recorded seed and
   parameters.  Catches accidental edits to the data file (which
   silently change the corpus the recall numbers refer to) and
@@ -53,7 +53,7 @@ _REPO_FROZEN_PATH = (
 class TestFrozenDatasetByteIdentity:
     """The committed JSON file matches the generator's live output."""
 
-    def test_frozen_synthetic_v1_unchanged(self) -> None:
+    def test_frozen_synthetic_v1_matches_the_regenerated_dataset(self) -> None:
         # Read the committed file via the repo path (the wheel-side
         # bundling test below covers the installed location), compare
         # byte-for-byte against the live regeneration from the same

@@ -28,6 +28,12 @@ parenthesised, and the whole per-row predicate guarded by
 ``CASE WHEN json_valid(metadata_json) THEN (...) ELSE 0 END`` so a row
 holding malformed JSON is non-matching and never aborts the query.
 
+:class:`ValidTime` is a separate value object, not part of that conjunction: a
+valid-time predicate over the thought's own ``valid_from`` / ``valid_until``
+columns (``at``, ``within``, ``between``), with the same meaning as the
+MindQL predicates of those names. It is applied beside the metadata
+predicate and outside its ``json_valid`` guard.
+
 Value semantics are **SQLite value equality**, not strict JSON-type
 matching: SQLite's JSON1 stores booleans as integers, so ``EQ True``
 aliases ``EQ 1`` and ``EQ False`` aliases ``EQ 0``. This is documented
@@ -46,6 +52,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from engrava.domain.exceptions import InvalidFilterError, InvalidFilterPathError
+from engrava.domain.models._temporal import canonical_timestamp, parse_iso8601_to_utc
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -63,6 +70,11 @@ FilterScalar = str | int | float | bool | None
 #: a contract check, not the sole injection guard.
 _PATH_RE: Final = re.compile(r"^\$(\.[A-Za-z0-9_]+|\[[0-9]+\])*$")
 
+#: A path that names one key of the top-level object (``$.scope``). Such a path
+#: is read key by key (see :meth:`FieldPredicate.compile`), because SQLite's path
+#: lookup treats a key with an escaped NUL as equal to the key it starts with.
+_SINGLE_KEY_PATH_RE: Final = re.compile(r"^\$\.([A-Za-z0-9_]+)$")
+
 #: SQLite stores integers in a signed 64-bit cell. A Python ``int`` outside
 #: this range cannot bind and would fail at execution time, so it is
 #: rejected at construction to preserve the "never mid-query" contract.
@@ -73,8 +85,7 @@ _INT64_MAX: Final = 2**63 - 1
 #: predicate. ``json_each`` removes the per-element bind-variable cost of
 #: ``IN``, but it does not lift SQLite's statement-variable / expression
 #: limits, so a pathologically large conjunction is rejected at
-#: construction against this documented maximum (never mid-query). Well
-#: above any realistic hand-written filter.
+#: construction against this documented maximum (never mid-query).
 MAX_PREDICATE_COUNT: Final = 250
 
 
@@ -139,6 +150,50 @@ def _validate_path(path: object) -> None:
     """
     if not isinstance(path, str) or not _PATH_RE.fullmatch(path):
         raise InvalidFilterPathError(path if isinstance(path, str) else repr(path))
+
+
+def compile_path_read(column: str, path: str) -> tuple[str, list[object]]:
+    """Return the SQL expression that reads ``path`` from ``column``, and its params.
+
+    The one place a metadata path is read in SQL. A path that names one key of the
+    top-level object (``$.k``) is read **exactly**: SQLite's path lookup treats a
+    key that starts with ``k`` and goes on with an escaped NUL character as the
+    key ``k``, which Python does not, so a reader that used it alone could report
+    another value than the decoded record carries. A document without the
+    six-character escape for NUL cannot hold such a key, so the cheap
+    ``json_extract`` is exact for it; a document with the escape is read key by
+    key over ``json_each`` (the first value of a repeated key counts, as in the
+    decoded record). The test for the escape is a ``GLOB``, which SQLite scans
+    faster than ``instr`` and which has no escape character of its own, so the
+    backslash in the pattern is literal. Only a TEXT value takes the cheap path:
+    a SQLite built with ``LIKE_DOESNT_MATCH_BLOBS`` (the system library of some
+    Linux distributions) never lets ``GLOB`` match a BLOB, so the test cannot
+    see the escape in one. A BLOB, which only hand-written SQL stores, is read
+    key by key, which is exact for it in any database encoding; a NULL reads as
+    NULL on either path. Every other path (more than one segment, or an index)
+    is read with ``json_extract``.
+
+    The caller guards the expression with ``json_valid`` where the column may
+    hold malformed JSON.
+
+    Args:
+        column: SQL column expression holding the JSON document.
+        path: A JSONPath already checked against the filter path grammar.
+
+    Returns:
+        A ``(sql_expression, params)`` pair; ``params`` are positional, in
+        expression order.
+
+    """
+    single = _SINGLE_KEY_PATH_RE.fullmatch(path)
+    if single is None:
+        return (f"json_extract({column}, ?)", [path])
+    sql = (
+        f"CASE WHEN typeof({column}) = 'text' AND {column} NOT GLOB '*\\u0000*' "  # noqa: S608
+        f"THEN json_extract({column}, ?) "
+        f"ELSE (SELECT value FROM json_each({column}) WHERE key = ? LIMIT 1) END"
+    )
+    return (sql, [path, single.group(1)])
 
 
 class FieldOp(enum.Enum):
@@ -241,6 +296,11 @@ class FieldPredicate:
         the caller wraps the whole effective predicate once (see
         :func:`compile_effective_predicate`).
 
+        The path is read through :func:`compile_path_read`: a one-key path
+        (``$.k``) matches the key exactly, so a filter cannot select a row whose
+        decoded ``k`` is another value, or none; every other path is read with
+        ``json_extract``.
+
         Args:
             column: SQL column expression holding the JSON document.
 
@@ -249,6 +309,7 @@ class FieldPredicate:
             in fragment order.
 
         """
+        value_sql, value_params = compile_path_read(column, self.path)
         if self.op is FieldOp.IN:
             elements = self.value if isinstance(self.value, tuple) else ()
             # Empty IN matches nothing. Use a contradiction rather than an
@@ -264,24 +325,22 @@ class FieldPredicate:
                 # json_each — no per-element bind-variable cost. ``column`` is
                 # a fixed internal literal (never user input); the path and
                 # values are bound parameters.
-                terms.append(
-                    f"json_extract({column}, ?) IN (SELECT value FROM json_each(?))"  # noqa: S608
-                )
-                params.append(self.path)
+                terms.append(f"{value_sql} IN (SELECT value FROM json_each(?))")  # noqa: S608
+                params.extend(value_params)
                 params.append(json.dumps(non_null))
             if has_null:
-                # A NULL member folds into the IS NULL branch (json_extract
-                # returns NULL for both a missing path and a JSON null).
-                terms.append(f"json_extract({column}, ?) IS NULL")
-                params.append(self.path)
+                # A NULL member folds into the IS NULL branch (the lookup
+                # yields NULL for both a missing path and a JSON null).
+                terms.append(f"{value_sql} IS NULL")
+                params.extend(value_params)
             fragment = "(" + " OR ".join(terms) + ")"
             return (fragment, params)
 
         # EQ
         if self.value is None:
             # SQL ``NULL = NULL`` is NULL, so EQ None must compile to IS NULL.
-            return (f"json_extract({column}, ?) IS NULL", [self.path])
-        return (f"json_extract({column}, ?) = ?", [self.path, self.value])
+            return (f"{value_sql} IS NULL", value_params)
+        return (f"{value_sql} = ?", [*value_params, self.value])
 
 
 @dataclass(frozen=True)
@@ -475,15 +534,17 @@ class VisibilityQueryFilter:
         params: list[object] = []
         if self.allowed:
             # Sorted for a deterministic, stable bound JSON-array param.
-            # ``column`` is a fixed internal literal; ``'$.visibility'`` is a
-            # constant path; the array is a bound parameter.
-            terms.append(
-                f"json_extract({column}, '$.visibility') "  # noqa: S608
-                "IN (SELECT value FROM json_each(?))"
-            )
+            # ``column`` is a fixed internal literal; ``$.visibility`` is a
+            # constant path, read like any other one-key path; the array is a
+            # bound parameter.
+            visibility_sql, visibility_params = compile_path_read(column, "$.visibility")
+            terms.append(f"{visibility_sql} IN (SELECT value FROM json_each(?))")  # noqa: S608
+            params.extend(visibility_params)
             params.append(json.dumps(sorted(self.allowed)))
         if self.owner is not None:
-            terms.append(f"json_extract({column}, '$.owner') = ?")
+            owner_sql, owner_params = compile_path_read(column, "$.owner")
+            terms.append(f"{owner_sql} = ?")
+            params.extend(owner_params)
             params.append(self.owner)
         return ("(" + " OR ".join(terms) + ")", params)
 
@@ -535,3 +596,213 @@ def compile_effective_predicate(
     inner = " AND ".join(conjuncts)
     guarded = f"CASE WHEN json_valid({column}) THEN ({inner}) ELSE 0 END"
     return (guarded, params)
+
+
+class ValidTimeKind(enum.Enum):
+    """The shape of a :class:`ValidTime` predicate.
+
+    Attributes:
+        AT: The thought's interval contains one instant.
+        WITHIN: The thought's interval overlaps a half-open window.
+        BETWEEN: The thought's interval lies inside a closed range.
+
+    """
+
+    AT = "AT"
+    WITHIN = "WITHIN"
+    BETWEEN = "BETWEEN"
+
+
+def _canonical_bound(value: object, *, name: str) -> str:
+    """Return a :class:`ValidTime` argument in the canonical UTC form.
+
+    Args:
+        value: The caller's timestamp. A naive value is read as UTC.
+        name: The argument's name, for the error message.
+
+    Returns:
+        The canonical string form the store keeps, so a plain text comparison
+        against a stored ``valid_from`` / ``valid_until`` orders by instant.
+
+    Raises:
+        TypeError: If ``value`` is not a ``str``.
+        ValueError: If ``value`` is not ISO-8601, or has no UTC form within the
+            supported ``datetime`` range.
+
+    """
+    if not isinstance(value, str):
+        msg = f"ValidTime {name} must be an ISO-8601 string, got {type(value).__name__}"
+        raise TypeError(msg)
+    try:
+        return canonical_timestamp(value)
+    except ValueError as exc:
+        msg = f"ValidTime {name}: {exc}"
+        raise ValueError(msg) from exc
+
+
+@dataclass(frozen=True)
+class ValidTime:
+    """A valid-time predicate over the thought's own ``valid_from`` / ``valid_until``.
+
+    Build one with :meth:`at`, :meth:`within` or :meth:`between`. Each carries the
+    meaning of the MindQL predicate of the same name, and a ``NULL`` bound is open
+    (negative infinity for ``valid_from``, positive infinity for ``valid_until``):
+
+    * ``at(t)`` selects the thoughts whose interval contains ``t``:
+      ``valid_from`` is open or ``<= t``, and ``valid_until`` is open or ``> t``.
+    * ``within(start, end)`` selects the thoughts whose interval overlaps the
+      half-open window ``[start, end)``: ``valid_from`` is open or ``< end``, and
+      ``valid_until`` is open or ``> start``.
+    * ``between(start, end)`` selects the thoughts whose interval lies inside the
+      closed range ``[start, end]``: both bounds are set, ``valid_from >= start``
+      and ``valid_until <= end``. A thought with an open bound never matches.
+
+    Timestamps go through the store's own timestamp validator: a naive value is
+    read as UTC, an aware value is converted to UTC, and the value is held in
+    the canonical form the store writes, so two spellings of one instant select
+    the same thoughts. Equal ``start`` and ``end`` are allowed and keep the
+    meaning above (``within(t, t)`` selects the thoughts whose interval has ``t``
+    strictly inside, an open bound included).
+
+    One restriction beyond MindQL, which accepts a reversed window and lets it
+    match unbounded and wide thoughts: ``within`` and ``between`` raise
+    ``ValueError`` when ``start`` is after ``end``, because a reversed window in
+    an API call is a caller error.
+
+    The predicate is taken by ``search_hybrid``, ``recall``, ``list_thoughts``
+    and ``count_thoughts`` as ``valid_time=``. A query that passes ``None``
+    applies no valid-time filter.
+
+    Args:
+        kind: The predicate shape.
+        start: The instant (``AT``) or the lower bound.
+        end: The upper bound; ``None`` for ``AT``, required otherwise.
+
+    Raises:
+        TypeError: If ``kind`` is not a :class:`ValidTimeKind`, or a timestamp is
+            not a ``str``.
+        ValueError: If a timestamp is not ISO-8601, ``AT`` is given an ``end``,
+            another kind is given none, or ``start`` is after ``end``.
+
+    Examples:
+        >>> ValidTime.at("2026-03-15").start
+        '2026-03-15T00:00:00+00:00'
+        >>> ValidTime.within("2026-01-01", "2026-02-01").kind.value
+        'WITHIN'
+
+    """
+
+    kind: ValidTimeKind
+    start: str
+    end: str | None
+
+    def __init__(self, kind: ValidTimeKind, start: str, end: str | None = None) -> None:
+        """Validate and freeze the predicate (see class docstring)."""
+        if not isinstance(kind, ValidTimeKind):
+            msg = f"ValidTime kind must be a ValidTimeKind, got {type(kind).__name__}"
+            raise TypeError(msg)
+        canonical_start = _canonical_bound(start, name="start")
+        canonical_end: str | None = None
+        if kind is ValidTimeKind.AT:
+            if end is not None:
+                msg = "ValidTime.at takes one instant: end must be None"
+                raise ValueError(msg)
+        else:
+            if end is None:
+                msg = f"ValidTime.{kind.value.lower()} needs both start and end"
+                raise ValueError(msg)
+            canonical_end = _canonical_bound(end, name="end")
+            if parse_iso8601_to_utc(canonical_start) > parse_iso8601_to_utc(canonical_end):
+                msg = (
+                    f"ValidTime.{kind.value.lower()} start ({canonical_start!r}) must not be "
+                    f"after end ({canonical_end!r}): a reversed window is rejected"
+                )
+                raise ValueError(msg)
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "start", canonical_start)
+        object.__setattr__(self, "end", canonical_end)
+
+    @classmethod
+    def at(cls, instant: str) -> ValidTime:
+        """Select thoughts whose interval contains ``instant``.
+
+        Args:
+            instant: ISO-8601 timestamp; a naive value is read as UTC.
+
+        Returns:
+            The predicate.
+
+        Raises:
+            TypeError: If ``instant`` is not a ``str``.
+            ValueError: If ``instant`` is not ISO-8601.
+
+        """
+        return cls(ValidTimeKind.AT, instant)
+
+    @classmethod
+    def within(cls, start: str, end: str) -> ValidTime:
+        """Select thoughts whose interval overlaps the half-open window ``[start, end)``.
+
+        Args:
+            start: ISO-8601 lower bound; a naive value is read as UTC.
+            end: ISO-8601 upper bound (exclusive); a naive value is read as UTC.
+
+        Returns:
+            The predicate.
+
+        Raises:
+            TypeError: If a bound is not a ``str``.
+            ValueError: If a bound is not ISO-8601, or ``start`` is after ``end``.
+
+        """
+        return cls(ValidTimeKind.WITHIN, start, end)
+
+    @classmethod
+    def between(cls, start: str, end: str) -> ValidTime:
+        """Select thoughts whose interval lies inside the closed range ``[start, end]``.
+
+        Args:
+            start: ISO-8601 lower bound; a naive value is read as UTC.
+            end: ISO-8601 upper bound (inclusive); a naive value is read as UTC.
+
+        Returns:
+            The predicate.
+
+        Raises:
+            TypeError: If a bound is not a ``str``.
+            ValueError: If a bound is not ISO-8601, or ``start`` is after ``end``.
+
+        """
+        return cls(ValidTimeKind.BETWEEN, start, end)
+
+    def compile(self, *, column_prefix: str = "") -> tuple[str, list[object]]:
+        """Compile the predicate to a parenthesised SQL fragment and its params.
+
+        The fragment tests ``valid_from`` and ``valid_until`` of the ``thought``
+        table and is safe to ``AND`` into a ``WHERE`` clause as it is. It carries
+        no ``json_valid`` guard, since it reads no JSON.
+
+        Args:
+            column_prefix: Text put before each column name, such as ``"t."`` for
+                a query that aliases ``thought`` as ``t``. The caller's own
+                literal, never user input.
+
+        Returns:
+            A ``(sql_fragment, params)`` pair. ``params`` are positional, in
+            fragment order.
+
+        """
+        valid_from = f"{column_prefix}valid_from"
+        valid_until = f"{column_prefix}valid_until"
+        open_or_before = f"({valid_from} IS NULL OR {valid_from} <= ?)"
+        open_or_after = f"({valid_until} IS NULL OR {valid_until} > ?)"
+        if self.kind is ValidTimeKind.AT:
+            return (f"({open_or_before} AND {open_or_after})", [self.start, self.start])
+        if self.kind is ValidTimeKind.WITHIN:
+            starts_before_end = f"({valid_from} IS NULL OR {valid_from} < ?)"
+            return (f"({starts_before_end} AND {open_or_after})", [self.end, self.start])
+        contained = (
+            f"{valid_from} IS NOT NULL AND {valid_from} >= ? "
+            f"AND {valid_until} IS NOT NULL AND {valid_until} <= ?"
+        )
+        return (f"({contained})", [self.start, self.end])

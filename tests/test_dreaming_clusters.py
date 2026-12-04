@@ -87,11 +87,13 @@ def _make(
 async def store(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
     """Fresh store."""
     db = await aiosqlite.connect(str(tmp_path / "test.db"))
-    db.row_factory = aiosqlite.Row
-    s = SqliteEngravaCore(db=db)
-    await s.ensure_schema()
-    yield s
-    await db.close()
+    try:
+        db.row_factory = aiosqlite.Row
+        s = SqliteEngravaCore(db=db)
+        await s.ensure_schema()
+        yield s
+    finally:
+        await db.close()
 
 
 def _reflection_cfg(
@@ -109,9 +111,9 @@ def _reflection_cfg(
             min_cluster_size=min_cluster_size,
             cluster_algorithm=algorithm,  # type: ignore[arg-type]
             enable_reflections=enable_reflections,
-            # The legacy clustering tests build synthetic clusters whose
+            # The clustering tests build synthetic clusters whose
             # member content is identical and whose TF-IDF keyphrases
-            # end up empty — patterns that the new content-quality
+            # end up empty -- patterns that the content-quality
             # gates correctly flag.  Disabling the gates here keeps
             # this test module focused on the cluster-construction
             # contract; the gating logic is covered separately by
@@ -372,11 +374,7 @@ class TestColdStartFallback:
         assert len(reflections) >= 1
 
     async def test_flag_off_is_byte_identical_noop(self, store: SqliteEngravaCore) -> None:
-        """Default (flag OFF): eligible candidates exist, no edges → still [].
-
-        Proves the shipped default surface is unchanged — the fallback never
-        fires unless explicitly enabled.
-        """
+        """Default (flag OFF): eligible candidates exist, no edges, so no clusters."""
         await _seed_similar_observations(store, count=3, prefix="t-off")
 
         ext = DreamingExtension(config=_cold_start_cfg(cold_start_clustering=False))
@@ -912,7 +910,7 @@ class TestSearchHybridReflections:
         import datetime
         from types import SimpleNamespace
 
-        from engrava.infrastructure.sqlite import engrava_core
+        from engrava.infrastructure.sqlite.core import retrieval as retrieval_module
 
         fixed_now = datetime.datetime(2026, 7, 23, 12, 0, tzinfo=datetime.UTC)
         await self._insert_reflection(
@@ -942,7 +940,7 @@ class TestSearchHybridReflections:
                 return fixed_now
 
         monkeypatch.setattr(
-            engrava_core,
+            retrieval_module,
             "datetime",
             SimpleNamespace(datetime=FixedDateTime, UTC=datetime.UTC),
         )
@@ -973,7 +971,7 @@ class TestDreamingGatesConfigParsing:
         assert gates.enable_reflections is True
 
     def test_explicit_values(self) -> None:
-        """All new fields accepted at construction."""
+        """Every ``DreamingGates`` cluster field is accepted at construction."""
         gates = DreamingGates(
             min_cluster_size=5,
             cluster_similarity_threshold=0.8,
@@ -1063,7 +1061,7 @@ class TestThoughtExistsBySource:
 
 
 class TestSearchReflectionsOnlyEdgeCases:
-    """Edge-case coverage for the new search_reflections_only implementation."""
+    """Edge-case coverage for the search_reflections_only implementation."""
 
     async def test_empty_store_returns_empty(self, store: SqliteEngravaCore) -> None:
         """No reflections → empty result, no errors."""
@@ -1145,6 +1143,84 @@ class TestAgglomerativeNoEdges:
         assert t2.thought_id in combined
 
 
+class TestAgglomerativeSeparatesAndJoinsAtTheThreshold:
+    """The grouping is asserted by what is separated and by the boundary, not by membership.
+
+    Each case runs once single-shot and once with the chunk size shrunk below the number of
+    vectors, so the chunked branch (its own mask) is held to the same answer.
+    """
+
+    @staticmethod
+    async def _embed(store: SqliteEngravaCore, vectors: dict[str, list[float]]) -> list[str]:
+        for thought_id, vector in vectors.items():
+            await store.create_thought(_make(thought_id, essence=thought_id))
+            await store.store_embedding(thought_id, vector, model_name="test")
+        return list(vectors)
+
+    @staticmethod
+    def _shrink_chunk(monkeypatch: pytest.MonkeyPatch, chunk_size: int | None) -> None:
+        from engrava.extensions import dreaming as dreaming_mod
+
+        if chunk_size is not None:
+            monkeypatch.setattr(dreaming_mod, "_VECTORIZED_CLUSTERING_CHUNK_SIZE", chunk_size)
+
+    @pytest.mark.parametrize("chunk_size", [None, 2], ids=["single-shot", "chunked"])
+    async def test_two_distant_groups_come_back_as_exactly_two_clusters(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        # Four vectors over a chunk of two: the chunked branch runs, in two blocks.
+        self._shrink_chunk(monkeypatch, chunk_size)
+        node_ids = await self._embed(
+            store,
+            {
+                "g1-a": [0.95, 0.05, 0.0],
+                "g1-b": [0.90, 0.10, 0.0],
+                "g2-a": [0.0, 0.05, 0.95],
+                "g2-b": [0.0, 0.10, 0.90],
+            },
+        )
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=0.7
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["g1-a", "g1-b"], ["g2-a", "g2-b"]]
+
+    @pytest.mark.parametrize("chunk_size", [None, 1], ids=["single-shot", "chunked"])
+    async def test_a_pair_exactly_at_the_threshold_is_joined(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        import numpy as np
+
+        # Two vectors over a chunk of one: the chunked branch runs, one row per block.
+        self._shrink_chunk(monkeypatch, chunk_size)
+        # [3, 4] has a norm of exactly 5, so it normalises to [0.6, 0.8] with no rounding of the
+        # norm and its cosine with [1, 0] is exactly float32(0.6): the threshold is that number.
+        node_ids = await self._embed(store, {"eq-a": [1.0, 0.0], "eq-b": [3.0, 4.0]})
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=float(np.float32(0.6))
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["eq-a", "eq-b"]]
+
+    @pytest.mark.parametrize("chunk_size", [None, 1], ids=["single-shot", "chunked"])
+    async def test_a_pair_just_under_the_threshold_is_not_joined(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, chunk_size: int | None
+    ) -> None:
+        import numpy as np
+
+        self._shrink_chunk(monkeypatch, chunk_size)
+        node_ids = await self._embed(store, {"near-a": [1.0, 0.0], "near-b": [3.0, 4.0]})
+        just_above = float(np.nextafter(np.float32(0.6), np.float32(1.0)))
+
+        clusters = await DreamingExtension._agglomerative_clusters(
+            store=store, node_ids=node_ids, threshold=just_above
+        )
+
+        assert sorted(sorted(c) for c in clusters) == [["near-a"], ["near-b"]]
+
+
 # ---------------------------------------------------------------------------
 # OBSERVATION-only clustering filter
 # ---------------------------------------------------------------------------
@@ -1153,9 +1229,7 @@ class TestAgglomerativeNoEdges:
 class TestClusteringObservationFilter:
     """REFLECTIONs must not re-enter the clustering candidate pool.
 
-    This eliminates the meta-reflection cascade: REFLECTIONs created in cycle N being clustered
-    with OBSERVATIONs in cycle N+1 → meta-REFLECTIONs whose centroids
-    drift further from the source facts each cycle.
+    A REFLECTION created in cycle N is not clustered with OBSERVATIONs in cycle N+1.
     """
 
     async def test_clustering_excludes_reflections(self, store: SqliteEngravaCore) -> None:
@@ -1254,7 +1328,7 @@ class TestClusteringObservationFilter:
 class TestVectorizedClusteringParity:
     """numpy-vectorized _agglomerative_clusters produces the same
     clusters (modulo ~1e-7 float32 accumulation noise) as the pure-Python
-    legacy implementation on representative inputs.
+    implementation on representative inputs.
     """
 
     @staticmethod
@@ -1262,10 +1336,9 @@ class TestVectorizedClusteringParity:
         vectors: dict[str, list[float]],
         threshold: float,
     ) -> list[frozenset[str]]:
-        """Mirror of the pre-optimization pure-Python implementation.
+        """A pure-Python reference implementation.
 
-        Kept inline so the parity test is self-contained — i.e. it still
-        works after the legacy code is removed from production.
+        Kept inline so the parity test is self-contained.
         """
         import math
 
@@ -1310,7 +1383,7 @@ class TestVectorizedClusteringParity:
         return sorted([sorted(c) for c in clusters])
 
     async def test_parity_small_random(self, store: SqliteEngravaCore) -> None:
-        """50 random float32 embeddings: numpy path == python legacy."""
+        """50 random float32 embeddings: numpy path == python path."""
         import random
         import struct
 
@@ -1345,7 +1418,7 @@ class TestVectorizedClusteringParity:
         assert self._canon(legacy) == self._canon(modern)
 
     async def test_parity_handles_zero_vectors(self, store: SqliteEngravaCore) -> None:
-        """All-zero vectors are dropped, matching the legacy norm==0 guard."""
+        """All-zero vectors are dropped, matching the pure-Python norm==0 guard."""
         import struct
 
         node_ids = ["z-1", "z-2", "z-3", "z-4"]
@@ -1434,12 +1507,9 @@ class TestVectorizedClusteringParity:
         assert result == []
 
     async def test_parity_medium_random(self, store: SqliteEngravaCore) -> None:
-        """1000 random float32 embeddings: numpy path == python legacy.
+        """1000 random float32 embeddings: numpy path == python path.
 
-        > 99.5% of clusters must be
-        identical.  In practice, with threshold=0.65 and dim=32, results
-        are 100% identical (float32 accumulation differences are ~1e-7,
-        well below the threshold gap).
+        At least 99.5% of clusters must be identical.
         """
         import random
         import struct
@@ -1555,7 +1625,7 @@ class TestClusteringBackendConfig:
         assert _canon(numpy_clusters) == _canon(python_clusters)
 
     async def test_python_backend_dispatches_via_config(self, store: SqliteEngravaCore) -> None:
-        """DreamingExtension with clustering_backend='python' calls legacy path."""
+        """DreamingExtension with clustering_backend='python' calls the pure-Python path."""
         from engrava.config import DreamingConfig, DreamingGates, EdgeCreationConfig
         from engrava.extensions.dreaming import DreamingExtension
 

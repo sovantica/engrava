@@ -6,7 +6,7 @@ Covers:
 - Graceful degradation matrix (all combinations)
 - SearchConfig YAML parsing
 - Weight redistribution
-- Backward compatibility with legacy call patterns
+- Positional call patterns
 """
 
 from __future__ import annotations
@@ -420,18 +420,18 @@ class TestGracefulDegradation:
 
 
 # ---------------------------------------------------------------------------
-# Backward compatibility (legacy call patterns)
+# Call patterns
 # ---------------------------------------------------------------------------
 
 
-class TestBackwardCompat:
-    """Ensure legacy call patterns still work unchanged."""
+class TestCallPatterns:
+    """The positional call pattern works, and recency needs a reference."""
 
     async def test_positional_query_vector(
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """Old-style call: search_hybrid(text, vector) still works."""
+        """Positional call: search_hybrid(text, vector) works."""
         r = await store.search_hybrid("test", [0.1, 0.2, 0.3])
         assert r.results == []
 

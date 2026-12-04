@@ -31,7 +31,9 @@ class JournalEntry:
         delta: JSON-serializable diff ``{"before": {...}, "after": {...}}``.
         parent_hash: SHA-256 hex digest of the previous entry, or ``None``
             for the very first entry in the chain.
-        entry_hash: SHA-256 hex digest of this entry's canonical content.
+        entry_hash: SHA-256 hex digest of this entry's canonical content. An
+            entry written by 0.8.0 or later hashes every other column (see
+            :meth:`~engrava.infrastructure.sqlite.journal_writer.JournalWriter.compute_entry_hash`).
         created_at: ISO-8601 UTC timestamp of creation.
 
     Examples:
@@ -72,11 +74,23 @@ class JournalIntegrityResult:
             or ``None`` when the chain is fully valid.
         error_message: Human-readable description of the first error found,
             or ``None`` when valid.
+        legacy_entries: How many of the entries the walk accepted were written
+            in the first hash format (before 0.8.0). ``valid=True`` with a
+            count above ``0`` means that prefix of the chain carries the first
+            format's limits: its field boundaries are not encoded, its
+            ``entry_id`` and ``created_at`` are not bound, and its ``delta`` is
+            bound by value and not by its stored text. A failed result counts
+            the entries accepted before the failure. A failed result can also
+            carry ``entries_checked=0`` (a ``sequence_number`` that is not an
+            integer, found before any row is read): that is not an empty
+            journal, so read ``valid`` first.
 
     Examples:
         >>> result = JournalIntegrityResult(valid=True, entries_checked=42)
         >>> result.valid
         True
+        >>> result.legacy_entries
+        0
 
     """
 
@@ -84,3 +98,4 @@ class JournalIntegrityResult:
     entries_checked: int
     first_invalid_sequence: int | None = None
     error_message: str | None = None
+    legacy_entries: int = 0

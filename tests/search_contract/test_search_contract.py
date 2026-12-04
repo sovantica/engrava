@@ -2,10 +2,10 @@
 
 This suite asserts the *behavioral* search contract — what a user should be
 able to find — against a realistic, hand-authored conversational corpus, rather
-than asserting that particular lines of code execute. Line coverage alone once
-missed a dead lexical arm, a guaranteed-miss sanitizer, and a query crash,
+than asserting that particular lines of code execute. Line coverage alone can
+miss a dead lexical arm, a guaranteed-miss sanitizer, and a query crash,
 because coverage measures executed lines, not asserted behaviors, and the
-inputs in narrower tests happened to encode the very assumption that was wrong.
+inputs in narrower tests can encode the very assumption that is wrong.
 
 Each test class below pins one observable property of search:
 

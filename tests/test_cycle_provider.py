@@ -449,7 +449,7 @@ class TestProviderNeverStampsWrites:
 class TestSearchHybridResolution:
     async def test_no_provider_none_cycle_recency_off(self) -> None:
         # Even with recency weighted, current_cycle=None and no provider keeps
-        # recency inactive — today's behaviour, byte-for-byte.
+        # recency inactive.
         s = await _make_store(search_config=_RECENCY_ON)
         try:
             await s.create_thought(_thought("t1"))
@@ -750,7 +750,7 @@ class TestMaxCycleProvider:
 # ---------------------------------------------------------------------------
 
 
-class TestGoldenDefaultUnchanged:
+class TestDefaultPathMatchesTheGolden:
     """Exact/golden outputs on the default (no-provider) path.
 
     With no ``cycle_provider`` configured and an explicit ``current_cycle``, the
@@ -861,11 +861,11 @@ class TestGoldenDefaultUnchanged:
 
 
 # ---------------------------------------------------------------------------
-# Keyword-only + from_config compat, and provider-not-serialized
+# Keyword-only + from_config, and provider-not-serialized
 # ---------------------------------------------------------------------------
 
 
-class TestConstructorAndConfigCompat:
+class TestConstructorAndConfig:
     async def test_cycle_provider_is_keyword_only(self) -> None:
         import inspect
 
@@ -873,9 +873,9 @@ class TestConstructorAndConfigCompat:
         assert param.kind is inspect.Parameter.KEYWORD_ONLY
         assert param.default is None
 
-    async def test_positional_constructor_call_unchanged(self) -> None:
-        # The historical positional shape ``SqliteEngravaCore(db[, hooks])`` is
-        # unaffected: the second positional still binds ``hooks``, not the new arg.
+    async def test_constructor_without_a_cycle_provider_leaves_it_unset(self) -> None:
+        # ``SqliteEngravaCore(db)`` with no cycle provider leaves
+        # ``_cycle_provider`` unset (``None``).
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
         try:

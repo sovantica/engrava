@@ -47,6 +47,7 @@ from engrava.domain.enums import (
 )
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming_reflection_content import build_reflection_content_v2
+from engrava.infrastructure.sqlite.aiosqlite_connect import read_write_target
 from engrava.infrastructure.sqlite.engrava_core import _close_quietly
 
 _REFLECTION_TYPE = "REFLECTION"
@@ -242,9 +243,9 @@ async def _reenrich_all_batches(
 ) -> int:
     """Paginate through every legacy v1 REFLECTION batch and enrich it.
 
-    Split out of :func:`reenrich` so the connection's open/close pair
-    around this loop is the only thing left in that function's own
-    ``try`` — keeping this loop's branching (fetch, per-row enrich,
+    Separate from :func:`reenrich` so the connection's open/close pair
+    around this loop is the only thing in that function's own
+    ``try`` -- keeping this loop's branching (fetch, per-row enrich,
     cursor advance, commit, termination) out of the same block that
     decides how to close the connection.
 
@@ -340,7 +341,7 @@ async def reenrich(
     effective_config = config if config is not None else DreamingConfig()
     now = datetime.datetime.now(datetime.UTC)
 
-    db = await aiosqlite.connect(str(db_path))
+    db = await aiosqlite.connect(read_write_target(db_path))
     try:
         total = await _reenrich_all_batches(
             db,

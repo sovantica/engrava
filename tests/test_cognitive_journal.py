@@ -41,6 +41,7 @@ from engrava import (
 )
 from engrava.config import ConfigError, _parse_journal
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -286,12 +287,14 @@ class TestJournalWriterAppend:
 
     async def test_entry_hash_matches_recomputed(self, writer: JournalWriter) -> None:
         entry = await writer.append("INSERT_THOUGHT", "t-001", {"before": None, "after": {"a": 1}})
-        recomputed = JournalWriter.compute_hash(
-            entry.sequence_number,
-            entry.mutation_type,
-            entry.target_id,
-            entry.delta,
-            entry.parent_hash,
+        recomputed = JournalWriter.compute_entry_hash(
+            sequence_number=entry.sequence_number,
+            entry_id=entry.entry_id,
+            mutation_type=entry.mutation_type,
+            target_id=entry.target_id,
+            delta_text=json.dumps(entry.delta, sort_keys=True),
+            parent_hash=entry.parent_hash,
+            created_at=entry.created_at,
         )
         assert entry.entry_hash == recomputed
 
@@ -456,7 +459,7 @@ class TestJournalWriterRestart:
         w1 = JournalWriter(db)
         w2 = JournalWriter(db)
 
-        entries = await asyncio.gather(
+        entries = await gather_structured(
             w1.append("INSERT_THOUGHT", "t-001", {"before": None, "after": {}}),
             w2.append("INSERT_THOUGHT", "t-002", {"before": None, "after": {}}),
         )
@@ -477,7 +480,7 @@ class TestJournalWriterRestart:
 async def _wait_until_reclaimed(ref: weakref.ref[aiosqlite.Connection]) -> None:
     """Poll, with a bounded positive-time budget, until a connection is reclaimed.
 
-    aiosqlite runs the connection on a background worker thread, but that thread
+    aiosqlite 0.22 runs the connection on a background worker thread that
     holds no reference back to the ``Connection`` object, so a single
     ``gc.collect()`` after the last strong reference is dropped reclaims it in
     practice. This helper adds a bounded, real-time-spaced retry so the assertion
@@ -684,7 +687,7 @@ class TestStoreJournalIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Journal disabled (backward compat)
+# Journal disabled
 # ---------------------------------------------------------------------------
 
 
@@ -815,7 +818,7 @@ class TestSchemaMigration:
 
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
-            assert row[0] == 21
+            assert row[0] == 22
         finally:
             await conn.close()
 
@@ -857,7 +860,7 @@ class TestSchemaMigration:
 
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
-            assert row[0] == 21
+            assert row[0] == 22
         finally:
             await conn.close()
 
@@ -872,7 +875,7 @@ class TestSchemaMigration:
 
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
-            assert row[0] == 21
+            assert row[0] == 22
         finally:
             await conn.close()
 

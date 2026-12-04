@@ -6,7 +6,7 @@ exception types.
 
 The classes below are organised in two groups:
 
-* :class:`TestPreviouslyTracebackingCasesNowProduceTheDocumentedObject`
+* :class:`TestUnexpectedFailuresProduceTheDocumentedObject`
   checks each concrete case individually: a directory or corrupt file given
   as ``--db``, an uninitialised database, and a directory, unreadable or
   non-UTF-8 ``--config``.
@@ -44,7 +44,7 @@ def _last_line(output: str) -> str:
     return lines[-1] if lines else ""
 
 
-class TestPreviouslyTracebackingCasesNowProduceTheDocumentedObject:
+class TestUnexpectedFailuresProduceTheDocumentedObject:
     def test_directory_as_db_is_the_documented_object(self, tmp_path: Path) -> None:
         target = tmp_path / "a_directory"
         target.mkdir()
@@ -308,7 +308,7 @@ def _run_subprocess_with_external_sigint(
     that request would simply be dropped. This is not a self-delivered
     ``os.kill()`` inside the child's own call stack (that timing is
     unreliable for this exact window -- see
-    ``TestCleanupLogNoLongerReformatsThePropagatingException``'s own
+    ``TestCleanupLogDoesNotReformatThePropagatingException``'s own
     ``test_keyboard_interrupt_from_close_str_reaches_clicks_own_abort_handling``
     docstring): the signal genuinely originates in *this* process and is
     delivered to the child via ``Popen.send_signal()``, exactly like a
@@ -1101,7 +1101,7 @@ class TestErrorJsonEscapesUnicodeLineSeparators:
         assert json.loads(splitlines_lines[-1]) == payload
 
 
-class TestAdvertisedProtectionsAreNoLongerMutationSurvivors:
+class TestAdvertisedProtectionsAreAssertedDirectly:
     """Advertised protections asserted directly.
 
     This class checks the command-name prefix on an ``unexpected_error``
@@ -1317,11 +1317,10 @@ class _SelfInterruptingStrError(Exception):
 
     that call is memory_commands._describe_exception's own, already-guarded
     read, used to build the unexpected_error message either way. Only a
-    *second* call -- which, before this fix, was Python's own traceback
-    formatter calling str(exc) again to render `exc_info=True` -- prints a
-    marker this test looks for, then sends this process a real OS SIGINT
-    and spins so the interpreter has every chance to deliver it before this
-    call returns.
+    *second* call -- Python's own traceback formatter calling str(exc)
+    again to render `exc_info=True` -- prints a marker this test looks
+    for, then sends this process a real OS SIGINT and spins so the
+    interpreter has every chance to deliver it before this call returns.
     \"\"\"
 
     _calls = 0
@@ -1348,7 +1347,7 @@ main()
 """
 
 
-class TestVerboseNoLongerCallsTheExceptionASecondTime:
+class TestVerboseDoesNotCallTheExceptionASecondTime:
     """``--verbose`` does not call ``str(exc)`` a second time.
 
     Passing ``exc_info=True`` to the debug log call would make CPython's own
@@ -1564,10 +1563,10 @@ from engrava import SqliteEngravaCore
 class _KeyboardInterruptOnCloseStrError(Exception):
     \"\"\"Its own __str__ raises KeyboardInterrupt, like a real Ctrl-C mid-read.
 
-    Before this fix, the cleanup log's ``exc_info=True`` made Python's own
-    traceback formatter call this exception's ``__str__`` to render it, and
-    that formatter wraps its own rendering in a bare ``except`` -- a
-    ``KeyboardInterrupt`` raised there was absorbed instead of propagating.
+    A cleanup log passing ``exc_info=True`` makes Python's own traceback
+    formatter call this exception's ``__str__`` to render it, and that
+    formatter wraps its own rendering in a bare ``except`` -- a
+    ``KeyboardInterrupt`` raised there is absorbed instead of propagating.
     ``_describe_exception`` reads this exception's ``__str__`` exactly once
     (the marker printed below), under a guard that re-raises
     ``KeyboardInterrupt``/``SystemExit`` immediately rather than converting
@@ -1610,11 +1609,10 @@ from engrava import SqliteEngravaCore
 class _SystemExitingCloseError(Exception):
     \"\"\"Its own __str__ raises SystemExit(37) instead of returning text.
 
-    Before this fix, a formatter raising ``SystemExit`` while rendering this
-    exception for ``exc_info=True`` was absorbed by the standard library's
-    own traceback-formatting code (it substitutes a fixed placeholder rather
-    than letting the SystemExit propagate), so the command still exited `1`
-    instead of `37`.
+    A formatter raising ``SystemExit`` while rendering this exception for
+    ``exc_info=True`` is absorbed by the standard library's own
+    traceback-formatting code (it substitutes a fixed placeholder rather
+    than letting the SystemExit propagate).
     \"\"\"
 
     def __str__(self) -> str:
@@ -1705,11 +1703,11 @@ aiosqlite.Connection.close = _boom_close
 def _raise_original(*_args, **_kwargs):
     # Chained the same way as the --config-tier script above, to prove the
     # group and its child stay at zero here too -- see
-    # TestBareTierCleanupLogNowSharesTheSameFix's own docstring for why this
-    # tier's "original" count does not double the way the --config tier's
-    # once did: the close here runs as a separately scheduled, shielded
-    # task (main._close_quietly), so it never inherits the original
-    # exception as its own __context__.
+    # TestBareTierCleanupLogFollowsTheSameRules's own docstring for why this
+    # tier's "original" count is the boundary's own single read: the close
+    # here runs as a separately scheduled, shielded task
+    # (main._close_quietly), so it does not inherit the original exception
+    # as its own __context__.
     original = _CountingOriginal("orig")
     original.__cause__ = _CountingGroup("grp", [_CountingChild("c")])
     raise original
@@ -1731,9 +1729,9 @@ import engrava.cli.memory_commands as memory_commands
 class _KeyboardInterruptOnCloseStrError(Exception):
     \"\"\"Its own __str__ raises KeyboardInterrupt, like a real Ctrl-C mid-read.
 
-    ``main._close_quietly`` still passed ``exc_info=True`` here before this
-    fix -- the bare/default store tier's own copy of the same defect
-    already fixed at the --config tier (see the scripts above).
+    ``main._close_quietly`` is the bare/default store tier's cleanup log; like
+    the --config tier's (see the scripts above), it must not pass
+    ``exc_info=True`` for this exception.
     \"\"\"
 
     def __str__(self) -> str:
@@ -1927,7 +1925,7 @@ _CONFIG_REAL_SIGINT_DURING_CLOSE_DESCRIPTION_SCRIPT = (
 )
 
 
-class TestCleanupLogNoLongerReformatsThePropagatingException:
+class TestCleanupLogDoesNotReformatThePropagatingException:
     """A secondary close failure must not re-render the exception it is cleaning up after.
 
     ``_opened_full_store``'s cleanup-failure log does not pass
@@ -2011,7 +2009,7 @@ class TestCleanupLogNoLongerReformatsThePropagatingException:
         assert "unexpected_error" not in result.stderr
         assert "unexpected RuntimeError" not in result.stderr
 
-    def test_system_exit_from_close_formatter_now_reaches_the_caller(self, tmp_path: Path) -> None:
+    def test_system_exit_from_close_formatter_reaches_the_caller(self, tmp_path: Path) -> None:
         """A formatter raising ``SystemExit`` during the close description must escape too.
 
         ``_describe_exception`` reads the close exception's ``__str__`` once
@@ -2037,12 +2035,12 @@ class TestCleanupLogNoLongerReformatsThePropagatingException:
         assert result.returncode == 37, result.stderr
         assert "unexpected RuntimeError" not in result.stderr
 
-    def test_an_ordinary_close_failure_now_shows_why_not_just_where(self, tmp_path: Path) -> None:
+    def test_an_ordinary_close_failure_shows_why_not_just_where(self, tmp_path: Path) -> None:
         """An ordinary close failure shows *why* as well as *where*.
 
         Mirrors the bare tier's own
-        ``TestBareTierCleanupLogNowSharesTheSameFix``
-        ``.test_an_ordinary_close_failure_now_shows_why_not_just_where``:
+        ``TestBareTierCleanupLogFollowsTheSameRules``
+        ``.test_an_ordinary_close_failure_shows_why_not_just_where``:
         an ordinary ``PermissionError`` closing the store must still show
         *why* (its own type and text), not just *where* (the frame-only
         stack), and the pending-cancellation checkpoint after the warning
@@ -2068,7 +2066,7 @@ class TestCleanupLogNoLongerReformatsThePropagatingException:
         assert "Error closing store during cleanup" in result.stderr
 
     @pytest.mark.parametrize("extra_args", [[], ["--verbose"]], ids=["default", "verbose"])
-    def test_real_external_sigint_during_close_description_now_aborts(
+    def test_real_external_sigint_during_close_description_aborts(
         self, tmp_path: Path, extra_args: list[str]
     ) -> None:
         """A real, externally delivered ``SIGINT`` during this exact window must abort.
@@ -2107,13 +2105,13 @@ class TestCleanupLogNoLongerReformatsThePropagatingException:
         assert "unexpected RuntimeError" not in result.stderr
 
 
-class TestBareTierCleanupLogNowSharesTheSameFix:
+class TestBareTierCleanupLogFollowsTheSameRules:
     """``main._close_quietly`` (the bare/default store tier) follows the same rules.
 
     Its cleanup log does not pass ``exc_info=True``, like the ``--config``
     tier's own cleanup site
     (:func:`~engrava.cli.memory_commands._opened_full_store`, covered by
-    :class:`TestCleanupLogNoLongerReformatsThePropagatingException` above).
+    :class:`TestCleanupLogDoesNotReformatThePropagatingException` above).
     ``remember`` / ``recall`` / ``link`` with no ``--config`` reach
     ``_close_quietly`` through ``_opened_full_store``'s bare branch and
     :func:`~engrava.cli.main._opened_db`, not through the ``--config``
@@ -2174,7 +2172,7 @@ class TestBareTierCleanupLogNowSharesTheSameFix:
         assert "unexpected_error" not in result.stderr
         assert "unexpected RuntimeError" not in result.stderr
 
-    def test_system_exit_from_close_str_now_reaches_the_caller(self, tmp_path: Path) -> None:
+    def test_system_exit_from_close_str_reaches_the_caller(self, tmp_path: Path) -> None:
         db = tmp_path / "m.db"
 
         result = _run_subprocess(
@@ -2192,7 +2190,7 @@ class TestBareTierCleanupLogNowSharesTheSameFix:
         assert result.returncode == 37, result.stderr
         assert "unexpected RuntimeError" not in result.stderr
 
-    def test_an_ordinary_close_failure_now_shows_why_not_just_where(self, tmp_path: Path) -> None:
+    def test_an_ordinary_close_failure_shows_why_not_just_where(self, tmp_path: Path) -> None:
         db = tmp_path / "m.db"
 
         result = _run_subprocess(
@@ -2211,13 +2209,13 @@ class TestBareTierCleanupLogNowSharesTheSameFix:
         assert "Error closing connection during cleanup" in result.stderr
 
     @pytest.mark.parametrize("extra_args", [[], ["--verbose"]], ids=["default", "verbose"])
-    def test_real_external_sigint_during_close_description_now_aborts(
+    def test_real_external_sigint_during_close_description_aborts(
         self, tmp_path: Path, extra_args: list[str]
     ) -> None:
         """A real, externally delivered ``SIGINT`` during this exact window must abort.
 
         Same window as the ``--config`` tier's own
-        ``TestCleanupLogNoLongerReformatsThePropagatingException.test_real_external_sigint_during_close_description_now_aborts``,
+        ``TestCleanupLogDoesNotReformatThePropagatingException.test_real_external_sigint_during_close_description_aborts``,
         at this tier's own cleanup site (``main._close_quietly``): with no
         suspension point after the warning is logged, the process would
         finish the warning, emit the original ``unexpected_error`` JSON, and

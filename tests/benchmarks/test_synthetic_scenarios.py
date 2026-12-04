@@ -264,8 +264,8 @@ class TestSynthesisPathCompleteness:
     def test_bundle_facets_are_lexically_distinct(self) -> None:
         # Byte-identical facets collapse to a single cluster member
         # under deduplication and let the duplicate_members gate
-        # legitimately reject the cluster — both calibration killers
-        # observed during v1.1 attempts.
+        # legitimately reject the cluster -- either one defeats the
+        # scenario's calibration.
         for scenario in SCENARIO_LIBRARY:
             if scenario.theme_bundles is None:
                 continue

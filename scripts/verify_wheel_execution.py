@@ -585,7 +585,7 @@ def _run_lane(wheel: Path, lane_name: str, extras: tuple[str, ...]) -> None:
     with tempfile.TemporaryDirectory(prefix=f"engrava-wheel-smoke-{lane_name}-") as raw_work_dir:
         work_dir = Path(raw_work_dir)
         venv_dir = _create_lane_venv(work_dir, lane_name)
-        # Only a lane with extras (today, only "vector") installs torch, via
+        # Only a lane with extras (the "vector" lane) installs torch, via
         # sentence-transformers in embeddings-local -- the base lane has
         # nothing for check_cpu_only_torch.py to check.
         if extras:

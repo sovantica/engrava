@@ -29,10 +29,13 @@ from engrava.benchmarks.synthetic.generate import (
     generate_dataset,
 )
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    import aiosqlite
 
     from engrava.domain.protocols.embedding_provider import (
         EmbeddingProviderProtocol,
@@ -279,122 +282,9 @@ class TestOffOnPair:
 # ---------------------------------------------------------------------------
 
 
-# Baseline of the legitimate package-level ``__all__``.  Any *accidental*
-# new export through ``engrava/__init__.py`` (e.g. benchmark code leaking
-# out) will surface as a non-empty diff on this set. Deliberate public-API
-# additions are recorded here when they ship.
-#
-# Baseline captured at the v0.3.0 release line, then extended
-# with the metadata-filter query surface (FieldOp / FieldPredicate /
-# MetadataFilter / VisibilityQueryFilter + the two typed filter errors), an
-# intentional, ratified public-API addition. Later extended with the
-# opt-in asymmetric embedding-prefix surface (RoleAwareEmbeddingProvider
-# capability protocol + EmbeddingQueryPrefixMismatchError), an additive,
-# default-off public-API addition. Later extended with JournalIntegrityError,
-# raised by the opt-in on-open journal integrity check — an additive,
-# default-off public-API addition. Later extended with EmbeddingGenerationError,
-# the typed error surfaced by the additive ingest-ergonomics / embedding-
-# robustness surface (bulk_store / get_or_create / upsert_by_hash + the opt-in
-# require_embedding fail-fast), also additive and default-off. Later extended
-# with ActionNotFoundError (raised by the new update_action lifecycle write) and
-# ActionOutcomeSignal (the action-outcome dreaming signal) — the additive,
-# default-off action-outcome feedback surface (inactive in any store that never
-# records a terminal action outcome). Later extended with ProvenanceContext
-# (the typed, bounded, opt-in write-time provenance sub-model captured at
-# create_thought and made queryable but never consumed) — an additive,
-# default-off public-API addition (a thought with no provenance is byte-identical
-# to before it existed). Later extended with the Memory Hygiene forgetting-loop
-# surface (HygienePolicyConfig / HygieneResult / EvictionReason), an additive,
-# default-off public-API addition (a store that never enables hygiene_policy is
-# unchanged on every read/write path). Later extended with the derived-records
-# extension-seam surface (DerivedRecordProducerProtocol / DerivedRecord /
-# DeriveContext / DeriveGates / DerivedRecordError, plus the StructuralSplitProducer
-# reference consumer), an additive, default-off public-API addition (with the seam
-# disabled, or the hooks object not a producer, every write path is byte-identical).
-# Later extended with ConnectionQuarantinedError, the typed error raised only when a
-# derived-child compensating rollback could not be guaranteed to complete under
-# cancellation (the connection is quarantined so a later operation cannot run on an
-# indeterminate transaction) — an additive, default-off public-API addition never
-# raised on any normal read/write path.
-# Later extended with the opt-in cycle-provider seam (the CycleProvider capability
-# protocol + StaticCycleProvider / CallableCycleProvider / MaxCycleProvider reference
-# providers + the typed CycleProviderError), an additive, default-off public-API
-# addition — a store that configures no cycle_provider pulls no cycle and is
-# unchanged on every read/write path.
-# Later extended with the second, separately-typed transaction-time recency axis
-# (the opt-in keyword-only recency_now / recency_now_half_life on search_hybrid /
-# recall + the protocol), which adds two typed public exceptions:
-# RecencyModeConflictError (raised only when a query supplies both explicit recency
-# references — the cognitive current_cycle and the transaction-time recency_now)
-# and InvalidRecencyArgumentError (raised only for a malformed recency_now or a
-# non-positive recency_now_half_life). Both are additive and default-off — never
-# raised on any single-axis (or no-recency) read/write path.
-# Later extended with the explicit derived-records backfill entry point
-# (derive_existing on the writable core, returning DeriveResult, raising
-# SourceThoughtNotFoundError for a missing source) — the explicit counterpart of
-# the on-store derived-records trigger, an additive public-API addition that runs
-# only when a producer capability is registered (a clean no-op otherwise).
-# Later extended with SplitMode, the enum selecting the StructuralSplitProducer's
-# deterministic, dependency-free segmentation strategy (paragraph / fixed-window) —
-# an additive public-API addition; the default (paragraph) leaves the shipped
-# producer byte-identical, and the producer stays inert unless the seam is enabled.
-# Later extended with VectorDimensionMismatchError, the typed error the vector-arm
-# no-silent-degradation guard raises when a search_similar query vector's length
-# differs from the store's embedding dimension — an additive public-API addition.
-# Later extended with EngravaReadProtocol, the runtime-checkable read (non-mutating)
-# half of EngravaCoreProtocol — extracted so the write-blocking ReadOnlyEngrava view
-# declares and is type-checked against exactly the capabilities it forwards. An
-# additive, non-breaking public-API addition: EngravaCoreProtocol now inherits from it
-# and every full store satisfies it by construction, so no existing consumer changes.
-# Later extended with EmbeddingProviderContractError, raised when a configured
-# embedding provider omits a required EmbeddingProviderProtocol member (today:
-# a public ``dimension``). The protocol has always required it, so the error is
-# additive and unreachable for any conformant provider.
-# Later extended with WriteContentionError, raised when the content-hash dedup
-# probe-and-insert window (create_thought(deduplicate=True), get_or_create,
-# upsert_by_hash) cannot acquire its cross-connection BEGIN IMMEDIATE write lock
-# after retrying — an additive public-API addition, unrelated to this benchmark
-# suite, raised only under genuine write contention on that specific path.
-# Later extended with WriteLockTimeoutError, raised when a task cannot acquire
-# the store's in-process write lock within a configurable bound — an additive
-# public-API addition, unrelated to this benchmark suite, raised only when a
-# different task is spawned and awaited from inside another task's own
-# suspend_auto_commit() window (an out-of-contract deadlock this store cannot
-# otherwise resolve) or when that bound is configured too small for a
-# legitimately slow embedding provider.
-# Later extended with SchemaVersionError, raised by ensure_schema() when a
-# database is a populated sub-floor schema (below the bootstrap floor but
-# already carrying a row, rather than genuinely empty) or is stamped above
-# this build's head version — cases that were previously either silently
-# mislabelled current or silently opened with every migration step skipped.
-# An additive public-API addition, unreachable for any database that is
-# either genuinely empty or already at or below this build's head version;
-# reachable through EngravaManager.get_store() and any other caller of
-# ensure_schema() / from_config(), not only the CLI.
-# Later extended with ReferentialIntegrityError and DuplicateEdgeError, raised
-# by the existing public create_edge() on a missing endpoint and on an
-# existing (from_thought_id, to_thought_id, edge_type) relationship
-# respectively. Unlike the entries above, neither is new behaviour: both were
-# already reachable through a documented public method and named in the
-# documentation as the thing to catch — only the export from __all__ was
-# missing. Also extended with CoreMigrationError, raised from the existing
-# public ensure_schema() when a migration step's postcondition (a required
-# column, table, index, foreign key, or trigger) is not met after running —
-# likewise a pre-existing gap: the method was already public and the error
-# already reachable, just unexported and, until now, undocumented.
-#
-# Extended again with DedupLockReentryError. This one *is* new behaviour,
-# and the update is deliberate rather than an accommodation: the
-# dedup lock used to hang forever on a same-task second acquisition, which
-# `concurrency.md` already forbade ("what it must not become is a silent,
-# unattributable hang"), so the store now raises instead. This guard exists to
-# stop *benchmark* code leaking into `__all__`; a core exception is not that,
-# and the correct response to it firing here is a deliberate update to this
-# baseline, not a silenced test.
-#
-# Extended with ReadOnlyAccessor and ReadOnlyCursor: deliberate core exports,
-# the types a MindQL extension handler receives instead of the live
-# connection. Not benchmark code.
+# The legitimate package-level ``__all__``.  An *accidental* new export through
+# ``engrava/__init__.py`` (e.g. benchmark code leaking out) surfaces as a non-empty diff on
+# this set; a deliberate public-API addition updates it in the same change.
 _ALL_BASELINE = frozenset(
     {
         "ActionNotFoundError",
@@ -413,6 +303,7 @@ _ALL_BASELINE = frozenset(
         "ConsolidationResult",
         "CoreMigrationError",
         "CoreThoughtRecord",
+        "CorruptRecordError",
         "CycleProvider",
         "CycleProviderError",
         "DedupLockReentryError",
@@ -431,15 +322,20 @@ _ALL_BASELINE = frozenset(
         "DreamingSignalProtocol",
         "DuplicateEdgeError",
         "EdgeCounts",
+        "EdgeNotFoundError",
         "EdgeRecord",
         "EdgeType",
+        "EmbeddingBackfillResult",
         "EmbeddingConfig",
+        "EmbeddingCoverage",
+        "EmbeddingDimensionUnknownError",
         "EmbeddingGenerationError",
         "EmbeddingModelMismatchError",
         "EmbeddingProviderContractError",
         "EmbeddingProviderProtocol",
         "EmbeddingQueryPrefixMismatchError",
         "EmbeddingRecord",
+        "EngineOwnedFieldError",
         "EngravaConfig",
         "EngravaCoreProtocol",
         "EngravaError",
@@ -460,6 +356,7 @@ _ALL_BASELINE = frozenset(
         "InvalidFilterError",
         "InvalidFilterPathError",
         "InvalidRecencyArgumentError",
+        "InvalidRevisionTokenError",
         "InvalidTransitionError",
         "JournalConfig",
         "JournalEntry",
@@ -469,9 +366,11 @@ _ALL_BASELINE = frozenset(
         "KnowledgeSource",
         "LatencyHistogram",
         "LifecycleStatus",
+        "MalformedRestoreEpochError",
         "MaxCycleProvider",
         "MetadataFilter",
         "MetricsConfig",
+        "MindQLAssignment",
         "MindQLCommand",
         "MindQLExecutor",
         "MindQLExtension",
@@ -492,10 +391,12 @@ _ALL_BASELINE = frozenset(
         "ReadOnlyCursor",
         "ReadOnlyEngrava",
         "ReadOnlyMindStore",
+        "ReadOnlyOpenError",
         "ReadOnlyViolationError",
         "RecencyModeConflictError",
         "RecencySignal",
         "ReferentialIntegrityError",
+        "RevisionToken",
         "RoleAwareEmbeddingProvider",
         "SchemaVersionError",
         "ScoringContext",
@@ -513,19 +414,25 @@ _ALL_BASELINE = frozenset(
         "StaticCycleProvider",
         "StorageFootprint",
         "StructuralSplitProducer",
+        "SupersessionError",
+        "SupersessionResult",
         "TTLConfig",
         "ThoughtCounts",
         "ThoughtNotFoundError",
         "ThoughtRecord",
         "ThoughtType",
         "ThoughtVisibility",
+        "ValidTime",
         "VectorDimensionMismatchError",
         "VerificationStatus",
+        "Versioned",
         "VisibilityQueryFilter",
         "WriteContentionError",
         "WriteLockTimeoutError",
         "discover_manifests",
         "load_config",
+        "open_read_only",
+        "open_store",
         "parse",
         "percept",
         "resolve_embedding_provider",
@@ -569,7 +476,7 @@ class TestRunnerCli:
 
 
 class TestRunnerDeserialisation:
-    """The frozen JSON round-trip — covers code paths used by C4 freeze."""
+    """The frozen JSON round-trip -- covers the code paths used to freeze the dataset."""
 
     def test_dataset_round_trip_via_runner_loader(
         self,
@@ -821,7 +728,7 @@ class TestScoreRetrieval:
     ) -> None:
         # A retrieved thought_id that no longer resolves (e.g. raced
         # against a delete) should not crash the helper — the loop just
-        # continues to the next entry.
+        # goes on to the next entry.
         from engrava.benchmarks.synthetic.evaluate import _score_retrieval
 
         async with _fresh_store() as store:
@@ -973,6 +880,65 @@ class TestMeasureSynthesisCoverageCleanupClose:
             "drops the close call entirely would also let the original "
             "ValueError escape untouched, so that alone is not enough"
         )
+
+    async def test_body_failure_survives_a_close_that_never_releases_anything(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        The spy in ``test_body_failure_survives_a_failing_cleanup_close`` above
+        performs the real close and only then raises, so the connection is
+        already released when the failure is reported. This spy raises first and
+        never touches the real close: the body's failure still propagates, and
+        the connection and its non-daemon worker are still alive afterwards. A
+        failed cleanup close is reported, not papered over by a forced release.
+        """
+        import engrava.benchmarks.synthetic.evaluate as evaluate_module
+
+        opened: list[aiosqlite.Connection] = []
+        real_connect = evaluate_module.aiosqlite.connect
+
+        def _spy_connect(*args: object, **kwargs: object) -> object:
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+            return conn
+
+        monkeypatch.setattr(evaluate_module.aiosqlite, "connect", _spy_connect)
+
+        async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
+            msg = "original body failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+
+        try:
+            with pytest.raises(ValueError, match="original body failure"):
+                await evaluate_module.measure_synthesis_coverage(
+                    [object()],  # never inspected -- ensure_schema raises first
+                    embedding_provider=object(),  # type: ignore[arg-type]
+                )
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            # The spy never lets the real close run, so the worker would
+            # otherwise outlive the test and block interpreter shutdown.
+            for conn in opened:
+                await stop_worker(conn)
 
 
 class TestRunEvaluationWrapper:

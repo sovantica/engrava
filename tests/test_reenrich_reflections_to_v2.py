@@ -10,9 +10,9 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiosqlite
@@ -28,10 +28,10 @@ from engrava.domain.enums import (
     ThoughtVisibility,
 )
 from engrava.domain.models.thought import ThoughtRecord
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-    from pathlib import Path
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +149,25 @@ class TestReenrichV2Behaviour:
         second = await reenrich(populated_db, batch_size=10, dry_run=False)
         assert first == 3
         assert second == 0
+
+
+class TestReenrichDatabaseName:
+    """``reenrich`` opens a ``file:``-prefixed path as that file, never as a URI."""
+
+    async def test_a_file_prefixed_path_is_a_file(
+        self, populated_db: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The copy is enriched; the same-named database one name over is left alone."""
+        from scripts.reenrich_reflections_to_v2 import reenrich
+
+        literal = populated_db.with_name("file:reenrich.db")
+        shutil.copy(populated_db, literal)
+        monkeypatch.chdir(populated_db.parent)
+
+        assert await reenrich(Path("file:reenrich.db"), batch_size=2) == 3
+
+        assert await reenrich(literal, batch_size=2) == 0
+        assert await reenrich(populated_db, batch_size=2) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +444,7 @@ class TestReenrichCleanupClose:
                 "assertion below would then be trivially true, so this "
                 "pins the precondition instead"
             )
-            assert conn._thread.is_alive(), (
+            assert worker_is_alive(conn), (
                 "the worker thread has already stopped even though the "
                 "close spy raised before doing any cleanup -- the point "
                 "of this test is that a close failing this way is *not* "
@@ -440,9 +459,4 @@ class TestReenrichCleanupClose:
             # join it directly rather than through the (deliberately
             # broken) patched ``close``.
             for conn in opened:
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)

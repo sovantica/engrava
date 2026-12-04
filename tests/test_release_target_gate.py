@@ -450,7 +450,7 @@ class TestSemanticReleaseWiring:
     reaches ``check_computed_version_matches_target.py``. A literal in place
     of the template leaves the cases above green while the gate compares the
     target against a fixed string. The configuration is pinned to the
-    top-level keys it carries today and the gate's entry to its command, so
+    top-level keys it carries and the gate's entry to its command, so
     a new key at either level fails here until the pin is updated.
     """
 
@@ -506,7 +506,7 @@ class TestSemanticReleaseWiring:
 
         assert argv[2:] == [COMPUTED_VERSION_TEMPLATE]
 
-    def test_the_release_configuration_carries_no_key_it_does_not_carry_today(self) -> None:
+    def test_the_release_configuration_carries_only_known_keys(self) -> None:
         config = self._config()
 
         assert set(config) <= RELEASERC_KEYS, (

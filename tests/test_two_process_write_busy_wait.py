@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 _HOLD_SECONDS = 1.0
 
 #: The contender's own ``PRAGMA busy_timeout``, comfortably above
-#: ``_HOLD_SECONDS`` so a correctly-waiting contender always has margin left.
+#: ``_HOLD_SECONDS``, to leave a correctly-waiting contender margin.
 _CONTENDER_BUSY_TIMEOUT_MS = 5000
 
 #: Floor on a successful contender's elapsed time. Comfortably below

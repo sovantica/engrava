@@ -1,9 +1,18 @@
 -- engrava: Core thought-graph schema (free-tier boundary — no internal-cognitive columns).
--- Version: core-21 (thought.revision / edge.revision / action.revision — the
+-- Version: core-22 (idx_thought_cycle_id, idx_thought_type_cycle_id and
+--          idx_thought_type_id added next to idx_thought_updated_cycle and
+--          idx_thought_type, which stay; the three embedding_generation_*
+--          triggers and the two counters in _metadata that tell whether the
+--          sqlite-vec index is current; the revision_floor value in _metadata
+--          and the six <table>_revision_floor_delete / _insert triggers on
+--          thought, edge and action that keep a row created again under the
+--          id of a deleted one above every revision a deleted row held; no
+--          table or column changes);
+--          core-21 (thought.revision / edge.revision / action.revision - the
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
 --          incremented atomically by every guarded UPDATE as part of the same
 --          statement that checks it (revision = revision + 1 WHERE id = ? AND
---          revision = ?), replacing updated_cycle as the concurrency guard;
+--          revision = ?);
 --          appended last for column-order parity with the in-place ALTER ...
 --          ADD COLUMN; not added to embedding, which is a carrier owned by its
 --          thought rather than an independently updatable entity;
@@ -147,7 +156,7 @@ CREATE TABLE IF NOT EXISTS edge (
 -- (``owner_type='THOUGHT'`` on every insert). The polymorphic-looking
 -- ``owner_type`` column is reserved for forward-compatibility but is not
 -- currently exercised by any non-thought owner; the FK + CASCADE assumption
--- here is safe today and any future non-thought owner would have to revisit
+-- here is safe, and any future non-thought owner would have to revisit
 -- this constraint.
 CREATE TABLE IF NOT EXISTS embedding (
     embedding_id TEXT PRIMARY KEY,
@@ -220,6 +229,102 @@ AFTER UPDATE OF essence, content ON thought BEGIN
     VALUES ('delete', old.rowid, old.essence, old.content);
     INSERT INTO thought_fts(rowid, essence, content)
     VALUES (new.rowid, new.essence, new.content);
+END;
+
+-- -------------------------------------------------------------------
+-- Embedding change counters
+-- -------------------------------------------------------------------
+-- ``embedding_generation`` counts every insert, update and delete on
+-- ``embedding``, the deletes a foreign-key cascade makes and writes from
+-- outside engrava included. The triggers run BEFORE the change, so an attempt
+-- is counted even if a trigger of someone else's then vetoes or alters it, and
+-- the index is never taken for current over a change that went uncounted.
+-- ``vector_index_generation`` is brought level with it by a write that mirrors
+-- its changes into ``embedding_vec`` in full. The index is current exactly when
+-- its table exists and the two values are equal. -1 can never equal a count, so
+-- it marks an index that has not been filled yet. Values are decimal text.
+
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('embedding_generation', '0');
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('vector_index_generation', '-1');
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_insert
+BEFORE INSERT ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_update
+BEFORE UPDATE ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_generation_delete
+BEFORE DELETE ON embedding BEGIN
+    UPDATE _metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    WHERE key = 'embedding_generation';
+END;
+
+-- -------------------------------------------------------------------
+-- Revision floor
+-- -------------------------------------------------------------------
+-- A new row starts at revision 0, so a row deleted and created again under the
+-- same id could be brought back to a revision an old token holds. The
+-- ``revision_floor`` value is the highest revision any deleted thought, edge or
+-- action held, or -1 while none has been deleted. Each delete trigger raises it,
+-- and never lowers it. Each insert trigger moves a new row that is at or below
+-- it to one above it, so a re-created row can never hold a revision that a row
+-- under its id held before. Both run for every delete and insert, a
+-- foreign-key cascade or a statement from outside engrava included. While the
+-- floor is -1 an insert is left as it is. The one UPDATE an insert trigger runs
+-- sets ``revision`` alone, so the full-text trigger, which fires on a change to
+-- essence or content, does not run. Values are decimal text.
+
+INSERT OR IGNORE INTO _metadata (key, value) VALUES ('revision_floor', '-1');
+
+CREATE TRIGGER IF NOT EXISTS thought_revision_floor_delete
+AFTER DELETE ON thought BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS thought_revision_floor_insert
+AFTER INSERT ON thought
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE thought
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE thought_id = NEW.thought_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS edge_revision_floor_delete
+AFTER DELETE ON edge BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS edge_revision_floor_insert
+AFTER INSERT ON edge
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE edge
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE edge_id = NEW.edge_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_revision_floor_delete
+AFTER DELETE ON action BEGIN
+    UPDATE _metadata SET value = CAST(OLD.revision AS TEXT)
+    WHERE key = 'revision_floor' AND CAST(value AS INTEGER) < OLD.revision;
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_revision_floor_insert
+AFTER INSERT ON action
+WHEN NEW.revision <= (SELECT CAST(value AS INTEGER) FROM _metadata WHERE key = 'revision_floor')
+BEGIN
+    UPDATE action
+    SET revision = (SELECT CAST(value AS INTEGER) + 1 FROM _metadata WHERE key = 'revision_floor')
+    WHERE action_id = NEW.action_id;
 END;
 
 -- -------------------------------------------------------------------
@@ -318,16 +423,51 @@ CREATE INDEX IF NOT EXISTS idx_edge_valid_range ON edge(valid_from, valid_until)
 --   * idx_embedding_owner   — get_embedding looks up an embedding by its
 --     owner thought; without an index this is a full table scan, and it
 --     runs inside three dreaming loops.
---   * idx_thought_updated_cycle — list_thoughts orders by updated_cycle on
---     every call.
---   * idx_thought_type      — thought_type equality is used by the
---     reflection-id scan on every search and by list_thoughts filtering.
+--   * idx_thought_updated_cycle - a count over a cycle range reads this
+--     narrow index, which is smaller than the composite one below and costs
+--     less for it.
+--   * idx_thought_type      - the scan for a source within a type reads this
+--     narrow index in row order; the composite indexes below visit the table
+--     in id order, not in row order.
+--   * idx_thought_cycle_id  - list_thoughts orders by updated_cycle, then
+--     thought_id, both descending, on every call; this index is read in that
+--     order with no sort, and its updated_cycle prefix serves a cycle range.
+--     A backward scan serves the ascending order of a MindQL FIND.
+--   * idx_thought_type_cycle_id - thought_type equality (the reflection-id
+--     scan on every search, list_thoughts filtering) with the same order, so
+--     a type-filtered page is read in order whatever the share of the type,
+--     with or without a min_cycle / max_cycle range.
+--   * idx_thought_type_id   - thought_type equality with thought_id order,
+--     the default order of a MindQL FIND.
+-- Every key after the leading column is declared DESC up to the id, so a forward
+-- scan yields ids descending, the direction of the tiebreak: a sort over another
+-- column (priority, a wall time) then reads ids in the order its tiebreak
+-- wants and displaces almost no row from its top-N. Each composite index ends
+-- with lifecycle_status and expires_at, the filters a listing applies by default
+-- (the expiry predicate) or often (a status): SQLite tests them on the index
+-- entry, so a row it rejects costs no lookup in the table. Without them a
+-- selective status read the table in id order to reject nearly every row.
 -- A fresh-bootstrap database must carry the same indexes as one upgraded
 -- in place, so they are declared here as well as in the migration helper.
+-- The core-14 step created the two narrow indexes and the core-22 step adds
+-- the three composite ones.
 
 CREATE INDEX IF NOT EXISTS idx_edge_to_thought ON edge(to_thought_id);
 CREATE INDEX IF NOT EXISTS idx_embedding_owner ON embedding(owner_id);
 CREATE INDEX IF NOT EXISTS idx_thought_updated_cycle ON thought(updated_cycle);
+CREATE INDEX IF NOT EXISTS idx_thought_cycle_id
+    ON thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_thought_type_cycle_id
+    ON thought(thought_type, updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_thought_type_id
+    ON thought(thought_type, thought_id DESC, lifecycle_status, expires_at);
+-- idx_thought_type is created after the composite ones as a safeguard. When two
+-- indexes cost the same, SQLite takes the one created last, and the scan for a source
+-- within a type reads the table in row order through the narrow index and in id order
+-- through a composite one. The composite indexes are wider, so
+-- SQLite costs the narrow one lower whatever the order on the builds tested; the order
+-- covers a build whose estimate ties. The core-22 step creates it again after the
+-- composite ones for the same reason, so a migrated database plans like a fresh one.
 CREATE INDEX IF NOT EXISTS idx_thought_type ON thought(thought_type);
 
 -- -------------------------------------------------------------------
@@ -382,4 +522,4 @@ CREATE INDEX IF NOT EXISTS idx_thought_prov_actor
 -- current. A DDL failure above leaves ``user_version = 0`` so the next
 -- ``ensure_schema()`` re-runs this idempotent bootstrap rather than skipping
 -- every migration against an incomplete schema (postcondition-before-stamp).
-PRAGMA user_version = 21;
+PRAGMA user_version = 22;

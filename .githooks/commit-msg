@@ -43,9 +43,9 @@ COMMITLINT_BIN="$PRIMARY_ROOT/node_modules/.bin/commitlint"
 status=0
 
 # Chain to a locally installed hook FIRST, if present, and on EVERY path
-# this hook can take -- including a true merge, further down. Before this
-# hook existed, git called that installed hook directly on every commit,
-# merges included, and it made its own decision; wiring core.hooksPath must
+# this hook can take -- including a true merge, further down. Without
+# core.hooksPath, git calls that installed hook directly on every commit,
+# merges included, and it makes its own decision; wiring core.hooksPath must
 # not silently withdraw that layer from a case this hook itself decides not
 # to lint. That the installed guard also happens to skip merge commits is
 # not something this hook may rely on -- that file's own behaviour is not

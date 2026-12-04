@@ -27,7 +27,7 @@ all-signals-off fallback — yet the archived row is re-admitted under
 
 :class:`TestLivenessDiscriminatingPower` verifies the invariant's power on the
 ``vec0`` arm, whose liveness gate is an isolable seam
-(:meth:`SqliteEngravaCore._filter_expired_results`): reverting it to an identity
+(:meth:`RetrievalEngine._filter_expired_results`): reverting it to an identity
 makes the dead rows leak through the vector arm *only*, while the FTS arm — whose
 gate is independent — still excludes them.
 
@@ -379,7 +379,7 @@ class TestArchivedExclusionDiscriminatingPower:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Dropping the numpy vector arm's archived clause leaks the row through that arm only."""
-        original = liveness_store._search_similar_numpy
+        original = liveness_store._retrieval._search_similar_numpy
 
         async def _leaky_numpy(
             query_vector: list[float],
@@ -388,6 +388,7 @@ class TestArchivedExclusionDiscriminatingPower:
             *,
             include_archived: bool = False,
             _filter_clause: object = None,
+            _expiry_now: str | None = None,
         ) -> list[tuple[str, float]]:
             return await original(
                 query_vector,
@@ -395,9 +396,10 @@ class TestArchivedExclusionDiscriminatingPower:
                 threshold,
                 include_archived=True,
                 _filter_clause=_filter_clause,  # type: ignore[arg-type]
+                _expiry_now=_expiry_now,
             )
 
-        monkeypatch.setattr(liveness_store, "_search_similar_numpy", _leaky_numpy)
+        monkeypatch.setattr(liveness_store._retrieval, "_search_similar_numpy", _leaky_numpy)
 
         leaked_vec = _ids(await liveness_store.search_similar(_embed(_QUERY_TEXT), top_k=50))
         clean_fts = _ids(await liveness_store.search_fts(_QUERY_TEXT, top_k=50))
@@ -472,10 +474,11 @@ class TestLivenessDiscriminatingPower:
                 results: list[tuple[str, float]],
                 *,
                 include_archived: bool = False,
+                _expiry_now: str | None = None,
             ) -> list[tuple[str, float]]:
                 return results
 
-            monkeypatch.setattr(store, "_filter_expired_results", _identity)
+            monkeypatch.setattr(store._retrieval, "_filter_expired_results", _identity)
 
             leaked_vec = _ids(await store.search_similar(query, top_k=10))
             still_clean_fts = _ids(await store.search_fts(_QUERY_TEXT, top_k=10))

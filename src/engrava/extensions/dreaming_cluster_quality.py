@@ -20,17 +20,15 @@ Gate inventory (priority order — first failure rejects the cluster):
    flagged by this gate — see the limitation note on ``_CONTRADICTION_PAIRS``).
 4. :func:`is_low_cohesion` — mean pairwise cosine of member embeddings
    below the configured threshold (mixed-topic cluster). Computed as
-   ``dot / (||a|| * ||b||)`` rather than the previous raw dot product,
-   which removes that formula's magnitude sensitivity in the common
-   case but is not an exact transform — it changes which side of the
-   threshold several non-finite and overflowing input shapes land on,
-   in both directions, relative to the pre-0.7 formula — see
-   :func:`cluster_cohesion_score` for exactly which, executed, and the
-   0.6 -> 0.7 upgrade note for the gate-level effect.
+   ``dot / (||a|| * ||b||)`` on vectors scaled by their largest absolute
+   component, so finite input of any magnitude gives its true cosine. A
+   cluster whose embeddings cannot be measured (a non-finite component, a
+   zero vector, or two widths) is refused, not scored: see
+   :func:`cluster_cohesion_score`.
 5. :func:`is_external_source_homogeneous` — at least the configured
    fraction of members come from external sources per the self-anchored
    ``metadata.source.is_self`` semantic.  Belt-and-suspenders over the
-   upstream eligibility filter; legacy members without a populated
+   upstream eligibility filter; members without a populated
    ``metadata.source`` are treated as external (safe fallback).
 6. :func:`has_consistent_entities` — at least the configured fraction of
    members share a named entity with the first member.  Delegates the
@@ -41,15 +39,15 @@ Gate inventory (priority order — first failure rejects the cluster):
    list (post the cross-cluster TF-IDF boilerplate filter) is not entirely
    generic determiner-noun phrases.
 
-The numbering follows the design document's intent: there is no Gate 7
-in this module — the REFLECTION-default-priority knob already exists as
-``DreamingConfig.reflection_default_priority`` (defaulting to ``"P2"``)
-so there was no mechanism to add.
+The numbering skips 7: there is no Gate 7 in this module -- the REFLECTION
+default priority is the ``DreamingConfig.reflection_default_priority`` setting
+(default ``"P2"``), not a gate.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from collections import Counter
@@ -72,15 +70,14 @@ __all__ = (
     "is_persona_only_cluster",
 )
 
+logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
 # Gate 1 — duplicate-member content
 # ---------------------------------------------------------------------------
 
-#: Minimum number of byte-identical members that flags a cluster.  Two or
-#: more identical member contents almost always means the upstream
-#: content-hash dedup was bypassed (whitespace / encoding differences) and
-#: one persona description got inflated into a pseudo-cluster.
+#: Minimum number of byte-identical members that flags a cluster.
 _DUPLICATE_MEMBER_MINIMUM = 2
 
 
@@ -281,10 +278,10 @@ def _pairwise_cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float
     """Compute the true cosine similarity between two embedding vectors.
 
     **Design decision — normalisation lives here, at the gate, not at the
-    provider boundary.** ``EmbeddingProviderProtocol.embed()`` is documented
-    to return an "L2-normalized" vector, but only
+    provider boundary.** ``EmbeddingProviderProtocol.embed()`` promises no
+    magnitude, and only
     :class:`~engrava.embeddings.sentence_transformer.SentenceTransformerProvider`
-    actually does; ``HuggingFaceProvider``, ``OllamaProvider``,
+    returns unit-length vectors; ``HuggingFaceProvider``, ``OllamaProvider``,
     ``OpenAICompatibleProvider`` and ``CallbackProvider`` all pass through
     whatever magnitude the remote model or user callback returns. Normalising
     at the provider boundary instead would change what *every* consumer of
@@ -296,18 +293,19 @@ def _pairwise_cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float
     promise for every provider — see the Returns section below for where
     floating-point arithmetic still keeps that from being exact.
 
-    **Design decision — a zero-length vector has no direction, so its
-    cosine with anything is undefined; this returns ``0.0`` for that case,
-    deliberately** rather than raising or silently treating it as either
-    "identical" or "orthogonal" by accident. ``0.0`` is the conservative
-    choice for a *cohesion* gate: a zero vector normally means an embedding
-    failure or empty input, and treating it as similar to anything would
-    let a broken vector silently prop up a cluster's cohesion score. This
-    happens to match what the pre-0.7 raw-dot-product formula already
-    returned for a zero-vector pair (a dot product against the zero vector
-    is trivially zero for any finite other vector), so it is not an
-    observable behaviour change for that case — what changes is that it is
-    now a stated policy rather than an accident of the arithmetic.
+    **Design decision - the arithmetic is scale-safe.** Each vector is
+    divided by its own largest absolute component before the dot product and
+    the norms, so every scaled component lies in ``[-1, 1]``, each norm is at
+    least ``1.0`` and nothing overflows or underflows: finite input of any
+    magnitude (``1e200`` or ``1e-200``) gives its true cosine. The scale is
+    the absolute value, never the signed maximum, which would flip the sign of
+    one vector and turn an antiparallel pair into a parallel one.
+
+    **Design decision - the caller checks the input.** This function expects
+    finite, non-zero vectors of one width; :func:`cluster_cohesion_score`
+    refuses anything else before it gets here. A zero vector has no direction,
+    so its cosine with anything is undefined, and this returns ``nan`` for it
+    rather than a number a broken vector could prop up a cluster with.
 
     Args:
         vec_a: First embedding vector.
@@ -315,131 +313,99 @@ def _pairwise_cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float
 
     Returns:
         An approximation of the cosine similarity, which is mathematically
-        bounded to ``[-1.0, 1.0]`` — but this function's floating-point
-        arithmetic is not guaranteed to respect that bound even for
-        ordinary, finite input: two identical copies of
-        ``[1.0, 2.0**-26]`` compute ``1.0000000000000002``, and scaling
-        that same direction by ``3`` computes ``0.9999999999999998``
-        instead — not bit-identical, despite representing the same pair
-        of directions (see :func:`cluster_cohesion_score` for the full
-        executed comparison). Returns ``0.0`` if either vector's norm
-        computes to zero — including a non-zero vector whose squared
-        components all underflow to zero in ``float64`` (e.g. every
-        component near ``1e-200``). This zero-norm check also fires when
-        the *other* vector contains ``nan`` or ``inf``: ``[nan]`` paired
-        with ``[0.0]`` returns ``0.0``, not ``nan``, because ``vec_b``'s
-        norm is genuinely zero and that check is evaluated before
-        ``vec_a``'s ``nan`` can propagate through the division. A pair
-        that does not hit the zero-norm branch but whose components
-        overflow ``float64`` when squared and summed (e.g. ``[1e200]``
-        against ``[-1e200]``) returns ``nan`` instead. See
-        :func:`cluster_cohesion_score` for which of these executed cases
-        change a gate decision relative to the pre-0.7 raw-dot-product
-        formula, and in which direction.
+        bounded to ``[-1.0, 1.0]``. Floating-point rounding can still put
+        the result a few units in the last place outside that range for
+        two vectors of one direction, so a caller must not rely on the
+        bound being exact. ``nan`` when either vector is a zero vector.
 
     """
-    dot = sum(x * y for x, y in zip(vec_a, vec_b, strict=False))
-    norm_a = math.sqrt(sum(x * x for x in vec_a))
-    norm_b = math.sqrt(sum(y * y for y in vec_b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
+    scale_a = max((abs(x) for x in vec_a), default=0.0)
+    scale_b = max((abs(y) for y in vec_b), default=0.0)
+    if scale_a == 0.0 or scale_b == 0.0:
+        return math.nan
+    unit_a = [x / scale_a for x in vec_a]
+    unit_b = [y / scale_b for y in vec_b]
+    dot = sum(x * y for x, y in zip(unit_a, unit_b, strict=True))
+    norm_a = math.sqrt(sum(x * x for x in unit_a))
+    norm_b = math.sqrt(sum(y * y for y in unit_b))
     return dot / (norm_a * norm_b)
 
 
-def cluster_cohesion_score(cluster_embeddings: list[list[float]]) -> float:
-    """Compute the cluster cohesion as mean pairwise cosine similarity.
+def cosine_refusal_reason(cluster_embeddings: list[list[float]]) -> str | None:
+    """Say why a set of embeddings cannot be measured, or return ``None``.
 
-    Computes an approximation of the true cosine similarity of each pair —
-    ``dot(a, b) / (||a|| * ||b||)`` — rather than assuming member
-    embeddings are already L2-normalised. Only one shipped embedding
-    provider
-    (:class:`~engrava.embeddings.sentence_transformer.SentenceTransformerProvider`)
-    returns vectors close to unit length; for a provider that does not, a
-    raw dot product varies with vector magnitude as well as direction,
-    which is not the cosine this gate is named after and documented to
-    compute. Dividing by the norms here removes that magnitude sensitivity
-    in the common case, but this is floating-point arithmetic, not an
-    exact transform: it is not bit-identical even for a provider that
-    already normalises. Executed: two identical copies of
-    ``[1.0, 2.0**-26]`` score ``1.0000000000000002`` (marginally over the
-    ``1.0`` a true self-similarity cannot exceed); the same direction
-    scaled by ``3`` scores ``0.9999999999999998`` instead of the same
-    value. A pair whose components were originally normalised in single
-    (``float32``) precision before being widened to Python floats — a
-    realistic shape for a vector already normalised at the source — can
-    shift by around ``1e-8`` relative to the raw dot product, not merely
-    by a rounding step of the ``float64`` this function computes in; see
-    the upgrade notes for the executed pair and the exact figures. See
-    :func:`_pairwise_cosine_similarity` for the zero-vector and
-    non-finite-input policy. A cluster with fewer than two embeddings is
-    trivially cohesive (returns ``1.0``).
-
-    **This changes the gate's output for most pairs whose norm product
-    (``||a|| * ||b||``) is not ``1.0`` — but not for every such pair.**
-    Two counter-examples, both executed: an orthogonal pair such as
-    ``[2.0, 0.0]`` against ``[0.0, 3.0]`` has norm product ``6.0`` yet
-    scores ``0.0`` under both the old and the new formula, because the
-    dot product itself is ``0.0`` and zero divided by any nonzero norm
-    product is still zero; and a pair whose norm product happens to equal
-    ``1.0`` (``[2.0, 0.0]`` against ``[0.5, 0.0]``) scores ``1.0`` under
-    both formulas too, by coincidence. A ``cluster_quality_cohesion_threshold``
-    tuned against the old (magnitude-sensitive) score is not automatically
-    tuned against a different function just because a provider returns
-    non-unit vectors — see the upgrade notes for the executed cases that
-    do move, and in which direction (it depends on the sign of each
-    pair's cosine as well as its norm product, so pairs in the same
-    cluster can shift oppositely).
-
-    **Non-finite and overflowing input.** If any pairwise cosine is
-    ``nan`` and neither vector in that pair hit the zero-norm branch (see
-    :func:`_pairwise_cosine_similarity`), the mean that averages it in is
-    ``nan`` too — ``nan`` propagates through the sum and division
-    unconditionally, regardless of how many other pairs in the cluster
-    are well-behaved. This function does not detect or reject that case;
-    it returns ``nan`` as computed. :func:`is_low_cohesion` compares that
-    ``nan`` against its threshold with ``<``, which Python (and IEEE 754)
-    defines as ``False`` for any comparison involving ``nan``, so a
-    cluster with a ``nan`` cohesion score is reported as *not* low-cohesion
-    and passes this gate. That admit-on-``nan`` comparison predates this
-    change and is not addressed by this function — but which *inputs*
-    reach it, and which instead reach the zero-norm branch and score
-    ``0.0``, changed here, in both directions, executed:
-
-    * ``[nan]`` paired with ``[0.0]`` scored ``nan`` under the pre-0.7
-      raw-dot-product formula (``nan * 0.0`` is ``nan``) and scores
-      ``0.0`` here (:func:`_pairwise_cosine_similarity`'s zero-norm check
-      on the genuinely-zero vector fires first). ``nan`` compares as "not
-      low cohesion" (admitted); ``0.0`` compares as low cohesion for any
-      positive threshold (rejected) — so this pair's cluster flips from
-      admitted to rejected relative to the pre-0.7 formula.
-    * ``[1e200]`` paired with ``[-1e200]`` scored ``-inf`` under the
-      pre-0.7 raw-dot-product formula (correctly rejected, since ``-inf``
-      is below any threshold) and scores ``nan`` here, because both norms
-      overflow to ``inf`` and ``-inf / inf`` is ``nan`` — so this pair's
-      cluster flips from rejected to admitted, the opposite direction.
-
-    Neither outcome was designed; both are accidents of floating-point
-    arithmetic, on the old formula and this one alike. See the upgrade
-    notes for the full executed comparison, including a case that does
-    *not* change (an overflowing orthogonal pair stays rejected under
-    both formulas).
+    A cosine is defined only between finite, non-zero vectors of one width.
+    Every embedding is checked, a lone one included, so a broken vector is not
+    passed as trivially cohesive. This is the one validation: the cohesion score
+    refuses with it, and dreaming applies it before it builds a centroid, so a
+    cluster that fails it never reaches ``compute_centroid`` even with the
+    quality gates off.
 
     Args:
         cluster_embeddings: One embedding vector per cluster member.
 
     Returns:
-        An approximation of the mean pairwise cosine, mathematically
-        bounded to ``[-1.0, 1.0]`` (practically ``[0.0, 1.0]`` for
-        sentence-transformer embeddings) but not guaranteed to respect
-        that bound in floating-point arithmetic even for ordinary finite
-        input — see the executed ``1.0000000000000002`` case above.
-        Higher means tighter cluster. Returns ``nan`` if any pairwise
-        cosine is ``nan``, and ``0.0`` — not ``nan`` — for a pairwise
-        comparison that hit the zero-norm branch despite one side
-        containing ``nan``/``inf``; see the non-finite-and-overflowing
-        note above for both directions this can move a gate decision.
+        ``"non-finite component"``, ``"zero vector"`` or ``"mixed widths"``
+        for the first embedding that fails, or ``None`` when every embedding
+        is finite, non-zero and of the width of the first.
 
     """
+    width = len(cluster_embeddings[0]) if cluster_embeddings else 0
+    for vector in cluster_embeddings:
+        if not all(math.isfinite(x) for x in vector):
+            return "non-finite component"
+        if not any(vector):
+            return "zero vector"
+        if len(vector) != width:
+            return "mixed widths"
+    return None
+
+
+def cluster_cohesion_score(cluster_embeddings: list[list[float]]) -> float:
+    """Compute the cluster cohesion as mean pairwise cosine similarity.
+
+    Computes the true cosine similarity of each pair,
+    ``dot(a, b) / (||a|| * ||b||)``, rather than assuming member embeddings
+    are already L2-normalised. Only one shipped embedding provider
+    (:class:`~engrava.embeddings.sentence_transformer.SentenceTransformerProvider`)
+    returns vectors close to unit length; for a provider that does not, a
+    raw dot product varies with vector magnitude as well as direction,
+    which is not the cosine this gate is named after. The arithmetic is
+    scale-safe (see :func:`_pairwise_cosine_similarity`): finite vectors of
+    any magnitude give their true cosine, with no overflow to ``nan`` and no
+    underflow to a zero norm. A cluster with fewer than two embeddings is
+    trivially cohesive (returns ``1.0``) once its embeddings pass the check
+    below.
+
+    **Embeddings that cannot be measured.** Before any cosine is computed,
+    every embedding is checked, a lone one included: each must have only
+    finite components, must not be a zero vector, and must share one width
+    with the others. When one fails, the cluster is *refused*: the function
+    logs the reason at ``DEBUG`` and returns ``nan``, a score no cohesion
+    threshold admits. :func:`is_low_cohesion` turns that ``nan`` into
+    ``is_loose=True``. The reasons are ``"non-finite component"``,
+    ``"zero vector"`` and ``"mixed widths"``. A cosine is not defined for
+    any of them, and scoring them anyway let a broken vector either pass the
+    gate (``nan`` compares as not low) or silently truncate to the shorter
+    width.
+
+    Args:
+        cluster_embeddings: One embedding vector per cluster member.
+
+    Returns:
+        The mean pairwise cosine, mathematically bounded to ``[-1.0, 1.0]``
+        (practically ``[0.0, 1.0]`` for sentence-transformer embeddings), up
+        to floating-point rounding in the last places. Higher means a tighter
+        cluster. ``nan`` when an embedding is refused, as described above.
+
+    """
+    reason = cosine_refusal_reason(cluster_embeddings)
+    if reason is not None:
+        logger.debug(
+            "Cluster cohesion cannot be measured (%s); the cluster is refused",
+            reason,
+        )
+        return math.nan
     n = len(cluster_embeddings)
     if n < 2:  # noqa: PLR2004 -- "two members" is the natural lower bound
         return 1.0
@@ -464,29 +430,20 @@ def is_low_cohesion(
     Args:
         cluster_embeddings: One embedding vector per cluster member.
         cohesion_threshold: Cohesion strictly below this value flags the
-            cluster.  Defaults to ``0.40`` (calibrated on short07 evidence;
-            sentence-transformer member cosines cluster around 0.3-0.7).
+            cluster.  Defaults to ``0.40`` (sentence-transformer member
+            cosines cluster around 0.3-0.7).
 
     Returns:
-        ``(is_loose, cohesion)`` — ``is_loose`` is ``True`` when
-        ``cohesion < cohesion_threshold``; ``cohesion`` is the observed
-        mean pairwise cosine, which is ``nan`` when
-        :func:`cluster_cohesion_score` computed a non-finite pairwise
-        value (see its docstring). ``nan < cohesion_threshold`` is
-        ``False`` for any threshold, so a ``nan`` cohesion reports
-        ``is_loose=False`` — the cluster is treated as *not* low-cohesion
-        and admitted. That comparison itself is pre-existing behaviour,
-        unchanged by this function — but as of the 0.6 -> 0.7 change,
-        which inputs actually produce ``nan`` (and are therefore admitted
-        by this comparison) versus ``0.0`` (and are therefore rejected)
-        is not the same as before: see :func:`cluster_cohesion_score`'s
-        non-finite-and-overflowing note for two executed input shapes
-        that now land on the opposite side of this gate from where the
-        pre-0.7 formula put them.
+        ``(is_loose, cohesion)`` - ``is_loose`` is ``True`` when
+        ``cohesion < cohesion_threshold``, and also when the cohesion could
+        not be measured: ``cohesion`` is then ``nan`` (see
+        :func:`cluster_cohesion_score` for which embeddings are refused) and
+        the cluster is flagged whatever the threshold. ``cohesion`` is
+        otherwise the observed mean pairwise cosine.
 
     """
     score = cluster_cohesion_score(cluster_embeddings)
-    return score < cohesion_threshold, score
+    return math.isnan(score) or score < cohesion_threshold, score
 
 
 # ---------------------------------------------------------------------------
@@ -502,14 +459,14 @@ def is_external_source_homogeneous(
     """Detect a cluster whose members come predominantly from external sources.
 
     The binding provenance signal is
-    ``metadata["source"]["is_self"]`` (a ``bool``), *not* the legacy
+    ``metadata["source"]["is_self"]`` (a ``bool``), *not* the
     ``metadata["role"]`` string (kept only as a debug-only
     ``role_hint``).  A member with ``is_self`` ``True`` is the
     agent's own thought; ``False`` is external; anything else — missing
     ``source``, missing ``is_self``, or a malformed (non-mapping)
     ``source`` — is treated as **external** under the safe-fallback rule
-    so that legacy data ingested before the role-aware path was deployed
-    passes through unchanged.
+    so that a thought stored without that annotation passes through
+    unchanged.
 
     This gate is belt-and-suspenders: the upstream eligibility filter
     already keeps the dreaming pool to external thoughts, so under normal

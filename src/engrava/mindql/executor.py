@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import contextvars
 import datetime
+import re
+import sqlite3
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
+from engrava.domain.exceptions import CorruptRecordError
+from engrava.mindql.mutation import refuse_reserved_extension_names
 from engrava.mindql.parser import (
+    MUTATION_COMMANDS,
     BoolExpr,
     Comparison,
     InCondition,
@@ -23,7 +28,6 @@ from engrava.mindql.parser import (
 )
 
 if TYPE_CHECKING:
-    import sqlite3
     from collections.abc import AsyncIterator, Mapping, Sequence
 
     import aiosqlite
@@ -39,6 +43,68 @@ mindql_now: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mindql_now",
     default=None,
 )
+
+
+#: What the sqlite3 driver raises when it cannot decode a TEXT value as UTF-8. The
+#: message quotes the stored text, so it is only ever matched here, never copied.
+_DRIVER_DECODE_FAILURE = re.compile(
+    r"Could not decode to UTF-8 column '(?P<label>.*?)' with text ", re.DOTALL
+)
+
+#: The payload columns of the tables a record is hydrated from, by table.
+_PAYLOAD_COLUMNS: dict[str, tuple[str, ...]] = {
+    "thought": ("metadata_json", "provenance"),
+    "edge": ("metadata_json",),
+}
+
+
+def _driver_decode_label(exc: sqlite3.OperationalError) -> str | None:
+    """Return the result label the driver failed to decode, or ``None`` if it is not that failure.
+
+    Args:
+        exc: An error the driver raised while executing or fetching a query.
+
+    Returns:
+        The column label the driver reported, for the caller to compare and never
+        to copy; ``""`` when the message is the decoding failure but names no
+        label this parser can read; ``None`` for any other error.
+
+    """
+    text = str(exc)
+    if not text.startswith("Could not decode to UTF-8 column "):
+        return None
+    match = _DRIVER_DECODE_FAILURE.match(text)
+    return "" if match is None else match.group("label")
+
+
+def _corrupt_value_error(query: MindQLQuery, label: str) -> CorruptRecordError:
+    """Build the error for a value the driver could not decode, naming the source if certain.
+
+    The source is named only for a ``FIND`` or ``COUNT`` over one table whose
+    failing label is that table's own payload column. A passthrough ``SELECT``
+    (an alias, a join, a union, an expression) and an extension command leave it
+    unknown, because the driver's label is the query's own and says nothing about
+    the table it came from. The label is compared and never copied.
+
+    Args:
+        query: The query that failed.
+        label: The label from :func:`_driver_decode_label`.
+
+    Returns:
+        The error to raise, outside any handler.
+
+    """
+    if query.command in (MindQLCommand.FIND, MindQLCommand.COUNT):
+        # The query ran, so its table passed ``_guard_table``; the default is the same.
+        table = _ALLOWED_TABLES.get(query.table or _DEFAULT_TABLE, "")
+        if label in _PAYLOAD_COLUMNS.get(table, ()):
+            return CorruptRecordError(
+                "thought" if table == "thought" else "edge",
+                None,
+                (label,),
+                ("UnicodeDecodeError",),
+            )
+    return CorruptRecordError(None, None, (), ("UnicodeDecodeError",))
 
 
 def _resolve_now() -> str:
@@ -72,6 +138,8 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
             "source_type",
             "visibility",
             "confirmation_count",
+            "created_at",
+            "updated_at",
         }
     ),
     "edge": frozenset(
@@ -113,6 +181,24 @@ _ALLOWED_COLUMNS: dict[str, frozenset[str]] = {
 # mapping is name-to-itself so a lookup yields the module's own string rather
 # than the caller's object (see :func:`_guard_table`).
 _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
+
+# Each table's primary-key column. A FIND ends its ORDER BY with this column (unless
+# the query names it already), descending unless _TIEBREAK_FOLLOWS says otherwise,
+# so that rows tied on every sort key still come back in a fixed order and
+# consecutive LIMIT/OFFSET pages partition a result that does not change between
+# them. Every value must also be in the table's column allowlist.
+_ID_COLUMNS: dict[str, str] = {
+    "thought": "thought_id",
+    "edge": "edge_id",
+    "embedding": "embedding_id",
+    "action": "action_id",
+}
+
+# Per table, the one sort column whose direction the appended id key follows when it
+# is the query's last sort key (see :meth:`MindQLExecutor._build_order_by`). The
+# ``thought`` table has an index on ``updated_cycle`` and then ``thought_id``, and a
+# backward scan of it serves ``updated_cycle ASC, thought_id ASC`` with no sort.
+_TIEBREAK_FOLLOWS: dict[str, str] = {"thought": "updated_cycle"}
 
 # Target table for a query that names none.
 _DEFAULT_TABLE = "thought"
@@ -196,8 +282,7 @@ def _guard_column(table: str, field: object) -> str:
     something else from ``__format__``.
 
     The scan is linear rather than a set lookup because it must return the
-    matching member, not just a yes/no: the allowlists hold at most a dozen
-    entries each, and the cost is invisible beside the query it builds.
+    matching member, not just a yes/no.
 
     Args:
         table: Target table name, already validated by :func:`_guard_table`.
@@ -775,12 +860,57 @@ class MindQLExecutor:
                 temporal predicate on a table without valid-time columns, a
                 SELECT passthrough whose raw SQL is not a string or not a
                 single SELECT statement, an unregistered extension command,
-                and an unsupported command.
+                and an unsupported command. Also for a mutation command
+                (``CREATE``, ``UPDATE``, ``DELETE`` or ``INVALIDATE``): the
+                executor is read-only, so it refuses one before it runs any
+                SQL, with or without ``explain``. ``execute_mindql`` on the
+                store dispatches a mutation to the store's public methods and
+                never reaches the executor with one. Also for an extension map
+                that registers one of those four verbs, which are reserved:
+                the executor refuses the map before it runs anything.
                 ``MindQLQuery`` can be constructed directly, so all of this is
                 validated here and not only by
                 :func:`~engrava.mindql.parser.parse`.
+            CorruptRecordError: If the driver cannot decode a TEXT value the
+                query returns (it is not valid UTF-8). Rows are never returned
+                in part. A ``FIND`` or ``COUNT`` over one table whose failing
+                column is that table's own payload column names the table and
+                the column; any other query leaves the source unknown. The
+                stored text and the driver's label are never in the error.
 
         """
+        refuse_reserved_extension_names(self._extensions)
+        label: str | None
+        try:
+            return await self._dispatch(query)
+        except sqlite3.OperationalError as exc:
+            label = _driver_decode_label(exc)
+            if label is None:
+                raise
+        # Raised here, after the handler, so the driver's error (whose message
+        # quotes the stored text) is attached neither as cause nor as context.
+        raise _corrupt_value_error(query, label)
+
+    async def _dispatch(self, query: MindQLQuery) -> MindQLResult:
+        """Run a parsed query by its command; the body of :meth:`execute`.
+
+        Args:
+            query: A parsed ``MindQLQuery`` plan.
+
+        Returns:
+            A ``MindQLResult`` with columns, rows, and/or count.
+
+        Raises:
+            MindQLParseError: As :meth:`execute`.
+
+        """
+        if query.command in MUTATION_COMMANDS:
+            # Before the explain branch and before any SQL: this executor is read-only.
+            # ``execute_mindql`` on the store dispatches a mutation to the store's own
+            # public method and never hands one to the executor; this refusal is the
+            # guard for a direct user of the executor.
+            msg = f"{query.command} is a mutation; the store dispatches it through execute_mindql"
+            raise MindQLParseError(msg)
         if query.explain:
             return self._explain(query)
         if query.command == MindQLCommand.SELECT:
@@ -800,7 +930,7 @@ class MindQLExecutor:
 
         When ``query.select_params`` is set, the statement runs with those
         bound parameters; when it is ``None`` the statement runs with no bound
-        parameters, exactly as before this argument existed.
+        parameters.
 
         Args:
             query: Parsed query with ``raw_sql`` set.
@@ -918,7 +1048,8 @@ class MindQLExecutor:
         otherwise :data:`DEFAULT_FIND_LIMIT` so an unqualified FIND cannot run
         an unbounded scan. When an OFFSET is present without an explicit LIMIT,
         the default cap is applied as the LIMIT (SQLite requires a LIMIT for
-        OFFSET). ORDER BY, when present, is emitted before LIMIT/OFFSET.
+        OFFSET). ORDER BY is emitted before LIMIT/OFFSET and always includes
+        the table's id column (see :meth:`_build_order_by`).
 
         Both bounds are interpolated rather than bound as parameters, so each
         is validated as a non-negative integer first.
@@ -965,26 +1096,42 @@ class MindQLExecutor:
         identifier checked against the table allowlist, and the direction is a
         keyword checked against ``ASC``/``DESC``.
 
+        The table's id column is appended as the last sort key, so a FIND never
+        leaves the order of tied rows to SQLite. It is descending, except on the
+        ``thought`` table when the query's last sort key is ``updated_cycle``: the
+        id then takes that key's direction, so ``updated_cycle ASC`` ends with
+        ``thought_id ASC``. The index on ``updated_cycle`` and ``thought_id`` holds
+        that order and is read backward for it, with no sort. With no sort key,
+        any other last key, or another table, the id is descending. When the
+        query's own ORDER BY already names the id column, nothing is appended and
+        the query's direction stands.
+
         Args:
             table: Target table name, already validated by :func:`_guard_table`.
             query: Parsed FIND query.
 
         Returns:
-            The ``" ORDER BY …"`` fragment, or an empty string when the query
-            carries no ORDER BY.
+            The ``" ORDER BY ..."`` fragment; it always includes the table's
+            id column.
 
         Raises:
             MindQLParseError: If a sort field is not in the table allowlist, or
                 a sort direction is neither ``ASC`` nor ``DESC``.
 
         """
-        if not query.order_by:
-            return ""
+        id_column = _guard_column(table, _ID_COLUMNS[table])
+        follows = _TIEBREAK_FOLLOWS.get(table)
         items: list[str] = []
+        names_id = False
+        tie_direction = "DESC"
         for field_name, direction in query.order_by:
             column = _guard_column(table, field_name)
             keyword = _guard_keyword(direction, _SORT_DIRECTIONS, "Sort direction")
             items.append(f"{column} {keyword}")
+            names_id = names_id or column == id_column
+            tie_direction = keyword if column == follows else "DESC"
+        if not names_id:
+            items.append(f"{id_column} {tie_direction}")
         return f" ORDER BY {', '.join(items)}"
 
     def _build_where(
@@ -996,8 +1143,8 @@ class MindQLExecutor:
 
         When ``query.where`` is set (the query uses ``OR``, parentheses, or
         ``IN``) the boolean-expression tree is compiled to a single
-        parenthesised clause with bound parameters. Otherwise the historical
-        flat path runs byte-for-byte: ordinary ``field op value`` conditions
+        parenthesised clause with bound parameters. Otherwise the flat path
+        runs: ordinary ``field op value`` conditions
         and opt-in valid-time temporal predicates are emitted in source order
         (conditions first, then temporal predicates), so every code path that
         builds a query body (FIND and COUNT) gets temporal filtering for free.

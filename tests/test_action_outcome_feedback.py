@@ -14,7 +14,7 @@ Covers the two coupled write-surface features:
 
 The schema block asserts the core-16 migration (column + ``action`` seek index,
 idempotency, fresh-DB version, cascade from an older version) and that the
-by-source action query uses the new index.
+by-source action query uses the index.
 """
 
 from __future__ import annotations
@@ -683,7 +683,7 @@ class TestSignalActiveness:
         assert sig(_obs("a"), ctx) == 0.0
 
 
-class TestFlatSafeRegression:
+class TestActionFreeStoresHaveNoOutcomeContribution:
     """With no action outcome recorded, ``action_outcome`` changes no score or promotion."""
 
     def test_action_free_scores_byte_identical(self) -> None:
@@ -698,11 +698,11 @@ class TestFlatSafeRegression:
         w6, flat6 = ext6._compute_active_weights(candidates, current_cycle=_CYCLE)
         w5, _ = ext5._compute_active_weights(candidates, current_cycle=_CYCLE)
 
-        # The new signal is flat and contributes zero weight.
+        # The ``action_outcome`` signal is flat and contributes zero weight.
         assert "action_outcome" in flat6
         assert w6["action_outcome"] == 0.0
         # Every other signal's redistributed weight is identical to the
-        # 5-signal world — the new signal falls out of the denominator.
+        # 5-signal world -- the ``action_outcome`` signal falls out of the denominator.
         assert {k: v for k, v in w6.items() if k != "action_outcome"} == w5
 
         ctx = DreamingContext(current_cycle=_CYCLE, total_thoughts=len(candidates))
@@ -816,7 +816,7 @@ class TestSchema:
         cursor = await store._db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert int(row[0]) == 21
+        assert int(row[0]) == 22
 
     async def test_column_and_index_present(self, store: SqliteEngravaCore) -> None:
         cursor = await store._db.execute("PRAGMA table_info(thought)")
@@ -837,7 +837,7 @@ class TestSchema:
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
             assert row is not None
-            assert int(row[0]) == 21
+            assert int(row[0]) == 22
             # Column added exactly once (no duplicate-column crash on re-run).
             cursor = await conn.execute("PRAGMA table_info(thought)")
             names = [r["name"] for r in await cursor.fetchall()]
@@ -854,14 +854,14 @@ class TestSchema:
         assert "idx_action_source_thought" in plan
 
     async def test_cascade_from_v15_reaches_v16(self) -> None:
-        # A v15 database (pre-feature) upgraded in place must land at v16 with
-        # the new column + index, without touching existing rows.
+        # A v15 database upgraded in place must land at v16 with
+        # the column + index, without touching existing rows.
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
         try:
             await conn.execute("PRAGMA foreign_keys = ON")
             # Bootstrap a full current schema, then rewind the version marker to
-            # 15 and drop the new column/index to simulate a genuine v15 DB.
+            # 15 and drop the column/index the v16 step adds to simulate a genuine v15 DB.
             boot = SqliteEngravaCore(conn)
             await boot.ensure_schema()
             await conn.execute("DROP INDEX IF EXISTS idx_action_source_thought")
@@ -876,7 +876,7 @@ class TestSchema:
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
             assert row is not None
-            assert int(row[0]) == 21
+            assert int(row[0]) == 22
             cursor = await conn.execute("PRAGMA table_info(thought)")
             cols = {r["name"] for r in await cursor.fetchall()}
             assert "action_outcome_score" in cols

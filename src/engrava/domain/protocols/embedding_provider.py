@@ -61,7 +61,8 @@ class EmbeddingProviderProtocol(Protocol):
             text: Input text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...
@@ -96,7 +97,7 @@ class RoleAwareEmbeddingProvider(Protocol):
     these methods (a user callback, a third-party class, the symmetric
     OpenAI provider) is still a valid embedding provider; the core detects
     the absence of the role methods and falls back to plain ``embed`` /
-    ``embed_batch``, so its behaviour is byte-identical to before.
+    ``embed_batch``, so the text is embedded as given.
 
     Implementations must guarantee that an *empty* prefix is a literal
     passthrough: with no configured prefix, the role methods produce output
@@ -138,7 +139,8 @@ class RoleAwareEmbeddingProvider(Protocol):
             text: The query text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...
@@ -150,7 +152,8 @@ class RoleAwareEmbeddingProvider(Protocol):
             text: The document text to embed.
 
         Returns:
-            L2-normalized embedding vector as a list of floats.
+            The model's embedding vector as a list of floats. Its magnitude is
+            not guaranteed to be 1.
 
         """
         ...

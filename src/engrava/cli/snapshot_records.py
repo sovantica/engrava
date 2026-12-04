@@ -51,10 +51,11 @@ SnapshotBindValue: TypeAlias = str | int | float | bool | bytes | None
 METADATA_TYPE = "metadata"
 
 _TYPE_KEY = "_type"
-#: Backward-compat key: old snapshots used ``{"table": ..., "data": ...}``.
+#: Alternative key: a snapshot line may use ``{"table": ..., "data": ...}``.
 _LEGACY_TYPE_KEY = "table"
 _DATA_KEY = "data"
 _EMBEDDING_MODEL_KEY = "embedding_model_name"
+_RESTORE_EPOCH_KEY = "restore_epoch"
 _VECTOR_BLOB_COLUMN = "vector_blob"
 
 
@@ -217,18 +218,28 @@ class InvalidColumnValueError(SnapshotRestoreError):
 
 
 class MalformedMetadataError(SnapshotRestoreError):
-    """Raised when a metadata header carries a non-string embedding model name.
+    """Raised when a metadata header carries a malformed value.
+
+    Two header values are checked: the embedding model name must be a string
+    and the restore epoch must be a non-negative integer. The message names
+    the one that failed.
 
     Args:
         line_number: 1-based line number of the offending record.
+        key: The header key whose value is malformed; defaults to the
+            embedding model name.
 
     """
 
-    def __init__(self, line_number: int) -> None:
+    def __init__(self, line_number: int, key: str = _EMBEDDING_MODEL_KEY) -> None:
         self.line_number = line_number
-        super().__init__(
-            f"Snapshot line {line_number} metadata has a non-string {_EMBEDDING_MODEL_KEY!r}."
+        self.key = key
+        detail = (
+            f"a {key!r} that is not a non-negative integer"
+            if key == _RESTORE_EPOCH_KEY
+            else f"a non-string {key!r}"
         )
+        super().__init__(f"Snapshot line {line_number} metadata has {detail}.")
 
 
 class InvalidEmbeddingBlobError(SnapshotRestoreError):
@@ -522,10 +533,14 @@ class MetadataRecord:
     Attributes:
         embedding_model_name: The embedding model the snapshot was produced
             with, or ``None`` if the snapshot did not record one.
+        restore_epoch: The restore epoch of the database the snapshot was
+            taken from, or ``None`` if the header lacks the key (a snapshot
+            from 0.7.x or earlier).
 
     """
 
     embedding_model_name: str | None
+    restore_epoch: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,8 +639,8 @@ def _decode_embedding_blob(
 def parse_snapshot_record(raw_line: str, *, line_number: int) -> SnapshotRecord:
     """Parse and validate one snapshot line into a typed record.
 
-    Supports both the current ``{_type, data}`` form and the legacy
-    ``{table, data}`` form. A core-table record is validated against its
+    Supports both the ``{_type, data}`` form and the ``{table, data}``
+    form. A core-table record is validated against its
     :class:`TableSpec` before it is returned, so a returned :class:`TableRecord`
     is always safe to insert via fixed SQL, and its timestamp columns are put
     into the canonical UTC form (:meth:`TableSpec.canonicalise_timestamps`). A metadata header and a
@@ -642,7 +657,8 @@ def parse_snapshot_record(raw_line: str, *, line_number: int) -> SnapshotRecord:
 
     Raises:
         MalformedSnapshotRecordError: If the line is not a JSON object.
-        MalformedMetadataError: If a metadata header has a non-string model name.
+        MalformedMetadataError: If a metadata header has a non-string model name,
+            or a restore epoch that is not a non-negative integer.
         MalformedRecordDataError: If a core record's ``data`` is not an object.
         UnknownSnapshotColumnError: If a core record has an unknown column.
         MissingRequiredColumnError: If a core record omits or nulls a required
@@ -665,7 +681,15 @@ def parse_snapshot_record(raw_line: str, *, line_number: int) -> SnapshotRecord:
         model = record.get(_EMBEDDING_MODEL_KEY)
         if model is not None and not isinstance(model, str):
             raise MalformedMetadataError(line_number)
-        return MetadataRecord(model)
+        epoch: int | None = None
+        if _RESTORE_EPOCH_KEY in record:
+            # An explicit ``null`` is malformed too: the key is either absent or
+            # an integer. ``type(...) is int`` rejects ``true``, an ``int`` subclass.
+            raw_epoch = record[_RESTORE_EPOCH_KEY]
+            if type(raw_epoch) is not int or raw_epoch < 0:
+                raise MalformedMetadataError(line_number, _RESTORE_EPOCH_KEY)
+            epoch = raw_epoch
+        return MetadataRecord(model, epoch)
 
     try:
         table = CoreTable(record_type)

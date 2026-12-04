@@ -41,7 +41,7 @@ from engrava.config import DreamingConfig, DreamingGates, SearchConfig
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore, _close_quietly
 
 if TYPE_CHECKING:
@@ -235,7 +235,7 @@ async def evaluate_run(
     binding_dreaming, binding_search = _build_dreaming_config()
     effective_search = search_config if search_config is not None else binding_search
 
-    db = await connect(db_uri)
+    db = await connect(read_write_target(db_uri))
     try:
         db.row_factory = aiosqlite.Row
         store = SqliteEngravaCore(
@@ -306,30 +306,24 @@ def _build_dreaming_config() -> tuple[DreamingConfig, SearchConfig]:
     canonical setup for the synthetic benchmark — operators wanting
     custom sweeps should write their own runner.
 
-    DreamingConfig: tuned for the synthetic corpus (~2k thoughts,
-    multi-conversation, 8-12 facets per synthesis scenario) so the
-    dreaming mechanism has the inputs it needs to form REFLECTION
-    cluster summaries:
+    DreamingConfig: set for the synthetic corpus so the dreaming
+    mechanism has the inputs it needs to form REFLECTION cluster
+    summaries:
 
-    * ``candidates_limit`` raised above the corpus size so the early
-      consolidation pass evaluates every planted turn (the default
-      ``200`` truncates and starves the clustering phase).
+    * ``candidates_limit`` is above the corpus size, so the first
+      consolidation pass evaluates every planted turn.
     * ``cluster_algorithm="agglomerative"`` works directly on
       embedding similarity, independent of the ASSOCIATED-edge graph.
-    * ``cluster_similarity_threshold=0.78`` is tight enough that only
-      genuine paraphrases / theme facets cluster together; looser
-      thresholds let distractions slip into centroids and produce
-      noise REFLECTIONs that displace correct OBS at retrieval time.
-    * ``cluster_quality_external_homogeneity_threshold=0.0`` because
-      the synthetic corpus is entirely user utterances; the gate's
-      default ``0.95`` would reject 100 % of clusters with
-      ``external_source_mixed``.
+    * ``cluster_similarity_threshold=0.78`` is the similarity at which
+      members cluster together.
+    * ``cluster_quality_external_homogeneity_threshold=0.0`` turns the
+      external-source gate off: it flags a cluster only when the
+      fraction of members with ``is_self != True`` is below the
+      threshold.
 
     SearchConfig: ``reflection_boost=1.0`` (disable boost).  The
     engrava core ships REFLECTIONs at the same retrieval weight as
-    OBSERVATIONs in the synthetic benchmark — boost > 1.0 displaced
-    correct direct-retrieval hits on the AC-8 sanity scenarios in the
-    earlier v1.2 calibration; AC-8b binds this gate so the
+    OBSERVATIONs in the synthetic benchmark; AC-8b binds this gate so the
     boost-disabled behaviour is exercised on every benchmark run.
     """
     dreaming = DreamingConfig(
@@ -347,15 +341,12 @@ def _build_dreaming_config() -> tuple[DreamingConfig, SearchConfig]:
             cluster_algorithm="agglomerative",
             cluster_similarity_threshold=0.78,
             cluster_quality_gating_enabled=True,
-            # Synthetic corpus is 100 % user utterances; the external-
-            # source-homogeneity gate would otherwise reject every
-            # cluster as ``external_source_mixed``.
+            # 0.0 turns the external-source-homogeneity gate off.
             cluster_quality_external_homogeneity_threshold=0.0,
         ),
     )
-    # ``reflection_boost=1.0`` disables the REFLECTION score multiplier;
-    # the v1.2 calibration confirmed boost > 1.0 displaces direct OBS
-    # hits on the AC-8 sanity subset.  AC-8b binds this configuration.
+    # ``reflection_boost=1.0`` disables the REFLECTION score multiplier.
+    # AC-8b binds this configuration.
     search = SearchConfig(reflection_boost=1.0)
     return dreaming, search
 
@@ -606,7 +597,7 @@ async def measure_synthesis_coverage(
     (``ThoughtRecord.consolidated_from`` field OR ``CONSOLIDATED_FROM``
     outgoing edges from the REFLECTION) intersects the expected set.
 
-    This is the binding AC-9a v1.3 metric — it measures the dreaming
+    This is the binding AC-9a metric -- it measures the dreaming
     mechanism at the data layer (clustering, REFLECTION creation,
     cluster-membership wiring) without depending on retrieval
     ranking.
@@ -643,7 +634,7 @@ async def measure_synthesis_coverage(
     binding_dreaming, binding_search = _build_dreaming_config()
 
     db_uri = str(db_path) if db_path is not None else ":memory:"
-    db = await connect(db_uri)
+    db = await connect(read_write_target(db_uri))
     try:
         db.row_factory = aiosqlite.Row
         store = SqliteEngravaCore(

@@ -13,6 +13,17 @@ writable capabilities, so a member the read half does not declare is a write.
 A capability added to the contract therefore joins these suites by
 construction — a hand-listed set would keep passing while quietly covering less
 of the surface it exists to protect.
+
+One named exception: ``SqliteEngravaCore`` has public methods that neither
+protocol declares, and the view still has to classify them.  The view module
+declares them in two sets (``_WRITES_BEYOND_THE_CORE_PROTOCOL`` and
+``_READS_BEYOND_THE_READ_PROTOCOL``), and the suites that need the full picture
+use the **effective** sets, the protocol set plus the module's set.  The
+protocol-derived sets stay protocol-only, so the assertions about the protocols
+themselves (the core protocol extends the read protocol, the view satisfies the
+read protocol) keep measuring the protocols.  A later protocol addition that
+overlaps a name in the module's sets fails loudly rather than being classified
+twice.
 """
 
 from __future__ import annotations
@@ -48,6 +59,13 @@ from engrava import (
     ThoughtVisibility,
     VerificationStatus,
 )
+from engrava.infrastructure.read_only_store import (
+    _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL,
+    _READS_BEYOND_THE_READ_PROTOCOL,
+    _WRITES_BEYOND_THE_CORE_PROTOCOL,
+)
+from engrava.mindql.parser import parse
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -199,8 +217,17 @@ def _public_members(cls: type) -> frozenset[str]:
 # it in, with no edit here.
 _READ_CAPABILITIES = _public_members(EngravaReadProtocol)
 _WRITE_CAPABILITIES = _public_members(EngravaCoreProtocol) - _READ_CAPABILITIES
+
+# The one named exception to "nothing is excluded by name": the public store
+# methods neither protocol declares, as the view module classifies them.  Kept
+# apart from the protocol-derived sets above so the protocol assertions stay
+# about the protocols; the suites that must cover everything the view handles
+# use these effective sets.
+_EFFECTIVE_READ_CAPABILITIES = _READ_CAPABILITIES | _READS_BEYOND_THE_READ_PROTOCOL
+_EFFECTIVE_WRITE_CAPABILITIES = _WRITE_CAPABILITIES | _WRITES_BEYOND_THE_CORE_PROTOCOL
 _READ_IDS = sorted(_READ_CAPABILITIES)
-_WRITE_IDS = sorted(_WRITE_CAPABILITIES)
+_EFFECTIVE_READ_IDS = sorted(_EFFECTIVE_READ_CAPABILITIES)
+_EFFECTIVE_WRITE_IDS = sorted(_EFFECTIVE_WRITE_CAPABILITIES)
 
 
 def _call_shape(store: object, name: str) -> tuple[tuple[str, str, bool], ...]:
@@ -230,17 +257,45 @@ def _call_shape(store: object, name: str) -> tuple[tuple[str, str, bool], ...]:
 
 
 def _unclassified_members(view: type) -> frozenset[str]:
-    """Return the public members of *view* that the core contract does not declare.
+    """Return the public members of *view* that no effective set classifies.
 
     Args:
         view: A read-only view class over an Engrava store.
 
     Returns:
-        Names that are neither a declared read nor a declared write — members no
-        delegation or rejection assertion covers.
+        Names that are neither an effective read nor an effective write, that
+        is, members no delegation or rejection assertion covers.  This detects only
+        members that were *added*; :func:`_missing_members` detects the other
+        direction.
 
     """
-    return _public_members(view) - _READ_CAPABILITIES - _WRITE_CAPABILITIES
+    return (
+        _public_members(view)
+        - _EFFECTIVE_READ_CAPABILITIES
+        - _EFFECTIVE_WRITE_CAPABILITIES
+        - _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL
+    )
+
+
+def _missing_members(view: type) -> frozenset[str]:
+    """Return the effective capabilities that *view* does not offer as a callable.
+
+    Args:
+        view: A read-only view class over an Engrava store.
+
+    Returns:
+        Effective read and write names for which the view has no callable
+        attribute -- a capability a caller can reach on the store but whose
+        call on the view would raise ``AttributeError`` instead of delegating
+        or raising ``ReadOnlyViolationError``.  A deleted blocker shows up here
+        and nowhere else, because a deletion leaves no member to classify.
+
+    """
+    return frozenset(
+        name
+        for name in _EFFECTIVE_READ_CAPABILITIES | _EFFECTIVE_WRITE_CAPABILITIES
+        if not callable(getattr(view, name, None))
+    )
 
 
 # A blocker must reject *whatever* it is handed, so every call form is issued
@@ -329,14 +384,30 @@ def _blocker_call_forms(store: object, name: str) -> tuple[_CallForm, ...]:
 # contract fails this suite until it has a case.  The mapping is compared to its
 # source of truth; it is not a second hand-maintained list of what to cover.
 _READ_INVOKERS: dict[str, Callable[[SqliteEngravaCore | ReadOnlyEngrava], Awaitable[object]]] = {
+    "get_action_versioned": lambda store: store.get_action_versioned("a-1"),
     "get_actions": lambda store: store.get_actions("t-1"),
+    "get_edge_versioned": lambda store: store.get_edge_versioned("e-1"),
     "get_edges": lambda store: store.get_edges("t-1"),
     "get_embedding": lambda store: store.get_embedding("t-1"),
     "get_thought": lambda store: store.get_thought("t-1"),
+    "get_thought_versioned": lambda store: store.get_thought_versioned("t-1"),
+    "get_thoughts": lambda store: store.get_thoughts(["t-1"]),
     "list_edges": lambda store: store.list_edges(),
     "list_thoughts": lambda store: store.list_thoughts(limit=10),
     "max_cycle": lambda store: store.max_cycle(),
     "metrics": lambda store: store.metrics(),
+    "execute_mindql": lambda store: store.execute_mindql(parse("FIND thoughts")),
+    "count_thoughts": lambda store: store.count_thoughts(),
+    "search_reflections_only": lambda store: store.search_reflections_only(
+        "Test", query_vector=[1.0, 0.0, 0.0], top_k=5
+    ),
+    "consolidated_member_ids": lambda store: store.consolidated_member_ids("t-1"),
+    "consolidated_source_statuses": lambda store: store.consolidated_source_statuses("t-1"),
+    "reflections_consolidated_from": lambda store: store.reflections_consolidated_from("t-1"),
+    "thought_exists_by_source": lambda store: store.thought_exists_by_source(
+        source="test", thought_type_value="TASK"
+    ),
+    "scope_partitions": lambda store: store.scope_partitions(),
     "recall": lambda store: store.recall("Test", top_k=5),
     "search_fts": lambda store: store.search_fts("Test", 5),
     "search_hybrid": lambda store: store.search_hybrid(
@@ -427,11 +498,12 @@ def _spy_forwarder(name: str) -> Callable[..., Awaitable[object]]:
     return _recording
 
 
-# Installed from the derived capability sets, so the spy presents exactly the
-# surface the contract declares — a hand-written set of forwarders here would be
-# the same defect this file exists to remove, and would additionally make the spy
-# fail the view's structural check the moment the contract grew.
-for _capability in (*_READ_IDS, *_WRITE_IDS):
+# Installed from the effective capability sets, so the spy presents exactly the
+# surface the contract declares plus the view module's named additions. A
+# hand-written set of forwarders here would repeat the drift this file exists
+# to catch, and would additionally make the spy fail the view's structural check
+# the moment the contract grew.
+for _capability in (*_EFFECTIVE_READ_IDS, *_EFFECTIVE_WRITE_IDS):
     setattr(_StoreSpy, _capability, _spy_forwarder(_capability))
 
 
@@ -493,19 +565,55 @@ class TestCapabilityDerivation:
         """
         spy = _StoreSpy(inner_store)
         instrumentation = _SPY_INSTRUMENTATION | frozenset(vars(spy))
-        assert instrumentation.isdisjoint(_READ_CAPABILITIES | _WRITE_CAPABILITIES)
+        assert instrumentation.isdisjoint(
+            _EFFECTIVE_READ_CAPABILITIES | _EFFECTIVE_WRITE_CAPABILITIES
+        )
 
     def test_every_write_capability_is_a_method_on_the_core_store(self) -> None:
-        """The concrete store implements every derived write as a callable.
+        """The concrete store implements every effective write as a callable.
 
         The derived call forms come from the store's own signature, so a write
         the store does not provide — or provides as a plain attribute — would
         leave the rejection cases with nothing to inspect.
         """
         not_a_method = [
-            name for name in _WRITE_IDS if not callable(getattr(SqliteEngravaCore, name, None))
+            name
+            for name in _EFFECTIVE_WRITE_IDS
+            if not callable(getattr(SqliteEngravaCore, name, None))
         ]
         assert not not_a_method, f"core store does not implement declared writes: {not_a_method}"
+
+    def test_the_named_exceptions_are_store_methods_outside_both_protocols(self) -> None:
+        """Every name the view module classifies beyond the protocols is one it must.
+
+        Each is a public method of the concrete store and is declared by neither
+        protocol, and the two sets do not overlap.  A later protocol addition
+        that takes one of these names fails here, instead of the method being
+        classified twice -- once by the protocols and once by the module.
+        """
+        beyond = _READS_BEYOND_THE_READ_PROTOCOL | _WRITES_BEYOND_THE_CORE_PROTOCOL
+        assert _READS_BEYOND_THE_READ_PROTOCOL
+        assert _WRITES_BEYOND_THE_CORE_PROTOCOL
+        assert _READS_BEYOND_THE_READ_PROTOCOL.isdisjoint(_WRITES_BEYOND_THE_CORE_PROTOCOL)
+        assert not any(name.startswith("_") for name in beyond)
+        assert all(callable(getattr(SqliteEngravaCore, name, None)) for name in beyond)
+        assert beyond.isdisjoint(_public_members(EngravaCoreProtocol))
+        assert beyond.isdisjoint(_public_members(EngravaReadProtocol))
+
+    def test_the_declared_properties_are_store_properties_outside_both_protocols(self) -> None:
+        """The two health counters are properties of the concrete store and of no protocol.
+
+        They are forwarded as properties, so they are classified apart from the
+        callable reads: a callable check does not apply to them.
+        """
+        properties = _READ_PROPERTIES_BEYOND_THE_READ_PROTOCOL
+        assert properties
+        assert properties.isdisjoint(_READS_BEYOND_THE_READ_PROTOCOL)
+        assert properties.isdisjoint(_WRITES_BEYOND_THE_CORE_PROTOCOL)
+        assert all(isinstance(getattr(SqliteEngravaCore, n), property) for n in properties)
+        assert all(isinstance(getattr(ReadOnlyEngrava, n), property) for n in properties)
+        assert properties.isdisjoint(_public_members(EngravaCoreProtocol))
+        assert properties.isdisjoint(_public_members(EngravaReadProtocol))
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +643,28 @@ class TestReadOnlyEngravaProtocolParity:
         nothing at all.
         """
         assert _unclassified_members(ReadOnlyEngrava) == frozenset()
+
+    def test_every_effective_capability_is_a_callable_on_the_view(self) -> None:
+        """The view offers every capability the classification promises.
+
+        The other direction of the check above: ``_unclassified_members`` only
+        sees a member that was added, so a blocker that is deleted -- or never
+        written -- leaves nothing to classify and would pass unnoticed.  Each
+        effective read and write must be a callable on the view, so that calling
+        it delegates or raises ``ReadOnlyViolationError`` instead of failing
+        with ``AttributeError``.
+        """
+        assert _EFFECTIVE_READ_CAPABILITIES > _READ_CAPABILITIES
+        assert _EFFECTIVE_WRITE_CAPABILITIES > _WRITE_CAPABILITIES
+        assert _missing_members(ReadOnlyEngrava) == frozenset()
+
+    def test_a_deleted_blocker_is_reported_missing(self) -> None:
+        """The counter-case: a view without one of the blockers is caught."""
+
+        class _ViewWithoutABlocker(ReadOnlyEngrava):
+            invalidate_thought = None  # type: ignore[assignment]  # removing the blocker is the case under test
+
+        assert _missing_members(_ViewWithoutABlocker) == {"invalidate_thought"}
 
     def test_a_member_outside_the_contract_is_reported_unclassified(self) -> None:
         """The counter-case: an added member the contract does not declare is caught."""
@@ -797,12 +927,12 @@ class TestReadOnlyEngravaRead:
 
 
 # ---------------------------------------------------------------------------
-# Newly-forwarded reads — recall / search_fts / search_hybrid + provenance
+# Forwarded reads -- recall / search_fts / search_hybrid + provenance
 # ---------------------------------------------------------------------------
 
 
-class TestReadOnlyEngravaNewReads:
-    """Reads added to the protocol are forwarded, not raised as AttributeError."""
+class TestReadOnlyEngravaForwardedReads:
+    """The protocol reads recall, search_fts and search_hybrid are forwarded, not raised."""
 
     async def test_search_fts_delegates(
         self,
@@ -856,7 +986,7 @@ class TestReadOnlyEngravaNewReads:
 class TestReadOnlyEngravaWriteBlocked:
     """Every write capability raises ReadOnlyViolationError naming the method."""
 
-    @pytest.mark.parametrize("name", _WRITE_IDS)
+    @pytest.mark.parametrize("name", _EFFECTIVE_WRITE_IDS)
     async def test_write_raises_and_names_method(
         self,
         inner_store: SqliteEngravaCore,
@@ -878,7 +1008,7 @@ class TestReadOnlyEngravaWriteBlocked:
                     )
                 assert exc_info.value.operation == name, form.label
 
-    @pytest.mark.parametrize("name", _WRITE_IDS)
+    @pytest.mark.parametrize("name", _EFFECTIVE_WRITE_IDS)
     def test_blocker_accepts_what_the_wrapped_store_accepts(
         self,
         inner_store: SqliteEngravaCore,
@@ -892,6 +1022,22 @@ class TestReadOnlyEngravaWriteBlocked:
         ``ReadOnlyViolationError`` rather than an opaque ``TypeError``.  That
         holds only while the shapes match — names, kinds and optionality alike —
         so the match is asserted rather than assumed.
+        """
+        assert _call_shape(ro_store, name) == _call_shape(inner_store, name)
+
+    @pytest.mark.parametrize("name", sorted(_READS_BEYOND_THE_READ_PROTOCOL))
+    def test_guarded_read_accepts_what_the_wrapped_store_accepts(
+        self,
+        inner_store: SqliteEngravaCore,
+        ro_store: ReadOnlyEngrava,
+        name: str,
+    ) -> None:
+        """A forwarded read outside the protocol presents the store's exact shape.
+
+        The parametrization over the writes above does not reach it, because it
+        is a read; without this a changed parameter kind or a dropped keyword
+        would bind differently on the view than on the store the caller is
+        passing the call through to.
         """
         assert _call_shape(ro_store, name) == _call_shape(inner_store, name)
 
@@ -937,7 +1083,7 @@ class TestReadOnlyEngravaWriteBlocked:
         await _seed_readable_store(inner_store)
         before = await _store_snapshot(inner_store)
 
-        for name in _WRITE_IDS:
+        for name in _EFFECTIVE_WRITE_IDS:
             for form in _blocker_call_forms(inner_store, name):
                 for placeholder in _PLACEHOLDERS:
                     with pytest.raises(ReadOnlyViolationError):
@@ -982,14 +1128,14 @@ class TestReadOnlyEngravaAccessTracking:
         trusted: a read added to the contract with no case here fails *this*
         assertion instead of quietly leaving a delegated read unasserted.
         """
-        assert frozenset(_READ_INVOKERS) == _READ_CAPABILITIES, (
+        assert frozenset(_READ_INVOKERS) == _EFFECTIVE_READ_CAPABILITIES, (
             f"read capabilities without a case: "
-            f"{sorted(_READ_CAPABILITIES - frozenset(_READ_INVOKERS))}; "
+            f"{sorted(_EFFECTIVE_READ_CAPABILITIES - frozenset(_READ_INVOKERS))}; "
             f"cases for capabilities the protocol no longer declares: "
-            f"{sorted(frozenset(_READ_INVOKERS) - _READ_CAPABILITIES)}"
+            f"{sorted(frozenset(_READ_INVOKERS) - _EFFECTIVE_READ_CAPABILITIES)}"
         )
 
-    @pytest.mark.parametrize("name", _READ_IDS)
+    @pytest.mark.parametrize("name", _EFFECTIVE_READ_IDS)
     async def test_delegated_read_runs_under_suppression(
         self,
         tracking_store: SqliteEngravaCore,
@@ -998,7 +1144,7 @@ class TestReadOnlyEngravaAccessTracking:
         """Every delegated read reaches the wrapped store with suppression active.
 
         This is the guarantee as the view states it, and it is checkable for
-        *every* read: only three of them stage an access write today, so an
+        *every* read: only three of them stage an access write, so an
         "it staged nothing" assertion is evidence for three cases and vacuous
         for the other nine.  A read that starts buffering later is already
         covered here, before anyone notices it changed.  Every recorded call is
@@ -1013,7 +1159,7 @@ class TestReadOnlyEngravaAccessTracking:
 
         assert spy.reached == [_Reached(name, True)]
 
-    @pytest.mark.parametrize("name", _READ_IDS)
+    @pytest.mark.parametrize("name", _EFFECTIVE_READ_IDS)
     async def test_the_same_read_called_directly_is_not_suppressed(
         self,
         tracking_store: SqliteEngravaCore,
@@ -1049,19 +1195,28 @@ class TestReadOnlyEngravaAccessTracking:
         await _seed_readable_store(tracking_store)
         spy.hold_before_delegating = asyncio.Event()
 
-        through_view = asyncio.create_task(view.get_thought("t-1"))
-        await _await_calls(spy, 1)  # the view is now parked, still inside its block
-        directly = asyncio.create_task(spy.get_thought("t-2"))  # type: ignore[attr-defined]
-        await _await_calls(spy, 2)
-        spy.hold_before_delegating.set()
-        await asyncio.gather(through_view, directly)
+        hold = spy.hold_before_delegating
+
+        async def _read_directly_once_the_view_is_parked() -> object:
+            await _await_calls(spy, 1)  # the view is now parked, still inside its block
+            return await spy.get_thought("t-2")  # type: ignore[attr-defined]
+
+        async def _release_once_both_reads_are_parked() -> None:
+            await _await_calls(spy, 2)
+            hold.set()
+
+        await gather_structured(
+            view.get_thought("t-1"),
+            _read_directly_once_the_view_is_parked(),
+            _release_once_both_reads_are_parked(),
+        )
 
         assert spy.reached == [
             _Reached("get_thought", True),
             _Reached("get_thought", False),
         ]
 
-    @pytest.mark.parametrize("name", _READ_IDS)
+    @pytest.mark.parametrize("name", _EFFECTIVE_READ_IDS)
     async def test_read_through_view_does_not_feed_access_tracking(
         self,
         tracking_store: SqliteEngravaCore,
@@ -1095,7 +1250,7 @@ class TestReadOnlyEngravaAccessTracking:
         await _seed_readable_store(tracking_store)
 
         staged_directly: set[str] = set()
-        for name in _READ_IDS:
+        for name in _EFFECTIVE_READ_IDS:
             await _READ_INVOKERS[name](tracking_store)
             if await tracking_store.flush_access_buffer() >= 1:
                 staged_directly.add(name)
@@ -1134,7 +1289,7 @@ class TestReadOnlyEngravaAccessTracking:
 
         # Run several overlapping view reads as distinct tasks so their internal
         # DB awaits interleave.
-        await asyncio.gather(*(ro.get_thought(f"t-{i}") for i in range(4)))
+        await gather_structured(*(ro.get_thought(f"t-{i}") for i in range(4)))
         assert await tracking_store.flush_access_buffer() == 0
 
     async def test_overlapping_direct_read_still_tracked(
@@ -1151,7 +1306,7 @@ class TestReadOnlyEngravaAccessTracking:
         await tracking_store.create_thought(_make_thought("t-2"))
         await tracking_store.flush_access_buffer()  # clean start
 
-        await asyncio.gather(ro.get_thought("t-1"), tracking_store.get_thought("t-2"))
+        await gather_structured(ro.get_thought("t-1"), tracking_store.get_thought("t-2"))
         # Only the direct read buffered; the view read stayed suppressed.
         assert await tracking_store.flush_access_buffer() == 1
 

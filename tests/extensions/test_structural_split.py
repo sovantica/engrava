@@ -43,8 +43,8 @@ if TYPE_CHECKING:
 
     from engrava.domain.protocols.derived_records import DerivedRecord
 
-# The shipped paragraph boundary, re-declared here independently so the golden
-# proves byte-identity against the *reference* algorithm, not the refactor.
+# The paragraph boundary, re-declared here independently so the golden
+# compares against a *reference* algorithm, not the code under test.
 _REFERENCE_PARAGRAPH_BOUNDARY = re.compile(r"\n[ \t]*\n+")
 
 
@@ -84,7 +84,7 @@ async def _derive(producer: StructuralSplitProducer, content: str) -> Sequence[D
 
 
 def _reference_paragraphs(content: str) -> list[str]:
-    """Today's shipped paragraph algorithm — the golden reference."""
+    """The reference paragraph algorithm the golden is checked against."""
     pieces = [piece.strip() for piece in _REFERENCE_PARAGRAPH_BOUNDARY.split(content)]
     return [piece for piece in pieces if piece]
 
@@ -112,7 +112,7 @@ def test_split_mode_values_are_stable() -> None:
 
 
 def test_default_construction_is_paragraph() -> None:
-    """A default producer splits on paragraphs, unchanged from the shipped one."""
+    """A default producer splits on paragraphs."""
     producer = StructuralSplitProducer()
     assert producer.split_mode is SplitMode.PARAGRAPH
     assert producer.thought_type is ThoughtType.OBSERVATION
@@ -126,19 +126,19 @@ def test_default_construction_is_paragraph() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_paragraph_default_matches_shipped_algorithm_golden() -> None:
-    """GOLDEN: the default mode's content + child shape equal today's output."""
+async def test_paragraph_default_matches_its_golden() -> None:
+    """GOLDEN: the default mode's content + child shape equal the pinned output."""
     content = "First paragraph.\n\nSecond paragraph.\n\n  Third with pad.  "
     records = await _derive(StructuralSplitProducer(), content)
 
-    # Content + order are byte-identical to the shipped paragraph algorithm.
+    # Content + order equal the reference paragraph split.
     assert [r.content for r in records] == _reference_paragraphs(content)
     assert [r.content for r in records] == [
         "First paragraph.",
         "Second paragraph.",
         "Third with pad.",
     ]
-    # Child shape is unchanged: OBSERVATION / P3 / provenance edge on.
+    # Child shape: OBSERVATION / P3 / provenance edge on.
     for index, record in enumerate(records):
         assert record.thought_type is ThoughtType.OBSERVATION
         assert record.priority is Priority.P3
@@ -170,13 +170,13 @@ async def test_paragraph_drops_blank_pieces_around_boundaries() -> None:
 
 
 async def test_paragraph_single_segment_derives_nothing() -> None:
-    """A single-segment source derives nothing (byte-identical to shipped)."""
+    """A single-segment source derives nothing."""
     records = await _derive(StructuralSplitProducer(), "Just one paragraph, nothing to split.")
     assert list(records) == []
 
 
-async def test_paragraph_custom_boundary_escape_hatch_still_works() -> None:
-    """The ``boundary`` regex escape hatch still applies in paragraph mode."""
+async def test_paragraph_custom_boundary_escape_hatch_applies() -> None:
+    """The ``boundary`` regex escape hatch applies in paragraph mode."""
     producer = StructuralSplitProducer(boundary=re.compile(r"\|"))
     records = await _derive(producer, "a|b|c")
     assert [r.content for r in records] == ["a", "b", "c"]

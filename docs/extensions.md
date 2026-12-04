@@ -29,7 +29,7 @@ class MyHooks(EngravaHooksProtocol):
     async def score_function(
         self, thought: ThoughtRecord, context: ScoringContext
     ) -> float:
-        """Custom relevance score (reserved — not currently called by core)."""
+        """Custom relevance score (reserved - not currently called by core)."""
         return thought.confidence or 0.5
 
     async def decay_function(
@@ -39,7 +39,7 @@ class MyHooks(EngravaHooksProtocol):
         return 1.0
 
     def mindql_extension_registry(self) -> dict[str, MindQLExtension]:
-        """Reserved — not called by core, and not how MindQL verbs are wired."""
+        """Reserved - not called by core, and not how MindQL verbs are wired."""
         return {}
 ```
 
@@ -47,13 +47,14 @@ class MyHooks(EngravaHooksProtocol):
 > `decay_function` is called once per candidate when an enabled `run_hygiene()`
 > pass reaches archive scoring; its return is clamped to `[0.0, 1.0]`, and a
 > non-finite value fails safe to `1.0`. It is not a search or promotion hook.
-> `on_store` fires as soon as a thought row is inserted — inside `bulk_store`
+> `on_store` fires as soon as a thought row is inserted: inside `bulk_store`
 > that is per item, before the batch's own commit, so it can fire for a row
 > that a later error in the same batch then rolls back. `on_retrieve` only
-> covers reads through `get_thought` and `list_thoughts`; `update_thought`,
+> covers reads through `get_thought`, `get_thought_versioned`,
+> `get_thoughts` and `list_thoughts`; `update_thought`,
 > `restore_thought`, `invalidate_thought`, and the read-back inside
 > `get_or_create` / `upsert_by_hash` do not call it. `score_function` and
-> `mindql_extension_registry()` are reserved and not called by core — and
+> `mindql_extension_registry()` are reserved and not called by core, and
 > MindQL verbs are **not** wired through a manifest passed to the store either;
 > the store uses a manifest only to apply its schema migrations. The one consumer
 > of `mindql_extensions` is the `engrava` CLI, which discovers verbs through
@@ -70,15 +71,17 @@ import aiosqlite
 from engrava import SqliteEngravaCore
 
 hooks = MyHooks()
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect("my.db") as conn:
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(conn, hooks=hooks)
-    await store.ensure_schema()
-    # on_store / on_retrieve now run during CRUD; decay_function runs only when
-    # this store executes an enabled Memory Hygiene pass.
+# Abbreviated for brevity: see "Graceful shutdown" in deployment.md for the
+# full shape, which also handles a failure. Close the store, then the
+# connection, and only once store.close() has returned normally.
+conn = await aiosqlite.connect("my.db")
+conn.row_factory = aiosqlite.Row
+store = SqliteEngravaCore(conn, hooks=hooks)
+await store.ensure_schema()
+# on_store / on_retrieve now run during CRUD; decay_function runs only when
+# this store executes an enabled Memory Hygiene pass.
+await store.close()
+await conn.close()
 ```
 
 ## Default Hooks
@@ -86,14 +89,14 @@ async with aiosqlite.connect("my.db") as conn:
 If no hooks are provided, `DefaultEngravaHooks` is used. `on_store`,
 `on_retrieve`, and `decay_function` are pass-throughs that return their input
 unchanged. `score_function` is the one exception: it returns a priority-based
-default score (`P1` → `4.0` … `P4` → `1.0`), not a neutral value — harmless
-today because core never calls it, but not a no-op if you invoke it directly.
+default score (`P1` maps to `4.0` ... `P4` to `1.0`), not a neutral value: harmless
+because core never calls it, but not a no-op if you invoke it directly.
 
 ## Custom MindQL Commands
 
 A custom command is an `MindQLExtension`. Its `handler` is an async callable
-that the executor invokes with two positional arguments — a `ReadOnlyAccessor`
-wrapping the store's connection and the parsed argument list — and returns a
+that the executor invokes with two positional arguments (a `ReadOnlyAccessor`
+wrapping the store's connection and the parsed argument list) and returns a
 `list[dict[str, object]]`. The accessor's only capability is `execute()`, which
 runs a single `SELECT` statement; see [Extension Commands](mindql.md#extension-commands)
 for the full read-only contract. The `MindQLExtension` fields are
@@ -106,7 +109,7 @@ from engrava import MindQLExtension, ReadOnlyAccessor
 
 async def _handle_stats(
     db: ReadOnlyAccessor,
-    args: list[str],  # noqa: ARG001 — STATS takes no args
+    args: list[str],  # noqa: ARG001 - STATS takes no args
 ) -> list[dict[str, object]]:
     cursor = await db.execute(
         "SELECT thought_type, COUNT(*) AS n FROM thought GROUP BY thought_type"
@@ -155,6 +158,8 @@ result = await dreaming.run_consolidation(store, current_cycle=42)
 print(f"Promoted {result.promoted_count} thoughts")
 ```
 
+`min_confirmations` applies only when `allow_zero_confirmation` is false.
+
 The weighted-score cutoff is `DreamingConfig.promote_threshold`;
 `DreamingGates` controls eligibility (confirmations, age, per-run cap, and the
 clustering/quality thresholds). See [Dreaming](dreaming.md) for the full
@@ -162,7 +167,7 @@ configuration surface.
 
 ### Custom Signals
 
-`DreamingSignalProtocol` is a callable protocol — implement `__call__(thought,
+`DreamingSignalProtocol` is a callable protocol: implement `__call__(thought,
 ctx)` returning a score in `[0.0, 1.0]`. There is no `name`/`weight` attribute
 or `score()` method; a signal's weight is set separately in
 `DreamingConfig.signals`, and the instance is wired in via
@@ -174,7 +179,7 @@ from engrava import Priority
 
 
 class ImportanceSignal:
-    """Custom scoring signal — must be callable as (thought, ctx) -> float."""
+    """Custom scoring signal - must be callable as (thought, ctx) -> float."""
 
     def __call__(self, thought: ThoughtRecord, ctx: DreamingContext) -> float:
         if thought.priority == Priority.P1:
@@ -219,12 +224,12 @@ The runner sorts files lexicographically and applies them in order:
 
 ```
 my_extension/
-├── __init__.py
-├── hooks.py
-├── manifest.py          # exports MANIFEST
-└── migrations/
-    ├── 001_initial.sql
-    └── 002_add_tags.sql
+|-- __init__.py
+|-- hooks.py
+|-- manifest.py          # exports MANIFEST
++-- migrations/
+    |-- 001_initial.sql
+    +-- 002_add_tags.sql
 ```
 
 Each `.sql` file should contain valid SQLite DDL or DML.  Use
@@ -234,10 +239,10 @@ Each `.sql` file should contain valid SQLite DDL or DML.  Use
 
 Relative paths in `schema_migrations` are resolved in this order:
 
-1. **Absolute path** — used as-is (CI / developer override).
-2. **`manifest.package_root` is set** — joined with `package_root`
+1. **Absolute path**: used as-is (CI / developer override).
+2. **`manifest.package_root` is set**: joined with `package_root`
    (useful for test fixtures or non-installable manifests).
-3. **Default** — resolved via `importlib.resources.files` against the
+3. **Default**: resolved via `importlib.resources.files` against the
    top-level package that contains `hooks_class`.  Works correctly for
    installed wheels, editable installs, and zipapps.
 
@@ -245,7 +250,7 @@ Relative paths in `schema_migrations` are resolved in this order:
 from pathlib import Path
 from engrava import ExtensionManifest
 
-# Default (importlib.resources — recommended for distributed packages)
+# Default (importlib.resources - recommended for distributed packages)
 manifest = ExtensionManifest(
     name="my-plugin",
     version="1.0.0",
@@ -280,32 +285,61 @@ applied automatically during `ensure_schema()`:
 import aiosqlite
 from engrava import SqliteEngravaCore
 
-# Abbreviated for brevity: a bare async-with here can let a close failure
-# mask a real error. See "Graceful shutdown" in deployment.md for the safe
-# explicit-close shape.
-async with aiosqlite.connect("my.db") as db:
-    db.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(db, manifests=[manifest])
-    await store.ensure_schema()
-    # migrations/001_initial.sql and 002_add_tags.sql are now applied
+# Abbreviated for brevity: see "Graceful shutdown" in deployment.md for the
+# full shape, which also handles a failure. Close the store, then the
+# connection, and only once store.close() has returned normally.
+db = await aiosqlite.connect("my.db")
+db.row_factory = aiosqlite.Row
+store = SqliteEngravaCore(db, manifests=[manifest])
+await store.ensure_schema()
+# migrations/001_initial.sql and 002_add_tags.sql are now applied
+await store.close()
+await db.close()
 ```
 
 Or use the opt-in discovery helper to load all installed extensions into a
 library-created store:
 
 ```python
-from engrava import SqliteEngravaCore
-from engrava.extensions.discovery import discover_manifests
+from engrava import SqliteEngravaCore, discover_manifests
 
 store = SqliteEngravaCore(db, manifests=discover_manifests())
 await store.ensure_schema()
 ```
 
-> **Library boundary:** `SqliteEngravaCore` does not scan entry points by
-> itself. Library callers opt in by calling `discover_manifests()` or by setting
-> `manifests.discover: true` in a configuration loaded by `from_config()`.
-> Discovered manifests are then passed to the store, so their schema migrations
-> run during `ensure_schema()`.
+> **Library boundary:** the `SqliteEngravaCore` constructor does not scan entry
+> points by itself. A caller who builds the store by hand opts in by calling
+> `discover_manifests()`. A store built from a configuration (`from_config()`)
+> discovers when `manifests.discover: true` is set: the store itself calls
+> `discover_manifests(strict=True)` once, at creation, after it has loaded the
+> declared `manifests.paths`, and wires both lists in, so their schema
+> migrations run during `ensure_schema()`. Building an `EngravaConfig` only
+> records the setting; it scans nothing.
+
+`discover_manifests` lives in `engrava.infrastructure.extension_discovery` and is
+exported from `engrava`. The old `engrava.extensions.discovery` import path
+still resolves to the same module, but importing it emits a `DeprecationWarning`
+and it is removed in a later minor release.
+
+#### A broken installed extension
+
+An entry point that fails to load (its module raises on import, its factory
+raises) or that yields something other than an `ExtensionManifest` is a broken
+extension. What happens depends on who is discovering:
+
+- A store built with `manifests.discover: true` fails to be created. The
+  `ConfigError` names the entry point and the cause, and it is raised before
+  the schema is created or any extension migration runs.
+- `discover_manifests()` called directly keeps its lenient default: the entry
+  point is skipped with a `WARNING` log and the rest are returned.
+- `discover_manifests(strict=True)` raises the same `ConfigError` the store
+  does, for a caller that wants a broken extension to stop its own startup.
+
+`resolve_manifests(paths, discover=True)` is deprecated: it still appends the
+discovered manifests, skipping a broken one with a warning, but it emits a
+`DeprecationWarning` and is removed in a later minor release. Set
+`manifests.discover` and let the store discover, or call `discover_manifests()`
+and concatenate the result.
 
 ### YAML configuration
 
@@ -395,6 +429,17 @@ pending set is not one all-or-nothing transaction. Re-running resumes from the
 first unapplied file after the problem is corrected by adding/fixing a migration
 that has not yet been recorded.
 
+An open of a database whose migrations are all recorded takes no write lock:
+it reads the history once, outside any transaction, finds every file recorded
+and matching the manifest, and returns. In WAL mode it does not wait for a
+writer then; under a rollback-journal writer that holds the file exclusively
+the read can still wait, under the open's budget. When anything is pending, the history, the summary and the drift checks are read
+again under the write lock, as is each pending file's own application, so two
+processes that open one database with pending migrations both succeed and each
+file runs once: the process that takes the lock applies it, and the other finds
+it recorded and skips it. A peer that holds the lock past the open's 60-second
+budget makes the open raise `WriteContentionError` naming the setup or migration step.
+
 Use a WAL-safe backup before applying migrations. Checksums protect migration
 history from accidental drift; they do not authenticate an extension publisher
 or make untrusted SQL safe.
@@ -418,3 +463,8 @@ class ExtendedStore(SqliteEngravaCore):
 
 This is the recommended pattern for adding domain-specific fields to
 the thought model without forking the core.
+
+`update_thought` takes the field names of the record type `_row_to_thought`
+returns, extra fields of a record subclass included, and refuses any other
+name, an input alias too, so a subclass that declares an alias for a field
+overrides `update_thought`.

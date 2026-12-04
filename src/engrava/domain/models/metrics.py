@@ -43,7 +43,10 @@ class EdgeCounts:
 
 @dataclass(frozen=True)
 class StorageFootprint:
-    """On-disk storage footprint for the main database."""
+    """On-disk storage footprint for the main database.
+
+    ``vec_index_bytes`` is reserved: it is always ``0`` in this release.
+    """
 
     db_bytes: int = 0
     wal_bytes: int = 0
@@ -52,12 +55,50 @@ class StorageFootprint:
 
 
 @dataclass(frozen=True)
+class EmbeddingCoverage:
+    """How many thoughts that should own a vector do, and which model made them.
+
+    A thought is *eligible* when it is expected to own a vector: every thought
+    except a REFLECTION whose ``source_type`` is ``DREAMING`` or that has an
+    outgoing ``CONSOLIDATED_FROM`` edge. A
+    thought is *embedded* when it owns at least one ``embedding`` row with
+    ``owner_type = 'THOUGHT'``, however many it owns. Dreaming reflections
+    count in neither ``eligible`` nor ``embedded``.
+
+    Args:
+        eligible: Thoughts that should own a vector.
+        embedded: Eligible thoughts that own at least one vector.
+        missing: Eligible thoughts without a vector (``eligible - embedded``).
+            Semantic search cannot find them; ``backfill_embeddings()`` embeds
+            them.
+        model_name: The embedding model recorded for the store's vectors, or
+            ``None`` when no model identity is stored yet.
+        dimension: The vector width recorded for the store's vectors, or
+            ``None`` when no model identity is stored yet.
+
+    Examples:
+        >>> coverage = EmbeddingCoverage(eligible=10, embedded=8, missing=2)
+        >>> coverage.missing
+        2
+        >>> coverage.model_name is None
+        True
+
+    """
+
+    eligible: int = 0
+    embedded: int = 0
+    missing: int = 0
+    model_name: str | None = None
+    dimension: int | None = None
+
+
+@dataclass(frozen=True)
 class EngravaMetrics:
     """Point-in-time snapshot of store health and workload metrics.
 
     ``schema_version``, ``snapshot_timestamp``, and ``measured`` describe the
-    snapshot itself; ``thoughts``, ``edges``, ``storage``, and
-    ``search_latency`` are what was (or, when ``measured`` is ``False``, was
+    snapshot itself; ``thoughts``, ``edges``, ``storage``, ``search_latency``
+    and ``embeddings`` are what was (or, when ``measured`` is ``False``, was
     not) measured.
 
     Args:
@@ -88,40 +129,46 @@ class EngravaMetrics:
             store as unmeasured, which is the same lie this flag exists to
             prevent, pointed the other way.
 
-            Deliberately declared **last**, not grouped with
+            Deliberately declared **after the first six**, not grouped with
             ``schema_version``/``snapshot_timestamp`` above despite
-            describing the same thing: this field was added after the other
-            six shipped, and a dataclass's field order is also its
+            describing the same thing: a dataclass's field order is also its
             positional-constructor order. Inserting it earlier would
             silently repurpose whatever a caller's existing positional
             argument in that slot meant — for instance a six-argument
-            positional call's third argument, previously ``thoughts``,
+            positional call's third argument, ``thoughts``,
             would silently become ``measured`` instead, producing a
             wrong-but-valid object with no error at all. Appending it keeps
-            every *direct* ``EngravaMetrics(...)`` positional call meaning
-            what it always meant.
+            the meaning of every *direct* ``EngravaMetrics(...)`` positional
+            argument.
 
             This guarantee covers direct construction only, not a subclass.
             A frozen subclass that appends its own field (e.g.
             ``cached: bool = False`` on a hypothetical ``CachedMetrics``)
             gets that field placed after ``measured`` in *its* positional
-            order, so a positional call built against the subclass's
-            previous (pre-``measured``) field count has its last argument
-            silently rebound from the subclass's own field to ``measured``
-            instead. No position for a new base-class field would avoid
-            this for a subclass that appends its own — inserting anywhere
-            else would additionally break direct base-class callers too, so
+            order, so a positional ``CachedMetrics`` call that supplies a value
+            right after the fields that precede ``measured`` silently binds
+            that value to ``measured`` instead of ``cached``. No position
+            for a new base-class field would avoid this for a subclass that
+            appends its own -- inserting anywhere else would additionally
+            break direct base-class callers too, so
             appended-last remains the least-bad choice. Do not move it
             earlier to "tidy up" the grouping, and do not treat this
             docstring as claiming subclass positional safety it cannot
             provide.
+        embeddings: How many thoughts that should own a vector do, and the
+            model recorded for them; ``None`` when the store has no embedding
+            provider and holds no embedding rows, and in an unmeasured
+            snapshot. Appended after ``measured`` for the same positional
+            reason ``measured`` follows the first six: a field inserted earlier
+            would rebind an existing positional argument.
 
     """
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     snapshot_timestamp: float = 0.0
     thoughts: ThoughtCounts = field(default_factory=ThoughtCounts)
     edges: EdgeCounts = field(default_factory=EdgeCounts)
     storage: StorageFootprint = field(default_factory=StorageFootprint)
     search_latency: LatencyHistogram = field(default_factory=LatencyHistogram)
     measured: bool = False
+    embeddings: EmbeddingCoverage | None = None

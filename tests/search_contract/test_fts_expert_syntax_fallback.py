@@ -14,10 +14,10 @@ The contract has three parts, each pinned here:
   filter). An odd/unbalanced quote count is always bare.
 * **Validate-and-fallback** (:meth:`SqliteEngravaCore.search_fts`) — when the
   primary ``MATCH`` raises, the *original* query is re-normalized through the
-  always-valid bare path and the ``MATCH`` is retried once, instead of silently
-  degrading. The bare path is genuinely always-valid: its sanitizer collapses
-  wildcards to FTS5-legal prefix markers, so a consecutive/leading-``*`` shape
-  such as ``foo**`` can never make *both* the primary and the fallback raise.
+  bare path and the ``MATCH`` is retried once, instead of silently
+  degrading. The bare path's sanitizer collapses wildcards to FTS5-legal
+  prefix markers, so a consecutive/leading-``*`` shape such as ``foo**`` does
+  not make the fallback raise.
 * **Failure surfacing** — every primary-``MATCH`` failure increments the
   read-only :attr:`SqliteEngravaCore.fts_match_failure_count`.
 
@@ -55,9 +55,9 @@ if TYPE_CHECKING:
 
 
 # ---------------------------------------------------------------------------
-# A store whose corpus contains the reported-input vocabulary
+# A store whose corpus contains the scare-quote query's vocabulary
 # ---------------------------------------------------------------------------
-# The reported natural-language query mixes function words with the content
+# The natural-language query ``_REPORTED_QUERY`` mixes function words with the content
 # words "field", "name", "body", "forum", "mark", "final", "answer". This store
 # holds a thought carrying that vocabulary so the sanitizing fallback produces
 # real BM25 hits, plus a couple of decoys so retrieval is non-trivial.
@@ -96,11 +96,11 @@ def _thought(thought_id: str, essence: str, content: str) -> ThoughtRecord:
 
 @pytest.fixture
 async def reported_store() -> AsyncIterator[SqliteEngravaCore]:
-    """Return an FTS store whose corpus matches the reported-input vocabulary.
+    """Return an FTS store whose corpus matches the vocabulary of ``_REPORTED_QUERY``.
 
     Yields:
         A :class:`SqliteEngravaCore` holding one thought that shares the
-        reported query's content words plus two topical decoys.
+        query's content words plus two topical decoys.
     """
     conn = await aiosqlite.connect(":memory:")
     conn.row_factory = aiosqlite.Row
@@ -120,7 +120,7 @@ async def reported_store() -> AsyncIterator[SqliteEngravaCore]:
 
 
 # ---------------------------------------------------------------------------
-# The concrete reported input
+# The concrete scare-quote query
 # ---------------------------------------------------------------------------
 
 _REPORTED_QUERY = 'field name between "body" and "forum"? Mark your final answer'
@@ -183,7 +183,7 @@ class FuzzCase(NamedTuple):
     expect_hits: bool
 
 
-# Content words present in the reported store (so some cases produce real hits)
+# Content words present in the scare-quote query's fixture store (so some cases produce real hits)
 # interleaved with function words. Sentence punctuation is appended per token in
 # the decorated variants below.
 _NL_WORDS = ("field", "name", "forum", "body", "answer", "mark", "final")
@@ -283,7 +283,7 @@ def _build_group_b() -> list[FuzzCase]:
     Every case classifies as expert (a balanced quoted phrase) yet carries a
     hazardous character adjacent to the closing quote, so the primary ``MATCH``
     is invalid FTS5 and the bare fallback executes exactly once (delta ``1``).
-    The ``expect_hits`` cases share the reported vocabulary and therefore must
+    The ``expect_hits`` cases share the fixture store's vocabulary and therefore must
     return real hits *through the fallback* — the fallback anchor.
 
     Returns:
@@ -304,7 +304,7 @@ def _build_group_b() -> list[FuzzCase]:
         # A balanced quoted phrase wrapping a consecutive-wildcard token
         # classifies expert, its primary MATCH is invalid FTS5, and the bare
         # fallback re-normalizes the original to the valid prefix ``forum*`` —
-        # which matches the reported vocabulary, so the fallback must return
+        # which matches the query vocabulary, so the fallback must return
         # real hits (crosses ``*`` adjacent to quotes on the fallback arm).
         FuzzCase('"forum**"?', expect_failure_delta=1, expect_hits=True),
         FuzzCase(_REPORTED_QUERY, expect_failure_delta=1, expect_hits=True),
@@ -346,27 +346,27 @@ class TestCuratedAdversarialTable:
 
 
 # ---------------------------------------------------------------------------
-# The concrete reported input returns hits
+# The concrete scare-quote query returns hits
 # ---------------------------------------------------------------------------
 
 
-class TestReportedInputRegression:
-    """The concrete reported input returns non-empty FTS/BM25 hits."""
+class TestTheScareQuoteQuery:
+    """The concrete scare-quote query returns non-empty FTS/BM25 hits."""
 
-    async def test_reported_input_returns_fts_hits(
+    async def test_the_scare_quote_query_returns_fts_hits(
         self,
         reported_store: SqliteEngravaCore,
     ) -> None:
         """The scare-quote NL query yields BM25 hits instead of silent zero."""
         results = await reported_store.search_fts(_REPORTED_QUERY, top_k=10)
-        assert results, "reported input returned no FTS hits"
+        assert results, "the scare-quote query returned no FTS hits"
         assert "t-reported" in {thought_id for thought_id, _ in results}
 
-    async def test_reported_input_hybrid_keeps_fts_arm_live(
+    async def test_the_scare_quote_query_drives_the_primary_match_failure_once(
         self,
         reported_store: SqliteEngravaCore,
     ) -> None:
-        """The reported input drives the primary MATCH failure exactly once."""
+        """The scare-quote query drives the primary MATCH failure exactly once."""
         before = reported_store.fts_match_failure_count
         await reported_store.search_fts(_REPORTED_QUERY, top_k=10)
         assert reported_store.fts_match_failure_count == before + 1
@@ -557,6 +557,7 @@ class TestDiscriminatingPower:
         assert reported_store.fts_match_failure_count == before
 
         # Substitute a classifier that treats any double quote as expert syntax.
+        import engrava.infrastructure.sqlite.core.fts_query as fts_query_mod
         import engrava.infrastructure.sqlite.engrava_core as core_mod
 
         def _old_is_expert(query: str) -> bool:
@@ -569,7 +570,7 @@ class TestDiscriminatingPower:
                     return True
             return False
 
-        monkeypatch.setattr(core_mod, "_query_is_expert_syntax", _old_is_expert)
+        monkeypatch.setattr(fts_query_mod, "_query_is_expert_syntax", _old_is_expert)
 
         before = reported_store.fts_match_failure_count
         await reported_store.search_fts(anchor)
@@ -582,7 +583,7 @@ class TestDiscriminatingPower:
         self,
         reported_store: SqliteEngravaCore,
     ) -> None:
-        """The bare fallback, not the primary MATCH, produces the reported hits.
+        """The bare fallback, not the primary MATCH, produces the fixture store's hits.
 
         The genuine-invalid-MATCH anchor ``"forum"?`` classifies as expert and
         its primary MATCH is invalid FTS5; the hits come solely from the bare
@@ -617,7 +618,7 @@ class TestDiscriminatingPower:
         so the wildcard cases carry real discriminating power rather than
         passing vacuously.
         """
-        import engrava.infrastructure.sqlite.engrava_core as core_mod
+        import engrava.infrastructure.sqlite.core.fts_query as fts_query_mod
 
         anchor = "forum** body"
 
@@ -630,7 +631,7 @@ class TestDiscriminatingPower:
         assert baseline, "the collapsed primary MATCH must return real hits"
 
         # An identity collapse restores the raw ``**``.
-        monkeypatch.setattr(core_mod, "_collapse_fts_wildcards", lambda fragment: fragment)
+        monkeypatch.setattr(fts_query_mod, "_collapse_fts_wildcards", lambda fragment: fragment)
 
         before = reported_store.fts_match_failure_count
         reverted = await reported_store.search_fts(anchor, top_k=10)
@@ -645,7 +646,7 @@ class TestDiscriminatingPower:
 
 
 # ---------------------------------------------------------------------------
-# G4 — empty quoted spans are a deliberate, pinned bare classification
+# Empty quoted spans are a deliberate, pinned bare classification
 # ---------------------------------------------------------------------------
 
 

@@ -36,6 +36,7 @@ import pytest
 
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
 
@@ -51,10 +52,9 @@ sqlite_vec_required = pytest.mark.skipif(
 
 _PARITY_MODEL = "test-fixture-model"
 _DIMENSION = 3
-#: Measured max vec0-vs-numpy score divergence on this corpus is ~1.2e-8
-#: (float32 cosine distance vs float64 dot/norm). ``1e-6`` keeps a wide margin
-#: while staying tight enough to catch a real conversion regression. Never
-#: bitwise — the two cosine paths are numerically distinct.
+#: Tolerance between the vec0 score (float32 cosine distance) and the numpy
+#: score (float64 dot/norm): tight enough to catch a real conversion
+#: regression. Never bitwise -- the two cosine paths are numerically distinct.
 _SCORE_ATOL = 1e-6
 
 
@@ -328,14 +328,15 @@ class TestVec0NumpyRankingParity:
         numpy_results = await _collect(tmp_path, "numpy")
 
         async def _no_filter(
-            store: SqliteEngravaCore,
+            engine: RetrievalEngine,
             results: list[tuple[str, float]],
             *,
             include_archived: bool = False,
+            _expiry_now: str | None = None,
         ) -> list[tuple[str, float]]:
             return results
 
-        monkeypatch.setattr(SqliteEngravaCore, "_filter_expired_results", _no_filter)
+        monkeypatch.setattr(RetrievalEngine, "_filter_expired_results", _no_filter)
         vec_results = await _collect(tmp_path, "sqlite-vec")
 
         with pytest.raises(AssertionError, match="ranking diverged"):

@@ -124,6 +124,8 @@ def _spy_on_search_similar(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         *,
         include_archived: bool = False,
         _filter_clause: tuple[str, list[object]] | None = None,
+        _pool_before_collapse: int | None = None,
+        _expiry_now: str | None = None,
     ) -> list[tuple[str, float]]:
         calls.append(top_k)
         return await real_search_similar(
@@ -133,6 +135,8 @@ def _spy_on_search_similar(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             threshold,
             include_archived=include_archived,
             _filter_clause=_filter_clause,
+            _pool_before_collapse=_pool_before_collapse,
+            _expiry_now=_expiry_now,
         )
 
     monkeypatch.setattr(SqliteEngravaCore, "search_similar", spy)
@@ -156,7 +160,7 @@ async def store(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
 
 
 class TestNormalizeCollapseKey:
-    """A1 / A10 — single-str normalization + argument-time path validation."""
+    """Single-str normalization and argument-time path validation."""
 
     def test_single_str_becomes_one_element_tuple(self) -> None:
         """A bare path string normalizes to a one-element composite key."""
@@ -186,7 +190,7 @@ class TestNormalizeCollapseKey:
 
 
 class TestCollapseRankedByUnit:
-    """A3 / A5 / A7 — keeper selection, key-less pass-through, order preserved."""
+    """Keeper selection, key-less pass-through, order preserved."""
 
     def test_keeps_first_per_unit_drops_later_same_unit(self) -> None:
         """The first (highest-ranked) member per unit is the keeper."""
@@ -289,7 +293,7 @@ class TestRetainRankedByUnit:
 
 
 # ---------------------------------------------------------------------------
-# API surface + None-path parity (A1)
+# API surface + None-path parity
 # ---------------------------------------------------------------------------
 
 
@@ -325,14 +329,14 @@ class TestApiSurface:
         assert baseline.results == explicit_none.results
 
     async def test_path_validation_at_argument_time(self, store: SqliteEngravaCore) -> None:
-        """A bad collapse path raises before any row is touched (A10)."""
+        """A bad collapse path raises before any row is touched."""
         await store.create_thought(_thought("t1", essence="delta date"))
         with pytest.raises(InvalidFilterPathError):
             await store.search_hybrid("delta", collapse_key="bogus[path")
 
 
 # ---------------------------------------------------------------------------
-# Recall-neutrality -- criterion A2
+# Recall-neutrality
 # ---------------------------------------------------------------------------
 
 
@@ -374,7 +378,7 @@ class TestRecallNeutrality:
 
 
 # ---------------------------------------------------------------------------
-# Best-per-unit + backfill -- criterion A3
+# Best-per-unit + backfill
 # ---------------------------------------------------------------------------
 
 
@@ -459,7 +463,7 @@ class TestBestPerUnitBackfill:
 
 
 # ---------------------------------------------------------------------------
-# NULL / composite / malformed key semantics (A5)
+# NULL / composite / malformed key semantics
 # ---------------------------------------------------------------------------
 
 
@@ -562,7 +566,7 @@ class TestKeylessSemantics:
 
 
 # ---------------------------------------------------------------------------
-# Stage ordering: collapse x reflection_topk_cap (A6)
+# Stage ordering: collapse x reflection_topk_cap
 # ---------------------------------------------------------------------------
 
 
@@ -608,7 +612,7 @@ class TestCollapseReflectionCapInteraction:
 
 
 # ---------------------------------------------------------------------------
-# Determinism -- criterion A7
+# Determinism
 # ---------------------------------------------------------------------------
 
 
@@ -634,7 +638,7 @@ class TestDeterminism:
 
 
 # ---------------------------------------------------------------------------
-# Bounded pool widening (A8)
+# Bounded pool widening
 # ---------------------------------------------------------------------------
 
 
@@ -728,7 +732,7 @@ class TestPoolWidening:
 
 
 # ---------------------------------------------------------------------------
-# Composition with metadata filters / visibility -- criterion A9
+# Composition with metadata filters / visibility
 # ---------------------------------------------------------------------------
 
 
@@ -802,7 +806,7 @@ class TestCompositionWithFilters:
 
 
 class TestCollapseAfterExpansion:
-    """Collapse runs after CONSOLIDATED_FROM expansion (A4 locus)."""
+    """Collapse runs after CONSOLIDATED_FROM expansion."""
 
     async def test_expanded_sources_collapse_by_unit(self, store: SqliteEngravaCore) -> None:
         """Two expansion-pulled sources of the same unit collapse to one."""
@@ -829,12 +833,12 @@ class TestCollapseAfterExpansion:
 
 
 # ---------------------------------------------------------------------------
-# collapse_max_per_unit — deep-backfill retention depth (A2 / A3 / A5-A7)
+# collapse_max_per_unit -- deep-backfill retention depth
 # ---------------------------------------------------------------------------
 
 
 class TestMaxPerUnitArgumentValidation:
-    """The retention depth is validated at argument time (A10)."""
+    """The retention depth is validated at argument time."""
 
     async def test_zero_rejected(self, store: SqliteEngravaCore) -> None:
         """A retention count of 0 has no meaning and is rejected before any row."""
@@ -856,7 +860,7 @@ class TestMaxPerUnitArgumentValidation:
 
 
 class TestMaxPerUnitNoneParity:
-    """A2 — the new param defaults off with zero behaviour change."""
+    """``collapse_max_per_unit`` defaults to off and changes nothing."""
 
     async def test_none_equals_single_keeper_collapse(self, store: SqliteEngravaCore) -> None:
         """``collapse_max_per_unit=None`` == the plain single-keeper collapse path.
@@ -878,10 +882,10 @@ class TestMaxPerUnitNoneParity:
     async def test_none_with_no_collapse_key_is_full_baseline_parity(
         self, store: SqliteEngravaCore
     ) -> None:
-        """With no ``collapse_key``, the new param (any value) leaves the path untouched.
+        """With no ``collapse_key``, ``collapse_max_per_unit`` (any value) leaves the path alone.
 
         The retention count is inert without a unit key to retain by, so the
-        candidate/score/order path stays byte-identical to today's default.
+        candidate/score/order path stays the plain one.
         """
         for i in range(5):
             await store.create_thought(
@@ -905,8 +909,8 @@ class TestMaxPerUnitNoneParity:
         assert keeper.results == n1.results
 
 
-class TestDeepBackfillCliffRegression:
-    """A3 — a deeper distinct unit and a deeper answer chunk.
+class TestDeepBackfillCliff:
+    """A deeper distinct unit and a deeper answer chunk.
 
     Fully controlled ranks via the exhaustive vector arm (a ``no-fts-match``
     query text isolates the vector arm, so BM25 length normalization never
@@ -920,7 +924,7 @@ class TestDeepBackfillCliffRegression:
     alone can and cannot reach here: at ``top_k`` above the pool the floor
     (``max(vector_top_k, top_k)``) reaches ``u2-best`` on its own, with no
     collapse widening involved; at ``top_k`` at or below the pool the floor is
-    a no-op and the cliff is exactly as before. The ``collapse_key`` paths
+    a no-op and the cliff remains. The ``collapse_key`` paths
     below use that same ``top_k=20``, so the floor alone already supplies
     their pool too -- the collapse-pool widening on top of it is redundant
     for *reaching* ``u2-best`` at this ``top_k``, not something those paths
@@ -944,7 +948,7 @@ class TestDeepBackfillCliffRegression:
             await s.create_thought(_thought(tid, essence=f"row {tid}", metadata={"unit": unit}))
             await s.store_embedding(tid, vec)
 
-    async def test_top_k_above_pool_on_none_path_now_reaches_the_deeper_unit(
+    async def test_top_k_above_pool_on_none_path_reaches_the_deeper_unit(
         self, tmp_path: Path
     ) -> None:
         """A ``top_k`` above the per-arm pool reaches the cliff on the ``None`` path too.
@@ -955,9 +959,7 @@ class TestDeepBackfillCliffRegression:
         path, collapse or none. With ``top_k=20 > vector_top_k=2`` the floor
         alone raises the pool to 20, which already covers this 4-row store, so
         the distinct ``u2-best`` past the un-widened ``vector_top_k=2`` window
-        is reached without any collapse mechanics at all. This superseded
-        ``test_today_none_path_misses_deeper_distinct_unit``, which pinned the
-        pre-floor cliff at this same ``top_k=20``; see
+        is reached without any collapse mechanics at all. See
         ``test_top_k_at_or_below_pool_on_none_path_still_misses_the_deeper_unit``
         below for the cliff that still holds when the floor is a no-op.
         """
@@ -1010,7 +1012,7 @@ class TestDeepBackfillCliffRegression:
         finally:
             await conn.close()
 
-    async def test_today_single_keeper_drops_deeper_answer_chunk(self, tmp_path: Path) -> None:
+    async def test_single_keeper_drops_the_deeper_answer_chunk(self, tmp_path: Path) -> None:
         """Single-keeper collapse (no ``collapse_max_per_unit``) drops the deeper answer chunk.
 
         ``collapse_key`` widens the pool (so ``u2-best`` is reachable) but keeps
@@ -1069,7 +1071,7 @@ class TestDeepBackfillCliffRegression:
 
 
 class TestMaxPerUnitRecallNeutralityDeterminism:
-    """A5 — deeper retention never drops a distinct unit; A8 — deterministic."""
+    """Deeper retention never drops a distinct unit, and is deterministic."""
 
     async def test_every_distinct_unit_still_present_under_n2(
         self, store: SqliteEngravaCore
@@ -1132,7 +1134,7 @@ class TestMaxPerUnitRecallNeutralityDeterminism:
 
 
 class TestMaxPerUnitBoundedWidening:
-    """A6 — deeper retention still rides the bounded, config-backed widening."""
+    """Deeper retention still rides the bounded, config-backed widening."""
 
     async def test_none_path_still_unwidened_with_param_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1156,7 +1158,7 @@ class TestMaxPerUnitBoundedWidening:
         s = SqliteEngravaCore(conn, search_config=SearchConfig(collapse_pool_factor=4))
         await s.ensure_schema()
         try:
-            await TestDeepBackfillCliffRegression._seed(s)
+            await TestDeepBackfillCliff._seed(s)
             result = await s.search_hybrid(
                 "no-fts-match",
                 query_vector=[1.0, 0.0, 0.0, 0.0],
@@ -1194,7 +1196,7 @@ class TestMaxPerUnitBoundedWidening:
         s = SqliteEngravaCore(conn, search_config=SearchConfig(collapse_pool_factor=1))
         await s.ensure_schema()
         try:
-            await TestDeepBackfillCliffRegression._seed(s)
+            await TestDeepBackfillCliff._seed(s)
             result = await s.search_hybrid(
                 "no-fts-match",
                 query_vector=[1.0, 0.0, 0.0, 0.0],
@@ -1211,7 +1213,7 @@ class TestMaxPerUnitBoundedWidening:
 
 
 class TestMaxPerUnitComposition:
-    """A7 — deeper retention composes with filters/visibility and the cap."""
+    """Deeper retention composes with filters/visibility and the cap."""
 
     async def test_composes_with_metadata_filter(self, store: SqliteEngravaCore) -> None:
         """Out-of-filter rows never reach retention; in-filter unit keeps <= N."""

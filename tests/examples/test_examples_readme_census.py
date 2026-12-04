@@ -1,8 +1,7 @@
 """Does ``examples/README.md``'s index name exactly what ``examples/`` ships?
 
-Three shipped files (``agent_loop.py``, ``notes_memory.py``, ``config.yaml``)
-were once missing from this page, found by a person reading it rather than by
-any gate — the documentation-example suite's scope is ``README.md`` plus
+A shipped file missing from ``examples/README.md`` would be found by a person reading it
+rather than by any gate -- the documentation-example suite's scope is ``README.md`` plus
 ``docs/*.md`` only (see ``tests/docs/_md_blocks.py``), and ``examples/`` sits
 outside it entirely. This module is that gate: a small, self-contained census
 over ``examples/`` (see ``_examples_census.py`` for why it is its own module

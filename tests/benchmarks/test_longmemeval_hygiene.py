@@ -43,9 +43,9 @@ from engrava.config import HygienePolicyConfig
 
 _EMBED_DIM = 64
 
-# A threshold inside the informative band (empirically archives a strict subset
-# of a LongMemEval-shaped haystack — neither 0 nor all — under the current
-# keep-score model). The conservative default (0.20) archives nothing on this
+# A threshold inside the informative band (archives a strict subset of a
+# LongMemEval-shaped haystack -- neither 0 nor all -- under the keep-score
+# model). The conservative default (0.20) archives nothing on this
 # shape; see ``test_conservative_default_archives_nothing``.
 _SUBSET_THRESHOLD = 0.72
 

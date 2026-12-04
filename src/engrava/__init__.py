@@ -49,27 +49,34 @@ from engrava.domain.exceptions import (
     ActionNotFoundError,
     ConnectionQuarantinedError,
     CoreMigrationError,
+    CorruptRecordError,
     CycleProviderError,
     DedupLockReentryError,
     DerivedRecordError,
     DuplicateEdgeError,
+    EdgeNotFoundError,
+    EmbeddingDimensionUnknownError,
     EmbeddingGenerationError,
     EmbeddingModelMismatchError,
     EmbeddingProviderContractError,
     EmbeddingQueryPrefixMismatchError,
+    EngineOwnedFieldError,
     EngravaError,
     ExtensionMigrationError,
     InvalidFilterError,
     InvalidFilterPathError,
     InvalidRecencyArgumentError,
+    InvalidRevisionTokenError,
     InvalidTransitionError,
     JournalIntegrityError,
+    ReadOnlyOpenError,
     ReadOnlyViolationError,
     RecencyModeConflictError,
     ReferentialIntegrityError,
     SchemaVersionError,
     SourceThoughtNotFoundError,
     StaleDataError,
+    SupersessionError,
     ThoughtNotFoundError,
     VectorDimensionMismatchError,
     WriteContentionError,
@@ -78,16 +85,18 @@ from engrava.domain.exceptions import (
 from engrava.domain.manifest import ExtensionManifest
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
-from engrava.domain.models.embedding import EmbeddingRecord
+from engrava.domain.models.embedding import EmbeddingBackfillResult, EmbeddingRecord
 from engrava.domain.models.filters import (
     FieldOp,
     FieldPredicate,
     MetadataFilter,
+    ValidTime,
     VisibilityQueryFilter,
 )
 from engrava.domain.models.journal import JournalEntry, JournalIntegrityResult
 from engrava.domain.models.metrics import (
     EdgeCounts,
+    EmbeddingCoverage,
     EngravaMetrics,
     LatencyHistogram,
     StorageFootprint,
@@ -96,9 +105,11 @@ from engrava.domain.models.metrics import (
 from engrava.domain.models.mutation_type import MutationType
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.search import HybridSearchResult
+from engrava.domain.models.supersession import SupersessionResult
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.domain.models.thought import ThoughtRecord as CoreThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
+from engrava.domain.models.versioned import RevisionToken, Versioned
 from engrava.domain.protocols.cycle_provider import CycleProvider
 from engrava.domain.protocols.derived_records import (
     DeriveContext,
@@ -124,11 +135,13 @@ from engrava.embeddings.huggingface import HuggingFaceProvider
 from engrava.embeddings.ollama import OllamaProvider
 from engrava.embeddings.openai_compatible import OpenAICompatibleProvider
 from engrava.embeddings.sentence_transformer import SentenceTransformerProvider
-from engrava.extensions.discovery import discover_manifests
 from engrava.extensions.dreaming import DreamingExtension
 from engrava.extensions.structural_split import SplitMode, StructuralSplitProducer
+from engrava.infrastructure.extension_discovery import discover_manifests
+from engrava.infrastructure.opener import open_read_only, open_store
 from engrava.infrastructure.read_only_store import ReadOnlyEngrava
 from engrava.infrastructure.service_manager import EngravaManager
+from engrava.infrastructure.sqlite.core.restore_epoch import MalformedRestoreEpochError
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 from engrava.infrastructure.sqlite.hygiene import EvictionReason, HygieneResult
 from engrava.infrastructure.sqlite.journal_writer import JournalWriter
@@ -140,7 +153,13 @@ from engrava.mindql.executor import (
     ReadOnlyAccessor,
     ReadOnlyCursor,
 )
-from engrava.mindql.parser import MindQLCommand, MindQLParseError, MindQLQuery, parse
+from engrava.mindql.parser import (
+    MindQLAssignment,
+    MindQLCommand,
+    MindQLParseError,
+    MindQLQuery,
+    parse,
+)
 
 __all__ = [
     "ActionNotFoundError",
@@ -159,6 +178,7 @@ __all__ = [
     "ConsolidationResult",
     "CoreMigrationError",
     "CoreThoughtRecord",
+    "CorruptRecordError",
     "CycleProvider",
     "CycleProviderError",
     "DedupLockReentryError",
@@ -177,15 +197,20 @@ __all__ = [
     "DreamingSignalProtocol",
     "DuplicateEdgeError",
     "EdgeCounts",
+    "EdgeNotFoundError",
     "EdgeRecord",
     "EdgeType",
+    "EmbeddingBackfillResult",
     "EmbeddingConfig",
+    "EmbeddingCoverage",
+    "EmbeddingDimensionUnknownError",
     "EmbeddingGenerationError",
     "EmbeddingModelMismatchError",
     "EmbeddingProviderContractError",
     "EmbeddingProviderProtocol",
     "EmbeddingQueryPrefixMismatchError",
     "EmbeddingRecord",
+    "EngineOwnedFieldError",
     "EngravaConfig",
     "EngravaCoreProtocol",
     "EngravaError",
@@ -206,6 +231,7 @@ __all__ = [
     "InvalidFilterError",
     "InvalidFilterPathError",
     "InvalidRecencyArgumentError",
+    "InvalidRevisionTokenError",
     "InvalidTransitionError",
     "JournalConfig",
     "JournalEntry",
@@ -215,9 +241,11 @@ __all__ = [
     "KnowledgeSource",
     "LatencyHistogram",
     "LifecycleStatus",
+    "MalformedRestoreEpochError",
     "MaxCycleProvider",
     "MetadataFilter",
     "MetricsConfig",
+    "MindQLAssignment",
     "MindQLCommand",
     "MindQLExecutor",
     "MindQLExtension",
@@ -238,10 +266,12 @@ __all__ = [
     "ReadOnlyCursor",
     "ReadOnlyEngrava",
     "ReadOnlyMindStore",
+    "ReadOnlyOpenError",
     "ReadOnlyViolationError",
     "RecencyModeConflictError",
     "RecencySignal",
     "ReferentialIntegrityError",
+    "RevisionToken",
     "RoleAwareEmbeddingProvider",
     "SchemaVersionError",
     "ScoringContext",
@@ -259,19 +289,25 @@ __all__ = [
     "StaticCycleProvider",
     "StorageFootprint",
     "StructuralSplitProducer",
+    "SupersessionError",
+    "SupersessionResult",
     "TTLConfig",
     "ThoughtCounts",
     "ThoughtNotFoundError",
     "ThoughtRecord",
     "ThoughtType",
     "ThoughtVisibility",
+    "ValidTime",
     "VectorDimensionMismatchError",
     "VerificationStatus",
+    "Versioned",
     "VisibilityQueryFilter",
     "WriteContentionError",
     "WriteLockTimeoutError",
     "discover_manifests",
     "load_config",
+    "open_read_only",
+    "open_store",
     "parse",
     "percept",
     "resolve_embedding_provider",
@@ -283,7 +319,7 @@ __all__ = [
 
 
 # ------------------------------------------------------------------
-# Backward-compatibility aliases for the pre-rename (MindStore-era) names.
+# Aliases that keep the former MindStore-era names importable.
 #
 # Policy: kept, not scheduled for removal. A caller may keep using these
 # names — removing them would be a breaking change, and under this
@@ -297,7 +333,7 @@ __all__ = [
 # ------------------------------------------------------------------
 import warnings as _warnings
 
-# The source of truth for every pre-rename alias this module still serves.
+# The source of truth for every alias this module serves.
 # Tests reach into this constant (rather than hand-copying it) so that an
 # alias added here without test coverage fails loudly instead of shipping
 # silently.

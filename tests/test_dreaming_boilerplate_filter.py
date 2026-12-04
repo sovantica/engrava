@@ -264,7 +264,7 @@ class TestBuildReflectionContentV2BoilerplateFilter:
             source="test",
         )
 
-    def test_backward_compat_when_filter_args_omitted(self) -> None:
+    def test_the_filter_is_off_when_its_args_are_omitted(self) -> None:
         """No ``cluster_phrase_df`` / ``total_clusters`` -> raw keyphrases preserved."""
         import datetime
 

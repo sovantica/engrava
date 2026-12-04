@@ -1,4 +1,4 @@
-# LongMemEval — Free harness
+# LongMemEval: Free harness
 
 A reproducible engrava-side runner for the public **LongMemEval**
 memory-evaluation benchmark. Use it to measure end-to-end retrieval
@@ -43,7 +43,7 @@ prefer to fetch the files manually:
 mkdir -p ~/.engrava/benchmarks/longmemeval/
 cd ~/.engrava/benchmarks/longmemeval/
 
-# Oracle variant (smallest — recommended for smoke runs):
+# Oracle variant (smallest - recommended for smoke runs):
 curl -L -o longmemeval_oracle.json \
     https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_oracle.json
 
@@ -91,11 +91,11 @@ python -m engrava.benchmarks.longmemeval --subset=single-session-recall
 | `llm` | depends on judge | yes (user-supplied) | Closest to the canonical LongMemEval scoring; opt-in. |
 
 The CLI exposes `substring` and `cosine`. The `llm` mode is
-deliberately **not** wired through the CLI — argparse rejects
+deliberately **not** wired through the CLI: argparse rejects
 `--eval-mode=llm`. To use the LLM judge, drive `run_longmemeval`
 directly from Python and pass an `llm_judge` argument that implements
 the `engrava.benchmarks.longmemeval.evaluate.LLMJudgeClient` protocol.
-SDK wiring varies per provider and engrava does not pin one — see the
+SDK wiring varies per provider and engrava does not pin one: see the
 snippet below.
 
 ### Storage semantics

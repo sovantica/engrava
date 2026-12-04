@@ -23,10 +23,10 @@ It catches the realistic accidental edit — someone replacing the wiring with a
 literal list — and it cannot show that no second, contradicting line exists: a
 ``require`` with a ``.push()``, a computed rule key, a rule rebuilt after the config
 object exists, or an alternate rc file all leave the pinned text sitting there
-untouched.  An earlier version tried to bound that with occurrence counts over a
-comment-stripped copy, and the strip was unsound in both directions — a ``//``
-inside a string URL swallowed live code, and a comment between two tokens joined
-them into the pinned text — so a real second mutation counted as clean.  Proving
+untouched.  Bounding that with occurrence counts over a comment-stripped copy would
+be unsound in both directions -- a ``//`` inside a string URL would swallow live
+code, and a comment between two tokens would join them into the pinned text -- so a
+real second mutation would count as clean.  Proving
 absence over text needs a parser; this is a tripwire.  Absence is the job of the
 ``Verify commitlint admits the same scope set`` step in
 ``.github/workflows/commitlint.yml``,
@@ -39,9 +39,9 @@ linting — subjects starting with merge or revert, and any message containing t
 substring ``Signed-off-by: dependabot[bot]`` anywhere in it, from any author and
 unauthenticated — and for those the enum is never consulted at all.
 
-Parsing JavaScript is deliberately not attempted.  An earlier version of this guard
-did, and a single-quoted entry defeated it: the parser read fewer scopes than the
-file declared, and a short read compares equal.  JSON has one string grammar, so
+Parsing JavaScript is deliberately not attempted.  A single-quoted entry would defeat
+a parser here: it would read fewer scopes than the file declares, and a short read
+compares equal.  JSON has one string grammar, so
 that read is total.  Every parse failure raises rather than returning a smaller
 answer, and each parse result is asserted non-empty: two empty sets compare equal,
 so a silent under-read is the one failure mode a set comparison cannot see.
@@ -77,7 +77,7 @@ _SCOPES_HEADING: Final = "## Scopes"
 _SCOPE_NAME: Final = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _BACKTICKED: Final = re.compile(r"`([^`]+)`")
 _ANY_LIST_MARKER: Final = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
-_EM_DASH: Final = "—"
+_SEPARATOR: Final = " - "
 
 
 class VocabularyParseError(AssertionError):
@@ -184,8 +184,9 @@ def _tier_bullets(tier: str) -> list[str]:
 def _split_bullet(bullet: str) -> tuple[list[str], str]:
     """Split one scope bullet into its declared names and its description.
 
-    A bullet declares its scope name(s) as backticked tokens before the em dash;
-    anything after the em dash is prose and may cite other scopes freely.
+    A bullet declares its scope name(s) as backticked tokens before the
+    separator (a spaced hyphen, ``" - "``); anything after the separator is
+    prose and may cite other scopes freely.
 
     Args:
         bullet: Bullet text without the ``- `` marker.
@@ -194,12 +195,12 @@ def _split_bullet(bullet: str) -> tuple[list[str], str]:
         The declared scope names and the description that follows them.
 
     Raises:
-        VocabularyParseError: If the bullet lacks an em dash or a backticked name.
+        VocabularyParseError: If the bullet lacks the separator or a backticked name.
     """
-    if _EM_DASH not in bullet:
-        msg = f"bullet without an em-dash description: {bullet!r}"
+    if _SEPARATOR not in bullet:
+        msg = f"bullet without a ' - '-separated description: {bullet!r}"
         raise VocabularyParseError(msg)
-    head, _, description = bullet.partition(_EM_DASH)
+    head, _, description = bullet.partition(_SEPARATOR)
     declared = _BACKTICKED.findall(head)
     if not declared:
         msg = f"bullet declares no backticked scope: {bullet!r}"
@@ -229,7 +230,7 @@ def docs_tier_descriptions(tier: str) -> dict[str, str]:
         tier: Key of :data:`TIERS`.
 
     Returns:
-        Mapping from each declared scope name to the prose after its em dash.
+        Mapping from each declared scope name to the prose after its separator.
     """
     described: dict[str, str] = {}
     for bullet in _tier_bullets(tier):

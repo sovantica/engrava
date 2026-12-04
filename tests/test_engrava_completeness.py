@@ -84,7 +84,7 @@ def _make(
 
 
 # ===================================================================
-# ThoughtRecord — new fields + validators
+# ThoughtRecord -- fields + validators
 # ===================================================================
 
 
@@ -515,7 +515,7 @@ class TestFrequencySignal:
 
 class TestMigrationCoreV3ToV4:
     async def test_migration_adds_columns(self) -> None:
-        """Migration from core-3 should add all 4 new columns."""
+        """Migration from core-3 should add all 4 columns."""
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode = WAL")
@@ -547,7 +547,7 @@ class TestMigrationCoreV3ToV4:
         cursor = await conn.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert int(row[0]) == 21
+        assert int(row[0]) == 22
 
         await conn.close()
 
@@ -573,7 +573,7 @@ class TestMigrationCoreV3ToV4:
         await conn.commit()
 
         # Re-run migration
-        await store._migrate_core_v3_to_v4()
+        await store._migrator._migrate_core_v3_to_v4()
         await conn.commit()
 
         t2 = await store.get_thought("t-bf")
@@ -601,7 +601,7 @@ class TestMigrationCoreV3ToV4:
         )
         await conn.commit()
 
-        await store._migrate_core_v3_to_v4()
+        await store._migrator._migrate_core_v3_to_v4()
         await conn.commit()
 
         t = await store.get_thought("t-partial")

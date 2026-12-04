@@ -471,7 +471,7 @@ class TestTypedSemantics:
         assert set(_ids(result.results)) == {"missing", "explicit-null"}
 
     async def test_large_in_well_past_999(self, store: SqliteEngravaCore) -> None:
-        """A large IN collection (well past SQLite's 999 bind-variable limit) works.
+        """A large IN collection (well past SQLite's historical 999-placeholder default) works.
 
         Bound as a single JSON-array parameter via json_each, so 2000 elements
         cost one parameter, not 2000 placeholders.

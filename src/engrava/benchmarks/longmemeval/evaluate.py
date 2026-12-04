@@ -22,6 +22,9 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure.exception_text import _describe_exception
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -199,8 +202,12 @@ async def evaluate_llm(
     )
     try:
         response = await judge.judge(system=system_prompt, user=user_prompt)
+    except CorruptRecordError:
+        # The judge is user code and may read the store: a damaged record it meets is a
+        # store-integrity error, not a failure of the judge.
+        raise
     except Exception as exc:
-        msg = f"LLM judge raised: {exc!r}"
+        msg = f"LLM judge raised: {_describe_exception(exc)}"
         raise LLMJudgeError(msg) from exc
     if not response.strip():
         msg = "LLM judge returned an empty response"

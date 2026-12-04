@@ -72,9 +72,7 @@ requires_sqlite_vec = pytest.mark.skipif(
 _REAL_MODEL_NAME = "all-MiniLM-L6-v2"
 
 #: Minimum fused-score separation between the gold-relevant rows and the
-#: unrelated distractors in the full-pipeline recall. Chosen well below the
-#: observed gap (~0.33 on L6) so the assertion is a clear-margin check that
-#: survives model-minor-version score jitter, not a brittle hair-tie on rank.
+#: unrelated distractors in the full-pipeline recall.
 _GOLD_MARGIN = 0.1
 
 
@@ -162,9 +160,9 @@ async def test_full_pipeline_derive_embed_recall(
     over unrelated noise while the source survives.
     """
     db_path = tmp_path / "pipeline.db"
-    # conn is opened outside the try/finally below on purpose: aiosqlite starts
-    # the connection's non-daemon worker thread only once connect() itself has
-    # succeeded, so there is nothing yet to close if that call is what raises.
+    # conn is opened outside the try/finally below on purpose: if connect()
+    # itself raises, aiosqlite stops the worker it had already started, so
+    # there is no connection for this test to close.
     # Everything from here on runs under the connection, so it all belongs
     # inside the guard -- setup included, not just the assertions below it --
     # or a failure during schema setup or backend wiring leaks the connection
@@ -325,7 +323,7 @@ async def test_reopen_is_noop_and_query_is_identical(
     # Everything from setup through the final recall runs under conn1, so it
     # all belongs inside the try/finally below -- not just the recall itself --
     # or a failure partway through (schema setup, embedding, or the vec0
-    # backend load) leaks the connection's non-daemon worker thread instead of
+    # backend load) leaves the connection's worker thread running instead of
     # closing it.
     conn1 = await aiosqlite.connect(str(db_path))
     try:
@@ -449,8 +447,8 @@ def _converging_dreaming_config() -> DreamingConfig:
             enable_reflections=True,
             cluster_algorithm="lpa",
             min_cluster_size=2,
-            # These synthetic fixtures pre-date the content-quality gates and use
-            # contrived member content; exercising the gates here would only add
+            # These synthetic fixtures use contrived member content;
+            # exercising the gates here would only add
             # flakiness (they have dedicated coverage elsewhere).
             cluster_quality_gating_enabled=False,
         ),
@@ -477,8 +475,8 @@ async def test_multi_extension_load_order_converges(tmp_path: Path) -> None:
     db_path = tmp_path / "multi_extension.db"
     # Everything from setup through the final assertions runs under conn, so
     # it all belongs inside the try/finally below -- a failure during schema
-    # setup or the vec0 backend load leaks the connection's non-daemon worker
-    # thread exactly like a failure in the test body would.
+    # setup or the vec0 backend load leaves the connection's worker
+    # thread running exactly like a failure in the test body would.
     conn = await aiosqlite.connect(str(db_path))
     try:
         conn.row_factory = aiosqlite.Row

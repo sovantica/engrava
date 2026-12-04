@@ -292,10 +292,6 @@ class TestRunConsolidation:
             await store.create_thought(qualifying)
             await store.create_thought(not_qualifying)
 
-            # Activate both
-            await store.update_thought("t-qualify", lifecycle_status="ACTIVE")
-            await store.update_thought("t-young", lifecycle_status="ACTIVE")
-
             cfg = DreamingConfig(
                 enabled=True,
                 promote_threshold=0.4,
@@ -341,7 +337,6 @@ class TestRunConsolidation:
                     confidence=0.9,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"t-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -399,7 +394,6 @@ class TestRunConsolidation:
                 confidence=0.7,
             )
             await store.create_thought(t)
-            await store.update_thought("t-scored", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(enabled=True, promote_threshold=0.99)
             ext = DreamingExtension(config=cfg)
@@ -439,7 +433,6 @@ class TestGateBypass:
                 confidence=0.9,
             )
             await store.create_thought(t)
-            await store.update_thought("t-zero-conf", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -479,7 +472,6 @@ class TestGateBypass:
                 confidence=0.9,
             )
             await store.create_thought(t)
-            await store.update_thought("t-too-young", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -498,8 +490,8 @@ class TestGateBypass:
         finally:
             await db.close()
 
-    async def test_legacy_config_still_works(self) -> None:
-        """Config without allow_zero_confirmation defaults to True (backward compat)."""
+    async def test_a_config_without_allow_zero_confirmation_defaults_to_true(self) -> None:
+        """Config without allow_zero_confirmation defaults to True."""
         gates = DreamingGates(min_confirmations=2, min_age_cycles=5)
         assert gates.allow_zero_confirmation is True
 
@@ -509,6 +501,44 @@ class TestGateBypass:
             allow_zero_confirmation=False,
         )
         assert gates_strict.allow_zero_confirmation is False
+
+    @pytest.mark.parametrize(("confirmations", "promoted"), [(1, False), (2, True), (3, True)])
+    async def test_min_confirmations_is_applied_at_its_boundary_when_zero_confirmation_is_off(
+        self, confirmations: int, promoted: bool
+    ) -> None:
+        """The confirmation gate only runs with ``allow_zero_confirmation=False``."""
+        import aiosqlite
+
+        from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
+
+        db = await aiosqlite.connect(":memory:")
+        try:
+            db.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(db)
+            await store.ensure_schema()
+            await store.create_thought(
+                _make_thought(
+                    thought_id="t-conf",
+                    created_cycle=0,
+                    updated_cycle=50,
+                    confirmation_count=confirmations,
+                    confidence=0.9,
+                )
+            )
+            cfg = DreamingConfig(
+                enabled=True,
+                promote_threshold=0.1,
+                gates=DreamingGates(
+                    min_confirmations=2, min_age_cycles=1, allow_zero_confirmation=False
+                ),
+            )
+
+            result = await DreamingExtension(config=cfg).run_consolidation(store, current_cycle=10)
+
+            assert ("t-conf" in result.promoted_ids) is promoted
+            assert result.skipped_gate_count == (0 if promoted else 1)
+        finally:
+            await db.close()
 
 
 class TestSingleWriteScenario:
@@ -535,7 +565,6 @@ class TestSingleWriteScenario:
                     confidence=0.7,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"batch-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -574,7 +603,6 @@ class TestSingleWriteScenario:
                     confidence=0.8,
                 )
                 await store.create_thought(t)
-                await store.update_thought(f"fresh-{i}", lifecycle_status="ACTIVE")
 
             cfg = DreamingConfig(
                 enabled=True,
@@ -603,7 +631,7 @@ class TestExtensionRequiresItsExactConfig:
     Gates, signal weights, eligibility filters, promotion targets and reflection
     creation are all attribute reads on the object handed to the constructor and
     retained for the extension's lifetime. Subclassing a configuration is
-    refused outright now, so an impostor arrives another way — with its
+    refused outright, so an impostor arrives another way -- with its
     ``__class__` reassigned to a look-alike, or as something that was never a
     configuration at all — and only a check on the exact type sees either.
     """

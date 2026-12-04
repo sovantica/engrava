@@ -19,6 +19,8 @@ import dataclasses
 import math
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
+from engrava.domain.exceptions import CorruptRecordError
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -33,8 +35,7 @@ class ConfigError(ValueError):
     Subclasses :class:`ValueError` because an invalid configuration value is a
     value-domain error. Every validation failure — direct dataclass construction
     or the YAML loader — raises this one type, so equivalent invalid values are
-    rejected identically. Catching ``ValueError`` (the historical
-    direct-construction behaviour) still catches it.
+    rejected identically. Catching ``ValueError`` therefore catches it too.
 
     Attributes:
         message: Human-readable error description.
@@ -440,11 +441,10 @@ def own_config_fields(instance: DataclassInstance) -> None:
     Called first in a configuration object's ``__post_init__``, so that every
     check that follows runs against an owned value and every field the object
     retains is the value that was checked. Without it each field would have to
-    remember to store what its decoder returned, and the audit of "did this one
-    remember?" is exactly the audit that has failed repeatedly: a value is
-    inspected, a clean copy is built, the copy is dropped, and the caller's
-    object is what a later ``__format__`` / ``__contains__`` / ``rsplit`` /
-    ``__eq__`` answers for.
+    remember to store what its decoder returned; a field that did not would inspect
+    a value, build a clean copy, drop the copy, and leave the caller's object as
+    what a later ``__format__`` / ``__contains__`` / ``rsplit`` / ``__eq__``
+    answers for.
 
     Fields whose value this module cannot own — a ``Path``, a nested config
     object — are left untouched. A nested config owns its own fields in its own
@@ -485,6 +485,10 @@ def own_config_fields(instance: DataclassInstance) -> None:
     """
     try:
         _own_config_fields_unguarded(instance)
+    except CorruptRecordError:
+        # Decoding a field can run caller code; a damaged stored record it meets is not a
+        # hostile config.
+        raise
     except BaseException as exc:
         # A module-owned literal: naming the value or its type here would be
         # one more read of exactly the thing that has just proved hostile.

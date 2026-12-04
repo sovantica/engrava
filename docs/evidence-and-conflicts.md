@@ -73,10 +73,10 @@ Keep these reliability signals distinct:
 
 - `confidence` is the caller's nullable `0.0-1.0` estimate for one thought;
 - `confirmation_count` counts successful deduplication hash hits when the
-  caller opts into deduplication, or confirmations maintained by caller logic;
-  Engrava does not establish that those hits are independent re-encounters,
-  and, per the stale-hash caveat above, a hit's own `content_hash` can lag the
-  row's current `content`; and
+  caller opts into deduplication, or confirmations recorded with
+  `confirm_thought()`; Engrava does not establish that those hits are
+  independent re-encounters, and, per the stale-hash caveat above, a hit's own
+  `content_hash` can lag the row's current `content`; and
 - `EdgeRecord.weight` is the caller's strength for the relationship, not a
   probability that either endpoint is true.
 
@@ -91,11 +91,13 @@ exception, twice over.** `graph_expansion_enabled` (default `True`) traverses
 `CONSOLIDATED_FROM` edges from top-ranked REFLECTIONs to pull in their source
 OBSERVATIONs with a propagated score, regardless of what any other edge type
 means. And once a search config sets `graph_weight > 0`, the 1-hop graph
-signal builds adjacency from **every** edge in the pool in both directions,
-type-agnostic — a `CONTESTED_BY` edge boosts a neighbour's score exactly like
-any other. Both of these are separate from ranking's absence of edge-type
+signal builds adjacency from the edges in the pool in both directions,
+whatever their type, except the ones the search guide's
+[eligibility rules](search.md#graph-aware-ranking) leave out (self-edges, ended
+edges and `SUPERSEDES` edges): a `CONTESTED_BY` edge boosts a neighbour's score
+exactly like any other eligible edge. Both of these are separate from ranking's absence of edge-type
 awareness above: specific edge types do drive specific non-ranking workflow
-behavior elsewhere — an outgoing `DERIVED_FROM` edge marks a thought as
+behavior elsewhere: an outgoing `DERIVED_FROM` edge marks a thought as
 already derived, so `derive_existing()` skips it, and `CONSOLIDATED_FROM`
 edges are what the graph-expansion traversal above and orphan-reflection
 retirement both follow. Neither is general-purpose ontology reasoning; each
@@ -140,21 +142,20 @@ caller-created clarification task. No LLM is involved.
 
 ```python
 import asyncio
-import sys
 import uuid
-
-import aiosqlite
 
 from engrava import (
     EdgeRecord,
     EdgeType,
+    EngravaConfig,
+    JournalConfig,
     KnowledgeSource,
     LifecycleStatus,
     Priority,
     ProvenanceContext,
-    SqliteEngravaCore,
     ThoughtRecord,
     ThoughtType,
+    open_store,
 )
 
 
@@ -186,28 +187,10 @@ def incompatible_single_value_claims(
     )
 
 
-async def _close_quietly(connection: aiosqlite.Connection) -> None:
-    """Close *connection*, reporting rather than raising if the close itself fails.
-
-    ``aiosqlite.Connection.__aexit__`` is an unconditional ``await
-    close()``, so a bare ``async with aiosqlite.connect(...)`` would let a
-    close failure here replace whatever the block above actually raised.
-    Used only from the exception path below -- the ordinary success-path
-    close still propagates a genuine failure normally.
-    """
-    try:
-        await connection.close()
-    except Exception as exc:  # noqa: BLE001 - deliberately broad: never replace the real error
-        print(f"warning: failed to close the database connection: {exc}", file=sys.stderr)
-
-
 async def main() -> None:
-    connection = await aiosqlite.connect(":memory:")
-    try:
-        connection.row_factory = aiosqlite.Row
-        store = SqliteEngravaCore(connection, journal_enabled=True)
-        await store.ensure_schema()
-
+    # The journal is enabled through the configuration.
+    config = EngravaConfig(journal=JournalConfig(enabled=True))
+    async with open_store(":memory:", config=config) as store:
         crm_evidence = await store.create_thought(
             ThoughtRecord(
                 thought_id=new_id(),
@@ -370,11 +353,6 @@ async def main() -> None:
             )
         )
         print(clarification.thought_id)
-    except BaseException:
-        await _close_quietly(connection)
-        raise
-    else:
-        await connection.close()
 
 
 asyncio.run(main())
@@ -423,7 +401,7 @@ The word *provenance* can refer to different guarantees. Keep them separate:
    policy; Engrava does not verify the external source.
 3. **Mutation provenance.** With journaling enabled, the hash-chain journal
    records explicit thought and edge inserts, updates, and deletes as
-   before/after deltas — not every database mutation: buffered access
+   before/after deltas, not every database mutation: buffered access
    telemetry (`access_count` / `last_accessed_at`) is intentionally
    unjournaled, and a cascaded edge delete (see above) does not get its own
    `DELETE_EDGE` entry. See [Audit Trail](audit-trail.md) for the exact

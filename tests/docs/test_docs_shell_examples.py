@@ -6,12 +6,14 @@ CLI ships, except in the blocks registered in ``EXEMPT_BASH_BLOCKS``, so a
 command that does not exist, or a long option that does not exist on the
 command it is attached to, fails the suite.
 
-Checked, not executed
-----------------------
-Running the documented commands would need a real database, network access, or
-destructive side effects (``gc``, ``restore --clear``, ...). The claim worth
-defending for free is narrower and cheaper: *the command and its long options
-exist*. Each logical line is tokenised by ``_tokenize_shell_line``, a
+Checked here, executed elsewhere
+--------------------------------
+This module executes nothing. The claim it defends is narrow and cheap: *the
+command and its long options exist*. Running the documented lines, in a
+hermetic sandbox with seeded databases, is done by
+``tests/docs/test_docs_shell_examples_run.py``, and the transcripts' output is
+compared by ``tests/docs/test_docs_shell_transcripts.py``. Each logical line
+here is tokenised by ``_tokenize_shell_line``, a
 hand-written scan that tracks single-/double-quote state character by
 character and uses that state for exactly two decisions: whether a
 character is a real (unquoted) operator (``;``, a single or doubled ``|``,
@@ -1534,7 +1536,7 @@ def test_checker_strips_a_dangling_continuation_on_the_last_line() -> None:
 
 
 def test_checker_still_joins_and_fails_the_no_space_mirror() -> None:
-    """Control: the ordinary, reconstructable case must still work."""
+    """Control: the ordinary, reconstructable case must work."""
     block = _synthetic_block("engra\\\nva reindex\n")
     errors = block_invocation_errors(block)
     assert len(errors) == 1

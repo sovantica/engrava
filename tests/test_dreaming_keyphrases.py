@@ -105,7 +105,7 @@ class TestExtractSimpleKeywordsCognitiveBoundary:
 
 
 # ---------------------------------------------------------------------------
-# New tests for top_keyphrases_tfidf
+# top_keyphrases_tfidf
 # ---------------------------------------------------------------------------
 
 

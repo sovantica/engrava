@@ -1,4 +1,4 @@
-"""Tests for reflection_topk_cap + SearchConfig default retune.
+"""Tests for reflection_topk_cap + SearchConfig defaults.
 
 Covers:
 - SearchConfig defaults: reflection_boost=1.0, default_graph_weight=0.0, reflection_topk_cap=0.3
@@ -159,6 +159,22 @@ async def store_cap1(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
     await conn.close()
 
 
+@pytest.fixture
+async def store_cap0(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
+    """Store with reflection_topk_cap=0.0 (no REFLECTION slot at any ``top_k``)."""
+    conn = await aiosqlite.connect(str(tmp_path / "cap0_test.db"))
+    conn.row_factory = aiosqlite.Row
+    cfg = SearchConfig(
+        graph_expansion_enabled=False,
+        default_graph_weight=0.0,
+        reflection_topk_cap=0.0,
+    )
+    s = SqliteEngravaCore(conn, search_config=cfg)
+    await s.ensure_schema()
+    yield s
+    await conn.close()
+
+
 # ---------------------------------------------------------------------------
 # SearchConfig defaults
 # ---------------------------------------------------------------------------
@@ -180,7 +196,7 @@ class TestSearchConfigDefaults:
         assert SearchConfig().reflection_topk_cap == pytest.approx(0.3)
 
     def test_parse_search_none_matches_defaults(self) -> None:
-        """_parse_search(None) returns SearchConfig with new defaults."""
+        """_parse_search(None) returns SearchConfig with the documented defaults."""
         cfg = _parse_search(None)
         assert cfg.reflection_boost == pytest.approx(1.0)
         assert cfg.default_graph_weight == pytest.approx(0.0)
@@ -193,7 +209,7 @@ class TestSearchConfigDefaults:
 
 
 class TestParseSearchReflectionCap:
-    """Config parsing tests for the new reflection_topk_cap field."""
+    """Config parsing tests for the reflection_topk_cap field."""
 
     def test_parse_explicit_cap(self) -> None:
         """Explicit reflection_topk_cap is wired through."""
@@ -501,8 +517,8 @@ class TestReflectionsEvictedField:
     async def test_field_defaults_zero_for_existing_consumers(self) -> None:
         """A default-constructed result exposes ``reflections_evicted == 0``.
 
-        Guards the additive, backward-compatible contract: every existing
-        constructor that omits the field sees the neutral default.
+        Guards the contract that a constructor that omits the field sees
+        the neutral default.
         """
         from engrava.domain.models.search import HybridSearchResult
 
@@ -563,25 +579,25 @@ class TestFallbackReflectionCap:
 
     async def test_fallback_keeps_recency_order_after_eviction_and_backfill(
         self,
-        store: SqliteEngravaCore,
+        store_cap0: SqliteEngravaCore,
     ) -> None:
         """Eviction + backfill must keep the fallback's own recency order.
 
-        One REFLECTION outranks three OBSERVATIONs by cycle and is evicted (cap
-        below 1.0 allows zero REFLECTION slots at top_k=3); the backfilled
+        One REFLECTION outranks three OBSERVATIONs by cycle and is evicted (a
+        cap of 0.0 allows zero REFLECTION slots); the backfilled
         OBSERVATION takes the evicted slot without disturbing the other two
         survivors' relative order. Every fallback score here is the same flat
         value, so a re-sort using ``thought_id`` as its tie-break (rather than
         keeping the fallback's own order) would silently turn "most-recent
         first" into alphabetical.
         """
-        await store.create_thought(_reflection("r", created_cycle=50))
-        await store.create_thought(_obs("z", created_cycle=40))
-        await store.create_thought(_obs("y", created_cycle=30))
-        await store.create_thought(_obs("x", created_cycle=20))
-        await store.create_thought(_obs("w", created_cycle=10))
+        await store_cap0.create_thought(_reflection("r", created_cycle=50))
+        await store_cap0.create_thought(_obs("z", created_cycle=40))
+        await store_cap0.create_thought(_obs("y", created_cycle=30))
+        await store_cap0.create_thought(_obs("x", created_cycle=20))
+        await store_cap0.create_thought(_obs("w", created_cycle=10))
 
-        result = await store.search_hybrid("", top_k=3, priority_weight=0.0)
+        result = await store_cap0.search_hybrid("", top_k=3, priority_weight=0.0)
 
         assert "fts5" not in result.backends_used
         assert "vector" not in result.backends_used
@@ -590,7 +606,7 @@ class TestFallbackReflectionCap:
 
     async def test_fallback_keeps_priority_adjusted_order_after_eviction(
         self,
-        store: SqliteEngravaCore,
+        store_cap0: SqliteEngravaCore,
     ) -> None:
         """Same eviction/backfill shape, ranked by priority instead of cycle.
 
@@ -602,12 +618,14 @@ class TestFallbackReflectionCap:
         the fallback's own order — a ``(score, id)`` re-sort after eviction
         would swap them.
         """
-        await store.create_thought(_reflection("prio-refl", priority=Priority.P2, created_cycle=5))
-        await store.create_thought(_obs("prio-c", priority=Priority.P1, created_cycle=10))
-        await store.create_thought(_obs("prio-zulu", priority=Priority.P3, created_cycle=40))
-        await store.create_thought(_obs("prio-alpha", priority=Priority.P3, created_cycle=30))
+        await store_cap0.create_thought(
+            _reflection("prio-refl", priority=Priority.P2, created_cycle=5)
+        )
+        await store_cap0.create_thought(_obs("prio-c", priority=Priority.P1, created_cycle=10))
+        await store_cap0.create_thought(_obs("prio-zulu", priority=Priority.P3, created_cycle=40))
+        await store_cap0.create_thought(_obs("prio-alpha", priority=Priority.P3, created_cycle=30))
 
-        result = await store.search_hybrid("", top_k=3, priority_weight=1.0)
+        result = await store_cap0.search_hybrid("", top_k=3, priority_weight=1.0)
 
         assert "fts5" not in result.backends_used
         assert "vector" not in result.backends_used
@@ -616,7 +634,7 @@ class TestFallbackReflectionCap:
 
     async def test_fallback_keeps_transaction_time_order_after_eviction(
         self,
-        store: SqliteEngravaCore,
+        store_cap0: SqliteEngravaCore,
     ) -> None:
         """Same eviction/backfill shape, ranked by transaction time.
 
@@ -625,20 +643,20 @@ class TestFallbackReflectionCap:
         relative to it, so a re-sort that substitutes ``updated_cycle`` for the
         fallback's own order would also fail this one.
         """
-        await store.create_thought(
+        await store_cap0.create_thought(
             _reflection("txn-refl", created_cycle=999, updated_at="2026-01-05T00:00:00+00:00")
         )
-        await store.create_thought(
+        await store_cap0.create_thought(
             _obs("txn-a", created_cycle=1, updated_at="2026-01-10T00:00:00+00:00")
         )
-        await store.create_thought(
+        await store_cap0.create_thought(
             _obs("txn-b", created_cycle=50, updated_at="2026-01-08T00:00:00+00:00")
         )
-        await store.create_thought(
+        await store_cap0.create_thought(
             _obs("txn-c", created_cycle=25, updated_at="2026-01-01T00:00:00+00:00")
         )
 
-        result = await store.search_hybrid(
+        result = await store_cap0.search_hybrid(
             "",
             top_k=3,
             priority_weight=0.0,
@@ -655,7 +673,7 @@ class TestFallbackReflectionCap:
 
     async def test_fallback_keeps_order_with_collapse_and_cap_both_acting(
         self,
-        store: SqliteEngravaCore,
+        store_cap0: SqliteEngravaCore,
     ) -> None:
         """Collapse-by-unit and the REFLECTION cap can both evict in one call.
 
@@ -668,13 +686,17 @@ class TestFallbackReflectionCap:
         the fallback itself produced — not the alphabetical order their
         thought_ids would give a ``(score, id)`` re-sort.
         """
-        await store.create_thought(_reflection("cc-refl", created_cycle=100))
-        await store.create_thought(_obs("cc-dup-hi", created_cycle=90, metadata={"unit": "dup"}))
-        await store.create_thought(_obs("cc-dup-lo", created_cycle=80, metadata={"unit": "dup"}))
-        await store.create_thought(_obs("cc-deep-a", created_cycle=70))
-        await store.create_thought(_obs("cc-deep-b", created_cycle=10))
+        await store_cap0.create_thought(_reflection("cc-refl", created_cycle=100))
+        await store_cap0.create_thought(
+            _obs("cc-dup-hi", created_cycle=90, metadata={"unit": "dup"})
+        )
+        await store_cap0.create_thought(
+            _obs("cc-dup-lo", created_cycle=80, metadata={"unit": "dup"})
+        )
+        await store_cap0.create_thought(_obs("cc-deep-a", created_cycle=70))
+        await store_cap0.create_thought(_obs("cc-deep-b", created_cycle=10))
 
-        result = await store.search_hybrid(
+        result = await store_cap0.search_hybrid(
             "",
             top_k=3,
             priority_weight=0.0,

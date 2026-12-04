@@ -6,7 +6,7 @@ labels: question
 assignees: ''
 ---
 
-> **Tip:** for open-ended discussion (design, philosophy, "what if we…"), prefer [GitHub Discussions](../../discussions). This template is for focused, answerable questions.
+> **Tip:** for open-ended discussion (design, philosophy, "what if we..."), prefer [GitHub Discussions](../../discussions). This template is for focused, answerable questions.
 
 ## Question
 

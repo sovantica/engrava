@@ -20,7 +20,6 @@ Or as an async context manager::
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from typing import TYPE_CHECKING, Self
 
@@ -34,7 +33,12 @@ from engrava.config import (
     resolve_embedding_provider,
 )
 from engrava.config_validation import ConfigError
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure._quiet_shield import _quiet_shield
+from engrava.infrastructure.exception_text import _describe_for_log, _frame_only_stack
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_write_target
+from engrava.infrastructure.sqlite.contention import ContentionBudget
+from engrava.infrastructure.sqlite.core._cleanup import _close_failed_open
 from engrava.infrastructure.sqlite.engrava_core import (
     _CLOSE_TIMEOUT_SECONDS,
     _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
@@ -124,15 +128,19 @@ class EngravaManager:
             ``base_config.database_path``) and the embedding config is
             resolved per service (see ``_resolve_embedding_config``) rather
             than taken from ``base_config.embeddings`` directly. ``None``
-            (the default) keeps a service's store exactly as before —
-            PRAGMAs, embeddings and the vector backend only.
+            (the default) builds a service's store from PRAGMAs, embeddings
+            and the vector backend only.
         embedding_provider_factory: Optional factory called with a service
             name to supply that service's embedding provider object
             directly, instead of one resolved from configuration. Takes
             precedence over the resolved embedding configuration when it
             returns a provider; returning ``None`` falls back to the
             resolved embedding configuration, the same on both the
-            ``base_config`` path and the plain per-service path.
+            ``base_config`` path and the plain per-service path. A provider the
+            factory returns stays the caller's: no store closes it, and one
+            object may be returned for several services. A provider resolved
+            from configuration belongs to its service's store, which closes it
+            when the service is closed, deleted or its creation fails.
 
     """
 
@@ -209,8 +217,9 @@ class EngravaManager:
         # the creation: under the lock when it publishes the store, and
         # without waiting for the lock when the creation ends without one
         # (see ``_abandon_creation``). Every other caller awaits the future
-        # through ``asyncio.shield``, so a waiter's cancellation never
-        # cancels it. A creator that is cancelled resolves it with
+        # through the private shield (``_quiet_shield``: ``asyncio.shield``
+        # without 3.14's log of a later failure), so a waiter's cancellation
+        # never cancels it. A creator that is cancelled resolves it with
         # ``_CreationAbandonedError``, not with its own ``CancelledError``.
         self._creating: dict[str, asyncio.Future[SqliteEngravaCore]] = {}
         self._lock = asyncio.Lock()
@@ -278,7 +287,10 @@ class EngravaManager:
             with its own database, schema, and embedding provider.
 
         Raises:
-            ConfigError: If the service name is invalid.
+            ConfigError: If the service name is invalid, or the vector backend
+                is ``sqlite-vec`` and its dimension differs from the embedding
+                provider's declared ``dimension`` (checked before the service's
+                file is written to).
 
         """
         from engrava.config import _validate_service_name  # noqa: PLC0415
@@ -312,7 +324,7 @@ class EngravaManager:
                 # Shielded: cancelling this call ends this call's wait and
                 # nothing else. The creation it shares with its creator and
                 # every other waiter carries on.
-                return await asyncio.shield(pending)
+                return await _quiet_shield(pending)
             except _CreationAbandonedError:
                 # The creating call was cancelled before it had a store, and
                 # it has already unregistered that creation. Start over:
@@ -328,7 +340,7 @@ class EngravaManager:
         """Read a service database's stamped ``user_version`` without migrating it.
 
         Returns ``None`` when the service has no database file yet — there is
-        nothing to peek, and a fresh service is always bootstrapped to head by
+        nothing to peek, and a fresh service is bootstrapped to head by
         the ordinary :meth:`get_store` path. A plain ``PRAGMA`` read on a
         throwaway connection, never routed through ``ensure_schema``, so a
         caller applying its own schema-version gate can decide whether to
@@ -352,7 +364,7 @@ class EngravaManager:
         db_path = self._service_db_path(name)
         if not db_path.exists():
             return None
-        conn = await connect(str(db_path))
+        conn = await connect(read_write_target(db_path))
         try:
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
@@ -491,8 +503,20 @@ class EngravaManager:
             # ``_CreationAbandonedError`` is such an exception too. The wait
             # is shielded so that cancelling this call never cancels the
             # creation it waits on.
-            with contextlib.suppress(Exception):
-                await asyncio.shield(pending)
+            try:
+                await _quiet_shield(pending)
+            except CorruptRecordError as error:
+                # A damaged record the creation met (its embedding provider
+                # factory read one, say) belongs to the creator, which has it
+                # already: not raised a second time, and logged by its fixed
+                # text alone, never with the error attached to the record.
+                logger.warning(
+                    "Creation of service %r failed on a damaged record while deleting it: %s",
+                    name,
+                    str(error),
+                )
+            except Exception:  # noqa: BLE001, S110 -- the outcome belongs to the creator
+                pass
 
     async def close_all(self) -> None:
         """Close all cached store connections.
@@ -533,12 +557,13 @@ class EngravaManager:
         inserting into ``_stores`` mid-loop cannot raise
         ``RuntimeError: dictionary changed size during iteration``.
 
-        A cancellation while closing one store must not abandon the rest:
+        A ``CancelledError`` from ``store.close()`` does not stop the loop:
         ``store.close()`` waits for its physical close, up to its own bound,
         before it re-raises a ``CancelledError`` from an in-flight
-        cancellation (see its own docstring). The loop catches a
-        ``CancelledError`` from ``store.close()``, keeps the last one it
-        caught, and raises it after the loop.
+        cancellation (see its own docstring). The loop catches it, keeps the
+        last one it caught, and raises it after the loop. A
+        ``KeyboardInterrupt`` or ``SystemExit`` from ``store.close()`` is not
+        caught and ends the loop.
 
         A cancellation while this method waits on a creation from its
         snapshot is handled the same way. It keeps waiting until that
@@ -557,28 +582,8 @@ class EngravaManager:
             cancelled_while_waiting = await self._wait_out_creation(creating)
             if cancelled_while_waiting is not None:
                 pending_cancellation = cancelled_while_waiting
-            try:
-                store = creating.result()
-            except (_CreationAbandonedError, asyncio.CancelledError):
-                # The creating call was cancelled before it had a store:
-                # nothing to close. That cancellation is the creating call's
-                # own and is raised to that call's caller, not here.
-                # ``result()`` does not suspend, so a ``CancelledError``
-                # from it is never this call's own either. It could only
-                # mean the creation's future was cancelled, which nothing in
-                # this class does, and it is handled the same way.
-                continue
-            except Exception:  # one failed creation must not abort waiting for the rest
-                # The creation failed and already reported that failure to
-                # its own ``get_store()`` caller -- it never reached the
-                # cache, so there is nothing here to close. Logged here too
-                # (unlike delete_service's wait, which is a plain
-                # synchronization point) because close_all is a shutdown
-                # path where a swallowed failure would otherwise be
-                # invisible.
-                logger.warning(
-                    "Error awaiting in-flight creation of service %r", name, exc_info=True
-                )
+            store = self._finished_creation_store(name, creating)
+            if store is None:
                 continue
             stores_to_close.append((name, store))
 
@@ -588,8 +593,15 @@ class EngravaManager:
                 await store.close()
             except asyncio.CancelledError as exc:
                 pending_cancellation = exc
-            except Exception:  # one store's close failure must not abort closing the rest
-                logger.warning("Error closing store %r", name, exc_info=True)
+            # One store's close failure must not abort closing the rest.
+            except Exception as close_exc:  # noqa: BLE001
+                logger.warning(
+                    "Error closing store %r: %s; stack (file:line in function, not a full "
+                    "exception-chain rendering):\n%s",
+                    name,
+                    _describe_for_log(close_exc),
+                    _frame_only_stack(close_exc),
+                )
             finally:
                 async with self._lock:
                     # Only drop the entry this call actually closed. A name
@@ -613,8 +625,8 @@ class EngravaManager:
         """Create a manager from a ``ServicesConfig`` or a full ``EngravaConfig``.
 
         Args:
-            config: Either a ``ServicesConfig`` (today's behaviour, unchanged:
-                only per-service embedding overrides reach a built store), or
+            config: Either a ``ServicesConfig`` (only per-service embedding
+                overrides reach a built store), or
                 a full ``EngravaConfig`` whose ``services`` is set. The latter
                 is passed through as this manager's ``base_config``, so every
                 store it builds gets the same wiring
@@ -724,8 +736,8 @@ class EngravaManager:
         embedding provider. When ``base_config`` is set on this manager, the
         store is instead built with that configuration's full wiring — see
         :meth:`_create_configured_store`; everything below this point is the
-        unchanged, PRAGMAs-and-embeddings-only path a manager without
-        ``base_config`` has always used.
+        PRAGMAs-and-embeddings-only path a manager without ``base_config``
+        uses.
 
         Args:
             service_name: Service identifier.
@@ -744,16 +756,25 @@ class EngravaManager:
             logger.info("Initialized service %r: %s", service_name, db_path)
             return store
 
-        db = await connect(str(db_path))
+        # A migrating open draws every wait on a busy database from one budget,
+        # which starts here and carries into ``ensure_schema``, exactly as the
+        # shared builder's does: the pragmas below read the file, and in
+        # rollback-journal mode a peer that holds it exclusively makes them
+        # meet ``SQLITE_BUSY``.
+        budget = ContentionBudget() if migrate else None
+        db = await connect(read_write_target(db_path))
+        # The provider this call resolves from configuration, which a failed open closes. A
+        # provider the factory returns is the caller's and is never recorded here.
+        resolved_provider: EmbeddingProviderProtocol | None = None
         try:
-            if self._wal_mode:
-                await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
             # synchronous=NORMAL is the documented-safe companion to WAL: the
             # database stays durable across an application crash and is only at
             # risk of losing the most recent transactions on an OS crash or
             # power loss, which is the standard recommendation for WAL.
-            await db.execute("PRAGMA synchronous=NORMAL")
+            await SqliteEngravaCore._run_setup_statement(  # noqa: SLF001
+                db, "PRAGMA synchronous=NORMAL", budget
+            )
             # busy_timeout makes a second connection wait (up to 5s) for a lock
             # instead of failing immediately with SQLITE_BUSY.
             await db.execute("PRAGMA busy_timeout=5000")
@@ -773,7 +794,20 @@ class EngravaManager:
             )
             if emb_provider is None:
                 emb_provider = resolve_embedding_provider(emb_config)
-            auto_embed = emb_config.auto_embed if emb_config else False
+                resolved_provider = emb_provider
+            auto_embed = (emb_config or EmbeddingConfig()).auto_embed
+
+            # Checked before the first step that writes to the file (the WAL
+            # switch, then the schema), as the shared builder does.
+            SqliteEngravaCore._require_provider_to_match_vector_dimension(  # noqa: SLF001
+                backend_name=self._vector_backend,
+                embedding_dimension=self._embedding_dimension,
+                provider=emb_provider,
+            )
+            if self._wal_mode:
+                await SqliteEngravaCore._run_setup_statement(  # noqa: SLF001
+                    db, "PRAGMA journal_mode=WAL", budget
+                )
 
             store = SqliteEngravaCore(
                 db,
@@ -782,24 +816,29 @@ class EngravaManager:
                 search_config=self._default_search,
             )
             store._owns_connection = True  # noqa: SLF001
+            store._owns_embedding_provider = resolved_provider is not None  # noqa: SLF001
             if migrate:
+                store._open_budget = budget  # noqa: SLF001
                 await store.ensure_schema()
 
             await store._configure_vector_backend(  # noqa: SLF001
                 backend_name=self._vector_backend,
                 embedding_dimension=self._embedding_dimension,
+                budget=budget,
             )
         except BaseException:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives
             # from ``BaseException``, and a cancellation during any await
             # above (most likely at shutdown, exactly when things get
             # cancelled) must close ``db`` exactly like an ordinary failure
-            # does — otherwise it leaks aiosqlite's non-daemon connection
+            # does -- otherwise it leaks aiosqlite's connection
             # worker thread just as an uncaught ``DatabaseError`` would.
             # Routed through ``_close_quietly`` rather than a direct
             # ``await db.close()`` so a failure in the close itself cannot
-            # replace this exception -- see that function's docstring.
-            await _close_quietly(db)
+            # replace this exception -- see that function's docstring. The provider
+            # resolved above is closed after the connection, by the one bounded rule
+            # ``SqliteEngravaCore.close`` uses.
+            await _close_failed_open(db, resolved_provider, timeout_seconds=_CLOSE_TIMEOUT_SECONDS)
             raise
 
         logger.info("Initialized service %r: %s", service_name, db_path)
@@ -942,7 +981,7 @@ class EngravaManager:
         not wait for ``self._lock``, since that wait would be a suspension
         point. It does not need the lock either. The lock keeps one holder's
         check-and-update of the two dicts from interleaving with another's,
-        and a step with no await in it cannot interleave with anything. The
+        and a step with no await in it cannot interleave with another task of the same loop. The
         one holder that suspends under the lock, ``delete_service`` across
         its close and unlink, has already found no creation of its name
         registered and keeps any from registering, so it has no entry for
@@ -969,6 +1008,56 @@ class EngravaManager:
         pending.exception()
 
     @staticmethod
+    def _finished_creation_store(
+        name: str, creating: asyncio.Future[SqliteEngravaCore]
+    ) -> SqliteEngravaCore | None:
+        """Return the store a finished creation produced, or ``None`` when it produced none.
+
+        ``result()`` does not suspend. A creation that failed already reported its
+        failure to its own ``get_store()`` caller and never reached the cache, so there
+        is nothing here to close; ``close_all`` is a shutdown path where a swallowed
+        failure would otherwise be invisible, so it is logged. A damaged record the
+        creation met (its embedding provider factory read one, say) belongs to the
+        creator too: it is not raised a second time, and the warning carries the
+        error's fixed text alone, never the error as ``exc_info``.
+
+        Args:
+            name: The service the creation was for.
+            creating: The creation's finished future, from ``_creating``.
+
+        Returns:
+            The created store, or ``None`` when the creation failed or was abandoned.
+
+        """
+        try:
+            return creating.result()
+        except (_CreationAbandonedError, asyncio.CancelledError):
+            # The creating call was cancelled before it had a store: nothing to close.
+            # That cancellation is the creating call's own and is raised to that call's
+            # caller, not here. ``result()`` does not suspend, so a ``CancelledError``
+            # from it is never this call's own either. It could only mean the
+            # creation's future was cancelled, which nothing in this class does, and it
+            # is handled the same way.
+            return None
+        except CorruptRecordError as error:
+            logger.warning(
+                "In-flight creation of service %r failed on a damaged record: %s",
+                name,
+                str(error),
+            )
+            return None
+        # One failed creation must not abort waiting for the rest.
+        except Exception as creation_exc:  # noqa: BLE001
+            logger.warning(
+                "Error awaiting in-flight creation of service %r: %s; stack (file:line in "
+                "function, not a full exception-chain rendering):\n%s",
+                name,
+                _describe_for_log(creation_exc),
+                _frame_only_stack(creation_exc),
+            )
+            return None
+
+    @staticmethod
     async def _wait_out_creation(
         creating: asyncio.Future[SqliteEngravaCore],
     ) -> asyncio.CancelledError | None:
@@ -991,8 +1080,13 @@ class EngravaManager:
         cancelled: asyncio.CancelledError | None = None
         while not creating.done():
             try:
-                with contextlib.suppress(Exception):  # the outcome, read by the caller
-                    await asyncio.shield(creating)
+                await _quiet_shield(creating)
+            except CorruptRecordError:
+                # The creation's own failure, read and reported by the caller from the
+                # future (``close_all`` logs it once, by its fixed text).
+                pass
+            except Exception:  # noqa: BLE001, S110 -- the outcome, read by the caller
+                pass
             except asyncio.CancelledError as exc:
                 # Nothing in this class cancels a creation's future, but if
                 # something did, the ``CancelledError`` that ends this wait
@@ -1019,5 +1113,12 @@ class EngravaManager:
         """
         try:
             await store.close()
-        except Exception:  # the exception that stopped the publication is what propagates
-            logger.warning("Error closing unpublished store for service %r", name, exc_info=True)
+        # The exception that stopped the publication is what propagates.
+        except Exception as close_exc:  # noqa: BLE001
+            logger.warning(
+                "Error closing unpublished store for service %r: %s; stack (file:line in "
+                "function, not a full exception-chain rendering):\n%s",
+                name,
+                _describe_for_log(close_exc),
+                _frame_only_stack(close_exc),
+            )

@@ -10,8 +10,7 @@
 #   1. The message of the commit a squash merge creates. That commit is
 #      authored in the merge dialog, after the PR's checks (including the
 #      Gitleaks scan) already ran, so no check has read its text by then.
-#      Measured directly (see the commit that introduced this script):
-#      gitleaks' `git` mode diffs each commit's *changed file content* — it
+#      Gitleaks' `git` mode diffs each commit's *changed file content* -- it
 #      does not inspect commit messages at all, on any commit, scanned or
 #      not. So this is not a gap that closing races or widening triggers
 #      fixes; the message has to be handed to gitleaks as text, which is what
@@ -33,8 +32,7 @@
 #      covers that section before it is committed, tagged or announced;
 #      there is no destination-specific scan to add for the other two, since
 #      neither exists as its own artifact before `@semantic-release/git`
-#      commits — checked directly in the commit that added this script,
-#      against a synthetic-secret CHANGELOG.md entry.
+#      commits.
 #
 # Uses the exact gitleaks binary scripts/install_gitleaks.sh pins and
 # verifies — the release workflow installs it into the repository root

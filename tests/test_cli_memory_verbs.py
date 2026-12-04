@@ -260,6 +260,27 @@ class TestAbsentDatabase:
         assert missing.exists()
         assert missing.parent.is_dir()
 
+    def test_a_file_prefixed_db_names_a_file_never_a_uri(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--db file:x.db`` names a file, even on a SQLite that reads such names as URIs."""
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+
+        remembered = runner.invoke(
+            cli, ["--db", "file:literal.db", "remember", "A thought kept in a literal file"]
+        )
+        assert remembered.exit_code == 0, remembered.output
+        recalled = runner.invoke(
+            cli, ["--db", "file:literal.db", "recall", "literal file", "--json"]
+        )
+        assert recalled.exit_code == 0, recalled.output
+        info = runner.invoke(cli, ["--db", "file:literal.db", "info"])
+        assert info.exit_code == 0, info.output
+
+        assert (tmp_path / "file:literal.db").is_file()
+        assert not (tmp_path / "literal.db").exists()
+
 
 class TestLink:
     def test_link_calls_create_edge_and_persists_type_and_weight(
@@ -330,6 +351,7 @@ class TestLink:
             "BRIDGE",
             "CONSOLIDATED_FROM",
             "CONTESTED_BY",
+            "SUPERSEDES",
         ):
             assert valid in result.output
 
@@ -660,7 +682,7 @@ class TestOptionShapedValueIsRejected:
         assert result.exit_code == 2
         assert "Traceback" not in result.output
 
-    def test_dot_slash_prefixed_dash_path_still_works(
+    def test_dot_slash_prefixed_dash_path_is_accepted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The documented escape hatch (a leading ``./``) is not itself rejected."""

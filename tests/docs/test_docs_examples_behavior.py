@@ -379,7 +379,7 @@ async def test_api_reference_provenance_write_and_filter() -> None:
 
     A thought written with a ``ProvenanceContext`` is retrievable by a
     ``provenance_filter`` predicate on ``$.session_id``; provenance is an
-    untrusted, read-only hint (no new verb).
+    untrusted, read-only hint.
     """
     async with aiosqlite.connect(":memory:") as conn:
         store = await _fresh_store(conn)
@@ -1163,19 +1163,6 @@ def _tutorial_query() -> str:
     return _tutorial_transcript().lstrip().splitlines()[0].split("'")[1]
 
 
-def _tutorial_ablated_score() -> str:
-    """Return the tied score the tutorial names for its vector-ablated run."""
-    raw = (REPO_ROOT / _TUTORIAL).read_text(encoding="utf-8")
-    # Collapse the wrapping so the sentence matches however Markdown broke it.
-    prose = " ".join(raw.split())
-    match = re.search(r"one and the same score \(`([0-9.]+)`, to three decimals\)", prose)
-    assert match is not None, (
-        f"{_TUTORIAL} no longer states the score its ablation ties at; this test "
-        f"reads that number from the page rather than holding its own copy."
-    )
-    return match.group(1)
-
-
 def _documented_transcript_body() -> str:
     """Return the transcript's search section — everything before the stored count."""
     return _tutorial_transcript().split("\n\nStored")[0].strip()
@@ -1195,35 +1182,29 @@ def _ingest_from_page() -> object:
     return namespace["ingest"]
 
 
-async def test_tutorial_hash_vectors_and_recency_together_separate_the_lower_notes(
+async def test_tutorial_zero_vector_weight_drops_the_non_matching_notes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """tutorial.md: "zero both vector_weight and recency_weight and those three tie".
+    """tutorial.md: a zero vector weight turns the arm off, not just its contribution.
 
-    The page explains its own ranking by saying the arbitrary hash-vector scores
-    are what separates everything below the top hit. With recency active by
-    default too (see the single-source-of-defaults fix: a direct-constructor
-    store resolves it the same as every other construction path), that is only
-    half the story — the vector arm alone is not what ties the bottom three;
-    zeroing it alone still leaves them distinct, because the real, cycle-based
-    recency signal still separates them on its own. Only zeroing *both* ties
-    them, which is the page's actual claim. Run three ablations to show the
-    whole shape: vector alone zeroed (still distinct — recency still separates),
-    recency alone zeroed (still distinct — vector's arbitrary hash still
-    separates), and both zeroed together (tied).
+    The page's default ranking surfaces two notes that share no word with the
+    query at all (the espresso and standup notes) ahead of a note that does
+    (the oat-milk one) — the toy ``embed``'s arbitrary hash scores, combined
+    with the real cycle-based recency signal, are what let them in and rank
+    them there. Zero the vector weight and they do not just fall in the
+    ranking: the arm is off, so they are never candidates in the first place —
+    only the two keyword matches come back.
 
     The scenario is the page's: its ``embed``, its ``NOTES``, its ``ingest``, its
     ``link`` between the pair its ``main()`` names, its ``search``, the dimension
     its ``embed`` returns, and the query its transcript shows. Before ablating
     anything, the store is driven through the page's own ``search`` and the
     printed result is required to equal the transcript the page publishes — so
-    the thing being ablated is demonstrably the page's scenario, not a lookalike.
-    A page-only change to its corpus, its priorities, its linking or its search
-    call then fails here rather than leaving this paragraph quietly false.
-
-    The both-zeroed scores are compared **exactly**, not rounded: "tie" is the
-    claim, and three distinct scores that round alike would satisfy a rounded
-    one.
+    the thing being ablated is demonstrably the page's scenario, not a lookalike,
+    and the precondition pins (via the top-3 transcript) that the espresso and
+    standup notes outrank the oat-milk one by default. A page-only change to its
+    corpus, its priorities, its linking or its search call then fails here
+    rather than leaving this paragraph quietly false.
     """
     pieces = _tutorial_pieces()
     embed = cast("Callable[[str], list[float]]", pieces["embed"])
@@ -1256,50 +1237,29 @@ async def test_tutorial_hash_vectors_and_recency_together_separate_the_lower_not
             current_cycle=len(notes),
             vector_weight=0.0,
         )
-        recency_off_only = await store.search_hybrid(
-            _tutorial_query(),
-            top_k=len(notes),
-            current_cycle=len(notes),
-            recency_weight=0.0,
-        )
-        both_off = await store.search_hybrid(
-            _tutorial_query(),
-            top_k=len(notes),
-            current_cycle=len(notes),
-            vector_weight=0.0,
-            recency_weight=0.0,
-        )
 
-    # Precondition: this store reproduces the page. Without it the ablations
+    # Precondition: this store reproduces the page. Without it the ablation
     # below would be a statement about some other corpus that resembles the
     # tutorial's.
     assert printed == documented, (
         f"This scenario no longer reproduces {_TUTORIAL}'s published output, so "
-        f"the ablations below would say nothing about that page.\n"
+        f"the ablation below would say nothing about that page.\n"
         f"--- documented ---\n{documented}\n--- produced ---\n{printed}"
     )
 
-    vector_off_scores = [score for _, score in vector_off_only.results]
-    recency_off_scores = [score for _, score in recency_off_only.results]
-    both_off_scores = [score for _, score in both_off.results]
-    assert len(vector_off_scores) == len(recency_off_scores) == len(both_off_scores) == len(notes)
+    # Only the two notes containing "coffee" (indices 0 and 3 in NOTES) match
+    # the keyword query; the espresso and standup notes (indices 1 and 2) are
+    # the ones the default ranking surfaces via the now-skipped vector arm.
+    keyword_match_ids = {stored[0].thought_id, stored[3].thought_id}
+    non_matching_ids = {stored[1].thought_id, stored[2].thought_id}
 
-    # Zeroing the vector arm alone does NOT tie the lower notes: the real,
-    # cycle-based recency signal still separates them on its own.
-    assert len(set(vector_off_scores[1:])) == len(vector_off_scores) - 1, (
-        f"vector_weight=0.0 alone unexpectedly tied the lower notes: {vector_off_scores}"
+    vector_off_ids = {tid for tid, _ in vector_off_only.results}
+    assert vector_off_ids == keyword_match_ids, (
+        f"vector_weight=0.0 must return exactly the keyword matches {keyword_match_ids}, "
+        f"not {vector_off_ids}"
     )
-    # Zeroing recency alone does NOT tie them either: the vector arm's
-    # arbitrary hash scores still separate them on their own (this is the
-    # pre-single-source-of-defaults behaviour, still true with recency off).
-    assert len(set(recency_off_scores[1:])) == len(recency_off_scores) - 1, (
-        f"recency_weight=0.0 alone unexpectedly tied the lower notes: {recency_off_scores}"
-    )
-    # Only zeroing both ties them — this is the page's actual claim.
-    assert len(set(both_off_scores[1:])) == 1
-    assert both_off_scores[0] > both_off_scores[1]
-    # The page prints that number; pin it, or the prose could name any value.
-    assert f"{both_off_scores[1]:.3f}" == _tutorial_ablated_score()
+    assert vector_off_ids.isdisjoint(non_matching_ids)
+    assert "vector" not in vector_off_only.backends_used
 
 
 def test_upgrade_page_publishes_the_error_the_code_actually_raises() -> None:
@@ -1426,7 +1386,7 @@ async def test_migration_guide_edges_do_not_feed_ranking_at_defaults() -> None:
 
     Both stores are exercised, because the two resolve ``default_graph_weight``
     from different places: one from ``SearchConfig.default_graph_weight``, which
-    the page names, and one from the core's config-less fallback — now the same
+    the page names, and one from the core's config-less fallback -- the same
     single source, so both must also produce the identical frozen order below,
     not merely agree on the graph signal's absence.
 
@@ -1473,8 +1433,8 @@ async def test_migration_guide_edges_do_not_feed_ranking_at_defaults() -> None:
 
     # ...and on the config-less path the opted-in signal actually moves the order.
     # (0.8, not the 0.4 used above merely to show the signal switches on: with
-    # the recency signal now also contributing on this path, 0.4 of graph
-    # is not yet enough to outweigh it and flip the order — 0.8 is.)
+    # the recency signal also contributing on this path, 0.4 of graph
+    # is not enough to outweigh it and flip the order -- 0.8 is.)
     baseline, _ = await _rank_with_optional_edge(edge=False, graph_weight=None, with_config=False)
     opted_in, _ = await _rank_with_optional_edge(edge=True, graph_weight=0.8, with_config=False)
     assert opted_in != baseline

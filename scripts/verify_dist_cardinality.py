@@ -7,7 +7,7 @@ before anything downstream picks "the" wheel or "the" sdist out of dist/.
 scripts/verify_wheel_data.py and scripts/verify_artifact_version.py both
 select a single wheel and a single sdist out of dist/ via a sorted glob's
 last element. That selection only says something about what ships if dist/
-holds exactly one of each — and today it does, but only because
+holds exactly one of each -- and it does, but only because
 verify_wheel_data.py happens to wipe dist/ before building. That is a
 property of a *different* script, not something either verification script
 enforces itself. Everything that actually reaches PyPI — `twine check

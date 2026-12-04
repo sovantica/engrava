@@ -12,14 +12,14 @@ and, separately opt-in, garbage-collects them after a restore window:
 * protection: pinned is never touched, ``P1`` is protected by default,
   ``confidence`` is not protection;
 * archive is reversible and restore clears ``archived_at_cycle``;
-* deterministic capped selection (same store + config + cycle ⇒ same set);
+* capped selection in a fixed order (two identical stores evict the same set);
 * the all-flat-signals fail-safe (zero evictions);
 * the decay clamp (a hook returning >1 / <0 / NaN / inf never over-evicts);
 * two-stage GC: only hygiene-archived rows reaped, both restore windows enforced
   (cycle + wall-clock, BOTH required; legacy NULL fails closed; monotone-safe),
   orphan-reflection sweep before delete, vec0 purge, hash-chain still valid;
 * ``dry_run`` mutates nothing;
-* the journal ``eviction_reason`` with no new mutation type;
+* the journal ``eviction_reason``, not a mutation type of its own;
 * the ``consolidate()`` convenience invocation + cadence.
 """
 
@@ -49,7 +49,7 @@ from engrava import (
 from engrava.config import ConfigError, _parse_hygiene
 from engrava.domain.enums import EdgeType, KnowledgeSource
 from engrava.domain.models.edge import EdgeRecord
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
 from engrava.infrastructure.sqlite.engrava_core import (
     _clamp_decay,
     _ensure_utc,
@@ -63,6 +63,7 @@ from engrava.infrastructure.sqlite.hygiene import (
     compute_active_hygiene_weights,
     has_active_usage_signal,
 )
+from tests._token_support import spy_on
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -92,17 +93,25 @@ async def _make_store(
     journal_enabled: bool = False,
     ttl_strategy: str = "archive",
 ) -> SqliteEngravaCore:
-    """Build a bootstrapped in-memory store carrying the given hygiene policy."""
+    """Build a bootstrapped in-memory store carrying the given hygiene policy.
+
+    The caller closes the returned store's connection. A failure while building it closes the
+    connection here, since no caller holds it yet.
+    """
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA foreign_keys = ON")
-    s = SqliteEngravaCore(
-        conn,
-        hygiene_policy=policy,
-        journal_enabled=journal_enabled,
-        ttl_strategy=ttl_strategy,
-    )
-    await s.ensure_schema()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys = ON")
+        s = SqliteEngravaCore(
+            conn,
+            hygiene_policy=policy,
+            journal_enabled=journal_enabled,
+            ttl_strategy=ttl_strategy,
+        )
+        await s.ensure_schema()
+    except BaseException:
+        await conn.close()
+        raise
     return s
 
 
@@ -216,8 +225,8 @@ def _forgetful_policy(**overrides: object) -> HygienePolicyConfig:
     """An enabled hygiene policy with the minimum-inactivity-age gate disabled.
 
     The two cold-start guards (the per-thought minimum-inactivity-age gate and
-    the run-level access-gate) were added after most of the scoring / archive /
-    GC scenarios below were written. Setting ``min_inactivity_age_seconds=0``
+    the run-level access-gate) would otherwise decide most of the scoring /
+    archive / GC scenarios below. Setting ``min_inactivity_age_seconds=0``
     turns off the *age* gate so those tests stay focused on the behaviour they
     actually exercise on a freshly-created pool. The *access-gate* is not a
     config knob, so each such test still seeds one usage-history signal in its
@@ -477,7 +486,7 @@ class TestCore18Migration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             cursor = await conn.execute("PRAGMA user_version")
-            assert (await cursor.fetchone())[0] == 21
+            assert (await cursor.fetchone())[0] == 22
             cursor = await conn.execute("PRAGMA table_info(thought)")
             cols = {row["name"] for row in await cursor.fetchall()}
             assert "pinned" in cols
@@ -537,7 +546,7 @@ class TestCore18Migration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             cursor = await conn.execute("PRAGMA user_version")
-            assert (await cursor.fetchone())[0] == 21
+            assert (await cursor.fetchone())[0] == 22
 
             fetched = await s.get_thought("legacy")
             assert fetched is not None
@@ -554,7 +563,7 @@ class TestCore18Migration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             for _ in range(3):
-                await s._migrate_core_v17_to_v18()
+                await s._migrator._migrate_core_v17_to_v18()
             cursor = await conn.execute("PRAGMA table_info(thought)")
             names = [row["name"] for row in await cursor.fetchall()]
             assert names.count("pinned") == 1
@@ -594,7 +603,7 @@ class TestArchivedAtColumnMigration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             cursor = await conn.execute("PRAGMA user_version")
-            assert (await cursor.fetchone())[0] == 21
+            assert (await cursor.fetchone())[0] == 22
             cursor = await conn.execute("PRAGMA table_info(thought)")
             cols = {row["name"] for row in await cursor.fetchall()}
             assert "archived_at" in cols
@@ -658,7 +667,7 @@ class TestArchivedAtColumnMigration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             cursor = await conn.execute("PRAGMA user_version")
-            assert (await cursor.fetchone())[0] == 21
+            assert (await cursor.fetchone())[0] == 22
 
             fetched = await s.get_thought("legacy")
             assert fetched is not None
@@ -674,7 +683,7 @@ class TestArchivedAtColumnMigration:
             s = SqliteEngravaCore(conn)
             await s.ensure_schema()
             for _ in range(3):
-                await s._migrate_core_v19_to_v20()
+                await s._migrator._migrate_core_v19_to_v20()
             cursor = await conn.execute("PRAGMA table_info(thought)")
             names = [row["name"] for row in await cursor.fetchall()]
             assert names.count("archived_at") == 1
@@ -715,7 +724,7 @@ class TestDefaultOff:
     async def test_write_read_path_identical_without_hygiene(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Creating + reading a thought is unchanged with no hygiene policy."""
+        """Creating and reading a thought works with no hygiene policy."""
         await store.create_thought(_thought("t1", priority=Priority.P2))
         fetched = await store.get_thought("t1")
         assert fetched is not None
@@ -880,15 +889,22 @@ class TestKeepScoreAndEviction:
         if cold).
         """
         # One-row pages force the full ACTIVE pool to be walked page by page.
-        monkeypatch.setattr(engrava_core, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
+        monkeypatch.setattr(lifecycle_module, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
         policy = _forgetful_policy(eviction_threshold=1.0)
         s = await _make_store(policy)
+        list_calls = spy_on(s, "list_thoughts")
         try:
             for i in range(5):
                 await s.create_thought(_thought(f"t{i}", updated_cycle=0, action_outcome_score=0.0))
             result = await s.run_hygiene(current_cycle=1000)
             assert result.candidates_evaluated == 5
             assert result.archived_count == 5
+            # The patch reached the scan: it read one-row pages, and read past the
+            # first. With the real page size every read starts at offset 0 and asks
+            # for 500 rows, so a patch that missed its target turns this red.
+            reads = [(kwargs["limit"], kwargs["offset"]) for _, kwargs in list_calls]
+            assert {limit for limit, _ in reads} == {1}
+            assert any(offset > 0 for _, offset in reads)
         finally:
             await s._db.close()
 
@@ -1020,14 +1036,10 @@ class TestProtection:
         which is not the same as being what this test observes). The row
         therefore never reaches the predicate-guarded ``UPDATE``, so that
         statement's ``pinned = 0`` clause is **not** independently observable
-        here — delete the clause and this test, and this whole file, stay green.
-        Reaching it needs a row that clears the Python re-check and is only then
-        found pinned — a genuine check-to-write race, which this file does not
-        set up. The machinery for one already exists: ``_interleave_once`` in
-        ``tests/test_partial_field_updates.py`` fires an intruder immediately
-        after a wrapped store read returns, which is exactly where a pin would
-        have to land for the re-check to act on an unpinned snapshot while the
-        ``UPDATE`` meets the pinned row.
+        here: delete the clause and this test stays green. That clause is
+        observed by ``test_the_sql_pin_clause_stops_a_row_pinned_after_the_refetch``
+        in ``TestEachProtectionLayerDecidesAlone`` below, which hands the archive
+        path a stale re-fetched row so that the clause alone decides.
 
         ``unpinned`` is the control: the same call must leave it ``ARCHIVED``,
         which is what proves the stage ran. A stage that did nothing at all would
@@ -1066,10 +1078,216 @@ class TestProtection:
                 for thought_id in ("pinned_late", "unpinned")
             ]
             now = datetime.datetime.now(datetime.UTC)
-            archived = await s._hygiene_archive(reasons, policy=policy, current_cycle=1000, now=now)
+            archived = await s._lifecycle._hygiene_archive(
+                reasons, policy=policy, current_cycle=1000, now=now
+            )
             assert await _raw_lifecycle(s, "pinned_late") == "ACTIVE"
             assert await _raw_lifecycle(s, "unpinned") == "ARCHIVED"
             assert archived == 1
+        finally:
+            await s._db.close()
+
+
+# ---------------------------------------------------------------------------
+# Each protection layer, on an input only that layer decides
+# ---------------------------------------------------------------------------
+
+
+def _eviction_reason(thought_id: str, policy: HygienePolicyConfig) -> EvictionReason:
+    """A hand-built selection result, to feed the archive stage directly."""
+    return EvictionReason(
+        thought_id=thought_id,
+        keep_score=0.0,
+        eviction_score=0.0,
+        decay_multiplier=1.0,
+        threshold=policy.eviction_threshold,
+    )
+
+
+async def _freeze_refetch(
+    monkeypatch: pytest.MonkeyPatch, store: SqliteEngravaCore, *thought_ids: str
+) -> None:
+    """Make the archive path re-fetch each thought as it is now, whatever happens to it later.
+
+    The live row can then change after the re-fetch, as a pin or a re-prioritise landing
+    between the Python re-check and the write would change it: the re-check sees the old
+    copy, and only the write's own predicate sees the row as it is.
+    """
+    frozen = {thought_id: await store._get_thought_row(thought_id) for thought_id in thought_ids}
+
+    async def _stale_fetch(thought_id: str) -> object:
+        return frozen[thought_id]
+
+    monkeypatch.setattr(store, "_get_thought_row", _stale_fetch)
+
+
+class TestEachProtectionLayerDecidesAlone:
+    """Each layer that keeps a protected thought from being archived or reaped has its own test.
+
+    Selection, the write-time Python re-check and the write's SQL predicate overlap by
+    design, so a test that hands them a pinned row passes with any one of them removed. Each
+    test below feeds the row to one layer in a state the layers before it cannot see, so
+    removing that layer alone turns it red. Every test also carries a control row that is
+    archived (or reaped), which shows the stage ran.
+    """
+
+    async def test_the_sql_pin_clause_stops_a_row_pinned_after_the_refetch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row pinned after the re-fetch is not archived: the write's ``pinned = 0`` decides.
+
+        The Python re-check sees the unpinned copy fetched before the pin and passes it.
+        """
+        policy = _forgetful_policy()
+        s = await _make_store(policy)
+        try:
+            await s.create_thought(_thought("raced"))
+            await s.create_thought(_thought("calm"))
+            await _freeze_refetch(monkeypatch, s, "raced", "calm")
+            await s._db.execute("UPDATE thought SET pinned = 1 WHERE thought_id = ?", ("raced",))
+
+            archived = await s._lifecycle._hygiene_archive(
+                [_eviction_reason("raced", policy), _eviction_reason("calm", policy)],
+                policy=policy,
+                current_cycle=1,
+                now=_NOW,
+            )
+
+            assert await _raw_lifecycle(s, "raced") == "ACTIVE"
+            assert await _raw_lifecycle(s, "calm") == "ARCHIVED"
+            assert archived == 1
+        finally:
+            await s._db.close()
+
+    async def test_the_sql_priority_guard_stops_a_row_raised_after_the_refetch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row raised to a protected priority after the re-fetch is not archived.
+
+        The write's ``priority NOT IN (...)`` decides: the Python re-check sees the
+        ``P3`` copy fetched before the change and passes it.
+        """
+        policy = _forgetful_policy()
+        s = await _make_store(policy)
+        try:
+            await s.create_thought(_thought("raced", priority=Priority.P3))
+            await s.create_thought(_thought("calm", priority=Priority.P3))
+            await _freeze_refetch(monkeypatch, s, "raced", "calm")
+            await s._db.execute(
+                "UPDATE thought SET priority = ? WHERE thought_id = ?",
+                (Priority.P1.value, "raced"),
+            )
+
+            archived = await s._lifecycle._hygiene_archive(
+                [_eviction_reason("raced", policy), _eviction_reason("calm", policy)],
+                policy=policy,
+                current_cycle=1,
+                now=_NOW,
+            )
+
+            assert await _raw_lifecycle(s, "raced") == "ACTIVE"
+            assert await _raw_lifecycle(s, "calm") == "ARCHIVED"
+            assert archived == 1
+        finally:
+            await s._db.close()
+
+    async def test_a_pinned_row_never_reaches_the_archive_update(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The write-time Python re-check keeps the archive ``UPDATE`` from being issued.
+
+        The write's own predicate would make the statement a no-op for a pinned row, so
+        the outcome alone cannot tell the two layers apart. The statements the stage
+        issues can: one archive ``UPDATE`` for the control row, none for the pinned one.
+        """
+        policy = _forgetful_policy()
+        s = await _make_store(policy)
+        try:
+            await s.create_thought(_thought("pinned", pinned=True))
+            await s.create_thought(_thought("calm"))
+            archive_updates: list[str] = []
+            real_execute = s._db.execute
+
+            async def _recording_execute(sql: str, *args: object, **kwargs: object) -> object:
+                if sql.lstrip().upper().startswith("UPDATE THOUGHT SET LIFECYCLE_STATUS"):
+                    archive_updates.append(sql)
+                return await real_execute(sql, *args, **kwargs)
+
+            monkeypatch.setattr(s._db, "execute", _recording_execute)
+
+            archived = await s._lifecycle._hygiene_archive(
+                [_eviction_reason("pinned", policy), _eviction_reason("calm", policy)],
+                policy=policy,
+                current_cycle=1,
+                now=_NOW,
+            )
+
+            assert len(archive_updates) == 1, "the pinned row reached the archive UPDATE"
+            assert await _raw_lifecycle(s, "pinned") == "ACTIVE"
+            assert await _raw_lifecycle(s, "calm") == "ARCHIVED"
+            assert archived == 1
+        finally:
+            await s._db.close()
+
+    async def test_selection_skips_a_pinned_row_so_it_takes_no_cap_slot(self) -> None:
+        """With one eviction slot, a pinned row ranked first does not use it up.
+
+        Both rows score alike, so the tie-break on ``thought_id`` ranks the pinned one
+        first. If selection did not skip it, it would take the only slot and the archive
+        stage would then refuse it, leaving nothing archived.
+        """
+        policy = _forgetful_policy(max_evictions_per_run=1, eviction_threshold=1.0)
+        s = await _make_store(policy)
+        try:
+            await s.create_thought(
+                _thought("a-pinned", pinned=True, updated_cycle=0, action_outcome_score=0.0)
+            )
+            await s.create_thought(_thought("b-plain", updated_cycle=0, action_outcome_score=0.0))
+
+            result = await s.run_hygiene(current_cycle=1000, now=_NOW)
+
+            assert await _raw_lifecycle(s, "a-pinned") == "ACTIVE"
+            assert await _raw_lifecycle(s, "b-plain") == "ARCHIVED"
+            assert result.archived_count == 1
+        finally:
+            await s._db.close()
+
+    async def test_gc_cap_not_starved_by_a_protected_priority_archived_row(self) -> None:
+        """A protected-priority hygiene-archived row does not consume a GC cap slot.
+
+        The priority twin of ``test_gc_cap_not_starved_by_protected_archived``: the GC
+        select excludes protected priorities in SQL, so with one slot the older ``P1`` row
+        cannot starve the younger reapable one. The Python re-check after that select
+        evaluates the same predicate on the same row as the SQL clause, so it cannot be
+        observed apart from it and no test here claims to.
+        """
+        policy = HygienePolicyConfig(
+            enabled=True,
+            eviction_threshold=0.0,  # archive nothing new
+            auto_gc_enabled=True,
+            gc_min_archive_age_cycles=1,
+            gc_restore_window_seconds=0,
+            max_evictions_per_run=1,
+        )
+        s = await _make_store(policy)
+        try:
+            for tid, arch_cycle, priority in (
+                ("old_p1", 5, Priority.P1),
+                ("young", 6, Priority.P3),
+            ):
+                await s.create_thought(
+                    _thought(tid, lifecycle_status=LifecycleStatus.ARCHIVED, priority=priority)
+                )
+                await s._db.execute(
+                    "UPDATE thought SET archived_at_cycle = ? WHERE thought_id = ?",
+                    (arch_cycle, tid),
+                )
+
+            result = await s.run_hygiene(current_cycle=1000)
+
+            assert await s.get_thought("young") is None
+            assert await s.get_thought("old_p1") is not None
+            assert result.gc_count == 1
         finally:
             await s._db.close()
 
@@ -1323,6 +1541,37 @@ class TestDeterministicCappedSelection:
             assert selected == ["id-00", "id-01", "id-02"]
         finally:
             await s._db.close()
+
+
+class TestEvictionThresholdIsExclusive:
+    """A thought scoring exactly the threshold is kept; one ulp above it, it is evicted."""
+
+    async def _would_evict(self, threshold: float) -> dict[str, float]:
+        policy = _forgetful_policy(eviction_threshold=threshold, dry_run=True)
+        s = await _make_store(policy)
+        try:
+            for tid, updated in (("warm", 1000), ("cold", 0)):
+                await s.create_thought(
+                    _thought(tid, updated_cycle=updated, action_outcome_score=0.0)
+                )
+            result = await s.run_hygiene(current_cycle=1000)
+            return {r.thought_id: r.eviction_score for r in result.would_evict}
+        finally:
+            await s._db.close()
+
+    async def test_a_score_at_the_threshold_is_skipped_and_one_ulp_above_it_is_taken(self) -> None:
+        measured = await self._would_evict(1.0)  # every candidate, with its own score
+        assert set(measured) == {"warm", "cold"}
+        assert (
+            0.0 < measured["cold"] < measured["warm"] < 1.0
+        )  # control: two distinct, usable scores
+        boundary = measured["warm"]
+
+        at_boundary = await self._would_evict(boundary)
+        just_above = await self._would_evict(math.nextafter(boundary, 1.0))
+
+        assert set(at_boundary) == {"cold"}  # score == threshold: skipped
+        assert set(just_above) == {"cold", "warm"}  # score < threshold by one ulp: taken
 
 
 # ---------------------------------------------------------------------------
@@ -1900,7 +2149,7 @@ class TestDryRun:
 
 
 # ---------------------------------------------------------------------------
-# Journal eviction_reason + no new mutation type
+# Journal eviction_reason, not a mutation type of its own
 # ---------------------------------------------------------------------------
 
 
@@ -1955,7 +2204,7 @@ class TestJournalEvictionReason:
         finally:
             await s._db.close()
 
-    async def test_no_new_mutation_type_introduced(self) -> None:
+    async def test_every_hygiene_journal_entry_uses_an_existing_mutation_type(self) -> None:
         """Every hygiene journal entry uses an existing mutation-type value."""
         from engrava.domain.models.mutation_type import MutationType
 
@@ -2260,11 +2509,11 @@ class TestUsageSignalHelper:
 
 
 class TestMinimumInactivityAgeGate:
-    """The per-thought age gate via ``run_hygiene`` (the E35 cold-start fix)."""
+    """The per-thought age gate via ``run_hygiene`` (the cold-start guard)."""
 
     async def test_fresh_store_archives_nothing_then_gate_off_reveals_footgun(self) -> None:
         """A fresh bulk-ingested store archives nothing; disabling the gate archives
-        the earliest-ingested rows (the pre-gate footgun), proving the gate.
+        the earliest-ingested rows, proving the gate.
         """
         # Fresh store: created_at/updated_at stamped ~now, last_accessed_at NULL.
         # A usage signal on every row keeps the *access-gate* open so the *age*
@@ -2282,7 +2531,7 @@ class TestMinimumInactivityAgeGate:
             assert on.archived_count == 0
 
             # Gate OFF: the earliest-ingested (coldest-cycle) rows are archived
-            # again under the cap — exactly the E35 artifact the gate suppresses.
+            # again under the cap -- exactly the cold-start artifact the gate suppresses.
             s._hygiene_policy = HygienePolicyConfig(
                 enabled=True,
                 eviction_threshold=1.0,
@@ -2383,7 +2632,7 @@ class TestMinimumInactivityAgeGate:
                     threshold=policy.eviction_threshold,
                 )
 
-            archived = await s._hygiene_archive(
+            archived = await s._lifecycle._hygiene_archive(
                 [_reason("read_late"), _reason("stays_cold")],
                 policy=policy,
                 current_cycle=1,
@@ -2471,7 +2720,9 @@ class TestMinimumInactivityAgeGate:
                 decay_multiplier=1.0,
                 threshold=policy.eviction_threshold,
             )
-            archived = await s._hygiene_archive([reason], policy=policy, current_cycle=1, now=_NOW)
+            archived = await s._lifecycle._hygiene_archive(
+                [reason], policy=policy, current_cycle=1, now=_NOW
+            )
             # Python re-check passes (stale row is aged); the SQL WHERE excludes the
             # actually-fresh row -> nothing archived.
             assert archived == 0
@@ -2716,7 +2967,7 @@ class TestGarbageCollectionWallClockWindow:
     async def test_wall_clock_window_protects_then_zero_reveals_footgun(self) -> None:
         """A recently-archived row survives the elapsed cycle window; disabling the
         wall-clock window (``gc_restore_window_seconds=0``) GC's it — the
-        discriminating revert that reproduces the pre-window footgun.
+        discriminating revert that shows what the window protects.
         """
         policy = _forgetful_policy(
             eviction_threshold=1.0,
@@ -2738,7 +2989,7 @@ class TestGarbageCollectionWallClockWindow:
             assert await s.get_thought("cold") is not None
 
             # Disable the wall-clock window -> cycle-only -> the row is now GC'd
-            # (the pre-window behaviour the wall-clock window guards against).
+            # (what the wall-clock window guards against).
             s._hygiene_policy = _forgetful_policy(
                 eviction_threshold=1.0,
                 auto_gc_enabled=True,
@@ -3164,7 +3415,7 @@ class TestGcEligibilityGuardsAreStructurallyPinned:
 
         s._db.execute = spy_execute  # type: ignore[method-assign]
         try:
-            await s._hygiene_gc_eligible(policy=policy, current_cycle=1000, now=_NOW)
+            await s._lifecycle._hygiene_gc_eligible(policy=policy, current_cycle=1000, now=_NOW)
             gc_sql = next(sql for sql in captured if "archived_at_cycle" in sql)
 
             # Cycle-axis guard: IS NOT NULL immediately precedes its comparison,

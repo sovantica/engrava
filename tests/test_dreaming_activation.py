@@ -219,8 +219,10 @@ class TestPromotionReachable:
         assert mixed.active_signal_weights["action_outcome"] > 0.0
         await db2.close()
 
-    async def test_population_p1_cap_bounds_repeated_cycles(self, store: SqliteEngravaCore) -> None:
-        """Repeated cycles do not push the P1 population past max_p1_fraction."""
+    async def test_repeated_cycles_stay_within_the_promotion_budget(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """Repeated cycles from no P1 promote within the budget: 8 thoughts, max 0.25."""
         ext = DreamingExtension(config=_activation_cfg(max_p1_fraction=0.25))
         for i in range(8):
             await store.create_thought(_obs(f"obs-{i}"))
@@ -313,7 +315,7 @@ class TestAccessSubstrate:
         )
 
     async def test_ordinary_flush_still_commits(self, store: SqliteEngravaCore) -> None:
-        """Control: a flush with at least one live match commits as before."""
+        """Control: a flush with at least one live match commits."""
         store._access_tracking_enabled = True
         await store.create_thought(_obs("t"))
         await store.get_thought("t")
@@ -650,7 +652,7 @@ class TestAccessBuffer:
 
 
 # ---------------------------------------------------------------------------
-# Config wiring — from_config activation + signals merge + new fields
+# Config wiring -- from_config activation + signals merge + filter fields
 # ---------------------------------------------------------------------------
 
 
@@ -671,7 +673,7 @@ class TestConfigActivation:
         }
         assert cfg.signals["staleness"] == 0.20
 
-    def test_new_dreaming_fields_parse_from_yaml(self) -> None:
+    def test_the_activation_and_filter_fields_parse_from_yaml(self) -> None:
         cfg = _parse_dreaming(
             {
                 "enabled": True,
@@ -799,8 +801,8 @@ class TestAttachDreamingExtension:
         assert store._dreaming_extension is second
         assert store._dreaming_extension is not first
 
-    async def test_private_write_still_works_and_agrees_with_the_seam(self, tmp_path: Path) -> None:
-        """The private path is untouched: it still wires and runs dreaming.
+    async def test_private_write_works_and_agrees_with_the_seam(self, tmp_path: Path) -> None:
+        """The private path wires and runs dreaming.
 
         Both doors set the same single attribute, so a store wired through
         one and then re-wired through the other ends up in exactly the state

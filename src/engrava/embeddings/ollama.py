@@ -17,9 +17,19 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from engrava.domain.exceptions import EmbeddingDimensionUnknownError
+from engrava.embeddings._retry import (
+    DEFAULT_BASE_RETRY_DELAY_S,
+    DEFAULT_MAX_ATTEMPTS,
+    post_with_retry,
+)
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "http://localhost:11434"
+
+#: The httpx phase timeout (seconds) of the client the provider builds.
+_DEFAULT_TIMEOUT_S = 120.0
 
 
 class OllamaProvider:
@@ -41,6 +51,20 @@ class OllamaProvider:
             document before encoding (e.g. ``"search_document: "``).
             Keyword-only. Empty by default, with the same passthrough
             guarantee.
+        timeout: The ``httpx`` timeout, in seconds, of the client this provider
+            builds. Keyword-only; defaults to ``120.0``. It is a *phase*
+            timeout (connect, read, write and pool each; the read timeout
+            restarts with every chunk received), not a deadline for a whole
+            call. ``None`` waits without a bound.
+        max_attempts: Maximum number of attempts (initial request plus
+            retries) for a single embed call when the server returns a
+            transient error. Keyword-only; defaults to ``3``. A value of ``1``
+            disables retrying. Retried exactly as
+            :class:`~engrava.embeddings.openai_compatible.OpenAICompatibleProvider`
+            retries.
+        base_retry_delay_s: Base delay in seconds for the linear backoff
+            between retries (the n-th retry waits ``base_retry_delay_s * n``
+            seconds). Keyword-only; defaults to ``1.0``.
 
     Examples:
         >>> provider = OllamaProvider(dimension=768)
@@ -57,12 +81,18 @@ class OllamaProvider:
         *,
         query_prefix: str = "",
         document_prefix: str = "",
+        timeout: float | None = _DEFAULT_TIMEOUT_S,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        base_retry_delay_s: float = DEFAULT_BASE_RETRY_DELAY_S,
     ) -> None:
         self._model_name = model_name
         self._base_url = base_url.rstrip("/")
         self._dimension: int | None = dimension
         self._query_prefix = query_prefix
         self._document_prefix = document_prefix
+        self._timeout = timeout
+        self._max_attempts = max(1, max_attempts)
+        self._base_retry_delay_s = max(0.0, base_retry_delay_s)
         self._client: Any = None
 
     def _get_client(self) -> Any:  # noqa: ANN401
@@ -89,9 +119,20 @@ class OllamaProvider:
 
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            timeout=120.0,
+            timeout=self._timeout,
         )
         return self._client
+
+    async def aclose(self) -> None:
+        """Close the HTTP client this provider built, if it built one.
+
+        Idempotent, and a no-op for a provider that never made a request. The
+        provider stays usable: it builds a new client when it next needs one.
+
+        """
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
 
     @property
     def dimension(self) -> int:
@@ -101,8 +142,8 @@ class OllamaProvider:
             Vector dimension.
 
         Raises:
-            RuntimeError: If dimension was not set and no embeddings
-                have been generated yet.
+            EmbeddingDimensionUnknownError: If dimension was not set and no
+                embeddings have been generated yet (a ``RuntimeError``).
 
         """
         if self._dimension is None:
@@ -110,7 +151,7 @@ class OllamaProvider:
                 "Dimension not yet known. Either set dimension in the constructor "
                 "or call embed() first."
             )
-            raise RuntimeError(msg)
+            raise EmbeddingDimensionUnknownError(msg)
         return self._dimension
 
     @property
@@ -229,6 +270,12 @@ class OllamaProvider:
     async def _request_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Send an embedding request to the Ollama API.
 
+        A transient failure is retried with linear backoff, exactly as the
+        OpenAI-compatible provider retries (see
+        :func:`~engrava.embeddings._retry.post_with_retry`); the number of
+        attempts and the backoff base are configured on the provider
+        (``max_attempts`` / ``base_retry_delay_s``).
+
         Args:
             texts: Input texts.
 
@@ -236,7 +283,9 @@ class OllamaProvider:
             List of embedding vectors.
 
         Raises:
-            RuntimeError: On non-200 response or malformed JSON.
+            RuntimeError: On a response that is not retryable or that stays
+                transient across every attempt, or on a transport failure that
+                persists across every attempt.
 
         """
         client = self._get_client()
@@ -245,11 +294,14 @@ class OllamaProvider:
             "input": texts,
         }
 
-        response = await client.post("/api/embed", json=payload)
-        if response.status_code != 200:  # noqa: PLR2004
-            msg = f"Ollama embed API error {response.status_code}: {response.text}"
-            raise RuntimeError(msg)
-
+        response = await post_with_retry(
+            client,
+            "/api/embed",
+            payload,
+            max_attempts=self._max_attempts,
+            base_retry_delay_s=self._base_retry_delay_s,
+            label="Ollama embed",
+        )
         data = response.json()
         vectors: list[list[float]] = data.get("embeddings", [])
 

@@ -74,7 +74,7 @@ EXPERT_NORMALIZATION_QUERIES: tuple[str, ...] = (
     # Single-column filters, single token.
     "essence:memory",
     "content:memory",
-    # Single-column filters wrapping a phrase (the dropped-scope bug class).
+    # Single-column filters wrapping a phrase (the dropped-scope shape).
     'essence:"a b"',
     'content:"machine learning"',
     'content:"fiddle leaf"',
@@ -168,8 +168,8 @@ HYBRID_RANKING_QUERIES: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 # A directly-constructed store (no ``SearchConfig``) resolves an unspecified
 # ``recency_weight`` to the same ``0.10`` documented default as every other
-# construction path (see ``SqliteEngravaCore._resolve_hybrid_defaults``, which
-# reads it from ``SearchConfig``'s own field default). This golden still passes
+# construction path (see ``RetrievalEngine._resolve_hybrid_defaults``, which
+# reads it from ``SearchConfig``'s own field default). This golden passes
 # it explicitly rather than relying on that default: its frozen scores are
 # pinned to a literal this module owns, not to whatever ``SearchConfig``'s
 # default happens to be on a given release. Every construction path resolves

@@ -70,7 +70,7 @@ submitting.
 mypy --strict src/
 ```
 
-Zero errors required. Use proper type annotations — no `Any`, no `type: ignore`
+Zero errors required. Use proper type annotations: no `Any`, no `type: ignore`
 without justification.
 
 ### Tests (pytest)
@@ -80,40 +80,64 @@ pytest --cov --cov-fail-under=90
 ```
 
 - Coverage must stay at or above **90%**.
-- Use `async def test_*` directly — `asyncio_mode = "auto"` is configured.
+- Use `async def test_*` directly: `asyncio_mode = "auto"` is configured.
 - Prefer real implementations over mocks.
 - New features require corresponding tests.
 
 `make gate` runs everything above except the test suite (lint, format check,
-type check, and the generated-goldens drift check) — the same static checks
+type check, and the generated-goldens drift check), the same static checks
 CI runs, plus a check that the local git hooks are still wired. Measured at
 ~70 seconds on a reference machine, dominated by `mypy --strict`. `make
 check` runs the full set, tests included.
+
+### Minimum dependency versions
+
+CI also runs the whole suite, on the lowest supported Python, with every
+runtime dependency (the `[project] dependencies` in `pyproject.toml`, not the
+extras) at the lowest version `pyproject.toml` declares: the `min-versions` job.
+`scripts/floor_constraints.py` reads those lower bounds, so a change to one in
+`pyproject.toml` moves the job with it. To run the same steps locally, in a
+fresh virtual environment on that Python, after the CPU build of torch from
+Development Setup:
+
+```bash
+python scripts/floor_constraints.py > floors.txt
+python -m pip install -c floors.txt -e ".[dev]"
+python scripts/floor_constraints.py --check
+pytest --cov --cov-fail-under=90
+```
+
+Give the constraints file to every `pip install` into that environment. The
+`--check` step fails when a runtime dependency is installed at any version but
+its floor, which is how an install that missed the file shows up. If the suite
+fails at the floors, either the code needs a newer version of that dependency
+(raise its lower bound, and say so in the upgrade guide) or a test relies on
+something newer (fix the test).
 
 ## Git Hooks
 
 `make install` (in addition to installing dependencies) points git at this
 repository's own `.githooks/` directory and installs commitlint locally so
 the hook can run it. Both steps live in `scripts/install_hooks.sh`, which you
-can also run directly -- **from the primary checkout only**. It refuses to
+can also run directly, but **from the primary checkout only**. It refuses to
 run from a linked worktree, naming the primary checkout to run it from
 instead: `core.hooksPath` lives in the shared `.git/config`, so installing
 from a worktree would repoint every checkout's hooks at that worktree's own
 `.githooks/`, which disappears the moment the worktree is removed.
 
-- **`.githooks/commit-msg`** lints the message of the commit being created —
+- **`.githooks/commit-msg`** lints the message of the commit being created:
   including the commit you make after `git merge --squash`, whose message is
   hand-written. It skips the grammar check only for a commit created while a
   merge is in progress (`MERGE_HEAD` exists), including a merge whose subject
   was given by hand with `git merge --no-ff -m`.
 - `make install` sets `core.hooksPath` to an **absolute** path, not the
   literal string `.githooks`. A relative value is resolved separately by
-  every checkout, so a linked worktree on a branch laid out differently — or
-  lacking `.githooks/` entirely — would silently run a different copy, or no
+  every checkout, so a linked worktree on a branch laid out differently (or
+  lacking `.githooks/` entirely) would silently run a different copy, or no
   hook at all, with the commit still succeeding. An absolute path is the same
   file from every worktree of this repository.
 - **commitlint itself is installed once, at the primary checkout, and every
-  worktree resolves it from there** (`NODE_PATH`, set by the hook) — only the
+  worktree resolves it from there** (`NODE_PATH`, set by the hook): only the
   *configuration* it enforces (`.commitlintrc.js`, `commit-scopes.json`)
   stays branch-local, because those are tracked files and are supposed to
   differ per branch. A commit made from any linked worktree is linted
@@ -124,8 +148,8 @@ from a worktree would repoint every checkout's hooks at that worktree's own
   the exact failure this repository's local gates exist to remove, and a
   missing linter is not an exception to that.
 - The hook chains to a locally installed hook, if present, at the standard
-  git hooks path shared by every worktree — **before** the grammar check, so
-  a linter problem can never cost this repository that separate layer too —
+  git hooks path shared by every worktree (**before** the grammar check, so
+  a linter problem can never cost this repository that separate layer too)
   and can never silently disable one that was already protecting this
   repository.
 - `make gate` checks that `core.hooksPath` is set to a working absolute path
@@ -135,21 +159,21 @@ from a worktree would repoint every checkout's hooks at that worktree's own
   anything reads exactly like one that passed.
 
 **What this does not cover.** A commit created by `git rebase -i` with a
-`squash` action fires no `commit-msg` hook at all — git's own sequencer passes
+`squash` action fires no `commit-msg` hook at all: git's own sequencer passes
 `--no-verify` to the `git commit` it runs internally. A `post-rewrite` hook is
 given the rewritten commit ids and can read the squashed message, but it runs
 after the rebase has rewritten the commits and cannot stop it; this repository
 installs none. On a branch that goes through a pull request, CI's
 `commitlint.yml` still lints that commit as an ordinary part of the branch. On
-a branch that never becomes a pull request — such as this project's
-`release/*` branches, which are merged locally — a rebase-squashed commit
+a branch that never becomes a pull request (such as this project's
+`release/*` branches, which are merged locally), a rebase-squashed commit
 message is linted by neither the hook nor `commitlint.yml`. Prefer
 `git merge --squash` over `git rebase -i` + `squash` on a branch that will not
 go through a pull request, for exactly this reason.
 
 ## Pull Request Guidelines
 
-1. **One feature per PR** — keep changes focused and reviewable.
+1. **One feature per PR**: keep changes focused and reviewable.
 2. **Run all checks locally** before submitting:
    ```bash
    ruff check src/ tests/ examples/ scripts/
@@ -157,11 +181,11 @@ go through a pull request, for exactly this reason.
    mypy --strict src/
    pytest --cov --cov-fail-under=90
    ```
-3. **Write clear commit messages** — use imperative mood ("Add FTS5 support",
+3. **Write clear commit messages**: use imperative mood ("Add FTS5 support",
    not "Added FTS5 support").
-4. **Update CHANGELOG.md** — add your changes under `[Unreleased]`.
+4. **Update CHANGELOG.md**: add your changes under `[Unreleased]`.
 5. **Update documentation** if your change affects public API or behavior.
-6. **Add docstrings** — Google-style docstrings on all public symbols.
+6. **Add docstrings**: Google-style docstrings on all public symbols.
 
 ## Purity Invariant
 
@@ -174,11 +198,20 @@ Public Engrava artifacts must stay free of internal tier references.
 Before opening a PR, re-read your diff against the three rules above and remove any internal
 reference. Maintainers verify this invariant during review.
 
+## Releases
+
+Before a release is published, the tracked tree, the commit messages, the built wheel and
+sdist and the generated changelog are checked against a maintainer-held denylist, with
+`scripts/check_publish_denylist.py`. The check reads its terms from the `PUBLISH_DENYLIST`
+repository secret (one term per line), so a maintainer sets that secret before the first
+release from a repository. The release workflow fails when the secret is missing; CI on a pull
+request from a fork has no secrets and skips the check with a notice.
+
 ## Code Style
 
 - **Frozen Pydantic models** for all domain objects.
-- **Async-first** — no sync wrappers around async operations.
-- **Parameterized SQL** — never interpolate user input into queries.
+- **Async-first**: no sync wrappers around async operations.
+- **Parameterized SQL**: never interpolate user input into queries.
 - **StrEnum** for all categorical values.
 - **Protocol-based abstractions** at extension boundaries.
 

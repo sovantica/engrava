@@ -9,6 +9,8 @@ handling of malformed input.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
@@ -279,14 +281,14 @@ class TestClusterCohesion:
         assert scaled_pair_score == pytest.approx(unit_pair_score)
         assert scaled_pair_score == pytest.approx(1.0)
 
-    def test_zero_length_vector_contributes_deliberate_zero(self) -> None:
+    def test_zero_length_vector_is_refused_not_scored(self) -> None:
         # A zero vector has no direction, so its cosine with anything is
-        # undefined; the gate deliberately treats that pair's contribution
-        # as 0.0 rather than raising or guessing a value.
+        # undefined; the gate refuses the cluster (a nan score) instead of
+        # scoring the pair 0.0.
         zero = [0.0, 0.0, 0.0]
         nonzero = [1.0, 2.0, 3.0]
-        assert cluster_cohesion_score([zero, nonzero]) == pytest.approx(0.0)
-        assert cluster_cohesion_score([zero, zero]) == pytest.approx(0.0)
+        assert math.isnan(cluster_cohesion_score([zero, nonzero]))
+        assert math.isnan(cluster_cohesion_score([zero, zero]))
 
     def test_already_normalised_vectors_unaffected(self) -> None:
         # For THIS pair, whose squared components happen to sum to exactly
@@ -311,16 +313,20 @@ class TestClusterCohesion:
         # the score by one representable bit relative to the raw dot
         # product. A pytest.approx comparison cannot see a one-ULP
         # difference (its default tolerance is far coarser); exact equality
-        # can, so a future change to the normalisation arithmetic that
-        # widens, removes, or reintroduces this difference is visible here
-        # instead of silently absorbed.
+        # can, so a change to the normalisation arithmetic that adds or alters such
+        # a difference is visible here instead of silently absorbed.
+        #
+        # The cosine divides each vector by its largest component before
+        # the norms: this pair becomes [1, 1] and [1, 0], whose norms are
+        # sqrt(2) and 1, and the score is exactly 1 / sqrt(2), the same bits as
+        # the raw dot product.
         unit_a = [0.7071067811865475, 0.7071067811865475]
         unit_b = [1.0, 0.0]
         raw_dot_product = sum(x * y for x, y in zip(unit_a, unit_b, strict=False))
         assert raw_dot_product == 0.7071067811865475
         score = cluster_cohesion_score([unit_a, unit_b])
-        assert score == 0.7071067811865476
-        assert score != raw_dot_product
+        assert score == 0.7071067811865475
+        assert score == raw_dot_product
 
 
 class TestIsLowCohesion:
@@ -376,36 +382,26 @@ class TestIsLowCohesion:
         assert is_loose is False
         assert score == pytest.approx(1.0)
 
-    def test_nan_paired_with_zero_vector_now_rejects_not_admits(self) -> None:
-        # A member vector containing nan, paired with a member vector whose
-        # own norm is exactly zero, scores 0.0 (0.0 < threshold is True for
-        # any positive threshold, so the cluster is rejected). A raw dot
-        # product would score nan (nan * 0.0 is nan; nan < threshold is
-        # False, so the cluster would be admitted).
+    def test_nan_paired_with_zero_vector_is_refused(self) -> None:
+        # A member vector containing nan is refused, with or without a zero
+        # vector beside it: the score is nan and the cluster is flagged.
         is_loose, score = is_low_cohesion([[float("nan")], [0.0]], cohesion_threshold=0.40)
-        assert score == 0.0
-        assert is_loose is True
-
-    def test_inf_paired_with_zero_vector_now_rejects_not_admits(self) -> None:
-        # Like the nan case above: inf * 0.0 is nan in a raw dot product
-        # (which would admit the cluster); this pair scores 0.0 instead
-        # (rejected).
-        is_loose, score = is_low_cohesion([[float("inf")], [0.0]], cohesion_threshold=0.40)
-        assert score == 0.0
-        assert is_loose is True
-
-    def test_overflowing_antiparallel_pair_now_admits_not_rejects(self) -> None:
-        # The opposite-direction case: an anti-parallel pair whose
-        # magnitudes overflow float64 would score -inf as a raw dot product
-        # (1e200 * -1e200 overflows straight to -inf), which is rejected,
-        # since -inf is below any threshold. Here both norms also overflow
-        # to inf, and -inf / inf is nan, which is neither below nor above any
-        # threshold, so the cluster is admitted instead.
-        import math
-
-        is_loose, score = is_low_cohesion([[1e200], [-1e200]], cohesion_threshold=0.40)
         assert math.isnan(score)
-        assert is_loose is False
+        assert is_loose is True
+
+    def test_inf_paired_with_zero_vector_is_refused(self) -> None:
+        # Like the nan case above: an inf component is refused outright.
+        is_loose, score = is_low_cohesion([[float("inf")], [0.0]], cohesion_threshold=0.40)
+        assert math.isnan(score)
+        assert is_loose is True
+
+    def test_overflowing_antiparallel_pair_scores_minus_one_and_rejects(self) -> None:
+        # An anti-parallel pair whose magnitudes would overflow float64 if
+        # squared scores its true cosine, -1.0, and is rejected: the
+        # vectors are scaled by their largest component before the norms.
+        is_loose, score = is_low_cohesion([[1e200], [-1e200]], cohesion_threshold=0.40)
+        assert score == pytest.approx(-1.0, abs=1e-12)
+        assert is_loose is True
 
     def test_overflowing_orthogonal_pair_stays_rejected(self) -> None:
         # Not every overflowing pair changes: this orthogonal pair's dot

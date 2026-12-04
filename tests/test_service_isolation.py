@@ -5,17 +5,17 @@ Covers:
 - _parse_services YAML parser
 - EngravaManager (multi-service isolation, lazy init, close_all)
 - Export/import JSONL with --re-embed, --skip-embeddings, --service
-- Backward compatibility with single-service mode
+- Single-service mode
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import datetime
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 from pathlib import Path
 
@@ -55,11 +55,14 @@ from engrava.domain.protocols.derived_records import DeriveGates
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
 from engrava.infrastructure import service_manager as service_manager_module
 from engrava.infrastructure.service_manager import EngravaManager
+from engrava.infrastructure.sqlite.contention import ContentionBudget
 from engrava.infrastructure.sqlite.engrava_core import (
     CORE_SCHEMA_HEAD_VERSION,
     _close_quietly,
     _run_cleanup_step_quietly,
 )
+from tests._aiosqlite_worker import stop_worker, wait_for_worker_exit, worker_is_alive
+from tests._async_support import gather_structured
 
 
 def _entry_names(directory: Path) -> list[str]:
@@ -447,6 +450,33 @@ class TestEngravaManager:
             with pytest.raises(FileNotFoundError):
                 await mgr.delete_service("ghost")
 
+    async def test_a_file_prefixed_data_dir_is_a_directory_never_a_uri(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bare-path create connects by an absolute name, never by a ``file:`` URI."""
+        monkeypatch.chdir(tmp_path)
+        async with EngravaManager(data_dir=Path("file:services")) as mgr:
+            await mgr.get_store("alpha")
+        assert (tmp_path / "file:services" / "alpha.db").is_file()
+        assert not (tmp_path / "services").exists()
+
+    async def test_peeking_a_file_prefixed_data_dir_reads_that_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The peek connects by an absolute name: a same-named database elsewhere is not read."""
+        monkeypatch.chdir(tmp_path)
+        for directory, version in (("file:services", 5), ("services", 9)):
+            (tmp_path / directory).mkdir()
+            conn = sqlite3.connect(tmp_path / directory / "alpha.db")
+            try:
+                conn.execute(f"PRAGMA user_version = {version}")
+                conn.commit()
+            finally:
+                conn.close()
+
+        async with EngravaManager(data_dir=Path("file:services")) as mgr:
+            assert await mgr.peek_schema_version("alpha") == 5
+
     async def test_close_all(self, tmp_path: Path) -> None:
         data_dir = tmp_path / "services"
         mgr = EngravaManager(data_dir=data_dir)
@@ -480,7 +510,7 @@ class TestEngravaManager:
             row_a = await cursor_a.fetchone()
             cursor_b = await store_b._db.execute("PRAGMA user_version")
             row_b = await cursor_b.fetchone()
-            assert row_a[0] == row_b[0] == 21
+            assert row_a[0] == row_b[0] == 22
 
     async def test_per_service_fts_independent(self, tmp_path: Path) -> None:
         data_dir = tmp_path / "services"
@@ -622,30 +652,24 @@ class TestEngravaManager:
             # signal to bridge into asyncio, so a short busy-wait is the
             # correct tool here, not an ``asyncio.Event``.
             deadline = time.monotonic() + 2.0
-            while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
 
-            assert not conn._thread.is_alive(), (
+            assert not worker_is_alive(conn), (
                 "aiosqlite's non-daemon connection worker thread survived the "
-                "cancellation -- it will block interpreter shutdown exactly "
-                "like the corrupt-file hang this fix addresses"
+                "cancellation -- it will block interpreter shutdown"
             )
         finally:
             # However the assertion above turns out, never leave a leaked
             # worker thread running past this test. It is not a daemon, so
             # if it survived, it would otherwise block interpreter shutdown,
             # turning "this one test fails" into "the process hangs at exit".
-            if conn._thread.is_alive():
-                stopped = conn.stop()
-                if stopped is not None:
-                    with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(stopped, timeout=5)
-                conn._thread.join(timeout=5)
+            await stop_worker(conn)
 
     async def test_close_all_continues_past_a_cancelled_store_and_reraises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A cancellation while closing one store must not abandon the rest.
+        """A ``CancelledError`` from one store's close does not stop the rest from closing.
 
         ``store.close()`` re-raises a ``CancelledError`` from an in-flight
         cancellation (see its own docstring). A loop that exited early on
@@ -676,19 +700,14 @@ class TestEngravaManager:
             with pytest.raises(asyncio.CancelledError):
                 await mgr.close_all()
 
-            assert not conn_a._thread.is_alive(), "store A's own worker survived its own close"
-            assert not conn_b._thread.is_alive(), (
+            assert await wait_for_worker_exit(conn_a), "store A's own worker survived its own close"
+            assert await wait_for_worker_exit(conn_b), (
                 "store B's worker survived -- close_all() abandoned it after "
                 "store A's close raised a cancellation"
             )
         finally:
             for conn in (conn_a, conn_b):
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
 
     async def test_create_store_failure_survives_a_failing_cleanup_close(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -754,10 +773,10 @@ class TestEngravaManager:
             conn = opened[0]
 
             deadline = time.monotonic() + 2.0
-            while conn._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+            while worker_is_alive(conn) and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
 
-            assert not conn._thread.is_alive(), (
+            assert not worker_is_alive(conn), (
                 "the connection's non-daemon worker thread survived a "
                 "failing cleanup close -- a leaked-worker regression here "
                 "would otherwise be left to interpreter shutdown instead "
@@ -765,12 +784,62 @@ class TestEngravaManager:
             )
         finally:
             for conn in opened:
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
+
+    async def test_create_store_failure_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        The spy in ``test_create_store_failure_survives_a_failing_cleanup_close``
+        above performs the real close and only then raises, so the connection is
+        already released when the failure is reported. This spy raises first and
+        never touches the real close: the original error still propagates, and
+        the connection and its non-daemon worker are still alive afterwards. A
+        failed cleanup close is reported, not papered over by a forced release.
+        """
+        opened: list[aiosqlite.Connection] = []
+        real_connect = service_manager_module.aiosqlite.connect
+
+        async def _spy_connect(*args: object, **kwargs: object) -> aiosqlite.Connection:
+            conn = await real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+            return conn
+
+        monkeypatch.setattr(service_manager_module.aiosqlite, "connect", _spy_connect)
+
+        async def _boom(self: SqliteEngravaCore, *args: object, **kwargs: object) -> None:
+            msg = "original ensure_schema failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _boom)
+
+        mgr = EngravaManager(data_dir=tmp_path / "services")
+        try:
+            with pytest.raises(ValueError, match="original ensure_schema failure"):
+                await mgr.get_store("doomed")
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            # The spy never lets the real close run, so the worker would
+            # otherwise outlive the test and block interpreter shutdown.
+            for conn in opened:
+                await stop_worker(conn)
 
     async def test_peek_schema_version_failure_survives_a_failing_cleanup_close(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -822,6 +891,60 @@ class TestEngravaManager:
             "drops the close call entirely would also let the original "
             "ValueError escape untouched, so that alone is not enough"
         )
+
+    async def test_peek_schema_version_failure_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cleanup close that fails before releasing anything must not win either.
+
+        Mirrors ``test_create_store_failure_survives_a_close_that_never_releases_anything``
+        for ``peek_schema_version``: the read failure propagates and the
+        connection and its worker are still alive, because the failed close
+        was reported and nothing forced a release.
+        """
+        data_dir = tmp_path / "services"
+        async with EngravaManager(data_dir=data_dir) as mgr:
+            await mgr.get_store("peeked")  # creates the db file on disk
+
+        opened: list[aiosqlite.Connection] = []
+        real_connect = service_manager_module.aiosqlite.connect
+
+        async def _spy_connect(*args: object, **kwargs: object) -> aiosqlite.Connection:
+            conn = await real_connect(*args, **kwargs)
+            opened.append(conn)
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+
+            async def _execute_blows_up(*args: object, **kwargs: object) -> None:
+                msg = "original pragma-read failure"
+                raise ValueError(msg)
+
+            conn.execute = _execute_blows_up
+            return conn
+
+        monkeypatch.setattr(service_manager_module.aiosqlite, "connect", _spy_connect)
+
+        try:
+            with pytest.raises(ValueError, match="original pragma-read failure"):
+                await EngravaManager(data_dir=data_dir).peek_schema_version("peeked")
+
+            assert opened, "the connect() spy never observed a connection being opened"
+            for conn in opened:
+                assert conn._connection is not None, (
+                    "the connection was released although the close spy never "
+                    "touched the real close -- a failed close was papered over"
+                )
+                assert worker_is_alive(conn), (
+                    "the worker thread stopped although the close spy raised "
+                    "before releasing anything"
+                )
+        finally:
+            for conn in opened:
+                await stop_worker(conn)
 
     async def test_peek_schema_version_close_failure_on_success_is_not_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -941,11 +1064,18 @@ def _install_construction_spies(
         await real_ensure_schema(self)
 
     async def _configure(
-        self: SqliteEngravaCore, *, backend_name: str, embedding_dimension: int
+        self: SqliteEngravaCore,
+        *,
+        backend_name: str,
+        embedding_dimension: int,
+        budget: ContentionBudget | None = None,
     ) -> None:
         trace.append("configure_vector_backend")
         await real_configure(
-            self, backend_name=backend_name, embedding_dimension=embedding_dimension
+            self,
+            backend_name=backend_name,
+            embedding_dimension=embedding_dimension,
+            budget=budget,
         )
 
     mp.setattr(SqliteEngravaCore, "__init__", _init)
@@ -962,8 +1092,7 @@ class TestEngravaManagerBaseConfig:
     ``SqliteEngravaCore.from_config`` wires one — journal, hygiene policy,
     TTL, hooks, dreaming and ``require_embedding``, none of which a manager
     without ``base_config`` ever configures (see
-    ``TestEngravaManager`` above, whose stores keep behaving exactly as
-    before this feature existed).
+    ``TestEngravaManager`` above, whose stores get none of them).
     """
 
     async def test_base_config_enables_the_journal_through_the_manager(
@@ -1069,16 +1198,23 @@ class TestEngravaManagerBaseConfig:
             real_configure = SqliteEngravaCore._configure_vector_backend
 
             async def _spy_configure(
-                self: SqliteEngravaCore, *, backend_name: str, embedding_dimension: int
+                self: SqliteEngravaCore,
+                *,
+                backend_name: str,
+                embedding_dimension: int,
+                budget: ContentionBudget | None = None,
             ) -> None:
                 configure_calls.append((backend_name, embedding_dimension))
                 await real_configure(
-                    self, backend_name=backend_name, embedding_dimension=embedding_dimension
+                    self,
+                    backend_name=backend_name,
+                    embedding_dimension=embedding_dimension,
+                    budget=budget,
                 )
 
             monkeypatch.setattr(SqliteEngravaCore, "_configure_vector_backend", _spy_configure)
 
-            # The manager's own, legacy constructor knob -- deliberately
+            # The manager's own constructor knob -- deliberately
             # different from base_config.embedding_dimension, so a value
             # reaching _configure_vector_backend proves it came from
             # base_config, not from this (otherwise-ignored) kwarg.
@@ -1270,7 +1406,7 @@ class TestEngravaManagerBaseConfig:
         assert asyncio.run(_open_without_migrating()) == CORE_SCHEMA_HEAD_VERSION - 1
 
         # The CLI's service snapshot path depends on this same migrate=False
-        # behaviour (see service.py's `snapshot` command) and must still work
+        # behaviour (see service.py's `snapshot` command) and must work
         # against this same behind-schema database.
         runner = CliRunner()
         config_path = tmp_path / "snapshot.yaml"
@@ -1301,12 +1437,10 @@ class TestEngravaManagerBaseConfig:
     ) -> None:
         """A manager-built store's construction matches ``from_config``'s own, step for step.
 
-        The one documented difference -- dreaming attached through
-        ``attach_dreaming_extension`` rather than the private attribute
-        write -- is not a difference here any more: ``from_config`` itself
-        now goes through that same seam (see ``_build_configured_store``),
-        so both traces below are expected to be identical, not merely
-        compatible.
+        Dreaming is attached through ``attach_dreaming_extension`` on both
+        paths: ``from_config`` itself goes through that same seam (see
+        ``_build_configured_store``), so both traces below are expected to be
+        identical, not merely compatible.
         """
         data_dir = tmp_path / "services"
         direct_db = tmp_path / "direct.db"
@@ -1445,9 +1579,8 @@ class _FakeConnection:
     cancellation -- no wall-clock sleep needed to land the race. ``may_finish``
     then holds the close from completing until the test says so, which is
     what makes the outcome deterministic rather than sleep-tuned: the
-    cancellation is guaranteed to land strictly before the close resolves,
-    and the close is guaranteed not to resolve on its own before the test
-    permits it.
+    cancellation lands before the close resolves, and the close does not
+    resolve on its own before the test permits it.
     """
 
     def __init__(self) -> None:
@@ -1671,6 +1804,45 @@ class TestAexitPreservesBodyException:
             "ValueError escape untouched, so that alone is not enough"
         )
 
+    async def test_body_exception_survives_a_close_that_never_releases_anything(
+        self, tmp_path: Path
+    ) -> None:
+        """A close that fails before releasing anything must not replace the body's exception.
+
+        The close attempted by ``__aexit__`` here raises before the real close
+        runs. The body's exception still wins, and the connection and its
+        worker are still alive: a failed close is logged, not answered with a
+        forced release.
+        """
+        db_path = tmp_path / "aexit_never_releases.db"
+        conn = await aiosqlite.connect(str(db_path))
+        try:
+            conn.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(conn)
+            store._owns_connection = True
+            await store.ensure_schema()
+
+            async def _close_raises_before_releasing_anything() -> None:
+                msg = "close blew up before releasing anything"
+                raise RuntimeError(msg)
+
+            conn.close = _close_raises_before_releasing_anything
+
+            msg = "original body failure"
+            with pytest.raises(ValueError, match="original body failure"):
+                async with store:
+                    raise ValueError(msg)
+
+            assert conn._connection is not None, (
+                "the connection was released although the close spy never "
+                "touched the real close -- a failed close was papered over"
+            )
+            assert worker_is_alive(conn), (
+                "the worker thread stopped although the close spy raised before releasing anything"
+            )
+        finally:
+            await stop_worker(conn)
+
     async def test_close_failure_on_a_clean_exit_is_not_swallowed(self, tmp_path: Path) -> None:
         """When the body does not raise, a close failure is the only error there is.
 
@@ -1701,7 +1873,7 @@ class TestAexitPreservesBodyException:
 
 
 # ------------------------------------------------------------------
-# Export/Import JSONL (snapshot/restore with new flags)
+# Export/Import JSONL (snapshot/restore with their flags)
 # ------------------------------------------------------------------
 
 
@@ -1762,7 +1934,7 @@ def ms11_populated_db(tmp_path: Path) -> Path:
     return db_path
 
 
-class TestSnapshotNewFormat:
+class TestSnapshotTypeKeyFormat:
     def test_snapshot_includes_metadata_header(
         self,
         ms11_runner: CliRunner,
@@ -1778,7 +1950,7 @@ class TestSnapshotNewFormat:
         lines = out.read_text(encoding="utf-8").strip().splitlines()
         header = json.loads(lines[0])
         assert header["_type"] == "metadata"
-        assert header["schema_version"] == 21
+        assert header["schema_version"] == 22
         assert header["embedding_model_name"] == "all-MiniLM-L12-v2"
         assert header["embedding_dimension"] == 16
 
@@ -1849,12 +2021,12 @@ class TestRestoreWithFlags:
         assert result.exit_code != 0
         assert "mutually exclusive" in result.output
 
-    def test_restore_backward_compat_legacy_format(
+    def test_restore_reads_the_table_key_format(
         self,
         ms11_runner: CliRunner,
         tmp_path: Path,
     ) -> None:
-        """Ensure old-format snapshots ({"table": ...}) still import."""
+        """Snapshots in the {"table": ...} form import."""
         snap = tmp_path / "legacy.jsonl"
         snap.write_text(
             json.dumps(
@@ -1892,7 +2064,7 @@ class TestRestoreWithFlags:
 
         assert asyncio.run(_check()) == 1
 
-    def test_snapshot_restore_roundtrip_new_format(
+    def test_snapshot_restore_roundtrip_in_the_type_key_format(
         self,
         ms11_runner: CliRunner,
         ms11_populated_db: Path,
@@ -2143,7 +2315,8 @@ class TestReEmbedRequiresProvider:
         async def _read_corpus_identity() -> tuple[dict[str, str], set[str], bool]:
             conn = await aiosqlite.connect(str(target_db))
             metadata_cursor = await conn.execute(
-                "SELECT key, value FROM _metadata WHERE key LIKE 'embedding_%'"
+                "SELECT key, value FROM _metadata WHERE key LIKE 'embedding_%' "
+                "AND key != 'embedding_generation'"
             )
             metadata = {str(key): str(value) for key, value in await metadata_cursor.fetchall()}
             owner_cursor = await conn.execute("SELECT DISTINCT owner_type FROM embedding")
@@ -2215,11 +2388,11 @@ class TestReEmbedRequiresProvider:
                 return None
             return _RestoreEmbeddingProvider(config.model or config.provider)
 
-        # A restore into a named service now applies the manager's full
+        # A restore into a named service applies the manager's full
         # configuration wiring, so the provider is resolved inside
         # SqliteEngravaCore._build_configured_store's own deferred import of
-        # engrava.config.resolve_embedding_provider — not through the
-        # manager module's own (now-unused for this path) import of it.
+        # engrava.config.resolve_embedding_provider -- not through the
+        # manager module's own import of it.
         monkeypatch.setattr(
             "engrava.config.resolve_embedding_provider",
             _resolve,
@@ -2368,7 +2541,7 @@ class TestSnapshotServiceGuard:
         # Must NOT have created the ghost DB.
         assert not (data_dir / "ghost.db").exists()
 
-    def test_snapshot_existing_service_still_works(
+    def test_snapshot_existing_service_succeeds(
         self,
         ms11_runner: CliRunner,
         tmp_path: Path,
@@ -2418,7 +2591,7 @@ class TestGetStoreConcurrency:
         data_dir = tmp_path / "concurrent"
         mgr = EngravaManager(data_dir=data_dir)
         try:
-            results = await asyncio.gather(
+            results = await gather_structured(
                 mgr.get_store("alpha"),
                 mgr.get_store("alpha"),
                 mgr.get_store("alpha"),
@@ -2489,9 +2662,9 @@ class TestManagerLifecycleLockOrdering:
         assert db_path.exists(), "the store's schema was written before its connection closed"
 
         deadline = time.monotonic() + 2.0
-        while store._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store._db._thread.is_alive(), (
+        assert not worker_is_alive(store._db), (
             "close_all must close a store whose creation was already in "
             "flight when it started -- otherwise its connection (and its "
             "non-daemon worker thread) outlives shutdown"
@@ -2547,9 +2720,9 @@ class TestManagerLifecycleLockOrdering:
             assert not db_path.with_suffix(suffix).exists()
 
         deadline = time.monotonic() + 2.0
-        while store._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store._db._thread.is_alive(), (
+        assert not worker_is_alive(store._db), (
             "delete_service must close the connection it deletes the file for"
         )
 
@@ -2604,10 +2777,10 @@ class TestManagerLifecycleLockOrdering:
         assert (data_dir / "second.db").exists()
 
         deadline = time.monotonic() + 2.0
-        while store_first._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store_first._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store_first._db._thread.is_alive(), "close_all must still close the first store"
-        assert store_second._db._thread.is_alive(), (
+        assert not worker_is_alive(store_first._db), "close_all must still close the first store"
+        assert worker_is_alive(store_second._db), (
             "the concurrently created second store must survive this close_all call"
         )
 
@@ -2622,9 +2795,9 @@ class TestManagerLifecycleLockOrdering:
         # -- and wait for the thread to actually exit before returning.
         await mgr.close_all()
         deadline = time.monotonic() + 2.0
-        while store_second._db._thread.is_alive() and time.monotonic() < deadline:  # noqa: ASYNC110
+        while worker_is_alive(store_second._db) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-        assert not store_second._db._thread.is_alive(), (
+        assert not worker_is_alive(store_second._db), (
             "the second store's connection must not outlive this test"
         )
 
@@ -2919,7 +3092,7 @@ class TestConfigObjectsMustBeExactlyTheirClass:
 
     Each is a public entry point, so each requires the exact class at its own
     boundary rather than assuming the other did. Subclassing a configuration is
-    refused at the class now, so what still has to be caught here is a
+    refused at the class, so what has to be caught here is a
     ``__class__`` reassigned to a look-alike that was never a subclass, and
     anything that was never a configuration at all.
     """

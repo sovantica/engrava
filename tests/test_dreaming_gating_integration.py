@@ -10,9 +10,8 @@ membership) just permissive enough to reach the gating loop, so a test
 that asserts "no REFLECTION created" really does pin the gate's
 decision rather than some upstream filter.
 
-Backward-compat: flipping ``cluster_quality_gating_enabled=False``
-must restore the pre-gating behaviour — clusters that the gates would
-reject still produce a REFLECTION.
+Flipping ``cluster_quality_gating_enabled=False`` turns the gates off: the persona-only
+cluster that the gates otherwise reject then produces a REFLECTION.
 """
 
 from __future__ import annotations
@@ -108,10 +107,10 @@ async def _persist_cluster(
 async def store(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
     """Fresh in-file store (avoids :memory: WAL conflicts under aiosqlite)."""
     conn = await aiosqlite.connect(str(tmp_path / "gating.db"))
-    conn.row_factory = aiosqlite.Row
-    s = SqliteEngravaCore(conn)
-    await s.ensure_schema()
     try:
+        conn.row_factory = aiosqlite.Row
+        s = SqliteEngravaCore(conn)
+        await s.ensure_schema()
         yield s
     finally:
         await conn.close()
@@ -364,6 +363,126 @@ class TestPerGateCategoricalRejection:
 
 
 # ---------------------------------------------------------------------------
+# Each cluster-quality threshold is read from the configuration
+# ---------------------------------------------------------------------------
+
+
+class TestThresholdsAreReadFromTheConfig:
+    """Each ``cluster_quality_*`` threshold changes its gate's decision.
+
+    Every cluster sits between the default and the configured value, so a gate that keeps the
+    default (or a constant) decides the other way and the test fails. A cluster that already has
+    its REFLECTION is skipped as a repeat, whatever the thresholds say, so the configuration that
+    rejects always runs first.
+    """
+
+    async def _created(
+        self, store: SqliteEngravaCore, cluster: frozenset[str], **gates: object
+    ) -> int:
+        ext = DreamingExtension(config=_cfg(_gates(**gates)))
+        return await ext._create_reflections(store, [cluster], current_cycle=10)
+
+    async def test_persona_threshold(self, store: SqliteEngravaCore) -> None:
+        # Two persona-looking members and one conversational one: ratio 2/3, under the default 0.75.
+        members = [
+            _obs(
+                "p-a",
+                "Alex Martinez is a graphic design student.",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "p-b",
+                "Alex was born in 1974 and is an industrial designer.",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "p-c",
+                "[USER] I practised violin pieces in the morning",
+                metadata={"source": {"is_self": False}},
+            ),
+        ]
+        cluster = await _persist_cluster(store, members)
+
+        assert await self._created(store, cluster, cluster_quality_persona_threshold=0.5) == 0
+        assert await self._created(store, cluster) == 1
+
+    async def test_cohesion_threshold(self, store: SqliteEngravaCore) -> None:
+        # Mean pairwise cosine 0.5: above the default 0.40, below a configured 0.6.
+        member_a = _obs(
+            "c-a",
+            "[USER] morning violin practice with new etudes",
+            metadata={"source": {"is_self": False}},
+        )
+        member_b = _obs(
+            "c-b",
+            "[USER] evening violin recital rehearsal pieces",
+            metadata={"source": {"is_self": False}},
+        )
+        await store.create_thought(member_a)
+        await store.create_thought(member_b)
+        await store.store_embedding("c-a", [1.0, 0.0, 0.0, 0.0], model_name="test")
+        await store.store_embedding("c-b", [0.5, 0.8660254, 0.0, 0.0], model_name="test")
+        cluster = frozenset({"c-a", "c-b"})
+
+        assert await self._created(store, cluster, cluster_quality_cohesion_threshold=0.6) == 0
+        assert await self._created(store, cluster) == 1
+
+    async def test_external_homogeneity_threshold(self, store: SqliteEngravaCore) -> None:
+        # External fraction 2/3: under the default 0.95, over a configured 0.5.
+        members = [
+            _obs(
+                "e-1",
+                "[USER] violin etudes practiced today",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "e-2",
+                "[USER] morning scales with metronome",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "e-3",
+                "[USER] evening repertoire session",
+                metadata={"source": {"is_self": True}},
+            ),
+        ]
+        cluster = await _persist_cluster(store, members)
+
+        assert await self._created(store, cluster) == 0
+        assert (
+            await self._created(store, cluster, cluster_quality_external_homogeneity_threshold=0.5)
+            == 1
+        )
+
+    async def test_named_entity_consistency_threshold(self, store: SqliteEngravaCore) -> None:
+        # The three members' entities are disjoint, so only the anchor member counts: ratio 1/3,
+        # under the default 0.60 and over a configured 0.3.
+        members = [
+            _obs(
+                "n-1",
+                "[USER] Alice visited Paris museums last weekend",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "n-2",
+                "[USER] Bob practised judo at Tokyo dojo evenings",
+                metadata={"source": {"is_self": False}},
+            ),
+            _obs(
+                "n-3",
+                "[USER] Carol gardened tulips in Amsterdam every Sunday",
+                metadata={"source": {"is_self": False}},
+            ),
+        ]
+        cluster = await _persist_cluster(store, members)
+
+        assert await self._created(store, cluster) == 0
+        assert (
+            await self._created(store, cluster, cluster_quality_ne_consistency_threshold=0.3) == 1
+        )
+
+
+# ---------------------------------------------------------------------------
 # Safe-fallback — legacy data without metadata.source passes
 # ---------------------------------------------------------------------------
 
@@ -416,12 +535,12 @@ class TestSafeFallback:
 
 
 # ---------------------------------------------------------------------------
-# Backward compatibility — disabling the gates restores legacy behaviour
+# Disabling the gates lets a cluster they would reject through
 # ---------------------------------------------------------------------------
 
 
-class TestBackwardCompat:
-    """``cluster_quality_gating_enabled=False`` reverts to pre-gating behaviour."""
+class TestGatesDisabled:
+    """``cluster_quality_gating_enabled=False`` switches the gates off."""
 
     async def test_disabling_gates_allows_rejected_cluster_through(
         self,

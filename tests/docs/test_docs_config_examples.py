@@ -106,7 +106,7 @@ def _all_yaml_blocks() -> list[CodeBlock]:
 _ALL_YAML_BLOCKS = _all_yaml_blocks()
 
 # YAML blocks this module cannot check, each with a reason from the closed
-# ExemptionReason vocabulary. The two entries today each show the same
+# ExemptionReason vocabulary. The two entries each show the same
 # top-level key twice to illustrate alternate forms -- a real duplicate key
 # by construction, so the duplicate-key check reports it, and checking the
 # whole block as one document can never validate either form on its own.
@@ -489,7 +489,7 @@ def test_documented_config_keys_exist_on_the_real_classes(block: CodeBlock) -> N
 
 # ---------------------------------------------------------------------------
 # Failability + controls (direct unit checks of the checker logic itself,
-# using the exact mutation text from the finding)
+# using the exact mutation text)
 # ---------------------------------------------------------------------------
 
 
@@ -508,7 +508,7 @@ def test_checker_rejects_an_unknown_top_level_key() -> None:
 
 
 def test_checker_rejects_the_full_verbatim_mutation() -> None:
-    """The finding's exact appended snippet is rejected by the real loader.
+    """The full appended snippet is rejected by the real loader.
 
     `load_config` fails fast: the top-level key check runs before any
     section's own parser, so `turbo` (an unknown top-level key) is what
