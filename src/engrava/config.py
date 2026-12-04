@@ -9,8 +9,10 @@ Usage::
         thought = await store.get_thought("abc")
 
 The manual constructor ``SqliteEngravaCore(db, hooks=...)`` is **not**
-affected — callers who manage their own connections continue to work
-without changes.
+affected: the caller manages its own connection. A connection handed to the store
+must not be used by another task while a store call is in flight, because the store
+commits and rolls back on that connection; give each concurrent task its own store, or
+share one store.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import importlib
 import logging
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, final
@@ -70,8 +73,10 @@ from engrava.config_validation import (
 from engrava.config_validation import (
     require_unit_float as _require_unit_float,
 )
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.derived_records import DeriveGates
 from engrava.domain.protocols.hooks import DefaultEngravaHooks
+from engrava.infrastructure.exception_text import _exception_text, _type_name
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -81,6 +86,41 @@ if TYPE_CHECKING:
     from engrava.domain.protocols.hooks import EngravaHooksProtocol
 
 logger = logging.getLogger(__name__)
+
+
+def _require_nonneg_weight(weight: object, label: str) -> float:
+    """Return a signal weight as a finite float ``>= 0``, naming a negative one.
+
+    The shared non-negative check says which field was refused; for a signal
+    weight the refused value is the useful half of the diagnostic, so a finite
+    negative number is named in the message as well. Any other refusal (a
+    ``bool``, a non-number, ``NaN``, an infinity) keeps the shared message,
+    which carries no caller-derived text.
+
+    Args:
+        weight: Candidate weight.
+        label: Fully-qualified field label, naming the signal.
+
+    Returns:
+        The validated weight, as ``_require_nonneg_float`` returns it.
+
+    Raises:
+        ConfigError: When ``weight`` is not a finite number ``>= 0``.
+
+    """
+    try:
+        return _require_nonneg_float(weight, label)
+    except ConfigError:
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            raise
+        # The built-in conversions read the real number, never a subclass's own
+        # ``__repr__`` or comparison.
+        exact = int.__int__(weight) if isinstance(weight, int) else float.__float__(weight)
+        if not _is_finite(exact):
+            raise
+        msg = f"'{label}' must be a non-negative number, got {exact!r}"
+        raise ConfigError(msg) from None
+
 
 _DEFAULT_DREAMING_SIGNALS: dict[str, float] = {
     "recency": 0.25,
@@ -98,7 +138,14 @@ signal — one whose data source recorded no value at all for any candidate this
 run, not merely a uniform one — is dropped from the denominator), so the
 configured map is a set of relative priorities, not a probability distribution.
 In particular ``action_outcome`` is inactive in an action-free store, so the
-remaining five renormalise exactly as before this signal existed.
+remaining five are renormalised among themselves.
+"""
+
+_DEFAULT_DREAMING_IMPLEMENTATION = "engrava.extensions.dreaming.DreamingExtension"
+"""Dotted path of the shipped dreaming implementation.
+
+A declared default, not an import: the store resolves it at creation, so this
+module carries the path as data and never imports the extension it configures.
 """
 
 _DEFAULT_HYGIENE_SIGNALS: dict[str, float] = {
@@ -158,9 +205,7 @@ class DreamingGates:
             the same cycle whenever the ASSOCIATED edge graph is empty.
             This lets dreaming form clusters (and therefore REFLECTIONs) on a
             fresh or sparse graph, before any dream edges exist. Defaults to
-            ``False`` so the shipped ``"lpa"`` behaviour is unchanged — the
-            fallback is strictly opt-in and never alters cluster output when
-            edges are present.
+            ``False``: the fallback is disabled by default.
         cluster_allowed_types: Thought types eligible to enter the
             agglomerative clustering candidate pool. Defaults to
             ``("OBSERVATION",)`` so REFLECTIONs created in earlier
@@ -180,12 +225,8 @@ class DreamingGates:
             single cluster before a REFLECTION is created from it.
             Clusters exceeding this limit are rejected entirely — their
             member thoughts remain as ungrouped OBSERVATIONs with no
-            REFLECTION above them. This prevents single-link chaining
-            pathology where one monstrous cluster (e.g. 5 000+ sources)
-            forms and produces an overly generic REFLECTION centroid
-            that floods retrieval results.
-            Defaults to ``200`` — rejects only extreme outliers while
-            leaving typical healthy clusters (2-50 members) intact.
+            REFLECTION above them.
+            Defaults to ``200``.
             Set to ``None`` to disable the guard entirely.
         cluster_quality_gating_enabled: Master switch for the
             content-quality gates that run after the size guard and
@@ -193,9 +234,8 @@ class DreamingGates:
             the dreaming consolidation loop calls every gate from
             ``engrava.extensions.dreaming_cluster_quality`` on each
             resolved cluster and skips the cluster when any gate fails.
-            Flip to ``False`` to recover the pre-gating behaviour for
-            ablation testing — every cluster surviving the size guard
-            then becomes a REFLECTION as before.
+            Flip to ``False`` to switch every gate off for ablation
+            testing.
         cluster_quality_persona_threshold: Persona-only-cluster
             threshold passed to ``is_persona_only_cluster``.  A cluster
             is flagged when the fraction of members detected as
@@ -204,18 +244,16 @@ class DreamingGates:
         cluster_quality_cohesion_threshold: Cohesion threshold passed
             to ``is_low_cohesion``.  A cluster is flagged when the
             mean pairwise cosine of its member embeddings is strictly
-            below this value; defaults to ``0.40`` (calibrated on
-            sentence-transformer embeddings whose member cosines
-            cluster around 0.3-0.7). The cosine is computed as
-            ``dot / (||a|| * ||b||)``, which removes that formula's old
-            magnitude sensitivity in the common case but is not an exact
-            transform in floating-point arithmetic, and changes which
-            side of this threshold several non-finite and overflowing
-            input shapes land on (in both directions) relative to the
-            pre-0.7 raw dot product — see ``cluster_cohesion_score`` in
-            ``engrava.extensions.dreaming_cluster_quality`` for the
-            executed cases and the 0.6 -> 0.7 upgrade note for what to
-            check if this threshold was tuned before that change.
+            below this value; defaults to ``0.40``. The cosine is computed as
+            ``dot / (||a|| * ||b||)`` on vectors scaled by their largest
+            absolute component, so finite input of any magnitude gives
+            its true cosine. A cluster whose embeddings have a
+            non-finite component, a zero vector or more than one width
+            cannot be measured and is flagged whatever this value is;
+            see ``cluster_cohesion_score`` in
+            ``engrava.extensions.dreaming_cluster_quality``. The 0.6 -> 0.7
+            upgrade note says what to check if this threshold was tuned
+            under 0.6.
         cluster_quality_external_homogeneity_threshold: External-source
             homogeneity threshold passed to
             ``is_external_source_homogeneous``.  A cluster is flagged
@@ -318,8 +356,8 @@ class DreamingGates:
     def _validate_max_cluster_size(self) -> None:
         """Validate ``max_cluster_size`` is ``None`` or an integer ``>= 2``.
 
-        Split out of :meth:`__post_init__` to keep its branch count within the
-        linter budget.
+        Called from :meth:`__post_init__`; kept separate so that method's
+        branch count stays within the linter budget.
 
         Raises:
             ConfigError: When the value is a ``bool`` or a non-``None`` value that
@@ -427,14 +465,15 @@ class DreamingConfig:
         signals: Mapping of signal name to weight. Relative priorities, not
             a probability distribution — the scoring path renormalises over
             the signals active for each run, so the map need not sum to 1.0
-            (the shipped defaults sum to 1.15).
+            (the shipped defaults sum to 1.15). Each weight must be a finite
+            number ``>= 0``; a negative weight raises ``ConfigError``.
         gates: Gate thresholds for candidate filtering.
         candidates_limit: Maximum thoughts per consolidation pass.
         edges: Configuration for dream-created edges.
         clustering_backend: Similarity-computation backend for
             ``_agglomerative_clusters``. ``"numpy"`` (default) uses
-            vectorised matmul for ~1000x speedup over the pure-Python
-            loop. ``"python"`` falls back to the legacy
+            vectorised matmul instead of the pure-Python
+            loop. ``"python"`` falls back to that
             O(N^2) loop -- useful as a debugging escape hatch if a
             numerical discrepancy is ever suspected.
         top_keyphrases_count: Number of TF-IDF + n-gram phrases to
@@ -457,22 +496,15 @@ class DreamingConfig:
             budget that the downstream consumers count on.  Raise to
             embed more semantic surface; lower to shrink the trace
             footprint on very dense corpora.
-        max_p1_fraction: Maximum fraction of total corpus thoughts
-            allowed at priority ``P1`` at any point after a
-            consolidation run.  Defaults to ``0.05`` (5 %).
+        max_p1_fraction: Per-partition promotion budget: before its
+            promotion phase, a consolidation run reads the partition's
+            size and ``P1`` count once and may promote up to
+            ``max(1, int(thoughts_in_partition * max_p1_fraction))`` minus
+            that count, or none if that is negative.  Existing ``P1``
+            thoughts are never demoted, so it does not bound the ``P1``
+            population.  Defaults to ``0.05`` (5 %).
 
-            Empirical motivation: a store with dreaming enabled
-            accumulated 29.9 % P1 thoughts, giving
-            those thoughts a systematic 67 % ranking boost over P2
-            entries in hybrid-search fusion — even though the majority
-            were structural REFLECTION thoughts whose content did not
-            warrant high priority.  Capping at 5 % prevents this bias
-            while still allowing a meaningful set of genuinely
-            high-signal observations to be surfaced by the ranking
-            layer.
-
-            Set to ``1.0`` to disable the cap entirely (legacy
-            behaviour).
+            Set to ``1.0`` to disable the cap entirely.
         promote_targets: Which thought types are eligible for priority
             promotion during a consolidation run.
 
@@ -486,11 +518,8 @@ class DreamingConfig:
         reflection_default_priority: Priority assigned to newly-created
             ``REFLECTION`` thoughts.  Defaults to ``"P2"``.
 
-            Earlier REFLECTION thoughts were created with
-            the highest priority of their cluster members (effectively
-            ``P1`` in most stores).  The new default ``P2`` removes the
-            automatic ranking bias; reflections that prove valuable can
-            still be promoted via the normal promotion pipeline when
+            Reflections that prove valuable can still be
+            promoted via the normal promotion pipeline when
             ``promote_targets`` includes ``"REFL_ONLY"`` or ``"ALL"``.
         eligible_perspectives: When set, only thoughts whose
             ``metadata["perspective"]`` falls in this frozenset are
@@ -498,19 +527,17 @@ class DreamingConfig:
             restricted to the self-anchored enum ``"percept"``,
             ``"utterance"`` and ``"thought"``.  ``None`` (default)
             disables the filter — every thought passes regardless of
-            its perspective annotation, preserving backward
-            compatibility with stores written before the metadata
-            schema landed.  Thoughts that simply omit the
-            ``perspective`` key are always eligible (legacy callers
-            without structured attributes).
+            its perspective annotation.  Thoughts that simply omit the
+            ``perspective`` key are always eligible, so this axis never
+            filters out a store whose thoughts carry no structured attributes.
         self_filter_mode: Restricts eligibility based on whether the
             thought was emitted by the agent itself.  ``"any"``
             (default) applies no filter; ``"self_only"`` keeps only
             thoughts whose ``metadata["source"]["is_self"]`` is
             ``True``; ``"external_only"`` keeps only thoughts whose
             ``is_self`` is ``False``.  Thoughts without an
-            ``is_self`` annotation remain eligible (legacy
-            backward-compat — caller did not classify).
+            ``is_self`` annotation remain eligible (the caller did not
+            classify them).
         min_source_confidence: Minimum acceptable value of
             ``metadata["source"]["confidence"]`` for a thought to be
             eligible.  Confidence is ranked ``"low" < "medium" <
@@ -556,12 +583,12 @@ class DreamingConfig:
             filter, so any content type not in
             ``excluded_content_types`` is accepted.
 
-            Backward-compatibility caveat: thoughts that omit
+            Caveat: thoughts that omit
             ``content_type`` entirely remain eligible regardless of
             this list, matching the missing-key semantics documented
-            for the other filter axes — legacy stores without
-            structured attributes must not be punished by new
-            filters.  Use ``excluded_content_types`` to keep
+            for the other filter axes, so a store without
+            structured attributes is not filtered away by this list.
+            Use ``excluded_content_types`` to keep
             specific bad shapes out; if you also need to require an
             explicit ``content_type`` annotation, supply it at ingest
             time rather than expecting this filter to fail-close on
@@ -581,6 +608,13 @@ class DreamingConfig:
             Access counts are high-volume regenerable telemetry — they are
             **not** written to the hash-chain journal, and a crash before a
             flush undercounts (acceptable; it self-heals as access continues).
+        implementation: Dotted path (``"package.module.Name"``) of the class
+            or factory that builds the consolidator.  The store imports it at
+            creation, calls it with this ``DreamingConfig`` and requires the
+            result to satisfy ``DreamingConsolidatorProtocol``; any failure is
+            a ``ConfigError`` naming the path.  The default is the shipped
+            ``DreamingExtension``.  Only resolved when ``enabled`` is
+            ``True``.
 
     Examples:
         >>> cfg = DreamingConfig(enabled=True, promote_threshold=0.6)
@@ -614,6 +648,7 @@ class DreamingConfig:
     boilerplate_min_corpus_size: int = 5
     boilerplate_min_keyphrases_per_refl: int = 1
     access_tracking_enabled: bool = True
+    implementation: str = _DEFAULT_DREAMING_IMPLEMENTATION
 
     def __post_init__(self) -> None:
         """Validate every field invariant on construction.
@@ -688,6 +723,9 @@ class DreamingConfig:
             "DreamingConfig.boilerplate_min_keyphrases_per_refl",
         )
         _require_bool(self.access_tracking_enabled, "DreamingConfig.access_tracking_enabled")
+        if not isinstance(self.implementation, str):
+            msg = "DreamingConfig.implementation must be a string"
+            raise ConfigError(msg)
 
     def _validate_signals(self) -> None:
         """Validate ``signals`` keys/weights and warn on an implausible weight sum.
@@ -701,8 +739,9 @@ class DreamingConfig:
 
         Raises:
             ConfigError: When ``signals`` is not a mapping, a signal name is not a
-                string, or a weight is not a real number (a ``bool`` is rejected
-                explicitly).
+                string, or a weight is not a finite real number ``>= 0`` (a
+                ``bool`` is rejected explicitly, and the message names the signal
+                and, for a negative number, its value).
 
         """
         signals = _require_mapping(self.signals, "DreamingConfig.signals")
@@ -710,7 +749,7 @@ class DreamingConfig:
             if not isinstance(name, str):
                 msg = f"DreamingConfig.signals keys must be strings, got {type(name).__name__}"
                 raise ConfigError(msg)
-            _require_finite_number(weight, f"DreamingConfig.signals[{name!r}]")
+            _require_nonneg_weight(weight, f"DreamingConfig.signals[{name!r}]")
         # Each weight is finite, but their sum can still overflow to +/-inf (e.g.
         # two ~1e308 weights). A non-finite total would silently zero every
         # normalised weight in the scorer, so reject it here rather than degrade.
@@ -813,7 +852,8 @@ class DreamingConfig:
 class HygienePolicyConfig:
     """Configuration for the deterministic Memory Hygiene forgetting loop.
 
-    Memory Hygiene is the subtractive counterpart to dreaming consolidation: a
+    Memory Hygiene is **experimental**: it has not yet passed a benchmark showing
+    it does not reduce recall, so enable it on data you can restore. It is a
     deterministic, no-LLM, **opt-in** pass that archives cold/low-value thoughts
     (and, separately opt-in, garbage-collects them after a restore window). It
     reuses the dreaming signal library to compute a per-thought *keep-score*,
@@ -822,7 +862,7 @@ class HygienePolicyConfig:
     thought is protected.
 
     The whole capability is **default-OFF** (``enabled=False``): a store that
-    never enables it behaves exactly as before on every read/write path. The
+    never enables it runs no hygiene step on any read or write path. The
     default action is a **reversible archive**; physical deletion (GC) is a
     second, independently opted-in stage (``auto_gc_enabled``) gated behind a
     restore window.
@@ -852,6 +892,8 @@ class HygienePolicyConfig:
             (``recency 0.30, frequency 0.25, confirmation 0.20, confidence 0.15,
             staleness 0.10``). The keep-score renormalises over the signals
             *active* for a run, so a partial override merges onto the defaults.
+            Each weight must be a finite number ``>= 0``; a negative weight
+            raises ``ConfigError``.
         check_every_n_cycles: Cadence gate for the *convenience* invocation from
             ``consolidate()`` — the pass runs there only when
             ``current_cycle % check_every_n_cycles == 0``. An explicit
@@ -888,8 +930,7 @@ class HygienePolicyConfig:
             order — from archiving its earliest-ingested rows. Default
             ``604800`` (7 days), mirroring the wall-clock-seconds convention of
             ``SearchConfig.recency_now_half_life_seconds``. ``0`` disables the
-            gate (fully backward-compatible with pre-gate behaviour). Must be
-            ``>= 0``.
+            gate. Must be ``>= 0``.
         gc_restore_window_seconds: The wall-clock restore window, in seconds,
             before the irreversible GC stage may delete a hygiene-archived
             thought — required **in addition to** ``gc_min_archive_age_cycles``.
@@ -901,8 +942,7 @@ class HygienePolicyConfig:
             while this window is active (fail closed). Default ``2592000``
             (30 days), the wall-clock-seconds convention of
             ``min_inactivity_age_seconds`` above. ``0`` disables the wall-clock
-            window (cycle-only, fully backward-compatible with pre-window
-            behaviour). Must be ``>= 0``.
+            window (cycle-only). Must be ``>= 0``.
 
     Examples:
         >>> cfg = HygienePolicyConfig(enabled=True, eviction_threshold=0.15)
@@ -972,15 +1012,16 @@ class HygienePolicyConfig:
     def _validate_collections(self) -> None:
         """Validate the ``protected_priorities`` and ``signal_weights`` entries.
 
-        Split out of :meth:`__post_init__` to keep each method's branch count
-        within the linter's complexity budget while preserving the same
-        direct-construction guards the YAML loader also applies.
+        Called from :meth:`__post_init__`, which stays within the linter's
+        complexity budget this way; applies the same direct-construction
+        guards the YAML loader also applies.
 
         Raises:
             ConfigError: When ``protected_priorities`` is a bare string / holds a
                 non-string entry, or ``signal_weights`` is not a mapping / a key is
-                not a string / a value is not numeric (a ``bool`` weight is rejected
-                explicitly).
+                not a string / a value is not a finite number ``>= 0`` (a ``bool``
+                weight is rejected explicitly, and the message names the signal
+                and, for a negative number, its value).
 
         """
         # The decoded tuple replaces the field. ``protected_priorities`` is the
@@ -1004,7 +1045,7 @@ class HygienePolicyConfig:
             if not isinstance(name, str):
                 msg = "HygienePolicyConfig.signal_weights keys must be strings"
                 raise ConfigError(msg)
-            _require_finite_number(weight, f"HygienePolicyConfig.signal_weights[{name!r}]")
+            _require_nonneg_weight(weight, f"HygienePolicyConfig.signal_weights[{name!r}]")
         # Each weight is finite, but their sum can still overflow to +/-inf; a
         # non-finite total would silently zero every normalised keep-score weight,
         # so reject it here rather than degrade the hygiene pass.
@@ -1036,10 +1077,12 @@ class EmbeddingConfig:
             or ``None`` for no built-in provider.
         model: Model name passed to the provider constructor.
         auto_embed: Automatically embed on ``create_thought``/``update_thought``.
+            Governs writes only: with a provider configured and ``auto_embed``
+            off, a non-blank search query is still sent to the provider whenever
+            the vector weight is above 0 and no query vector is supplied.
         require_embedding: When ``False`` (default), an auto-embed provider
             failure logs a ``WARNING`` naming the thought and re-raises the
-            provider's own exception — byte-identical to the pre-existing
-            behaviour. When ``True``, that failure is normalised into a typed
+            provider's own exception. When ``True``, that failure is normalised into a typed
             :class:`~engrava.domain.exceptions.EmbeddingGenerationError`, the
             explicit fail-fast an operator opts into. What happens to the
             thought row is two independent questions. If the call does
@@ -1152,8 +1195,12 @@ class SearchConfig:
     the ``search_hybrid()`` call.
 
     Attributes:
-        default_fts_weight: Default FTS5 score weight.
-        default_vector_weight: Default vector similarity weight.
+        default_fts_weight: Default FTS5 score weight. ``0.0`` skips the FTS
+            arm entirely (``search_fts`` is not called), not merely its score.
+        default_vector_weight: Default vector similarity weight. ``0.0``
+            skips the vector arm entirely: the query is not embedded, an
+            explicit ``query_vector`` is neither read nor checked, and
+            ``search_similar`` is not called.
         default_recency_weight: Default recency signal weight.
         default_priority_weight: Default priority signal weight.
         default_graph_weight: Default graph-neighbour signal weight.
@@ -1197,8 +1244,12 @@ class SearchConfig:
             are applied, if the number of REFLECTIONs in the top-K window
             exceeds ``top_k * reflection_topk_cap``, the lowest-scoring
             excess REFLECTIONs are evicted and replaced by the highest-
-            scoring off-list non-REFLECTION candidates. Set to ``1.0`` to
-            disable the cap. Defaults to ``0.3``.
+            scoring off-list non-REFLECTION candidates. A cap above ``0.0``
+            always leaves at least one slot, so the best-matching REFLECTION
+            survives a small ``top_k``; ``0.0`` leaves none. Among
+            REFLECTIONs with equal scores the worst-placed is evicted first, so
+            the best-placed of a tie that straddles the cap survive. Set to
+            ``1.0`` to disable the cap. Defaults to ``0.3``.
         collapse_pool_factor: Bounded multiplier applied to each arm's
             candidate budget (``fts_top_k`` / ``vector_top_k``) **only when**
             a ``collapse_key`` is passed to ``search_hybrid()`` / ``recall()``.
@@ -1209,18 +1260,23 @@ class SearchConfig:
             small, bounded factor gives collapse a deeper pool to backfill
             distinct units from — never an unbounded over-fetch. Has no effect
             on the ``collapse_key=None`` path. Must be ``>= 1``. Defaults
-            to ``4``.
+            to ``4``. On the sqlite-vec backend this widening and
+            ``vec0_overfetch_factor`` are two widenings of one pull: the pull
+            is the larger of the two, never their product.
         vec0_overfetch_factor: Bounded multiplier applied to ``top_k`` when the
             sqlite-vec (``vec0``) vector backend serves ``search_similar()``.
             ``vec0`` applies its ``k``/``LIMIT`` before expired thoughts and
             retired REFLECTIONs can be filtered out, so fetching exactly
             ``top_k`` would under-fill whenever nearby neighbours are non-live.
-            The arm over-fetches ``top_k * vec0_overfetch_factor`` (capped by an
-            absolute internal bound), applies the live-row filter, then trims to
-            ``top_k`` — giving the filter a deeper pool to survive from. This is
-            best-effort: an extreme store where nearly all nearest neighbours are
-            non-live can still under-fill. No effect on the numpy backend, which
-            filters eligibility before top-k. Must be ``>= 1``. Defaults to ``4``.
+            The arm fetches a window of the larger of ``top_k`` and the pool
+            before any collapse widening times this factor (the second capped
+            by an absolute internal bound), applies the live-row filter, then
+            trims to ``top_k``, giving the filter a deeper window to survive
+            from. When that window was full and fewer than ``top_k`` live rows
+            remain, the exact NumPy arm answers instead, at the cost of one
+            scan; a window larger than the ``k`` sqlite-vec accepts is answered
+            the same way. No effect on the numpy backend, which filters
+            eligibility before top-k. Must be ``>= 1``. Defaults to ``4``.
 
     Examples:
         >>> cfg = SearchConfig()
@@ -1447,8 +1503,8 @@ class ServicesConfig:
 class JournalConfig:
     """Configuration for the hash-chain audit journal.
 
-    When ``enabled`` is ``True``, every mutation (INSERT/UPDATE/DELETE)
-    on thoughts and edges is recorded as a hash-linked journal entry.
+    When ``enabled`` is ``True``, thought and edge mutations
+    (INSERT/UPDATE/DELETE) are recorded as hash-linked journal entries.
     When ``False`` (default), the journal table exists but is never
     written to — zero runtime overhead.
 
@@ -1459,9 +1515,8 @@ class JournalConfig:
             chain after the schema is ensured and raises
             ``JournalIntegrityError`` if it does not verify. Independent of
             ``enabled`` — a chain recorded in an earlier session is still
-            checked. Default ``False`` (the open path is unchanged, so the
-            walk cost — which grows with the journal size — is never paid
-            unless opted in).
+            checked. Default ``False``: the walk cost, which grows with
+            the journal size, is never paid unless opted in.
 
     Examples:
         >>> cfg = JournalConfig(enabled=True)
@@ -1588,7 +1643,7 @@ class IngestConfig:
         This config object is **declared by the caller layer**.
         ``engrava`` core itself has no ingest pipeline that reads this
         field — ``SqliteEngravaCore.create_thought`` always defaults to
-        ``deduplicate=False`` so existing callers keep their behaviour.
+        ``deduplicate=False``.
         Ingest-side code that constructs ``CoreThoughtRecord`` instances
         (benchmark adapters, bulk import scripts, downstream products)
         is responsible for reading ``config.ingest.deduplication_enabled``
@@ -1601,11 +1656,9 @@ class IngestConfig:
             ``SqliteEngravaCore.create_thought`` so that thoughts with
             identical SHA-256 ``content_hash`` collapse into a single
             record with bumped ``confirmation_count`` instead of
-            producing duplicates.  Defaults to ``True`` because
-            empirical AMB-PersonaMem benchmarks showed ~38.5% duplicate
-            observation thoughts in real ingest traffic; the
-            persistence-layer flag stays ``False`` by default for
-            Liskov stability, but the recommended config posture is on.
+            producing duplicates.  Defaults to ``True``; the
+            persistence-layer flag stays ``False`` by default, but the
+            recommended config posture is on.
             Set to ``False`` only for use cases where repeated identical
             content is itself meaningful and ``confirmation_count``
             semantics are not acceptable.
@@ -1639,7 +1692,11 @@ class EngravaConfig:
     """Parsed configuration for ``SqliteEngravaCore``.
 
     Attributes:
-        database_path: Path to the SQLite database file.
+        database_path: Path to the SQLite database file, or ``None`` (default)
+            when the caller names the database elsewhere. ``open_store``,
+            ``open_read_only`` and ``EngravaManager`` open their own path and
+            ignore this one, so a configuration passed to them needs none; a
+            configuration loaded from YAML always carries one.
         wal_mode: Enable WAL journal mode for concurrent reads.
         hooks_class: Dotted import path to a ``EngravaHooksProtocol`` class.
         vector_backend: ``"numpy"`` (default brute-force) or ``"sqlite-vec"``
@@ -1647,8 +1704,8 @@ class EngravaConfig:
         embedding_dimension: Dimension of embedding vectors (e.g. 384 for MiniLM).
         dreaming: Optional dreaming-consolidation configuration.
         hygiene_policy: Optional Memory Hygiene (deterministic forgetting)
-            configuration. ``None`` (default) or ``enabled=False`` leaves every
-            existing read/write path unchanged — the forgetting loop never runs.
+            configuration. ``None`` (default) or ``enabled=False`` the forgetting
+            loop never runs.
         embeddings: Optional embedding-provider configuration.
         search: Hybrid search default weights.
         services: Optional multi-service configuration.
@@ -1666,9 +1723,11 @@ class EngravaConfig:
             entry must use the form ``"module.path:ATTRIBUTE"``.  Loaded
             manifests are passed to ``SqliteEngravaCore`` so that any
             ``schema_migrations`` they declare are applied automatically.
-        extension_discover: When ``True``, the ``engrava.extensions``
-            entry-point group is scanned for additional manifests at
-            startup.  Discovered manifests are appended after any
+        extension_discover: When ``True``, the store scans the
+            ``engrava.extensions`` entry-point group for additional manifests
+            when it is built (never while this configuration is built), and an
+            installed extension that fails to load fails the build with a
+            ``ConfigError``.  Discovered manifests are appended after any
             explicit ``extension_manifest_paths``.
 
     Examples:
@@ -1678,7 +1737,7 @@ class EngravaConfig:
 
     """
 
-    database_path: Path
+    database_path: Path | None = None
     wal_mode: bool = True
     hooks_class: str | None = None
     vector_backend: str = "numpy"
@@ -1705,8 +1764,8 @@ class EngravaConfig:
         malformed YAML reject the same values identically (same :class:`ConfigError`).
 
         Raises:
-            ConfigError: When ``database_path`` is not a :class:`~pathlib.Path`,
-                ``wal_mode`` / ``extension_discover`` is not a ``bool``,
+            ConfigError: When ``database_path`` is neither a :class:`~pathlib.Path`
+                nor ``None``, ``wal_mode`` / ``extension_discover`` is not a ``bool``,
                 ``vector_backend`` is not a recognised backend,
                 ``embedding_dimension`` is not a positive integer, ``hooks_class`` is
                 neither a string nor ``None``, ``extension_manifest_paths`` is not a
@@ -1718,8 +1777,8 @@ class EngravaConfig:
         # this module controls and every field this object retains is the
         # value that was checked.
         _own_config_fields(self)
-        if not isinstance(self.database_path, Path):
-            msg = "EngravaConfig.database_path must be a Path"
+        if self.database_path is not None and not isinstance(self.database_path, Path):
+            msg = "EngravaConfig.database_path must be a Path or None"
             raise ConfigError(msg)
         _require_bool(self.wal_mode, "EngravaConfig.wal_mode")
         if self.vector_backend not in ("numpy", "sqlite-vec"):
@@ -1758,9 +1817,10 @@ class EngravaConfig:
     def _validate_nested_types(self) -> None:
         """Validate every nested config object has its declared type.
 
-        Split out of :meth:`__post_init__` to keep its branch count within the
-        linter budget. The YAML loader always produces the right types; direct
-        construction must reject an ill-typed nested config the same way.
+        Called from :meth:`__post_init__`; kept separate so that method's
+        branch count stays within the linter budget. The YAML loader always
+        produces the right types; direct construction must reject an
+        ill-typed nested config the same way.
 
         The type required is the **exact** class, not an instance of it. Owning
         each field is worth nothing if the object holding those fields is the
@@ -1907,14 +1967,16 @@ def _parse_config(raw: dict[str, Any]) -> EngravaConfig:
         msg = "'database.path' must be a string"
         raise ConfigError(msg)
 
-    wal_mode = _require_bool(db_section.get("wal_mode", True), "database.wal_mode")
+    wal_mode = _require_bool(
+        db_section.get("wal_mode", EngravaConfig.wal_mode), "database.wal_mode"
+    )
 
     # Extensions section
     ext_section = _require_mapping(raw.get("extensions", {}), "extensions")
     _reject_unknown_keys(ext_section, {"dreaming", "vector"}, "extensions")
 
-    vector_backend = "numpy"
-    embedding_dimension = 384
+    vector_backend = EngravaConfig.vector_backend
+    embedding_dimension = EngravaConfig.embedding_dimension
     raw_vector = ext_section.get("vector")
     # An explicit ``vector: null`` (and an absent section) means "unset" and keeps
     # the defaults — the conventional YAML reading of null, consistent with every
@@ -1924,9 +1986,9 @@ def _parse_config(raw: dict[str, Any]) -> EngravaConfig:
     if raw_vector is not None:
         vector_cfg = _require_mapping(raw_vector, "extensions.vector")
         _reject_unknown_keys(vector_cfg, {"backend", "dimension"}, "extensions.vector")
-        vector_backend = vector_cfg.get("backend", "numpy")
+        vector_backend = vector_cfg.get("backend", EngravaConfig.vector_backend)
         embedding_dimension = _require_positive_int(
-            vector_cfg.get("dimension", 384),
+            vector_cfg.get("dimension", EngravaConfig.embedding_dimension),
             "extensions.vector.dimension",
         )
     if vector_backend not in ("numpy", "sqlite-vec"):
@@ -2009,8 +2071,10 @@ def _parse_metrics(raw: Any) -> MetricsConfig:  # noqa: ANN401
     raw = _require_mapping(raw, "metrics")
     _reject_unknown_keys(raw, {"enabled", "window_size"}, "metrics")
 
-    window_size = _require_positive_int(raw.get("window_size", 1000), "metrics.window_size")
-    enabled = _require_bool(raw.get("enabled", True), "metrics.enabled")
+    window_size = _require_positive_int(
+        raw.get("window_size", MetricsConfig.window_size), "metrics.window_size"
+    )
+    enabled = _require_bool(raw.get("enabled", MetricsConfig.enabled), "metrics.enabled")
     return MetricsConfig(window_size=window_size, enabled=enabled)
 
 
@@ -2027,7 +2091,7 @@ def _parse_ingest(raw: Any) -> IngestConfig:  # noqa: ANN401
     _reject_unknown_keys(raw, {"deduplication_enabled"}, "ingest")
 
     deduplication_enabled = _require_bool(
-        raw.get("deduplication_enabled", True),
+        raw.get("deduplication_enabled", IngestConfig.deduplication_enabled),
         "ingest.deduplication_enabled",
     )
     return IngestConfig(deduplication_enabled=deduplication_enabled)
@@ -2057,15 +2121,15 @@ def _parse_derive(raw: Any) -> DeriveGates:  # noqa: ANN401
     raw = _require_mapping(raw, "derive")
     _reject_unknown_keys(raw, {"enabled", "max_derived_per_source", "on_error"}, "derive")
 
-    enabled = _require_bool(raw.get("enabled", False), "derive.enabled")
+    enabled = _require_bool(raw.get("enabled", DeriveGates.enabled), "derive.enabled")
 
-    on_error = raw.get("on_error", "log")
+    on_error = raw.get("on_error", DeriveGates.on_error)
     if on_error not in ("raise", "log"):
         msg = "'derive.on_error' must be 'raise' or 'log'"
         raise ConfigError(msg)
 
     max_derived = _require_positive_int(
-        raw.get("max_derived_per_source", 32),
+        raw.get("max_derived_per_source", DeriveGates.max_derived_per_source),
         "derive.max_derived_per_source",
     )
 
@@ -2115,7 +2179,7 @@ def _validate_service_name(name: object) -> str:
         msg = "Invalid service name: must be a string"
         raise ConfigError(msg)
     owned = _own_str(name)
-    if not _SERVICE_NAME_RE_PATTERN.match(owned):
+    if not _SERVICE_NAME_RE_PATTERN.fullmatch(owned):
         msg = (
             f"Invalid service name {owned!r}: must match {_SERVICE_NAME_RE_PATTERN.pattern} "
             f"(lowercase alphanumeric, hyphens, underscores, max 63 chars)"
@@ -2173,7 +2237,7 @@ def _parse_services(raw: Any) -> ServicesConfig | None:  # noqa: ANN401
         msg = "'services.data_dir' must be a string"
         raise ConfigError(msg)
 
-    default_service = raw.get("default_service", "main")
+    default_service = raw.get("default_service", ServicesConfig.default_service)
     if not isinstance(default_service, str):
         msg = "'services.default_service' must be a string"
         raise ConfigError(msg)
@@ -2227,6 +2291,7 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
             "enabled",
             "excluded_content_types",
             "gates",
+            "implementation",
             "max_p1_fraction",
             "member_excerpt_max_chars",
             "min_source_confidence",
@@ -2242,15 +2307,17 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
         "extensions.dreaming",
     )
 
-    enabled = _require_bool(raw.get("enabled", False), "extensions.dreaming.enabled")
+    enabled = _require_bool(
+        raw.get("enabled", DreamingConfig.enabled), "extensions.dreaming.enabled"
+    )
 
     schedule = _require_positive_int(
-        raw.get("schedule_every_n_cycles", 100),
+        raw.get("schedule_every_n_cycles", DreamingConfig.schedule_every_n_cycles),
         "extensions.dreaming.schedule_every_n_cycles",
     )
 
     threshold = _require_unit_float(
-        raw.get("promote_threshold", 0.7),
+        raw.get("promote_threshold", DreamingConfig.promote_threshold),
         "extensions.dreaming.promote_threshold",
     )
 
@@ -2272,43 +2339,45 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
     edges = _parse_edge_creation(edges_raw) if edges_raw is not None else EdgeCreationConfig()
 
     candidates_limit = _require_positive_int(
-        raw.get("candidates_limit", 200),
+        raw.get("candidates_limit", DreamingConfig.candidates_limit),
         "extensions.dreaming.candidates_limit",
     )
 
-    clustering_backend_raw = raw.get("clustering_backend", "numpy")
+    clustering_backend_raw = raw.get("clustering_backend", DreamingConfig.clustering_backend)
     if clustering_backend_raw not in ("python", "numpy"):
         msg = "'extensions.dreaming.clustering_backend' must be 'python' or 'numpy'"
         raise ConfigError(msg)
     clustering_backend: Literal["python", "numpy"] = clustering_backend_raw
 
     top_keyphrases_count = _require_positive_int(
-        raw.get("top_keyphrases_count", 3),
+        raw.get("top_keyphrases_count", DreamingConfig.top_keyphrases_count),
         "extensions.dreaming.top_keyphrases_count",
     )
 
     top_member_excerpts_count = _require_positive_int(
-        raw.get("top_member_excerpts_count", 5),
+        raw.get("top_member_excerpts_count", DreamingConfig.top_member_excerpts_count),
         "extensions.dreaming.top_member_excerpts_count",
     )
 
     member_excerpt_max_chars = _require_positive_int(
-        raw.get("member_excerpt_max_chars", 150),
+        raw.get("member_excerpt_max_chars", DreamingConfig.member_excerpt_max_chars),
         "extensions.dreaming.member_excerpt_max_chars",
     )
 
     max_p1_fraction = _require_unit_float(
-        raw.get("max_p1_fraction", 0.05),
+        raw.get("max_p1_fraction", DreamingConfig.max_p1_fraction),
         "extensions.dreaming.max_p1_fraction",
     )
 
-    promote_targets_raw = raw.get("promote_targets", "OBS_ONLY")
+    promote_targets_raw = raw.get("promote_targets", DreamingConfig.promote_targets)
     if promote_targets_raw not in ("OBS_ONLY", "REFL_ONLY", "ALL"):
         msg = "'extensions.dreaming.promote_targets' must be 'OBS_ONLY', 'REFL_ONLY', or 'ALL'"
         raise ConfigError(msg)
     promote_targets: Literal["OBS_ONLY", "REFL_ONLY", "ALL"] = promote_targets_raw
 
-    reflection_default_priority_raw = raw.get("reflection_default_priority", "P2")
+    reflection_default_priority_raw = raw.get(
+        "reflection_default_priority", DreamingConfig.reflection_default_priority
+    )
     if reflection_default_priority_raw not in ("P1", "P2", "P3"):
         msg = "'extensions.dreaming.reflection_default_priority' must be 'P1', 'P2', or 'P3'"
         raise ConfigError(msg)
@@ -2327,34 +2396,42 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
     excluded_content_types = _parse_content_type_set(
         raw.get("excluded_content_types"),
         "excluded_content_types",
-        default=frozenset({"code"}),
+        default=DreamingConfig.excluded_content_types,
     )
     # ``default`` is non-None, so the parser never returns None on this call;
     # narrow for the non-optional ``excluded_content_types`` field.
     if excluded_content_types is None:  # pragma: no cover -- default is non-None
-        excluded_content_types = frozenset({"code"})
+        excluded_content_types = DreamingConfig.excluded_content_types
     eligible_content_types = _parse_content_type_set(
         raw.get("eligible_content_types"),
         "eligible_content_types",
         default=None,
     )
     boilerplate_threshold = _require_unit_float(
-        raw.get("boilerplate_threshold", 0.30),
+        raw.get("boilerplate_threshold", DreamingConfig.boilerplate_threshold),
         "extensions.dreaming.boilerplate_threshold",
     )
     boilerplate_min_corpus_size = _require_positive_int(
-        raw.get("boilerplate_min_corpus_size", 5),
+        raw.get("boilerplate_min_corpus_size", DreamingConfig.boilerplate_min_corpus_size),
         "extensions.dreaming.boilerplate_min_corpus_size",
     )
     boilerplate_min_keyphrases_per_refl = _require_nonneg_int(
-        raw.get("boilerplate_min_keyphrases_per_refl", 1),
+        raw.get(
+            "boilerplate_min_keyphrases_per_refl",
+            DreamingConfig.boilerplate_min_keyphrases_per_refl,
+        ),
         "extensions.dreaming.boilerplate_min_keyphrases_per_refl",
     )
 
     access_tracking_enabled = _require_bool(
-        raw.get("access_tracking_enabled", True),
+        raw.get("access_tracking_enabled", DreamingConfig.access_tracking_enabled),
         "extensions.dreaming.access_tracking_enabled",
     )
+
+    implementation = raw.get("implementation", _DEFAULT_DREAMING_IMPLEMENTATION)
+    if not isinstance(implementation, str):
+        msg = "'extensions.dreaming.implementation' must be a dotted path string"
+        raise ConfigError(msg)
 
     return DreamingConfig(
         enabled=enabled,
@@ -2380,6 +2457,7 @@ def _parse_dreaming(raw: Any) -> DreamingConfig | None:  # noqa: ANN401, C901, P
         boilerplate_min_corpus_size=boilerplate_min_corpus_size,
         boilerplate_min_keyphrases_per_refl=boilerplate_min_keyphrases_per_refl,
         access_tracking_enabled=access_tracking_enabled,
+        implementation=implementation,
     )
 
 
@@ -2423,7 +2501,7 @@ def _parse_eligible_perspectives(
 def _parse_self_filter_mode(raw: object) -> Literal["any", "self_only", "external_only"]:
     """Parse ``extensions.dreaming.self_filter_mode`` (defaults to ``"any"``)."""
     if raw is None:
-        return "any"
+        return DreamingConfig.self_filter_mode
     if raw not in ("any", "self_only", "external_only"):
         msg = (
             "'extensions.dreaming.self_filter_mode' must be 'any', 'self_only', or 'external_only'"
@@ -2435,7 +2513,7 @@ def _parse_self_filter_mode(raw: object) -> Literal["any", "self_only", "externa
 def _parse_min_source_confidence(raw: object) -> Literal["high", "medium", "low"]:
     """Parse ``extensions.dreaming.min_source_confidence`` (defaults to ``"low"``)."""
     if raw is None:
-        return "low"
+        return DreamingConfig.min_source_confidence
     if raw not in ("high", "medium", "low"):
         msg = "'extensions.dreaming.min_source_confidence' must be 'high', 'medium', or 'low'"
         raise ConfigError(msg)
@@ -2518,10 +2596,12 @@ def _parse_hygiene(raw: Any) -> HygienePolicyConfig | None:  # noqa: ANN401
         "hygiene_policy",
     )
 
-    enabled = _require_bool(raw.get("enabled", False), "hygiene_policy.enabled")
+    enabled = _require_bool(
+        raw.get("enabled", HygienePolicyConfig.enabled), "hygiene_policy.enabled"
+    )
 
     eviction_threshold = _require_unit_float(
-        raw.get("eviction_threshold", 0.20),
+        raw.get("eviction_threshold", HygienePolicyConfig.eviction_threshold),
         "hygiene_policy.eviction_threshold",
     )
 
@@ -2530,33 +2610,35 @@ def _parse_hygiene(raw: Any) -> HygienePolicyConfig | None:  # noqa: ANN401
     signal_weights = _parse_hygiene_signal_weights(raw.get("signal_weights"))
 
     check_every_n_cycles = _require_positive_int(
-        raw.get("check_every_n_cycles", 1),
+        raw.get("check_every_n_cycles", HygienePolicyConfig.check_every_n_cycles),
         "hygiene_policy.check_every_n_cycles",
     )
     max_evictions_per_run = _require_positive_int(
-        raw.get("max_evictions_per_run", 100),
+        raw.get("max_evictions_per_run", HygienePolicyConfig.max_evictions_per_run),
         "hygiene_policy.max_evictions_per_run",
     )
 
     auto_gc_enabled = _require_bool(
-        raw.get("auto_gc_enabled", False),
+        raw.get("auto_gc_enabled", HygienePolicyConfig.auto_gc_enabled),
         "hygiene_policy.auto_gc_enabled",
     )
 
     gc_min_archive_age_cycles = _require_nonneg_int(
-        raw.get("gc_min_archive_age_cycles", 10),
+        raw.get("gc_min_archive_age_cycles", HygienePolicyConfig.gc_min_archive_age_cycles),
         "hygiene_policy.gc_min_archive_age_cycles",
     )
 
-    dry_run = _require_bool(raw.get("dry_run", False), "hygiene_policy.dry_run")
+    dry_run = _require_bool(
+        raw.get("dry_run", HygienePolicyConfig.dry_run), "hygiene_policy.dry_run"
+    )
 
     min_inactivity_age_seconds = _require_nonneg_int(
-        raw.get("min_inactivity_age_seconds", 604800),
+        raw.get("min_inactivity_age_seconds", HygienePolicyConfig.min_inactivity_age_seconds),
         "hygiene_policy.min_inactivity_age_seconds",
     )
 
     gc_restore_window_seconds = _require_nonneg_int(
-        raw.get("gc_restore_window_seconds", 2592000),
+        raw.get("gc_restore_window_seconds", HygienePolicyConfig.gc_restore_window_seconds),
         "hygiene_policy.gc_restore_window_seconds",
     )
 
@@ -2591,7 +2673,7 @@ def _parse_protected_priorities(raw: object) -> tuple[str, ...]:
 
     """
     if raw is None:
-        return ("P1",)
+        return HygienePolicyConfig.protected_priorities
     if not isinstance(raw, (list, tuple)):
         msg = "'hygiene_policy.protected_priorities' must be a list of priority strings"
         raise ConfigError(msg)
@@ -2657,11 +2739,13 @@ def _parse_edge_creation(raw: object) -> EdgeCreationConfig:
         "extensions.dreaming.edges",
     )
 
-    enabled = _require_bool(raw.get("enabled", True), "edges.enabled")
-    top_k = _require_positive_int(raw.get("top_k", 1), "edges.top_k")
-    min_sim = _require_unit_float(raw.get("min_similarity", 0.7), "edges.min_similarity")
+    enabled = _require_bool(raw.get("enabled", EdgeCreationConfig.enabled), "edges.enabled")
+    top_k = _require_positive_int(raw.get("top_k", EdgeCreationConfig.top_k), "edges.top_k")
+    min_sim = _require_unit_float(
+        raw.get("min_similarity", EdgeCreationConfig.min_similarity), "edges.min_similarity"
+    )
     weight_factor = _require_nonneg_float(
-        raw.get("edge_weight_factor", 0.5),
+        raw.get("edge_weight_factor", EdgeCreationConfig.edge_weight_factor),
         "edges.edge_weight_factor",
     )
 
@@ -2712,38 +2796,43 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
         "extensions.dreaming.gates",
     )
 
-    min_conf = _require_nonneg_int(raw.get("min_confirmations", 2), "gates.min_confirmations")
-    min_age = _require_nonneg_int(raw.get("min_age_cycles", 1), "gates.min_age_cycles")
+    min_conf = _require_nonneg_int(
+        raw.get("min_confirmations", DreamingGates.min_confirmations), "gates.min_confirmations"
+    )
+    min_age = _require_nonneg_int(
+        raw.get("min_age_cycles", DreamingGates.min_age_cycles), "gates.min_age_cycles"
+    )
     max_promoted = _require_positive_int(
-        raw.get("max_promoted_per_run", 20),
+        raw.get("max_promoted_per_run", DreamingGates.max_promoted_per_run),
         "gates.max_promoted_per_run",
     )
     allow_zero = _require_bool(
-        raw.get("allow_zero_confirmation", True), "gates.allow_zero_confirmation"
+        raw.get("allow_zero_confirmation", DreamingGates.allow_zero_confirmation),
+        "gates.allow_zero_confirmation",
     )
     min_cluster_size = _require_positive_int(
-        raw.get("min_cluster_size", 3), "gates.min_cluster_size"
+        raw.get("min_cluster_size", DreamingGates.min_cluster_size), "gates.min_cluster_size"
     )
     cluster_threshold = _require_unit_float(
-        raw.get("cluster_similarity_threshold", 0.7),
+        raw.get("cluster_similarity_threshold", DreamingGates.cluster_similarity_threshold),
         "gates.cluster_similarity_threshold",
     )
 
-    cluster_algorithm = raw.get("cluster_algorithm", "lpa")
+    cluster_algorithm = raw.get("cluster_algorithm", DreamingGates.cluster_algorithm)
     if cluster_algorithm not in ("lpa", "agglomerative"):
         msg = "'gates.cluster_algorithm' must be 'lpa' or 'agglomerative'"
         raise ConfigError(msg)
 
     enable_reflections = _require_bool(
-        raw.get("enable_reflections", True), "gates.enable_reflections"
+        raw.get("enable_reflections", DreamingGates.enable_reflections), "gates.enable_reflections"
     )
     cold_start_clustering = _require_bool(
-        raw.get("cold_start_clustering", False),
+        raw.get("cold_start_clustering", DreamingGates.cold_start_clustering),
         "gates.cold_start_clustering",
     )
 
     _min_cluster_size_bound = 2
-    max_cluster_size = raw.get("max_cluster_size", 200)
+    max_cluster_size = raw.get("max_cluster_size", DreamingGates.max_cluster_size)
     if max_cluster_size is not None and (
         isinstance(max_cluster_size, bool)
         or not isinstance(max_cluster_size, int)
@@ -2753,33 +2842,48 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
         raise ConfigError(msg)
 
     cluster_quality_gating_enabled = _require_bool(
-        raw.get("cluster_quality_gating_enabled", True),
+        raw.get("cluster_quality_gating_enabled", DreamingGates.cluster_quality_gating_enabled),
         "gates.cluster_quality_gating_enabled",
     )
 
     cluster_quality_persona_threshold = _require_unit_float(
-        raw.get("cluster_quality_persona_threshold", 0.75),
+        raw.get(
+            "cluster_quality_persona_threshold", DreamingGates.cluster_quality_persona_threshold
+        ),
         "gates.cluster_quality_persona_threshold",
     )
     cluster_quality_cohesion_threshold = _require_unit_float(
-        raw.get("cluster_quality_cohesion_threshold", 0.40),
+        raw.get(
+            "cluster_quality_cohesion_threshold", DreamingGates.cluster_quality_cohesion_threshold
+        ),
         "gates.cluster_quality_cohesion_threshold",
     )
     cluster_quality_external_homogeneity_threshold = _require_unit_float(
-        raw.get("cluster_quality_external_homogeneity_threshold", 0.95),
+        raw.get(
+            "cluster_quality_external_homogeneity_threshold",
+            DreamingGates.cluster_quality_external_homogeneity_threshold,
+        ),
         "gates.cluster_quality_external_homogeneity_threshold",
     )
     cluster_quality_ne_consistency_threshold = _require_unit_float(
-        raw.get("cluster_quality_ne_consistency_threshold", 0.60),
+        raw.get(
+            "cluster_quality_ne_consistency_threshold",
+            DreamingGates.cluster_quality_ne_consistency_threshold,
+        ),
         "gates.cluster_quality_ne_consistency_threshold",
     )
 
     cluster_quality_require_meaningful_keyphrases = _require_bool(
-        raw.get("cluster_quality_require_meaningful_keyphrases", True),
+        raw.get(
+            "cluster_quality_require_meaningful_keyphrases",
+            DreamingGates.cluster_quality_require_meaningful_keyphrases,
+        ),
         "gates.cluster_quality_require_meaningful_keyphrases",
     )
 
-    cluster_allowed_types_raw = raw.get("cluster_allowed_types", ("OBSERVATION",))
+    cluster_allowed_types_raw = raw.get(
+        "cluster_allowed_types", DreamingGates.cluster_allowed_types
+    )
     if not isinstance(cluster_allowed_types_raw, (list, tuple)):
         msg = "'gates.cluster_allowed_types' must be a list of thought-type strings"
         raise ConfigError(msg)
@@ -2795,7 +2899,7 @@ def _parse_gates(raw: Any) -> DreamingGates:  # noqa: ANN401
     cluster_allowed_types = tuple(cluster_allowed_types_list)
 
     clustering_min_new_candidates = _require_nonneg_int(
-        raw.get("clustering_min_new_candidates", 50),
+        raw.get("clustering_min_new_candidates", DreamingGates.clustering_min_new_candidates),
         "gates.clustering_min_new_candidates",
     )
 
@@ -2902,65 +3006,83 @@ def _parse_search(raw: Any) -> SearchConfig:  # noqa: ANN401
     )
 
     recency_now_half_life_seconds = _require_positive_int(
-        raw.get("recency_now_half_life_seconds", 604800),
+        raw.get("recency_now_half_life_seconds", SearchConfig.recency_now_half_life_seconds),
         "search.recency_now_half_life_seconds",
     )
 
-    boost_p1 = _require_nonneg_float(raw.get("priority_boost_p1", 1.0), "search.priority_boost_p1")
-    boost_p2 = _require_nonneg_float(raw.get("priority_boost_p2", 0.6), "search.priority_boost_p2")
-    boost_p3 = _require_nonneg_float(raw.get("priority_boost_p3", 0.3), "search.priority_boost_p3")
-    boost_p4 = _require_nonneg_float(raw.get("priority_boost_p4", 0.0), "search.priority_boost_p4")
+    boost_p1 = _require_nonneg_float(
+        raw.get("priority_boost_p1", SearchConfig.priority_boost_p1), "search.priority_boost_p1"
+    )
+    boost_p2 = _require_nonneg_float(
+        raw.get("priority_boost_p2", SearchConfig.priority_boost_p2), "search.priority_boost_p2"
+    )
+    boost_p3 = _require_nonneg_float(
+        raw.get("priority_boost_p3", SearchConfig.priority_boost_p3), "search.priority_boost_p3"
+    )
+    boost_p4 = _require_nonneg_float(
+        raw.get("priority_boost_p4", SearchConfig.priority_boost_p4), "search.priority_boost_p4"
+    )
 
     graph_w = _require_nonneg_float(
         raw.get("default_graph_weight", SearchConfig.default_graph_weight),
         "search.default_graph_weight",
     )
-    graph_decay = _require_nonneg_float(raw.get("graph_edge_decay", 0.5), "search.graph_edge_decay")
+    graph_decay = _require_nonneg_float(
+        raw.get("graph_edge_decay", SearchConfig.graph_edge_decay), "search.graph_edge_decay"
+    )
     max_neighbors = _require_positive_int(
-        raw.get("max_neighbors_per_candidate", 5),
+        raw.get("max_neighbors_per_candidate", SearchConfig.max_neighbors_per_candidate),
         "search.max_neighbors_per_candidate",
     )
 
     reflection_boost = _require_nonneg_float(
-        raw.get("reflection_boost", 1.0), "search.reflection_boost"
+        raw.get("reflection_boost", SearchConfig.reflection_boost), "search.reflection_boost"
     )
 
     reflection_topk_cap = _require_unit_float(
-        raw.get("reflection_topk_cap", 0.3),
+        raw.get("reflection_topk_cap", SearchConfig.reflection_topk_cap),
         "search.reflection_topk_cap",
     )
 
     expansion_enabled = _require_bool(
-        raw.get("graph_expansion_enabled", True),
+        raw.get("graph_expansion_enabled", SearchConfig.graph_expansion_enabled),
         "search.graph_expansion_enabled",
     )
 
     expansion_top_n = _require_positive_int(
-        raw.get("graph_expansion_top_n", 5),
+        raw.get("graph_expansion_top_n", SearchConfig.graph_expansion_top_n),
         "search.graph_expansion_top_n",
     )
 
     expansion_factor = _require_nonneg_float(
-        raw.get("graph_expansion_propagation_factor", 0.7),
+        raw.get(
+            "graph_expansion_propagation_factor", SearchConfig.graph_expansion_propagation_factor
+        ),
         "search.graph_expansion_propagation_factor",
     )
 
     expansion_max_sources = _require_positive_int(
-        raw.get("graph_expansion_max_sources_per_reflection", 20),
+        raw.get(
+            "graph_expansion_max_sources_per_reflection",
+            SearchConfig.graph_expansion_max_sources_per_reflection,
+        ),
         "search.graph_expansion_max_sources_per_reflection",
     )
 
     expansion_ceiling = _require_positive_int(
-        raw.get("graph_expansion_reflection_source_ceiling", 50),
+        raw.get(
+            "graph_expansion_reflection_source_ceiling",
+            SearchConfig.graph_expansion_reflection_source_ceiling,
+        ),
         "search.graph_expansion_reflection_source_ceiling",
     )
 
     collapse_pool_factor = _require_positive_int(
-        raw.get("collapse_pool_factor", 4),
+        raw.get("collapse_pool_factor", SearchConfig.collapse_pool_factor),
         "search.collapse_pool_factor",
     )
     vec0_overfetch_factor = _require_positive_int(
-        raw.get("vec0_overfetch_factor", 4),
+        raw.get("vec0_overfetch_factor", SearchConfig.vec0_overfetch_factor),
         "search.vec0_overfetch_factor",
     )
 
@@ -3070,22 +3192,24 @@ def _parse_embeddings(raw: Any) -> EmbeddingConfig | None:  # noqa: ANN401, C901
         msg = "'embeddings.model' must be a string"
         raise ConfigError(msg)
 
-    auto_embed = raw.get("auto_embed", False)
+    auto_embed = raw.get("auto_embed", EmbeddingConfig.auto_embed)
     if not isinstance(auto_embed, bool):
         msg = "'embeddings.auto_embed' must be a boolean"
         raise ConfigError(msg)
 
-    require_embedding = raw.get("require_embedding", False)
+    require_embedding = raw.get("require_embedding", EmbeddingConfig.require_embedding)
     if not isinstance(require_embedding, bool):
         msg = "'embeddings.require_embedding' must be a boolean"
         raise ConfigError(msg)
 
-    device = raw.get("device", "cpu")
+    device = raw.get("device", EmbeddingConfig.device)
     if not isinstance(device, str):
         msg = "'embeddings.device' must be a string"
         raise ConfigError(msg)
 
-    batch_size = _require_positive_int(raw.get("batch_size", 32), "embeddings.batch_size")
+    batch_size = _require_positive_int(
+        raw.get("batch_size", EmbeddingConfig.batch_size), "embeddings.batch_size"
+    )
 
     base_url = raw.get("base_url")
     if base_url is not None and not isinstance(base_url, str):
@@ -3229,8 +3353,10 @@ def _parse_journal(raw: Any) -> JournalConfig:  # noqa: ANN401
     raw = _require_mapping(raw, "journal")
     _reject_unknown_keys(raw, {"enabled", "verify_on_open"}, "journal")
 
-    enabled = _require_bool(raw.get("enabled", False), "journal.enabled")
-    verify_on_open = _require_bool(raw.get("verify_on_open", False), "journal.verify_on_open")
+    enabled = _require_bool(raw.get("enabled", JournalConfig.enabled), "journal.enabled")
+    verify_on_open = _require_bool(
+        raw.get("verify_on_open", JournalConfig.verify_on_open), "journal.verify_on_open"
+    )
     return JournalConfig(enabled=enabled, verify_on_open=verify_on_open)
 
 
@@ -3261,7 +3387,7 @@ def _parse_ttl(raw: Any) -> TTLConfig:  # noqa: ANN401
         "ttl",
     )
 
-    strategy = raw.get("strategy", "archive")
+    strategy = raw.get("strategy", TTLConfig.strategy)
     # Type-check before the membership test so a non-string (e.g. a list) is
     # rejected as a ConfigError rather than leaking a TypeError.
     if not isinstance(strategy, str) or strategy not in ("archive", "delete"):
@@ -3269,7 +3395,7 @@ def _parse_ttl(raw: Any) -> TTLConfig:  # noqa: ANN401
         raise ConfigError(msg)
 
     check_every = _require_nonneg_int(
-        raw.get("check_every_n_operations", 0),
+        raw.get("check_every_n_operations", TTLConfig.check_every_n_operations),
         "ttl.check_every_n_operations",
     )
 
@@ -3333,7 +3459,7 @@ def resolve_hooks(hooks_class: str | None) -> EngravaHooksProtocol:
     try:
         module = importlib.import_module(module_path)
     except ImportError as exc:
-        msg = f"Cannot import hooks module {module_path!r}: {exc}"
+        msg = f"Cannot import hooks module {module_path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
     cls = getattr(module, class_name, None)
@@ -3343,8 +3469,12 @@ def resolve_hooks(hooks_class: str | None) -> EngravaHooksProtocol:
 
     try:
         return cls()  # type: ignore[no-any-return]  # a dynamically imported class is untyped by construction
+    except CorruptRecordError:
+        # The class is user code and may read the store: a damaged record it meets is a
+        # store-integrity error, not a configuration error.
+        raise
     except Exception as exc:
-        msg = f"Cannot instantiate hooks class {path!r}: {exc}"
+        msg = f"Cannot instantiate hooks class {path!r}: {_exception_text(exc)}"
         raise ConfigError(msg) from exc
 
 
@@ -3386,12 +3516,12 @@ def _parse_manifests(raw: Any) -> tuple[list[str], bool]:  # noqa: ANN401
 
     """
     if raw is None:
-        return [], False
+        return [], EngravaConfig.extension_discover
 
     # Short form: a plain list of dotted paths.
     if isinstance(raw, list):
         paths = _validate_manifest_paths(raw)
-        return paths, False
+        return paths, EngravaConfig.extension_discover
 
     if not isinstance(raw, dict):
         msg = (
@@ -3402,7 +3532,7 @@ def _parse_manifests(raw: Any) -> tuple[list[str], bool]:  # noqa: ANN401
 
     _reject_unknown_keys(raw, {"discover", "paths"}, "manifests")
 
-    discover = raw.get("discover", False)
+    discover = raw.get("discover", EngravaConfig.extension_discover)
     if not isinstance(discover, bool):
         msg = "'manifests.discover' must be a boolean"
         raise ConfigError(msg)
@@ -3444,7 +3574,7 @@ def _validate_manifest_paths(raw_paths: Sequence[object]) -> list[str]:
             msg = "Manifest path must be a string"
             raise ConfigError(msg)
         owned = _own_str(entry)
-        if not _MANIFEST_PATH_RE_PATTERN.match(owned):
+        if not _MANIFEST_PATH_RE_PATTERN.fullmatch(owned):
             msg = (
                 f"Invalid manifest path {owned!r}: must be in the form "
                 f"'module.path:ATTRIBUTE' (e.g. 'my_plugin.manifest:MANIFEST')"
@@ -3454,6 +3584,31 @@ def _validate_manifest_paths(raw_paths: Sequence[object]) -> list[str]:
     return result
 
 
+def _call_manifest_factory(factory: object, path: str) -> object:
+    """Call a manifest factory named by a configured path.
+
+    Args:
+        factory: The callable the path resolved to.
+        path: The configured ``"module.path:ATTRIBUTE"`` string, for the error text.
+
+    Returns:
+        What the factory returned.
+
+    Raises:
+        CorruptRecordError: When the factory reads a damaged stored record. It is a
+            store-integrity error, not a configuration error.
+        ConfigError: When the factory fails for any other reason.
+
+    """
+    try:
+        return factory()  # type: ignore[operator]  # a dynamically imported callable is untyped by construction
+    except CorruptRecordError:
+        raise
+    except Exception as exc:
+        msg = f"Cannot call manifest factory {path!r}: {_exception_text(exc)}"
+        raise ConfigError(msg) from exc
+
+
 def resolve_manifests(
     manifest_paths: list[str],
     *,
@@ -3461,8 +3616,14 @@ def resolve_manifests(
 ) -> list[ExtensionManifest]:
     """Load ``ExtensionManifest`` objects from dotted import paths.
 
-    Optionally appends manifests discovered via the ``engrava.extensions``
-    entry-point group when *discover* is ``True``.
+    Passing ``discover=True`` is deprecated: it appends manifests found
+    in the ``engrava.extensions`` entry-point group, skipping a broken entry
+    point with a warning, but it emits a :class:`DeprecationWarning` and will
+    be removed in a later minor release.  The store builder does not take
+    this route: with ``extension_discover`` set, it calls
+    :func:`~engrava.infrastructure.extension_discovery.discover_manifests`
+    itself, strictly.  A caller that wants discovery calls that function and
+    concatenates its result.
 
     This is a public entry point that decides which modules get imported, so it
     re-owns every path at its own boundary rather than trusting that some other
@@ -3475,8 +3636,9 @@ def resolve_manifests(
     Args:
         manifest_paths: List of ``"module.path:ATTRIBUTE"`` strings.  Each
             attribute must be an ``ExtensionManifest`` instance.
-        discover: When ``True``, the ``engrava.extensions`` entry-point
-            group is scanned and any found manifests are appended.
+        discover: Deprecated.  When ``True``, the ``engrava.extensions``
+            entry-point group is scanned and any found manifests are
+            appended; a broken entry point is skipped with a warning.
 
     Returns:
         Ordered list of ``ExtensionManifest`` instances.
@@ -3508,7 +3670,7 @@ def resolve_manifests(
         try:
             module = importlib.import_module(module_path)
         except ImportError as exc:
-            msg = f"Cannot import manifest module {module_path!r}: {exc}"
+            msg = f"Cannot import manifest module {module_path!r}: {_exception_text(exc)}"
             raise ConfigError(msg) from exc
 
         obj = getattr(module, attr_name, None)
@@ -3517,20 +3679,25 @@ def resolve_manifests(
             raise ConfigError(msg)
 
         if callable(obj) and not isinstance(obj, ExtensionManifest):
-            try:
-                obj = obj()
-            except Exception as exc:
-                msg = f"Cannot call manifest factory {path!r}: {exc}"
-                raise ConfigError(msg) from exc
+            obj = _call_manifest_factory(obj, path)
 
         if not isinstance(obj, ExtensionManifest):
-            msg = f"Manifest {path!r} is {type(obj).__name__!r}, expected ExtensionManifest"
+            msg = f"Manifest {path!r} is {_type_name(obj)!r}, expected ExtensionManifest"
             raise ConfigError(msg)
 
         result.append(obj)
 
     if discover:
-        from engrava.extensions.discovery import discover_manifests  # noqa: PLC0415
+        warnings.warn(
+            "resolve_manifests(discover=True) is deprecated and will be removed in a later "
+            "minor release; set EngravaConfig.extension_discover and let the store discover "
+            "at creation, or call engrava.discover_manifests() and concatenate the result.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        from engrava.infrastructure.extension_discovery import (  # noqa: PLC0415
+            discover_manifests,
+        )
 
         result.extend(discover_manifests())
 

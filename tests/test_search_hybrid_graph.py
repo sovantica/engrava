@@ -8,7 +8,7 @@ Covers:
 - interaction with existing _load_graph_signal (both active)
 - giant-cluster-aware guard: skips REFLECTIONs above source_ceiling
 - backends_used reports "graph_expansion" when expansion is active
-- _parse_search wires new graph_expansion_* fields from YAML
+- _parse_search wires the graph_expansion_* fields from YAML
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ async def store_with_cfg(tmp_path: Path) -> AsyncIterator[SqliteEngravaCore]:
 
 
 class TestExpandViaConsolidatedFrom:
-    """Direct tests of SqliteEngravaCore._expand_via_consolidated_from."""
+    """Direct tests of RetrievalEngine._expand_via_consolidated_from."""
 
     async def test_expansion_pulls_source_obs(self, store: SqliteEngravaCore) -> None:
         """REFLECTION in combined pulls its source OBSs even when they are absent.
@@ -153,7 +153,7 @@ class TestExpandViaConsolidatedFrom:
             await store.create_edge(_edge(r1.thought_id, obs_id, weight=0.9))
 
         combined: dict[str, float] = {r1.thought_id: 0.8}
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -180,7 +180,7 @@ class TestExpandViaConsolidatedFrom:
             await store.create_edge(_edge(r1.thought_id, obs.thought_id, weight=1.0 - i * 0.05))
 
         combined: dict[str, float] = {r1.thought_id: 1.0}
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -203,7 +203,7 @@ class TestExpandViaConsolidatedFrom:
         parent_score = 1.0
         factor = 0.5
         combined: dict[str, float] = {r1.thought_id: parent_score}
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=factor,
@@ -224,7 +224,7 @@ class TestExpandViaConsolidatedFrom:
             o2.thought_id: 0.7,
         }
         original_keys = set(combined.keys())
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -262,7 +262,7 @@ class TestExpandViaConsolidatedFrom:
             r_big.thought_id: 0.95,
             r_small.thought_id: 0.80,
         }
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -285,7 +285,7 @@ class TestExpandViaConsolidatedFrom:
 
         # OBS already has a high score; propagated = 0.6 * 0.7 * 0.5 = 0.21 < 0.9
         combined: dict[str, float] = {r1.thought_id: 0.6, o1.thought_id: 0.9}
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -365,12 +365,12 @@ class TestSearchHybridExpansion:
 
 
 # ---------------------------------------------------------------------------
-# _parse_search — new graph_expansion_* fields
+# _parse_search -- graph_expansion_* fields
 # ---------------------------------------------------------------------------
 
 
 class TestParseSearchGraphExpansion:
-    """Config parsing tests for the new graph_expansion_* fields."""
+    """Config parsing tests for the graph_expansion_* fields."""
 
     def test_defaults_match_searchconfig(self) -> None:
         """Parsing None returns SearchConfig with correct expansion defaults."""
@@ -466,7 +466,7 @@ class TestExpansionGapFixes:
             r_low.thought_id: 0.3,
             r_high.thought_id: 0.9,
         }
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=1,
             propagation_factor=0.7,
@@ -510,7 +510,7 @@ class TestExpansionGapFixes:
         await store.create_edge(_edge(r_parent.thought_id, refl_child.thought_id, weight=0.7))
 
         combined: dict[str, float] = {r_parent.thought_id: 1.0}
-        await store._expand_via_consolidated_from(
+        await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -553,7 +553,7 @@ class TestExpansionGapFixes:
         await store.create_edge(_edge(r1.thought_id, o1.thought_id))
 
         # Empty combined — should be 0 (early exit guard).
-        added_empty = await store._expand_via_consolidated_from(
+        added_empty = await store._retrieval._expand_via_consolidated_from(
             combined={},
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -564,7 +564,7 @@ class TestExpansionGapFixes:
 
         # Combined with REFLECTION seed — should return > 0.
         combined: dict[str, float] = {r1.thought_id: 0.9}
-        added = await store._expand_via_consolidated_from(
+        added = await store._retrieval._expand_via_consolidated_from(
             combined=combined,
             expansion_top_n=5,
             propagation_factor=0.7,
@@ -616,4 +616,4 @@ class TestExpansionGapFixes:
         await conn.close()
 
         assert row is not None, "idx_edge_type_from missing after v7->head migration"
-        assert int(version_row[0]) == 21
+        assert int(version_row[0]) == 22

@@ -18,7 +18,7 @@ The ``test_failed_append_leaves_no_durable_row_change`` and
 ``test_cancelled_append_leaves_no_durable_row_change`` tests commit an
 unrelated write after the failed append, close the store, and read the
 original row through a separate connection. The
-``test_outermost_suspend_auto_commit_rollback_is_unchanged`` tests run the
+``test_outermost_suspend_auto_commit_failed_append_leaves_no_row_change`` tests run the
 update inside a caller-owned outermost ``suspend_auto_commit()`` window and
 check that no transaction is left open and the row is unchanged.
 """
@@ -219,7 +219,7 @@ class TestUpdateThoughtJournalAppendFailure:
         finally:
             await reopened._db.close()
 
-    async def test_outermost_suspend_auto_commit_rollback_is_unchanged(
+    async def test_outermost_suspend_auto_commit_failed_append_leaves_no_row_change(
         self, tmp_path: Path
     ) -> None:
         """Inside an outermost window a failed append leaves no open transaction or row change."""
@@ -277,7 +277,7 @@ class TestRestoreThoughtJournalAppendFailure:
         finally:
             await reopened._db.close()
 
-    async def test_outermost_suspend_auto_commit_rollback_is_unchanged(
+    async def test_outermost_suspend_auto_commit_failed_append_leaves_no_row_change(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "restore-thought-outermost.db"
@@ -336,7 +336,7 @@ class TestUpdateEdgeJournalAppendFailure:
         finally:
             await reopened._db.close()
 
-    async def test_outermost_suspend_auto_commit_rollback_is_unchanged(
+    async def test_outermost_suspend_auto_commit_failed_append_leaves_no_row_change(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "update-edge-outermost.db"
@@ -396,7 +396,7 @@ class TestUpdateActionJournalAppendFailure:
         finally:
             await reopened._db.close()
 
-    async def test_outermost_suspend_auto_commit_rollback_is_unchanged(
+    async def test_outermost_suspend_auto_commit_failed_append_leaves_no_row_change(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "update-action-outermost.db"
@@ -424,7 +424,7 @@ class TestUpdateActionJournalAppendFailure:
 # ---------------------------------------------------------------------------
 
 
-class TestChainStillVerifiesAfterAFailedAppend:
+class TestChainVerifiesAfterAFailedAppend:
     async def test_chain_verifies_after_a_failed_update_thought_append(
         self, tmp_path: Path
     ) -> None:

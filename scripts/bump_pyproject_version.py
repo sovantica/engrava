@@ -14,7 +14,7 @@ invisible to it, and if such a line preceded ``[project]`` it would be the
 one silently rewritten instead. Counting unbounded first, then replacing
 only the single confirmed match, closes both cases.
 
-This also still refuses a silent no-op: if the version line's formatting
+It also refuses a silent no-op: if the version line's formatting
 ever changes (single quotes, different whitespace) so the pattern matches
 zero times, the OLD version would otherwise stay on disk to be built and
 gated while semantic-release goes on to tag the NEW version — the artifact

@@ -755,7 +755,7 @@ async def test_raise_in_window_caught_by_caller_keeps_the_windows_other_writes(
 ) -> None:
     """Caught inside the window, "raise" undoes only the failed step, not the window.
 
-    Contrast with the existing, unchanged
+    Contrast with
     ``test_backfill_raise_in_suspend_window_rolls_back_caller_writes_source_survives``:
     there the error escapes the window uncaught, so the window's own atomicity
     rolls everything back. Here the caller catches it *inside* the window, so
@@ -764,8 +764,8 @@ async def test_raise_in_window_caught_by_caller_keeps_the_windows_other_writes(
 
     Deliberately a step-1 (row-journal) failure, not an identity collision:
     a collision raises before any database work for that child even starts,
-    so it never touches the compensating-rollback / unit machinery this work
-    item changes, and would not tell old and new code apart.
+    so it never touches the compensating-rollback / unit machinery under test,
+    and would not tell a working implementation from a broken one.
     """
     source_id = "src-1"
     doomed = "doomed child"

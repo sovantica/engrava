@@ -264,9 +264,11 @@ class TestCosineSimilarityZeroVector:
         """Zero-magnitude stored embedding produces 0.0 similarity score."""
         await store.create_thought(_make_thought("t-001"))
         await store.store_embedding("t-001", [0.0, 0.0, 0.0])
-        results = await store.search_similar([1.0, 0.0, 0.0])
+        # A negative floor admits the 0.0 score; the strict default threshold drops it.
+        results = await store.search_similar([1.0, 0.0, 0.0], threshold=-0.5)
         assert len(results) == 1
         assert results[0][1] == 0.0
+        assert await store.search_similar([1.0, 0.0, 0.0]) == []
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +376,8 @@ class TestNormalizeFtsToken:
         assert _normalize_fts_token("sister's", expert=False) == ["sister", "s"]
 
     def test_bare_hyphen_token_is_quoted(self) -> None:
-        assert _normalize_fts_token("REQ-FUNC", expert=False) == ['"REQ-FUNC"']
+        # The exact form stays phrase-quoted and first; its parts follow.
+        assert _normalize_fts_token("REQ-FUNC", expert=False) == ['"REQ-FUNC"', "REQ", "FUNC"]
 
     def test_bare_url_splits_into_fragments(self) -> None:
         # A pasted URL is never a column filter in bare mode; it splits on the
@@ -473,7 +476,7 @@ class TestLoadRecencyScores:
     """_load_recency_scores() returns {} immediately for empty input."""
 
     async def test_empty_thought_ids_returns_empty_dict(self, store: SqliteEngravaCore) -> None:
-        result = await store._load_recency_scores(
+        result = await store._retrieval._load_recency_scores(
             thought_ids=set(),
             current_cycle=10,
             recency_half_life=50,
@@ -482,7 +485,7 @@ class TestLoadRecencyScores:
 
     async def test_nonempty_thought_ids_returns_scores(self, store: SqliteEngravaCore) -> None:
         await store.create_thought(_make_thought("t-001", updated_cycle=0))
-        result = await store._load_recency_scores(
+        result = await store._retrieval._load_recency_scores(
             thought_ids={"t-001"},
             current_cycle=10,
             recency_half_life=50,

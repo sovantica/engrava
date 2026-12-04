@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -24,6 +23,7 @@ from engrava import (
 from engrava.config import _parse_config
 from engrava.domain.models.metrics import EngravaMetrics
 from engrava.infrastructure.sqlite.engrava_core import _LatencyRingBuffer
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,14 +54,14 @@ def _thought(
 async def metrics_store(tmp_path: Path) -> SqliteEngravaCore:
     db_path = tmp_path / "metrics.db"
     conn = await aiosqlite.connect(str(db_path))
-    conn.row_factory = aiosqlite.Row
-    store = SqliteEngravaCore(
-        conn,
-        search_config=SearchConfig(default_graph_weight=0.1),
-        metrics_config=MetricsConfig(window_size=100),
-    )
-    await store.ensure_schema()
     try:
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(
+            conn,
+            search_config=SearchConfig(default_graph_weight=0.1),
+            metrics_config=MetricsConfig(window_size=100),
+        )
+        await store.ensure_schema()
         yield store
     finally:
         await conn.close()
@@ -85,7 +85,7 @@ class TestLatencyRingBuffer:
 class TestMetricsSnapshot:
     async def test_defaults_schema(self) -> None:
         snapshot = EngravaMetrics()
-        assert snapshot.schema_version == 2
+        assert snapshot.schema_version == 3
         assert snapshot.measured is False
         assert snapshot.thoughts.total == 0
         assert snapshot.edges.total == 0
@@ -221,7 +221,7 @@ class TestMetricsSnapshot:
 
         tasks = [metrics_store.search_hybrid("alpha", [1.0, 0.0, 0.0, 0.0]) for _ in range(10)]
         tasks.append(metrics_store.metrics())
-        results = await asyncio.gather(*tasks)
+        results = await gather_structured(*tasks)
 
         concurrent_snapshot = results[-1]
         assert isinstance(concurrent_snapshot, EngravaMetrics)
@@ -229,6 +229,99 @@ class TestMetricsSnapshot:
         final_snapshot = await metrics_store.metrics()
         assert final_snapshot.search_latency.sample_count == 10
         assert final_snapshot.search_latency.p95_ms >= 0.0
+
+
+class TestEverySnapshotFieldIsPinnedByValue:
+    async def test_by_status_counts_each_lifecycle_status(
+        self, metrics_store: SqliteEngravaCore
+    ) -> None:
+        await metrics_store.create_thought(_thought("a-1", status=LifecycleStatus.ACTIVE))
+        await metrics_store.create_thought(_thought("a-2", status=LifecycleStatus.ACTIVE))
+        await metrics_store.create_thought(_thought("r-1", status=LifecycleStatus.ARCHIVED))
+
+        snapshot = await metrics_store.metrics()
+
+        assert snapshot.thoughts.by_status == {"ACTIVE": 2, "ARCHIVED": 1}
+
+    async def test_storage_reports_the_file_sizes_and_their_sum(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "wal.db"
+        conn = await aiosqlite.connect(str(db_path))
+        try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA wal_autocheckpoint=0")  # keep the write in the -wal file
+            store = SqliteEngravaCore(conn)
+            await store.ensure_schema()
+            await store.create_thought(_thought("w-1"))
+            wal_path = tmp_path / "wal.db-wal"
+            assert wal_path.stat().st_size > 0  # control: there is a WAL to report
+
+            storage = (await store.metrics()).storage
+
+            assert storage.db_bytes == db_path.stat().st_size
+            assert storage.wal_bytes == wal_path.stat().st_size
+            assert (
+                storage.total_bytes
+                == storage.db_bytes + storage.wal_bytes + storage.vec_index_bytes
+            )
+        finally:
+            await conn.close()
+
+    async def test_a_store_without_a_wal_file_reports_zero_wal_bytes(
+        self, metrics_store: SqliteEngravaCore
+    ) -> None:
+        storage = (await metrics_store.metrics()).storage
+
+        assert storage.wal_bytes == 0
+        assert storage.vec_index_bytes == 0  # no vector file is measured; the field reads 0
+        assert storage.total_bytes == storage.db_bytes
+
+    async def test_snapshot_timestamp_is_the_instant_the_snapshot_was_taken(
+        self, metrics_store: SqliteEngravaCore
+    ) -> None:
+        import time
+
+        before = time.time()
+        snapshot = await metrics_store.metrics()
+        after = time.time()
+
+        assert before <= snapshot.snapshot_timestamp <= after
+
+    async def test_snapshot_timestamp_is_set_on_a_disabled_snapshot_too(self) -> None:
+        import time
+
+        store = SqliteEngravaCore(AsyncMock(), metrics_config=MetricsConfig(enabled=False))
+
+        before = time.time()
+        snapshot = await store.metrics()
+        after = time.time()
+
+        assert before <= snapshot.snapshot_timestamp <= after
+
+    async def test_latency_statistics_are_the_interpolated_ones_by_value(self) -> None:
+        buf = _LatencyRingBuffer(window_size=100)
+        for sample in (1.0, 2.0, 3.0, 10.0):
+            await buf.record(sample)
+
+        snapshot = await buf.snapshot()
+
+        assert snapshot.sample_count == 4
+        assert snapshot.mean_ms == pytest.approx(4.0)  # the median is 2.5, the maximum 10
+        assert snapshot.p50_ms == pytest.approx(2.5)
+        assert snapshot.p95_ms == pytest.approx(8.95)
+        assert snapshot.p99_ms == pytest.approx(9.79)
+        assert snapshot.min_ms == 1.0
+        assert snapshot.max_ms == 10.0
+
+    async def test_the_window_drops_the_oldest_samples(self) -> None:
+        buf = _LatencyRingBuffer(window_size=3)
+        for sample in (1.0, 2.0, 3.0, 4.0, 5.0):
+            await buf.record(sample)
+
+        snapshot = await buf.snapshot()
+
+        assert snapshot.sample_count == 3
+        assert (snapshot.min_ms, snapshot.max_ms, snapshot.mean_ms) == (3.0, 5.0, 4.0)
 
 
 async def test_snapshot_perf(metrics_store: SqliteEngravaCore) -> None:

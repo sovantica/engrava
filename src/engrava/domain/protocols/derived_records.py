@@ -2,12 +2,12 @@
 
 An extension can produce **N derived records** from a single stored thought
 through this seam: implement :class:`DerivedRecordProducerProtocol` on the
-hooks object and Engrava persists each returned :class:`DerivedRecord` as an
-ordinary thought, after the source thought is durable, through a core-owned,
+hooks object and Engrava handles the persistence of the returned
+:class:`DerivedRecord` objects as ordinary thoughts through a core-owned,
 guarded, per-child lifecycle. The source-store control flow is never altered
 and no store handle is ever handed to the producer — the producer describes
 *what* to derive; core owns *how* it is persisted (identity, timestamps,
-cycle, lifecycle status, and the single provenance edge).
+cycle, lifecycle status, and the optional provenance edge).
 
 Stability
 ---------
@@ -56,16 +56,22 @@ class DerivedRecord:
 
     Attributes:
         content: Full derived content. Must be non-empty. Its deterministic
-            content hash becomes the persisted thought's identity, so two derived
-            records with byte-identical content collapse to a single stored
-            thought. Core also derives the thought's compact ``essence`` from
-            this content at persist time.
+            content hash, together with the source's scope, becomes the persisted
+            thought's identity, so two derived records with byte-identical
+            content in one scope collapse to a single stored thought (the same
+            content in two scopes is two thoughts). Core also derives the
+            thought's compact ``essence`` from this content at persist time.
         thought_type: Classification of the derived thought.
         priority: Priority level assigned to the derived thought.
-        metadata: Extensible structured attribute payload copied verbatim onto
-            the persisted thought's ``metadata``. Same leaf-value rules as
+        metadata: Extensible structured attribute payload copied onto the
+            persisted thought's ``metadata``. Same leaf-value rules as
             :class:`~engrava.domain.models.thought.ThoughtRecord.metadata`
-            (scalars or nested string-keyed maps). Defaults to empty.
+            (scalars or nested string-keyed maps). Defaults to empty. The
+            derived thought always takes its **source's** scope
+            (``metadata["scope"]``): a record that sets a different ``scope``
+            is rejected with
+            :class:`~engrava.domain.exceptions.DerivedRecordError`, and one that
+            sets none gets its source's.
         attach_provenance_edge: When ``True`` (default) core attaches the single
             ``DERIVED_FROM`` edge from the derived thought to its source,
             recording content-level provenance. Set ``False`` to persist the
@@ -109,13 +115,13 @@ class DerivedRecord:
 class DeriveContext:
     """Stable, read-only context passed to :meth:`derive_records`.
 
-    Exposes only immutable facts about the committed source thought plus a
+    Exposes only immutable facts about the source record handed to the producer, plus a
     core-owned informational label. It deliberately carries **no store handle**:
     a producer cannot persist, query, or mutate anything through this context —
     persistence is entirely core-controlled.
 
     Attributes:
-        source_thought_id: Identity of the committed source thought.
+        source_thought_id: Identity of the source record handed to the producer.
         source_content_hash: SHA-256 hex digest of the source thought's content
             (the same hash Engrava uses for content deduplication).
         cycle_at_derivation: The cognitive cycle observed on the source thought
@@ -155,28 +161,30 @@ class DeriveContext:
 class DeriveGates:
     """Gates controlling the derived-records extension seam.
 
-    The seam is inert unless ``enabled`` is ``True`` **and** the configured
+    The automatic trigger is inert unless ``enabled`` is ``True`` **and** the configured
     hooks object implements :class:`DerivedRecordProducerProtocol`. With
     ``enabled=False`` (the default) the source-store path produces byte-identical
     persisted results (DB + journal) to a store without the seam.
 
-    Durability contract: derivation fires only on a **durably auto-committed**
-    create — a normal ``create_thought`` (dispatched inline after its commit) or a
-    ``bulk_store`` insert (dispatched after the batch commits). A create issued
+    Durability contract: derivation fires only on an auto-committing create: a
+    single-record create (dispatched inline after its own write and ``on_store``)
+    or a ``bulk_store`` call (dispatched once its batch window has exited). A create issued
     inside a caller-held ``suspend_auto_commit`` window does **not** auto-derive,
     because the caller owns that open transaction and the source is not yet
     durable; such a caller triggers derivation via an explicit re-run / backfill
     once its transaction has committed (recoverability, not automatic recovery). A
-    dedup / hash hit never derives.
+    hash hit of a single-record create does not derive.
 
     Attributes:
-        enabled: Master switch. ``False`` (default) ⇒ derivation never runs and
-            the persisted results are byte-identical to a store without the seam.
+        enabled: Switch of the automatic on-store trigger. ``False`` (default)
+            means no write derives. An explicit ``derive_existing()`` ignores
+            this switch.
         on_error: Failure policy for producer / child-persistence errors.
             ``"log"`` (default) records the failure with ordinary application
             logging and continues (best-effort — a failed child is left for a
-            later re-run to fill); ``"raise"`` re-raises after the source is
-            durable, aborting the remaining children. This is ordinary logging
+            later re-run to fill; a ``CorruptRecordError``, or a failure that
+            quarantines the connection, still propagates); ``"raise"``
+            re-raises, aborting the remaining children. This is ordinary logging
             only — never a telemetry, benchmark, or audit surface.
         max_derived_per_source: Upper bound on how many derived records core
             consumes from a single source's returned sequence. Core reads at
@@ -244,8 +252,7 @@ class DeriveResult:
             (content-addressed conflict-as-reuse), not re-inserted.
         skipped: Number of derived children skipped because their persistence
             failed under ``DeriveGates.on_error="log"`` (left for a later
-            re-run to fill — the source and every other child stay durable). It
-            is always ``0`` when the run completes without a per-child failure.
+            re-run to fill). It is always ``0`` when the run completes without a per-child failure.
 
     Examples:
         >>> result = DeriveResult(thought_id="t-1", created=3)
@@ -268,10 +275,10 @@ class DerivedRecordProducerProtocol(Protocol):
 
     A hooks object opts into the seam simply by implementing this method;
     Engrava detects the capability with ``isinstance(hooks,
-    DerivedRecordProducerProtocol)``. It is a **separate** capability protocol —
-    :class:`~engrava.domain.protocols.hooks.EngravaHooksProtocol` is unchanged,
-    so an existing hooks implementation that does not derive records keeps
-    working unchanged (byte-identical persisted results).
+    DerivedRecordProducerProtocol)``. It is a **separate** capability protocol,
+    independent of
+    :class:`~engrava.domain.protocols.hooks.EngravaHooksProtocol`; a hooks
+    implementation without this method derives no records.
 
     Stability: this protocol is public API under the ``X.Y.x`` guarantee (see
     the module docstring).
@@ -282,10 +289,10 @@ class DerivedRecordProducerProtocol(Protocol):
         thought: ThoughtRecord,
         ctx: DeriveContext,
     ) -> Sequence[DerivedRecord]:
-        """Derive records from a committed source thought.
+        """Derive records from a stored source thought.
 
-        Called by core **after** the source thought is durable and only when
-        the seam is enabled. The producer must be pure with respect to the
+        Called by core **after** the source thought is stored. The producer
+        must be pure with respect to the
         store — it may inspect ``thought`` and ``ctx`` and compute records, but
         it MUST NOT resolve or use any store handle (globals, service locator,
         or config), and MUST NOT spawn detached/background tasks. Persistence of
@@ -296,8 +303,7 @@ class DerivedRecordProducerProtocol(Protocol):
         still converges but may add records over successive runs).
 
         Args:
-            thought: The committed source thought (the record that was
-                persisted, identical to the input of ``on_store``).
+            thought: The source record core hands to the producer.
             ctx: Stable derivation context. Exposes no store handle.
 
         Returns:

@@ -7,8 +7,7 @@ Covers:
 * ``_validate_metadata`` shape and serialized-size rules
   (incl. the bool/int Python edge case);
 * unicode preservation via ``ensure_ascii=False``;
-* the F12 contract — UPDATE persists modified metadata instead of
-  silently dropping it.
+* UPDATE persists modified metadata instead of silently dropping it.
 """
 
 from __future__ import annotations
@@ -159,7 +158,7 @@ class TestThoughtMetadataPersistence:
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """F12 contract: an update persists modified metadata."""
+        """An update persists modified metadata."""
         await store.create_thought(
             _make_thought("t-update", metadata={"role": "user", "lang": "en"}),
         )
@@ -222,8 +221,8 @@ class TestValidateMetadataHelper:
 
         Without this guard the row would serialize to ``{"score": NaN}`` (not
         valid JSON), so SQLite's ``json_valid()`` returns 0 and the row becomes
-        silently unmatchable by every metadata filter. A latent defect on the
-        thought path that the finite-float guard fixes for both records.
+        silently unmatchable by every metadata filter. The finite-float guard covers
+        both records.
         """
         bad: dict[str, MetadataValue] = {"score": bad_float}
         with pytest.raises(ValueError, match="finite number"):
@@ -434,11 +433,11 @@ class TestThoughtMetadataNested:
         assert fetched is not None
         assert fetched.metadata == meta
 
-    async def test_backward_compat_flat_only_caller_unchanged(
+    async def test_a_flat_only_metadata_dict_round_trips(
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """Legacy flat-only callers see no behaviour change."""
+        """A flat-only metadata dict is stored and read back flat."""
         meta: dict[str, MetadataValue] = {
             "role": "user",
             "lang": "en",

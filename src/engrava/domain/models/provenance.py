@@ -23,7 +23,7 @@ Boundaries (capture-only):
 
     This model is captured and made **queryable**, nothing more.  Provenance
     feeds no ranking signal, no dreaming / consolidation score, and no edge
-    creation.  It adds no new query verb: the identity fields are indexed and
+    creation.  It adds no query verb: the identity fields are indexed and
     every field is readable through the same ``json_extract`` filter machinery
     used for metadata, pointed at the ``provenance`` column.
 
@@ -32,8 +32,7 @@ Privacy:
     When provenance is supplied it is persisted in the thought row and
     journaled with the thought like any other content.  Enabling provenance
     therefore *stores* these values (opt-in — there is no silent capture); a
-    thought created with ``provenance=None`` writes a NULL column and is
-    byte-identical to one created before this model existed.
+    thought created with ``provenance=None`` writes a NULL column.
 """
 
 from __future__ import annotations

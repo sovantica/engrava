@@ -202,8 +202,8 @@ class TestUpdatePathsBumpAndEnforce:
     async def test_update_edge_no_op_does_not_bump(
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
-        """An edit that changes nothing issues no ``UPDATE`` at all (pre-existing
-        behaviour), so there is nothing to bump the guard against."""
+        """An edit that changes nothing issues no ``UPDATE`` at all, so there is
+        nothing to bump the guard against."""
         await store.create_thought(_thought("t-1"))
         await store.create_thought(_thought("t-2"))
         await store.create_edge(_edge(weight=0.5))
@@ -248,7 +248,7 @@ class TestUpdatePathsBumpAndEnforce:
         self, store: SqliteEngravaCore, db: aiosqlite.Connection
     ) -> None:
         """A hit whose mutable fields already match the stored row writes
-        nothing (pre-existing behaviour) -- and so cannot bump."""
+        nothing -- and so cannot bump."""
         thought = _thought(essence="same", content="shared content")
         await store.create_thought(thought)
         assert await _revision(db, "thought", "thought_id", "t-1") == 0

@@ -290,7 +290,7 @@ class TestArchivedGraphExpansionExclusion:
         try:
             # Default: the archived source is not propagated into combined.
             combined_default: dict[str, float] = {"refl": 0.8}
-            await store._expand_via_consolidated_from(
+            await store._retrieval._expand_via_consolidated_from(
                 combined=combined_default,
                 expansion_top_n=5,
                 propagation_factor=0.7,
@@ -301,7 +301,7 @@ class TestArchivedGraphExpansionExclusion:
 
             # Opt-in: the archived source is propagated.
             combined_opt_in: dict[str, float] = {"refl": 0.8}
-            await store._expand_via_consolidated_from(
+            await store._retrieval._expand_via_consolidated_from(
                 combined=combined_opt_in,
                 expansion_top_n=5,
                 propagation_factor=0.7,
@@ -325,18 +325,20 @@ class TestArchivedGraphExpansionExclusion:
         """
         store, conn = await self._build()
         try:
-            original = store._filter_observation_ids
+            original = store._retrieval._filter_observation_ids
 
             async def _leaky_filter(
                 candidate_ids: list[str],
                 *,
                 include_archived: bool = False,
                 _filter_clause: object = None,
+                _expiry_now: str | None = None,
             ) -> frozenset[str]:
                 return await original(
                     candidate_ids,
                     include_archived=True,
                     _filter_clause=_filter_clause,  # type: ignore[arg-type]
+                    _expiry_now=_expiry_now,
                 )
 
             # Baseline (unpatched): no leak.
@@ -345,7 +347,7 @@ class TestArchivedGraphExpansionExclusion:
             )
 
             with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(store, "_filter_observation_ids", _leaky_filter)
+                mp.setattr(store._retrieval, "_filter_observation_ids", _leaky_filter)
                 leaked = _ids((await store.search_hybrid(self._QUERY, top_k=20)).results)
 
             assert "src-archived" in leaked, (
@@ -433,7 +435,7 @@ class TestExpiredSourceGraphExpansionExclusion:
         try:
             for include_archived in (False, True):
                 combined: dict[str, float] = {"refl": 0.8}
-                await store._expand_via_consolidated_from(
+                await store._retrieval._expand_via_consolidated_from(
                     combined=combined,
                     expansion_top_n=5,
                     propagation_factor=0.7,
@@ -463,7 +465,9 @@ class TestExpiredSourceGraphExpansionExclusion:
                 *,
                 include_archived: bool = False,
                 _filter_clause: tuple[str, list[object]] | None = None,
+                _expiry_now: str | None = None,
             ) -> frozenset[str]:
+                del _expiry_now  # the expiry clause is what this stand-in drops
                 unique = list(dict.fromkeys(candidate_ids))
                 if not unique:
                     return frozenset()
@@ -494,7 +498,7 @@ class TestExpiredSourceGraphExpansionExclusion:
             )
 
             with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(store, "_filter_observation_ids", _no_expiry_filter)
+                mp.setattr(store._retrieval, "_filter_observation_ids", _no_expiry_filter)
                 leaked = _ids((await store.search_hybrid(self._QUERY, top_k=20)).results)
 
             assert "src-expired" in leaked, (
@@ -537,7 +541,7 @@ class TestArchivedExclusionDefaultOff:
 class TestTtlArchivedRowExcluded:
     """A TTL-``archive`` sweep produces the same exclusion as the hygiene loop.
 
-    Consistent semantics (the ADR C4 caveat, intended): a row archived by
+    Intended semantics: a row archived by
     ``cleanup_expired`` under ``ttl_strategy="archive"`` — whose ``expires_at``
     is then cleared — is excluded from the default path by the archived clause,
     not the (now-absent) expiry clause.

@@ -90,7 +90,13 @@ class SentenceTransformerProvider:
         logger.info("Loading SentenceTransformer model: %s", self._model_name)
         self._model = SentenceTransformer(self._model_name, device=self._device)
         self._raise_max_seq_length(self._model)
-        self._dimension = self._model.get_sentence_embedding_dimension()
+        # sentence-transformers renamed `get_sentence_embedding_dimension` to
+        # `get_embedding_dimension` and warns on the old name; releases before the
+        # rename have only the old one.
+        if hasattr(self._model, "get_embedding_dimension"):
+            self._dimension = self._model.get_embedding_dimension()
+        else:
+            self._dimension = self._model.get_sentence_embedding_dimension()
         return self._model
 
     @staticmethod

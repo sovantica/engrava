@@ -5,15 +5,21 @@ Python and names no phantom API, but compilation is a *floor*, not proof that
 an example works. This module raises that floor to a hard guarantee: **every**
 documentation block must be accounted for as exactly one of
 
-* **(E) executed** — a self-contained script or a composable page-run that is
-  actually run against the installed package by
+* **(E) executed**: a self-contained script, a composable page-run or a fragment
+  that assumes a plain store, run against the installed package by
   ``test_docs_examples_execute.py`` (its allowlists ``EXECUTABLE_BLOCKS`` /
-  ``SYNC_EXECUTABLE_BLOCKS`` / ``CONCATENATED_PAGES`` are the source of truth
-  here);
+  ``SYNC_EXECUTABLE_BLOCKS`` / ``CONCATENATED_PAGES`` / ``FIXTURE_EXECUTED_BLOCKS``
+  are the source of truth here), or a block promoted to its own row in
+  ``_promoted_rows.py`` and run in a subprocess by
+  ``test_docs_examples_promoted.py``: that row binds the block by content digest,
+  invokes what the block defines and asserts what its text claims (or is labelled
+  construction-only);
 * **(B) behaviour-asserted** — a fragment (it assumes an existing
   ``store``/``conn``) whose behavioural claim is MIRRORED and asserted by a
-  Layer-3 test in ``test_docs_examples_behavior.py``; it is listed in
-  ``BEHAVIOUR_BLOCKS`` below; or
+  Layer-3 test in ``test_docs_examples_behavior.py``, or a block that states an
+  interface, which ``test_docs_examples_conformance.py`` compares with the shipped
+  one by member name, kind and signature; it is listed in ``BEHAVIOUR_BLOCKS``
+  below; or
 * **(C) compile-only** — a block that is not executed or behaviour-asserted, for
   reasons that differ in kind. Some genuinely cannot run standalone (a partial
   ``...`` snippet missing imports a sibling block on the same page supplies, a
@@ -40,21 +46,34 @@ same robust, line-number-independent anchoring the execute layer uses. An anchor
 must appear in exactly one block *within its file*; the tests below enforce that,
 so a moved/edited block surfaces as a loud failure (and a reminder to re-verify
 the example) rather than drifting out of coverage.
+
+The anchor binds a location, not content, so ``BEHAVIOUR_BLOCKS`` and ``COMPILE_ONLY``
+rows also carry the digest of the block's text (``block_digest``): a block rewritten in
+place, anchor kept, fails ``test_behaviour_registry_digests_match`` or
+``test_compile_only_registry_digests_match`` until its row is re-reviewed and the digest
+re-registered.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import re
 from collections import defaultdict
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.docs import _md_blocks
 from tests.docs._md_blocks import (
     REPO_ROOT,
     CodeBlock,
     CompileOnlyReason,
     all_python_blocks,
+    block_digest,
+    exemption_digest_problems,
     extract_python_blocks,
 )
+from tests.docs._promoted_rows import PROMOTED_BLOCKS
 from tests.docs.test_docs_examples_execute import (
     CONCATENATED_PAGES,
     EXECUTABLE_BLOCKS,
@@ -62,154 +81,231 @@ from tests.docs.test_docs_examples_execute import (
     SYNC_EXECUTABLE_BLOCKS,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
 # (E) is derived from the execute layer's allowlists — see EXECUTABLE_BLOCKS,
 # SYNC_EXECUTABLE_BLOCKS, CONCATENATED_PAGES, and FIXTURE_EXECUTED_BLOCKS in
-# test_docs_examples_execute.py.
+# test_docs_examples_execute.py -- and from PROMOTED_BLOCKS in _promoted_rows.py.
 # Do not duplicate them.
 
 # (B) Fragments whose behavioural claim is mirrored + asserted in
-# test_docs_examples_behavior.py. Each pins a specific 0.5.0-era (or core) API
-# claim: return shape, count, or value against the shipped code.
-BEHAVIOUR_BLOCKS: tuple[tuple[str, str], ...] = (
+# test_docs_examples_behavior.py, and the interface blocks compared with the shipped
+# interface in test_docs_examples_conformance.py. Each pins a specific 0.5.0-era (or
+# core) API claim: return shape, count, or value against the shipped code.
+#
+# Each entry is ``(markdown_path, anchor_substring, digest)``. The anchor finds the
+# block; the digest (``block_digest`` of the block's text) binds the row to the text it
+# was reviewed against, so a block edited in place fails
+# ``test_behaviour_registry_digests_match`` until its row is re-reviewed.
+BEHAVIOUR_BLOCKS: tuple[tuple[str, str, str], ...] = (
     # api-reference.md
-    ("docs/api-reference.md", "Short summary (1-200 chars)"),  # create_thought -> record
-    ("docs/api-reference.md", "a lossless round-trip"),  # restore_thought
-    ("docs/api-reference.md", 'retrieval_query="remote work trade-offs"'),  # ProvenanceContext
-    ("docs/api-reference.md", "provenance_filter=MetadataFilter"),  # provenance filter
+    (
+        "docs/api-reference.md",
+        "Short summary (1-200 chars)",
+        "19231062848328ba",
+    ),  # create_thought -> record
+    ("docs/api-reference.md", "a lossless round-trip", "94a6c30c4342138b"),  # restore_thought
+    (
+        "docs/api-reference.md",
+        'retrieval_query="remote work trade-offs"',
+        "0080a959f82675cf",
+    ),  # ProvenanceContext
+    (
+        "docs/api-reference.md",
+        "provenance_filter=MetadataFilter",
+        "63fa800d17981774",
+    ),  # provenance filter
     (
         "docs/api-reference.md",
         "keep up to 2 rows per turn instead of 1",
+        "1bdd1d8051cd4437",
     ),  # scoped + collapse recall
     (
         "docs/api-reference.md",
         "advance the STORED action through its lifecycle",
+        "d79e28d59dbe85b0",
     ),  # action lifecycle
-    ("docs/api-reference.md", 'search_hybrid("query text"'),  # hybrid result shape
-    ("docs/api-reference.md", 'metadata = percept(source_id="user-1"'),  # percept() dict
-    ("docs/api-reference.md", "store.execute_mindql"),  # execute_mindql
-    ("docs/api-reference.md", "an aiosqlite.Connection, not a store"),  # MindQLExecutor find/count
-    ("docs/api-reference.md", "query.command)     # MindQLCommand.FIND"),  # parse() fields
+    (
+        "docs/api-reference.md",
+        'search_hybrid("query text"',
+        "4fbff06a267518c4",
+    ),  # hybrid result shape
+    (
+        "docs/api-reference.md",
+        'metadata = percept(source_id="user-1"',
+        "4138e68b2beca9ce",
+    ),  # percept() dict
+    ("docs/api-reference.md", "store.execute_mindql", "9383595d55b7bd60"),  # execute_mindql
+    (
+        "docs/api-reference.md",
+        "an aiosqlite.Connection, not a store",
+        "f021d698dab6be04",
+    ),  # MindQLExecutor find/count
+    (
+        "docs/api-reference.md",
+        "query.command)     # MindQLCommand.FIND",
+        "19c5cda4c4cb8ee6",
+    ),  # parse() fields
+    # The three interface blocks below are compared with the shipped interface by member
+    # name, kind and signature in test_docs_examples_conformance.py.
+    (
+        "docs/api-reference.md",
+        "class EmbeddingProviderProtocol(Protocol)",
+        "681bca6f0386d296",
+    ),  # embedding provider
+    (
+        "docs/api-reference.md",
+        "class DerivedRecordProducerProtocol(Protocol)",
+        "8373db39f327b61c",
+    ),  # derive_records
+    (
+        "docs/api-reference.md",
+        "async def search_hybrid(",
+        "aff9116fbb9407f3",
+    ),  # search_hybrid signature
     # audit-trail.md
-    ("docs/audit-trail.md", "Tampering or corruption detected at sequence"),  # verify_journal
-    ("docs/audit-trail.md", "assert [e.mutation_type for e in entries]"),  # entries + verify
+    (
+        "docs/audit-trail.md",
+        "Tampering or corruption detected at sequence",
+        "81c8d7f048a86226",
+    ),  # verify_journal
+    (
+        "docs/audit-trail.md",
+        "assert [e.mutation_type for e in entries]",
+        "68315876dbdb53b2",
+    ),  # entries + verify
     # data-lifecycle.md
-    ("docs/data-lifecycle.md", "excludes expired"),  # count_thoughts(include_expired)
-    ("docs/data-lifecycle.md", "result.strategy_applied"),  # cleanup_expired result
+    (
+        "docs/data-lifecycle.md",
+        "excludes expired",
+        "1626e8da13f4890e",
+    ),  # count_thoughts(include_expired)
+    (
+        "docs/data-lifecycle.md",
+        "result.strategy_applied",
+        "121d516f938b0103",
+    ),  # cleanup_expired result
     # dreaming.md
-    ("docs/dreaming.md", "promote_threshold=0.55"),  # run_consolidation
-    ("docs/dreaming.md", "store.consolidate(current_cycle=1)"),  # consolidate()
-    ("docs/dreaming.md", "store.attach_dreaming_extension(ext)"),  # attach_dreaming_extension()
+    ("docs/dreaming.md", "promote_threshold=0.55", "0fcb4c3ebf3a4e6b"),  # run_consolidation
+    ("docs/dreaming.md", "store.consolidate(current_cycle=1)", "67d7f5fb82a7e38f"),  # consolidate()
+    (
+        "docs/dreaming.md",
+        "store.attach_dreaming_extension(ext)",
+        "4f86a6a07ea6ed86",
+    ),  # attach_dreaming_extension()
     # extension-hooks.md
-    ("docs/extension-hooks.md", "class RecencyBoostHooks"),  # hooks protocol + score
+    (
+        "docs/extension-hooks.md",
+        "class RecencyBoostHooks",
+        "3a9996fe826ca088",
+    ),  # hooks protocol + score
     # extensions.md
-    ("docs/extensions.md", "def mindql_extension_registry"),  # MyHooks protocol
-    ("docs/extensions.md", "STATS_COMMAND = MindQLExtension"),  # custom command end-to-end
-    ("docs/extensions.md", "candidates_limit=100"),  # DreamingExtension run
-    ("docs/extensions.md", "class ImportanceSignal:"),  # custom signal
+    ("docs/extensions.md", "def mindql_extension_registry", "1b11b930bc5f7993"),  # MyHooks protocol
+    (
+        "docs/extensions.md",
+        "STATS_COMMAND = MindQLExtension",
+        "c80fbcc1b78b3c35",
+    ),  # custom command end-to-end
+    ("docs/extensions.md", "candidates_limit=100", "f2ffe4266a4de9ee"),  # DreamingExtension run
+    ("docs/extensions.md", "class ImportanceSignal:", "03560d65afcb9bcb"),  # custom signal
     # guides/embeddings.md
-    ("docs/guides/embeddings.md", "query_prefix="),  # asymmetric role prefixes
+    ("docs/guides/embeddings.md", "query_prefix=", "8e4b3e157044efb2"),  # asymmetric role prefixes
     # guides/migrating-from-other-memory.md
     (
         "docs/guides/migrating-from-other-memory.md",
         "async def bulk_import_and_derive",
+        "2820ce4c5cbac08a",
     ),  # bulk import derives nothing; derive_existing backfills it
     # memory-hygiene.md
-    ("docs/memory-hygiene.md", "never auto-archived or auto-GC'd"),  # pinned
-    ("docs/memory-hygiene.md", "preview.would_evict"),  # run_hygiene
+    ("docs/memory-hygiene.md", "never auto-archived or auto-GC'd", "3c261e10e0668bae"),  # pinned
+    ("docs/memory-hygiene.md", "preview.would_evict", "4310dd2f3fd6c59f"),  # run_hygiene
     # mindql.md
-    ("docs/mindql.md", "raw_sql="),  # raw SELECT
-    ("docs/mindql.md", "EXPLAIN FIND thoughts"),  # EXPLAIN
-    ("docs/mindql.md", "MindQLParseError as exc"),  # parse fields + error
+    ("docs/mindql.md", 'select_params=("P1",)', "72442e97e3434e21"),  # raw SELECT
+    ("docs/mindql.md", "EXPLAIN FIND thoughts", "3876e9a4b1d31351"),  # EXPLAIN
+    ("docs/mindql.md", "MindQLParseError as exc", "2700549221540e7f"),  # parse fields + error
     # observability.md
-    ("docs/observability.md", "print(metrics.thoughts.total)"),  # metrics snapshot
+    (
+        "docs/observability.md",
+        "print(metrics.thoughts.total)",
+        "bfdb82769965cba6",
+    ),  # metrics snapshot
     # quickstart.md
-    ("docs/quickstart.md", 'percept(source_id="user-42"'),  # percept/utterance/thought
+    (
+        "docs/quickstart.md",
+        'percept(source_id="user-42"',
+        "093b8bde7781cb21",
+    ),  # percept/utterance/thought
     # search.md
-    ("docs/search.md", "priority_weight=0.05"),  # all weight params
-    ("docs/search.md", "deployment runbook"),  # filters + visibility
-    ("docs/search.md", "Composite unit key"),  # composite collapse
-    ("docs/search.md", "Keep up to 2 rows of each unit"),  # collapse_max_per_unit
+    ("docs/search.md", "priority_weight=0.05", "e6d8ea902b4206ea"),  # all weight params
+    ("docs/search.md", "deployment runbook", "3cc69916787528b9"),  # filters + visibility
+    ("docs/search.md", "Composite unit key", "3d43ef14aa4c8354"),  # composite collapse
+    (
+        "docs/search.md",
+        "Keep up to 2 rows of each unit",
+        "4da1ffd6bd90707a",
+    ),  # collapse_max_per_unit
     # troubleshooting.md
-    ("docs/troubleshooting.md", 'ThoughtType("BELIEF")'),  # enum member access
-    ("docs/troubleshooting.md", "one endpoint is missing"),  # ReferentialIntegrityError
+    ("docs/troubleshooting.md", 'ThoughtType("BELIEF")', "9eb2ac78c23a9849"),  # enum member access
+    (
+        "docs/troubleshooting.md",
+        "one endpoint is missing",
+        "778eacea21891095",
+    ),  # ReferentialIntegrityError
 )
 
 # (C) Blocks that are not executed or behaviour-asserted, each paired with a closed-
 # vocabulary reason and an explicit free-text note. Each entry is ``(markdown_path,
-# anchor_substring, reason, note)``, where ``reason`` is a ``CompileOnlyReason`` member
+# anchor_substring, reason, note, digest)``, where ``reason`` is a ``CompileOnlyReason`` member
 # (the count that matters -- see the tally asserted by
 # ``test_compile_only_reasons_are_tallied`` below) and ``note`` is a required, non-
 # empty free-text string saying what the member cannot: which exact API, which
 # specific test mirrors the same claim on a runnable fixture. This is the auditable
 # ledger of every deliberate compile-only decision: a block here is covered by the
 # compile + phantom-API guards (Layer 2), and where a note cites a behaviour test,
-# that test asserts the same API on a runnable mirror.
-COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
-    (
-        "README.md",
-        'from_config("engrava.yaml") as store:',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "README.md",
-        "class MyHooks(DefaultEngravaHooks):",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "class-definition-only hooks impl; conformance asserted in the hooks test",
-    ),
-    (
-        "README.md",
-        "EngravaManager(data_dir=Path(",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk data_dir and an unimported Path; illustrative multi-store",
-    ),
-    (
-        "docs/api-reference.md",
-        "schema already applied by from_config",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "illustrative setup with a `...` placeholder and from_config wiring",
-    ),
+# that test asserts the same API on a runnable mirror. ``digest`` is ``block_digest`` of
+# the block's text: a block edited in place fails ``test_compile_only_registry_digests_match``
+# until its row is re-reviewed.
+COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
     (
         "docs/api-reference.md",
         "from_thought_id=src_id",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined src_id/dst_id; edge creation asserted in the CRUD behaviour test",
+        "d9561c12a265e3cb",
     ),
     (
         "docs/api-reference.md",
         "consolidated_member_ids(reflection_id)",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined reflection_id; illustrative reflection-graph traversal",
+        "a59772a7f45251c9",
     ),
     (
         "docs/api-reference.md",
         "for record in many_records",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined many_records; suspend_auto_commit runs in the migrating example",
+        "1b5ab8274a6fda1d",
     ),
     (
         "docs/api-reference.md",
         "Raises ReadOnlyViolationError",
         CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
-        "needs a store wrapped in ReadOnlyEngrava; a plain store does not raise here",
-    ),
-    (
-        "docs/api-reference.md",
-        "await mgr.list_services()",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk data_dir; illustrative manager list/delete usage",
+        (
+            "wraps the store in ReadOnlyEngrava, the wrapper whose refusal is the point; its "
+            "last line raises ReadOnlyViolationError by design, so a run that must exit "
+            "cleanly cannot hold it"
+        ),
+        "eb223abc917ca719",
     ),
     (
         "docs/api-reference.md",
         '"turn_index": 5',
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "ThoughtRecord/ThoughtType/Priority/LifecycleStatus unimported in this block",
-    ),
-    (
-        "docs/api-reference.md",
-        "class EmbeddingProviderProtocol(Protocol)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "Protocol-definition only",
+        "2f99f4826ee9df48",
     ),
     (
         "docs/upgrade.md",
@@ -219,90 +315,49 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "method fragment; a conformant provider's search path is asserted in "
             "test_embedding_providers.TestProviderMissingRequiredMember"
         ),
-    ),
-    (
-        "docs/api-reference.md",
-        "class DerivedRecordProducerProtocol(Protocol)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "Protocol-definition only",
-    ),
-    (
-        "docs/api-reference.md",
-        "async def search_hybrid(",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "bare search_hybrid signature (`...`); result shape asserted in the behaviour test",
+        "f1e8c7b7429a3486",
     ),
     (
         "docs/error-handling.md",
         "async def create_with_partial_state",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def taking a thought record; partial-persistence recovery illustrative",
+        "8edac9342f3c2902",
     ),
     (
         "docs/error-handling.md",
         "async def repair_embedding",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def assuming a store + provider; embedding repair illustrative",
+        "826f20f8b5e7d9a6",
     ),
     (
         "docs/error-handling.md",
         "async def store_atomically",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def taking two thought records and an edge; illustrative batching",
-    ),
-    (
-        "docs/error-handling.md",
-        "async def replace_and_reconcile",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "helper-function def assuming a store; from_config reconnection illustrative",
+        "62e681d8b636d9c1",
     ),
     (
         "docs/extension-hooks.md",
         "-> Sequence[DerivedRecord]: ...",
         CompileOnlyReason.DEFINITION_ONLY,
         "bare derive_records signature fragment; conformance asserted in the seam tests",
-    ),
-    (
-        "docs/extension-hooks.md",
-        "hooks=StructuralSplitProducer(),",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; derived-records wiring illustrative",
-    ),
-    (
-        "docs/extension-hooks.md",
-        "class SentenceSplitter(DefaultEngravaHooks):",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "class-definition-only producer; the shipped StructuralSplitProducer is behaviour-tested",
+        "74527857c8b4a7b1",
     ),
     (
         "docs/extension-hooks.md",
         "store.derive_existing(thought_id)",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "fragment assuming a store; derive_existing asserted in the derived-records backfill tests",
-    ),
-    (
-        "docs/audit-trail.md",
-        "journaling is active",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "docs/audit-trail.md",
-        'connect("engrava.db") as conn:',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; journal wiring illustrative",
+        "df6cc4e042668d55",
     ),
     (
         "docs/audit-trail.md",
         'target_id="thought-001"',
         CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
         "needs a journal_enabled=True store; get_entries asserted in the journal test",
-    ),
-    (
-        "docs/audit-trail.md",
-        "JournalIntegrityError as exc",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "`...` placeholder; needs a corrupted on-disk journal; illustrative handling",
+        "51a4ab24aa75716d",
     ),
     (
         "docs/concurrency.md",
@@ -312,18 +367,7 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "fragment assuming a store and a caller-owned lock; the read-modify-write "
             "window it closes is asserted in the concurrency-contract tests"
         ),
-    ),
-    (
-        "docs/concurrency.md",
-        "PRAGMA busy_timeout",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database file; illustrative connection tuning",
-    ),
-    (
-        "docs/concurrency.md",
-        'get_store("tenant_a")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml and per-service db files; illustrative",
+        "f8e75e2ee5e91988",
     ),
     (
         "docs/concurrency.md",
@@ -333,66 +377,28 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "fragment assuming a store, connection, and a caller-defined slow "
             "embedding provider; illustrative constructor tuning, not runnable as-is"
         ),
-    ),
-    (
-        "docs/configuration.md",
-        'get_thought("abc")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative load_config wiring",
-    ),
-    (
-        "docs/configuration.md",
-        "resolve_embedding_provider(config.embeddings)",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative provider resolution",
-    ),
-    (
-        "docs/configuration.md",
-        'get_store("main")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative manager wiring",
-    ),
-    (
-        "docs/deployment.md",
-        "Hold this store for the lifetime",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml and an undefined run_app; illustrative skeleton",
-    ),
-    (
-        "docs/deployment.md",
-        "connection closed here",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "contains a `...` placeholder; illustrative lifecycle/close",
-    ),
-    (
-        "docs/deployment.md",
-        "the caller owns and closes the connection",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database and contains `...`; illustrative lifecycle",
+        "08043d121b828329",
     ),
     (
         "docs/extension-hooks.md",
         "RECENT_COMMAND = MindQLExtension",
         CompileOnlyReason.DEFINITION_ONLY,
         "handler + command definition only; execution asserted via the STATS test",
+        "439be595a68ae592",
     ),
     (
         "docs/extension-hooks.md",
         'extensions={"RECENT": RECENT_COMMAND}',
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "RECENT_COMMAND defined in a sibling block; execution asserted via the STATS test",
+        "f69be3f56d54062a",
     ),
     (
         "docs/extension-hooks.md",
         "def test_my_hooks_satisfy_protocol",
         CompileOnlyReason.DEFINITION_ONLY,
         "illustrative unit-test snippet; conformance asserted in the hooks test",
-    ),
-    (
-        "docs/extensions.md",
-        "on_store / on_retrieve now run during CRUD",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database; invocation asserted via hooks/STATS tests",
+        "fe72df77a40f7468",
     ),
     (
         "docs/extensions.md",
@@ -402,180 +408,102 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "STATS_COMMAND defined in a sibling block; execution asserted end-to-end "
             "in the behaviour test"
         ),
-    ),
-    (
-        "docs/extensions.md",
-        "mindql_extensions=[],",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "references on-disk migration files and MyHooks; illustrative manifest",
-    ),
-    (
-        "docs/extensions.md",
-        "package_root override (test fixtures)",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "references on-disk migration files; illustrative manifest path options",
+        "cd1922c686420005",
     ),
     (
         "docs/extensions.md",
         "are now applied",
         CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database with on-disk migrations; illustrative",
-    ),
-    (
-        "docs/extensions.md",
-        "class ExtendedStore(SqliteEngravaCore)",
-        CompileOnlyReason.DEFINITION_ONLY,
-        "subclass-definition-only (overrides a private method); illustrative",
-    ),
-    (
-        "docs/guides/agent-memory.md",
-        'connect("agent-memory.db")',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database and undefined my_embed_fn; illustrative",
+        (
+            "migration files named by a package-relative path, which resolve only against an "
+            "importable package that contains hooks_class; a class defined in a script has none"
+        ),
+        "52198cebefda1658",
     ),
     (
         "docs/guides/agent-memory.md",
         "async def retrieve_context",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def with undefined my_embed_fn; search_hybrid asserted elsewhere",
+        "19dcbe5bbf3fa083",
     ),
     (
         "docs/guides/agent-memory.md",
         "reply = await my_llm(prompt)",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "references an undefined my_llm; illustrative prompt assembly",
+        "6382172cdcc54666",
     ),
     (
         "docs/guides/agent-memory.md",
         'intent="answered user"',
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined percept_thought; action creation asserted in the action test",
+        "c00361f07ae1d536",
     ),
     (
         "docs/guides/agent-memory.md",
         "async def store_utterance",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "helper-function def assuming a store; utterance metadata asserted in the metadata test",
+        "beb0c7d7b69a4303",
     ),
     (
         "docs/guides/agent-memory.md",
         "cycle += 1",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "illustrative loop skeleton (undefined running)",
+        "9d7e81f8b059b9a9",
     ),
     (
         "docs/guides/agent-memory.md",
         "inside the loop, after advancing the cycle:",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "undefined cycle/store; run_consolidation asserted in the dreaming tests",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        'SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")\n# Abbreviated',
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "loads a real ST model (offline in CI) and opens a real db; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "provider wired from config, auto_embed honoured",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; illustrative from_config wiring",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "async def strict_ingest",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
+        CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION,
         (
-            "helper-function def taking a generic `provider: object`; no live "
-            "provider required, but the block never supplies or invokes one"
+            "a plain store and a cycle number are all it assumes; run_consolidation is "
+            "asserted in the dreaming tests"
         ),
+        "88f0389dffad47b7",
     ),
     (
         "docs/guides/embeddings.md",
-        "async def batch_ingest",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        (
-            "helper-function def taking a generic `provider: object` (embed_batch); "
-            "no live provider required, but the block never supplies or invokes one"
-        ),
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "batch_size=32,",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "constructs a provider that loads a real model; illustrative config",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "point at any compatible API",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an OpenAI-compatible endpoint + key/network; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "base_retry_delay_s=0.5,",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an OpenAI-compatible endpoint; illustrative retry config",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "default Ollama address",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires a running Ollama server; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "HuggingFaceProvider(",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires an HF token + network; illustrative",
-    ),
-    (
-        "docs/guides/embeddings.md",
-        "the length your callback returns",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "undefined my_embed_fn; CallbackProvider asserted in the quickstart search test",
+        "result = await store.backfill_embeddings(",
+        CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE,
+        "needs a store built with an embedding provider; asserted in test_embedding_backfill",
+        "20e4396ad66d7999",
     ),
     (
         "docs/guides/embeddings.md",
         "the query text is embedded for you",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a configured provider + store; hybrid search asserted in behaviour tests",
+        "6ffe03435aa74b41",
     ),
     (
         "docs/guides/embeddings.md",
-        "required — no auto-embed here",
+        "required - no auto-embed here",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a real provider + store; search_similar asserted in the quickstart test",
-    ),
-    (
-        "docs/guides/migrating-from-other-memory.md",
-        'get_store("u1")  # u1.db',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml + per-user db files; illustrative",
+        "23b7c53970e4ca13",
     ),
     (
         "docs/known-limitations.md",
         "result.backends_used  # preferred",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "single-line assertion fragment; backends_used asserted in the hybrid tests",
-    ),
-    (
-        "docs/memory-hygiene.md",
-        'from_config("engrava.yaml") as store:\n        result = await store.run_hygiene',
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml; run_hygiene asserted in the hygiene test",
+        "9e0f9a87d2b4b8f6",
     ),
     (
         "docs/observability.md",
         "engrava_search_p99_ms",
-        CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
-        "requires optional prometheus_client and a file-backed store; illustrative export",
-    ),
-    (
-        "docs/performance.md",
-        "the vector backend",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "requires an on-disk engrava.yaml + vector backend; illustrative",
+        CompileOnlyReason.REQUIRES_OPTIONAL_DEPENDENCY,
+        (
+            "imports prometheus_client, an optional extra that is not in the test "
+            "environment; a run against a stand-in for the package checks the calls the "
+            "collector makes to the store, not the library's contract, so it is not "
+            "counted as execution"
+        ),
+        "bd7bd1166527d13a",
     ),
     (
         "docs/performance.md",
@@ -585,78 +513,87 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str], ...] = (
             "helper-function def taking a collection of items; suspend_auto_commit "
             "runs in the migrating example"
         ),
+        "453bb863f56dafc8",
     ),
     (
         "docs/quickstart.md",
         "WAL mode enables concurrent reads",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "fragment assuming a store; create_edge asserted in the CRUD behaviour test",
+        "e2e8f9ecefb75181",
     ),
     (
         "docs/quickstart.md",
         "Store an embedding for an existing thought",
         CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE,
         "loads a real ST model (offline in CI); asserted in the quickstart search test",
+        "a175292e103b51fa",
     ),
     (
         "docs/recipes/index.md",
         "expire this thought one hour from now",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined transient_thought; cleanup_expired asserted in the data-lifecycle test",
+        "609ac2aa5a90e323",
     ),
     (
         "docs/recipes/index.md",
         "confirmation_count incremented, no new row",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined fact/same_fact; illustrative dedup",
+        "aad28f9a7875990a",
     ),
     (
         "docs/recipes/index.md",
         "consolidation: promoted {result.promoted_count}",
-        CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
-        "assumes a store/cycle; run_consolidation asserted in the dreaming tests",
+        CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION,
+        (
+            "a plain store and a cycle number are all it assumes; run_consolidation is "
+            "asserted in the dreaming tests"
+        ),
+        "3defd9263f7da44f",
     ),
     (
         "docs/recipes/index.md",
         "target_id=some_thought_id",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "fragment assuming a store; journal entries asserted in the journal test",
+        "c6321a4591c2d744",
     ),
     (
         "docs/recipes/index.md",
         "source_thought_id=prompting_thought_id",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined prompting_thought_id; action lifecycle asserted in the action test",
+        "2b021f0260122a34",
     ),
     (
         "docs/search.md",
         "include_reflections=False",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding; reflection filtering illustrative",
+        "6888c994e5b2d36c",
     ),
     (
         "docs/search.md",
         "reflections rank near the top for broad queries",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding; reflection_boost default in config-defaults test",
+        "43afb43dbf037d90",
     ),
     (
         "docs/search.md",
         "reflections_evicted",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding; illustrative reflection cap",
+        "1e4f692e5627c2c2",
     ),
     (
         "docs/search.md",
         "search_reflections_only",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "assumes a store + embedding with reflections present; illustrative",
-    ),
-    (
-        "docs/troubleshooting.md",
-        "row_factory = aiosqlite.Row  # required",
-        CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT,
-        "opens a real on-disk database; illustrative connection setup",
+        "e52e3e1006d71bb3",
     ),
 )
 
@@ -709,6 +646,7 @@ def _executable_locations_list() -> list[str]:
         locations.extend(block.location for block in blocks[start : end + 1])
     for rel, anchor, _invoke in FIXTURE_EXECUTED_BLOCKS:
         locations.append(_unique_block(rel, anchor).location)
+    locations.extend(_unique_block(row.path, row.anchor).location for row in PROMOTED_BLOCKS)
     return locations
 
 
@@ -719,7 +657,7 @@ def _executable_locations() -> set[str]:
 
 def _behaviour_locations_list() -> list[str]:
     """Every ``BEHAVIOUR_BLOCKS`` location, in registry order, WITHOUT deduplication."""
-    return [_unique_block(rel, anchor).location for rel, anchor in BEHAVIOUR_BLOCKS]
+    return [_unique_block(rel, anchor).location for rel, anchor, _digest in BEHAVIOUR_BLOCKS]
 
 
 def _behaviour_locations() -> set[str]:
@@ -728,7 +666,9 @@ def _behaviour_locations() -> set[str]:
 
 def _compile_only_locations_list() -> list[str]:
     """Every ``COMPILE_ONLY`` location, in registry order, WITHOUT deduplication."""
-    return [_unique_block(rel, anchor).location for rel, anchor, _reason, _note in COMPILE_ONLY]
+    return [
+        _unique_block(rel, anchor).location for rel, anchor, _reason, _note, _digest in COMPILE_ONLY
+    ]
 
 
 def _compile_only_locations() -> set[str]:
@@ -757,14 +697,15 @@ def _duplicate_locations(locations: list[str]) -> list[str]:
 # shrinking, or newly used) must fail the test below, not merely change a number in a
 # captured ``-s`` report nobody reads.
 _EXPECTED_COMPILE_ONLY_REASON_TALLY: dict[str, int] = {
-    CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION.value: 0,
-    CompileOnlyReason.DEFINITION_ONLY.value: 10,
+    CompileOnlyReason.ASSUMES_STORE_OR_CONNECTION.value: 2,
+    CompileOnlyReason.DEFINITION_ONLY.value: 4,
     CompileOnlyReason.HARNESS_SHAPE_MISMATCH.value: 0,
     CompileOnlyReason.NO_ASSERTABLE_CLAIM.value: 0,
-    CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 8,
-    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 27,
-    CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 2,
-    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 35,
+    CompileOnlyReason.REQUIRES_LIVE_EXTERNAL_SERVICE.value: 1,
+    CompileOnlyReason.REQUIRES_ON_DISK_ARTIFACT.value: 1,
+    CompileOnlyReason.REQUIRES_OPTIONAL_DEPENDENCY.value: 1,
+    CompileOnlyReason.REQUIRES_SPECIALLY_CONFIGURED_STORE.value: 3,
+    CompileOnlyReason.UNDEFINED_DOMAIN_VALUE.value: 30,
 }
 
 
@@ -783,7 +724,7 @@ def _compile_only_reason_tally() -> dict[str, int]:
     with a readable ``AssertionError`` instead of ever reaching this function.
     """
     tally: dict[str, int] = dict.fromkeys((member.value for member in CompileOnlyReason), 0)
-    for _rel, _anchor, reason, _note in COMPILE_ONLY:
+    for _rel, _anchor, reason, _note, _digest in COMPILE_ONLY:
         tally[reason.value] += 1
     return tally
 
@@ -795,6 +736,131 @@ def test_behaviour_registry_anchors_are_unique() -> None:
     _executable_locations()
     _behaviour_locations()
     _compile_only_locations()
+
+
+def test_behaviour_registry_digests_match() -> None:
+    """Every behaviour-asserted block still has the text its row was reviewed against.
+
+    The text is compared with its line endings normalised. An edited block is
+    named here with the digest to register if the edit was deliberate.
+    """
+    problems = exemption_digest_problems(
+        "BEHAVIOUR_BLOCKS",
+        [(_unique_block(rel, anchor), digest) for rel, anchor, digest in BEHAVIOUR_BLOCKS],
+    )
+    assert not problems, "behaviour-asserted blocks were edited:\n" + "\n".join(problems)
+
+
+def test_compile_only_registry_digests_match() -> None:
+    """Every compile-only block still has the text its row was reviewed against.
+
+    The text is compared with its line endings normalised. An edited block is
+    named here with the digest to register if the edit was deliberate.
+    """
+    problems = exemption_digest_problems(
+        "COMPILE_ONLY",
+        [
+            (_unique_block(rel, anchor), digest)
+            for rel, anchor, _reason, _note, digest in COMPILE_ONLY
+        ],
+    )
+    assert not problems, "compile-only blocks were edited:\n" + "\n".join(problems)
+
+
+def _append_a_line(_anchor: str, body: str) -> str:
+    return body + "\nan_extra_line = 1\n"
+
+
+def _replace_keeping_the_anchor_in_a_comment(anchor: str, _body: str) -> str:
+    return f"# {anchor}\nawait store.delete_everything()\n"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_append_a_line, _replace_keeping_the_anchor_in_a_comment],
+)
+@pytest.mark.parametrize(
+    ("registry_name", "first_row", "digest_test"),
+    [
+        (
+            "BEHAVIOUR_BLOCKS",
+            BEHAVIOUR_BLOCKS[0][:2],
+            test_behaviour_registry_digests_match,
+        ),
+        (
+            "COMPILE_ONLY",
+            COMPILE_ONLY[0][:2],
+            test_compile_only_registry_digests_match,
+        ),
+    ],
+)
+def test_an_edited_registered_block_fails_the_digest_check(
+    monkeypatch: pytest.MonkeyPatch,
+    registry_name: str,
+    first_row: tuple[str, str],
+    digest_test: Callable[[], None],
+    edit: Callable[[str, str], str],
+) -> None:
+    """A block edited in place, anchor kept, is reported with the digest to register."""
+    rel, anchor = first_row
+    original = _unique_block(rel, anchor)
+    edited = dataclasses.replace(original, body=edit(anchor, original.body))
+    real_extract = extract_python_blocks
+
+    def _extract_with_the_edit(path: Path) -> list[CodeBlock]:
+        return [
+            edited if block.location == original.location else block for block in real_extract(path)
+        ]
+
+    monkeypatch.setitem(globals(), "extract_python_blocks", _extract_with_the_edit)
+
+    with pytest.raises(AssertionError, match=re.escape(original.location)) as caught:
+        digest_test()
+    message = str(caught.value)
+    assert block_digest(edited.body) in message
+    assert registry_name in message
+
+
+_PAGE_WITH_TWO_BLOCKS = (
+    "```python\nvalue = 1  # shared words and first only\n```\n\n"
+    "```python\nvalue = 2  # shared words and second only\n```\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("anchor", "matches"),
+    [
+        ("words nobody wrote", 0),
+        ("shared words", 2),
+    ],
+)
+def test_unique_block_fails_for_zero_or_several_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    anchor: str,
+    matches: int,
+) -> None:
+    """An anchor that matches no block, or more than one, fails loudly."""
+    monkeypatch.setattr(_md_blocks, "REPO_ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    (tmp_path / "page.md").write_text(_PAGE_WITH_TWO_BLOCKS, encoding="utf-8")
+
+    with pytest.raises(pytest.fail.Exception, match=rf"matched {matches} blocks in page.md"):
+        _unique_block("page.md", anchor)
+
+
+def test_unique_block_returns_the_single_match(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control: an anchor that matches exactly one block returns it."""
+    monkeypatch.setattr(_md_blocks, "REPO_ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    (tmp_path / "page.md").write_text(_PAGE_WITH_TWO_BLOCKS, encoding="utf-8")
+
+    assert _unique_block("page.md", "second only").body == (
+        "value = 2  # shared words and second only"
+    )
 
 
 def test_no_location_is_classified_twice() -> None:
@@ -890,7 +956,7 @@ def test_compile_only_reasons_are_tallied() -> None:
     fail. The printed tally in a ``-s`` report does not fail either; the assertion is
     what makes a changed count fail.
     """
-    for rel, anchor, reason, note in COMPILE_ONLY:
+    for rel, anchor, reason, note, _digest in COMPILE_ONLY:
         assert isinstance(reason, CompileOnlyReason), (
             f"{rel}:{anchor!r} does not cite a CompileOnlyReason member (got "
             f"{reason!r}); every COMPILE_ONLY entry must name exactly one closed-"

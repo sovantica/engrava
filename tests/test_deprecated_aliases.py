@@ -1,15 +1,14 @@
-"""The eight pre-rename (``MindStore*``) aliases are kept, not removed.
+"""The eight ``MindStore*`` aliases of the renamed names stay importable.
 
-The policy recorded in ``engrava/__init__.py`` is to keep these names —
-removing them would be a breaking change this project's versioning would
-turn into a major release, which nobody has asked for. Committing to the
-names is not the same as blessing them: each one must still resolve to the
-*exact same object* as its current-name counterpart (so a caller who mixes
-old and new names gets one class, one function of `isinstance` and
-equality checks), and each one must still raise ``DeprecationWarning`` on
-access, because that warning is the entire value of keeping them and
-nothing else in the module pins it — a refactor of ``__getattr__`` could
-silently drop it and nothing would fail.
+The policy recorded in ``engrava/__init__.py`` is to keep these names:
+removing them would be a breaking change that this project's versioning would
+turn into a major release. Keeping the names is not the same as blessing
+them: each one must resolve to the *exact same object* as its current-name
+counterpart (so a caller who mixes old and new names gets one class, one
+function of `isinstance` and equality checks), and each one must raise
+``DeprecationWarning`` on access, because that warning is the entire value of
+keeping them and nothing else in the module pins it -- a refactor of
+``__getattr__`` could silently drop it and nothing would fail.
 """
 
 from __future__ import annotations

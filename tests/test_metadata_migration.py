@@ -19,6 +19,7 @@ import pytest
 from engrava import SqliteEngravaCore
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models import ThoughtRecord
+from tests.test_migration_upgrade_chains import _bootstrap_core_at_version
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -46,9 +47,13 @@ async def _bootstrap_thought_table_at_v10(db: aiosqlite.Connection) -> None:
     """Recreate the core-10 ``thought`` table without ``metadata_json``.
 
     Mirrors what ``schema_core.sql`` looked like at ``user_version=10``
-    so we can simulate an upgrade from a real pre-v11 database.  Other
-    core tables / indexes / triggers are immaterial for these tests
-    and are left to ``ensure_schema`` to populate via the cascade.
+    so we can simulate an upgrade from a real pre-v11 database.  Only the
+    ``thought`` table exists, which no real database ever is in: that is
+    enough for a test that calls a single migration step or runs
+    ``ensure_schema`` and reads the schema, but not for one that writes
+    through the store afterwards, because a thought insert looks up leftover
+    ``embedding`` rows.  Such a test starts from a faithful database,
+    ``_bootstrap_core_at_version(db, 10)``.
     """
     await db.executescript(
         """
@@ -109,7 +114,7 @@ async def test_migrate_v10_to_v11_adds_column(
     assert "metadata_json" not in cols_before
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v10_to_v11()
+    await store._migrator._migrate_core_v10_to_v11()
 
     cols_after = await _table_columns(fresh_db, "thought")
     assert "metadata_json" in cols_after
@@ -123,7 +128,7 @@ async def test_migrate_v10_to_v11_idempotent(
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v10_to_v11()
+        await store._migrator._migrate_core_v10_to_v11()
 
     cols = await _table_columns(fresh_db, "thought")
     assert "metadata_json" in cols
@@ -145,7 +150,7 @@ async def test_migrate_v10_to_v11_preserves_existing_rows_with_default(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v10_to_v11()
+    await store._migrator._migrate_core_v10_to_v11()
 
     cursor = await fresh_db.execute(
         "SELECT thought_id, content, metadata_json FROM thought WHERE thought_id = ?",
@@ -171,7 +176,7 @@ async def test_ensure_schema_fresh_db_lands_at_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "metadata_json" in await _table_columns(fresh_db, "thought")
 
 
@@ -185,7 +190,7 @@ async def test_ensure_schema_from_v10_to_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "metadata_json" in await _table_columns(fresh_db, "thought")
 
 
@@ -195,12 +200,12 @@ async def test_ensure_schema_idempotent_at_head(
     """Repeat calls after reaching head stay at the head version without errors."""
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
 
     for _ in range(3):
         await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "metadata_json" in await _table_columns(fresh_db, "thought")
 
 
@@ -208,7 +213,7 @@ async def test_ensure_schema_from_v10_with_legacy_row_then_insert_new(
     fresh_db: aiosqlite.Connection,
 ) -> None:
     """Legacy v10 row gets ``{}`` default; new INSERT carries supplied metadata."""
-    await _bootstrap_thought_table_at_v10(fresh_db)
+    await _bootstrap_core_at_version(fresh_db, 10)
     await fresh_db.execute(
         """
         INSERT INTO thought
@@ -286,5 +291,5 @@ async def test_cascade_from_any_version_to_head(
     store = SqliteEngravaCore(fresh_db)
     await store.ensure_schema()
 
-    assert await _user_version(fresh_db) == 21
+    assert await _user_version(fresh_db) == 22
     assert "metadata_json" in await _table_columns(fresh_db, "thought")

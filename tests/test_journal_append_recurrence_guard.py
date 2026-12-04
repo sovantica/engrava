@@ -5,7 +5,9 @@ what the behavioural atomicity tests are for (``test_journal_append_atomicity.py
 ``test_create_delete_journal_append_atomicity.py``,
 ``test_hygiene_journal_append_atomicity.py``). It proves a narrower, purely
 structural obligation over *every* ``await self._journal.append(...)`` call
-node in ``engrava_core.py``: each one is lexically inside a
+node in ``engrava_core.py`` and in ``core/lifecycle.py`` (where the receiver is
+``self._core._journal`` and the savepoint is ``self._core._write_readback_savepoint``):
+each one is lexically inside a
 ``_write_readback_savepoint`` block in its own function, or its function is a
 registered helper whose *every* call site is itself inside such a block, or
 its function is a registered exemption with the exact call-node count on
@@ -15,7 +17,7 @@ finalization bug); this only proves the obligation was not silently dropped
 as the module grows a new append.
 
 Functions are identified by their **fully qualified** scope path (e.g.
-``SqliteEngravaCore._hygiene_gc``), not by bare name: a same-named method on
+``LifecycleService._hygiene_gc``), not by bare name: a same-named method on
 a different class, or a same-named nested function, is a different identity
 to this guard and is never mistaken for a registered helper or exemption.
 
@@ -36,6 +38,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import lifecycle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -57,9 +60,10 @@ _SAVEPOINT_HELPER_NAME = "_write_readback_savepoint"
 _HELPER_FUNCTIONS = frozenset(
     {
         # Every call site is inside run_hygiene's own
-        # _write_readback_savepoint("run_hygiene") block.
-        "SqliteEngravaCore._hygiene_archive",
-        "SqliteEngravaCore._hygiene_gc",
+        # _write_readback_savepoint("run_hygiene") block. Both live in
+        # core/lifecycle.py, and their call sites are searched in both modules.
+        "LifecycleService._hygiene_archive",
+        "LifecycleService._hygiene_gc",
         # Every call site (create_action, update_action) is inside that
         # caller's own savepoint block around the action's write.
         "SqliteEngravaCore._recompute_action_outcome",
@@ -170,14 +174,30 @@ class _FunctionScopedCallFinder(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _is_attribute_of_self_or_core(expr: ast.expr, attribute: str) -> bool:
+    """Whether ``expr`` is ``self.<attribute>`` or ``self._core.<attribute>``.
+
+    The facade reaches its own journal and savepoint helper as ``self.``; the
+    lifecycle collaborator reaches the facade's through ``self._core.``. No other
+    receiver is recognised.
+    """
+    if not (isinstance(expr, ast.Attribute) and expr.attr == attribute):
+        return False
+    owner = expr.value
+    if isinstance(owner, ast.Name):
+        return owner.id == "self"
+    return (
+        isinstance(owner, ast.Attribute)
+        and owner.attr == "_core"
+        and isinstance(owner.value, ast.Name)
+        and owner.value.id == "self"
+    )
+
+
 def _is_savepoint_context(expr: ast.expr) -> bool:
     """Whether an ``async with`` item's context expression is the savepoint helper."""
-    return (
-        isinstance(expr, ast.Call)
-        and isinstance(expr.func, ast.Attribute)
-        and expr.func.attr == _SAVEPOINT_HELPER_NAME
-        and isinstance(expr.func.value, ast.Name)
-        and expr.func.value.id == "self"
+    return isinstance(expr, ast.Call) and _is_attribute_of_self_or_core(
+        expr.func, _SAVEPOINT_HELPER_NAME
     )
 
 
@@ -186,10 +206,7 @@ def _is_journal_append_call(node: ast.Call) -> bool:
     return (
         isinstance(f, ast.Attribute)
         and f.attr == "append"
-        and isinstance(f.value, ast.Attribute)
-        and f.value.attr == "_journal"
-        and isinstance(f.value.value, ast.Name)
-        and f.value.value.id == "self"
+        and _is_attribute_of_self_or_core(f.value, "_journal")
     )
 
 
@@ -302,8 +319,8 @@ def _check_unregistered_function(function_name: str, sites: list[_CallSite]) -> 
     ]
 
 
-def _check_helper_call_sites(tree: ast.Module, qualified_helper_name: str) -> list[str]:
-    """Every call site of a registered helper must itself be wrapped.
+def _check_helper_call_sites(trees: list[ast.Module], qualified_helper_name: str) -> list[str]:
+    """Every call site of a registered helper, in any module, must itself be wrapped.
 
     Matched by the helper's *bare* name against any call whose attribute (or
     bare-name) matches it, regardless of receiver -- see
@@ -316,12 +333,12 @@ def _check_helper_call_sites(tree: ast.Module, qualified_helper_name: str) -> li
     def _calls_helper(node: ast.Call, name: str = bare_name) -> bool:
         return _is_call_to_bare_name(node, name)
 
-    call_sites = _find_calls(tree, _calls_helper)
+    call_sites = [site for tree in trees for site in _find_calls(tree, _calls_helper)]
     if not call_sites:
         return [
             (
                 f"{qualified_helper_name}: registered as a helper but never "
-                "called anywhere in the module"
+                "called anywhere in the modules checked"
             )
         ]
     return [
@@ -332,8 +349,13 @@ def _check_helper_call_sites(tree: ast.Module, qualified_helper_name: str) -> li
     ]
 
 
-def check_recurrence_guard(source: str) -> list[str]:
-    """Verify every ``self._journal.append(...)`` call node in ``source``.
+def check_recurrence_guard(*sources: str) -> list[str]:
+    """Verify every journal ``append(...)`` call node in the given module sources.
+
+    The sources are the facade module and the lifecycle module. A function is
+    identified by its qualified scope path, which carries its class, so one
+    registration table serves both, and a helper's call sites are searched in
+    every module.
 
     Returns:
         A list of human-readable violation strings; empty when every append
@@ -342,9 +364,12 @@ def check_recurrence_guard(source: str) -> list[str]:
         matching count). Non-empty means the guard fails.
 
     """
-    tree = ast.parse(source)
-    defined_functions = _all_defined_function_names(tree)
-    append_sites = _find_calls(tree, _is_journal_append_call)
+    trees = [ast.parse(source) for source in sources]
+    defined_functions: set[str] = set()
+    append_sites: list[_CallSite] = []
+    for tree in trees:
+        defined_functions |= _all_defined_function_names(tree)
+        append_sites.extend(_find_calls(tree, _is_journal_append_call))
 
     by_function: dict[str, list[_CallSite]] = {}
     for site in append_sites:
@@ -363,7 +388,7 @@ def check_recurrence_guard(source: str) -> list[str]:
         if function_name not in defined_functions:
             violations.append(
                 f"{function_name}: registered as exempt, but no function by "
-                "that name is defined anywhere in the module (renamed or "
+                "that name is defined anywhere in the modules checked (renamed or "
                 "deleted?)"
             )
             continue
@@ -373,11 +398,11 @@ def check_recurrence_guard(source: str) -> list[str]:
         if helper_name not in defined_functions:
             violations.append(
                 f"{helper_name}: registered as a helper, but no function by "
-                "that name is defined anywhere in the module (renamed or "
+                "that name is defined anywhere in the modules checked (renamed or "
                 "deleted?)"
             )
             continue
-        violations.extend(_check_helper_call_sites(tree, helper_name))
+        violations.extend(_check_helper_call_sites(trees, helper_name))
 
     for function_name, sites in by_function.items():
         if function_name in _EXEMPTIONS or function_name in _HELPER_FUNCTIONS:
@@ -393,10 +418,40 @@ def _engrava_core_source() -> str:
     return inspect.getsource(engrava_core)
 
 
+def _lifecycle_source() -> str:
+    return inspect.getsource(lifecycle)
+
+
+def _check_the_real_modules(
+    *, facade_source: str | None = None, lifecycle_source: str | None = None
+) -> list[str]:
+    """Run the guard over the facade and the lifecycle module, either one optionally mutated."""
+    return check_recurrence_guard(
+        _engrava_core_source() if facade_source is None else facade_source,
+        _lifecycle_source() if lifecycle_source is None else lifecycle_source,
+    )
+
+
 class TestRecurrenceGuardOnTheRealTree:
     def test_every_append_call_site_is_accounted_for(self) -> None:
-        violations = check_recurrence_guard(_engrava_core_source())
+        violations = _check_the_real_modules()
         assert violations == []
+
+    def test_the_lifecycle_module_holds_its_five_appends(self) -> None:
+        """The guard sees the lifecycle appends: five call nodes, all in ``LifecycleService``.
+
+        This additionally pins that the guard recognises all five append
+        nodes.
+        """
+        tree = ast.parse(_lifecycle_source())
+        sites = _find_calls(tree, _is_journal_append_call)
+        assert sorted({site.function for site in sites}) == [
+            "LifecycleService._cleanup_expired_batch",
+            "LifecycleService._hygiene_archive",
+            "LifecycleService._hygiene_gc",
+            "LifecycleService.restore_thought",
+        ]
+        assert len(sites) == 5
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +509,7 @@ class TestRecurrenceGuardCatchesAnUnprotectedAppend:
         mutated = _insert_before_first_match(
             source, "        return deleted\n", _UNPROTECTED_APPEND_STATEMENT
         )
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any("delete_thought" in v for v in violations), violations
 
     def test_a_new_unprotected_append_on_a_brand_new_method(self) -> None:
@@ -467,7 +522,7 @@ class TestRecurrenceGuardCatchesAnUnprotectedAppend:
             + _UNPROTECTED_APPEND_STATEMENT
         )
         mutated = _insert_after_first_match(source, "class SqliteEngravaCore:", new_method)
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any("_scratch_mutation_new_unguarded_append" in v for v in violations), violations
 
     def test_a_new_unprotected_append_next_to_an_exempt_functions_existing_one(
@@ -499,7 +554,7 @@ class TestRecurrenceGuardCatchesAnUnprotectedAppend:
             "SqliteEngravaCore._scratch_mutation_exempt_with_extra_append",
             ("scratch exemption for this test", 1),
         )
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any(
             "_scratch_mutation_exempt_with_extra_append" in v and "exempt" in v for v in violations
         ), violations
@@ -543,7 +598,7 @@ class TestRecurrenceGuardCatchesEveryWayAnAppendCanBeMissed:
             "SqliteEngravaCore._scratch_mutation_exempt_now_empty",
             ("scratch exemption for this test", 1),
         )
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any(
             "_scratch_mutation_exempt_now_empty" in v and "0 found" in v for v in violations
         ), violations
@@ -564,7 +619,7 @@ class TestRecurrenceGuardCatchesEveryWayAnAppendCanBeMissed:
             "SqliteEngravaCore._scratch_mutation_exempt_renamed_away",
             ("scratch exemption for this test", 1),
         )
-        violations = check_recurrence_guard(source)
+        violations = _check_the_real_modules(facade_source=source)
         assert any(
             "_scratch_mutation_exempt_renamed_away" in v
             and "no function by that name is defined" in v
@@ -595,7 +650,7 @@ class TestRecurrenceGuardCatchesEveryWayAnAppendCanBeMissed:
             "            pass\n"
         )
         mutated = _insert_after_first_match(source, "class SqliteEngravaCore:", new_method)
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any("_scratch_mutation_append_in_context_expr" in v for v in violations), violations
 
 
@@ -615,7 +670,7 @@ class TestRecurrenceGuardDistinguishesFunctionsByQualifiedScope:
 
         Bare-name matching would see a method named `_hygiene_gc` with an
         unwrapped append and accept it as covered by
-        `SqliteEngravaCore._hygiene_gc`'s helper registration -- the decoy
+        `LifecycleService._hygiene_gc`'s helper registration -- the decoy
         never runs under `run_hygiene`'s savepoint at all.
         """
         source = _engrava_core_source()
@@ -626,7 +681,7 @@ class TestRecurrenceGuardDistinguishesFunctionsByQualifiedScope:
             "    async def _hygiene_gc(self) -> None:\n" + _UNPROTECTED_APPEND_STATEMENT + "\n\n"
         )
         mutated = decoy_class + source
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any(
             "_ScratchMutationDecoyClass._hygiene_gc" in v
             and "neither a registered helper nor an exemption" in v
@@ -634,23 +689,130 @@ class TestRecurrenceGuardDistinguishesFunctionsByQualifiedScope:
         ), violations
 
     def test_an_unwrapped_call_with_an_unusual_receiver_is_still_a_call_site(self) -> None:
-        """(ii) `SqliteEngravaCore._hygiene_gc(self, ...)` outside any savepoint still counts.
+        """(ii) `LifecycleService._hygiene_gc(self._lifecycle, ...)` outside any savepoint counts.
 
-        Matching only ``self.<name>(...)`` receivers would miss this call
-        entirely, silently treating the helper as fully covered by its one
-        legitimate call site inside ``run_hygiene``.
+        The helper lives in ``lifecycle.py``, and this call is injected into
+        the facade. Matching only ``self.<name>(...)`` receivers, or searching
+        only the module that defines the helper, would miss it entirely,
+        silently treating the helper as fully covered by its one legitimate
+        call site inside ``run_hygiene``.
         """
         source = _engrava_core_source()
         extra_call = (
-            "        await SqliteEngravaCore._hygiene_gc(\n"
-            "            self, policy=self._hygiene_policy, current_cycle=0, now=None\n"
+            "        await LifecycleService._hygiene_gc(\n"
+            "            self._lifecycle, policy=self._hygiene_policy, current_cycle=0, now=None\n"
             "        )\n"
         )
         mutated = _insert_before_first_match(source, "        return deleted\n", extra_call)
-        violations = check_recurrence_guard(mutated)
+        violations = _check_the_real_modules(facade_source=mutated)
         assert any(
-            "SqliteEngravaCore._hygiene_gc" in v
+            "LifecycleService._hygiene_gc" in v
             and "SqliteEngravaCore.delete_thought" in v
+            and "not inside a" in v
+            for v in violations
+        ), violations
+
+
+# ---------------------------------------------------------------------------
+# The lifecycle appends live in ``core/lifecycle.py``: the guard must read that
+# module, recognise the ``self._core.`` receiver on both the append and the
+# savepoint, and still fail on an unprotected append written there.
+# ---------------------------------------------------------------------------
+
+_UNPROTECTED_CORE_APPEND_STATEMENT = (
+    "        await self._core._journal.append(\n"
+    '            mutation_type="UPDATE_THOUGHT",\n'
+    '            target_id="scratch-mutation-marker",\n'
+    '            delta={"before": None, "after": None},\n'
+    "        )\n"
+)
+
+
+def _replace_once(source: str, old: str, new: str) -> str:
+    """Replace the one occurrence of ``old`` in ``source`` with ``new``."""
+    assert source.count(old) == 1, f"expected exactly one {old!r}, found {source.count(old)}"
+    return source.replace(old, new)
+
+
+class TestRecurrenceGuardCoversTheLifecycleModule:
+    def test_a_new_unprotected_core_append_in_lifecycle_is_caught(self) -> None:
+        """A brand-new ``LifecycleService`` method with a bare ``self._core._journal.append``."""
+        new_method = (
+            "\n"
+            "    async def _scratch_mutation_new_unguarded_append(self) -> None:\n"
+            '        """Scratch mutation: a brand-new method the guard has never seen."""\n'
+            + _UNPROTECTED_CORE_APPEND_STATEMENT
+        )
+        mutated = _insert_after_first_match(
+            _lifecycle_source(), "class LifecycleService:", new_method
+        )
+
+        violations = _check_the_real_modules(lifecycle_source=mutated)
+
+        assert any(
+            "LifecycleService._scratch_mutation_new_unguarded_append" in v
+            and "neither a registered helper nor an exemption" in v
+            for v in violations
+        ), violations
+
+    def test_a_lifecycle_write_unit_that_loses_its_savepoint_is_caught(self) -> None:
+        """``restore_thought`` keeps its append but its ``async with`` is no longer a savepoint.
+
+        The context manager is renamed in a scratch copy, so the append stays
+        where it is, inside an ``async with`` that does not open a savepoint.
+        """
+        mutated = _replace_once(
+            _lifecycle_source(),
+            'self._core._write_readback_savepoint(\n                "restore_thought_readback"',
+            'self._core._not_the_savepoint(\n                "restore_thought_readback"',
+        )
+
+        violations = _check_the_real_modules(lifecycle_source=mutated)
+
+        assert any(
+            "LifecycleService.restore_thought" in v and "append is not inside a" in v
+            for v in violations
+        ), violations
+
+    def test_a_core_append_inside_a_core_savepoint_is_accepted(self) -> None:
+        """Both receivers are recognised: a wrapped ``self._core`` append raises nothing."""
+        new_method = (
+            "\n"
+            "    async def _scratch_wrapped_append(self) -> None:\n"
+            '        """Scratch: an append inside the savepoint, both through self._core."""\n'
+            "        async with self._core._write_readback_savepoint(\n"
+            '            "scratch", begin="IMMEDIATE"\n'
+            "        ):\n"
+            "            await self._core._journal.append(\n"
+            '                mutation_type="UPDATE_THOUGHT",\n'
+            '                target_id="scratch-mutation-marker",\n'
+            '                delta={"before": None, "after": None},\n'
+            "            )\n"
+        )
+        mutated = _insert_after_first_match(
+            _lifecycle_source(), "class LifecycleService:", new_method
+        )
+
+        assert _check_the_real_modules(lifecycle_source=mutated) == []
+
+    def test_an_unwrapped_call_of_a_registered_helper_inside_lifecycle_is_caught(self) -> None:
+        """``self._hygiene_gc(...)`` outside any savepoint, written in ``lifecycle.py`` itself."""
+        extra_call = (
+            "        await self._hygiene_gc(\n"
+            "            policy=self._core._hygiene_policy, current_cycle=0, now=None\n"
+            "        )\n"
+        )
+        mutated = _insert_before_first_match(
+            _lifecycle_source(),
+            "        normalized = validate_iso8601_nullable(valid_until)\n",
+            extra_call,
+        )
+
+        violations = _check_the_real_modules(lifecycle_source=mutated)
+
+        assert any(
+            "LifecycleService._hygiene_gc" in v
+            and "LifecycleService.invalidate_thought" in v
             and "not inside a" in v
             for v in violations
         ), violations

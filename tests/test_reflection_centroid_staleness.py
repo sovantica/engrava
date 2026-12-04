@@ -1,6 +1,6 @@
 """REFLECTION centroid staleness tests — re-bind on evolve + recall freshness floor.
 
-A REFLECTION's centroid is the L2-normalized mean of its members' vectors. It
+A REFLECTION's centroid is the unit-length mean of its members' unit-normalized vectors. It
 must track the *current* cluster: when a source's essence/content evolves and
 the source is re-embedded, the dependent REFLECTION centroids are recomputed so
 recall reflects the present state (``score_after < score_before`` once members
@@ -301,8 +301,10 @@ class TestRecallReflectsCurrentState:
         hybrid = await store.search_hybrid("python", _PYTHON_VEC, top_k=10)
         assert rid in {tid for tid, _ in hybrid.results}
 
-    async def test_reflection_boost_semantics_untouched(self, store: SqliteEngravaCore) -> None:
-        """The freshness floor adds no scoring axis: boost still multiplies fresh scores."""
+    async def test_the_reflection_boost_increases_a_fresh_score(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """The freshness floor adds no scoring axis: the boost raises a fresh score."""
         rid, _ = await _seed_python_reflection(store)
 
         plain = await store.search_hybrid("python", _PYTHON_VEC, top_k=10, reflection_boost=1.0)
@@ -321,7 +323,7 @@ class TestRecallReflectsCurrentState:
 
 
 class TestComputeCentroid:
-    """The shared centroid helper is a deterministic L2-normalized mean."""
+    """The shared centroid helper is a deterministic unit-length mean of unit-normalized members."""
 
     def test_mean_then_normalized(self) -> None:
         """Two orthonormal vectors average to the normalized diagonal."""
@@ -345,3 +347,34 @@ class TestComputeCentroid:
         """An empty member set is a programming error, not a silent zero."""
         with pytest.raises(ValueError, match="at least one member vector"):
             compute_centroid([])
+
+    def test_member_magnitude_does_not_weight_the_mean(self) -> None:
+        """A long member contributes its direction, not its length."""
+        long_member = compute_centroid([[1.0, 0.0], [0.0, 10.0]])
+        unit_members = compute_centroid([[1.0, 0.0], [0.0, 1.0]])
+        inv = 1.0 / (2.0**0.5)
+        assert long_member == pytest.approx(unit_members)
+        assert long_member == pytest.approx([inv, inv])
+
+    def test_members_of_different_lengths_average_by_direction(self) -> None:
+        """Three members at lengths 0.5, 2 and 40 count equally."""
+        result = compute_centroid([[0.5, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 40.0]])
+        third = 1.0 / (3.0**0.5)
+        assert result == pytest.approx([third, third, third])
+
+    def test_unit_length_members_give_the_normalized_mean_of_the_vectors(self) -> None:
+        """For members that already have unit length nothing is rescaled."""
+        members = [[0.6, 0.8, 0.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]]
+        mean = [sum(member[i] for member in members) / 3 for i in range(3)]
+        norm = sum(x * x for x in mean) ** 0.5
+        assert compute_centroid(members) == pytest.approx([x / norm for x in mean])
+
+    def test_a_zero_member_stays_zero_and_the_rest_still_count(self) -> None:
+        """A zero vector has no direction: it adds nothing and does not divide by zero."""
+        result = compute_centroid([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 40.0, 0.0]])
+        inv = 1.0 / (2.0**0.5)
+        assert result == pytest.approx([inv, inv, 0.0])
+
+    def test_all_zero_members_return_zeros(self) -> None:
+        """Nothing to normalise: the zero vector comes back."""
+        assert compute_centroid([[0.0, 0.0], [0.0, 0.0]]) == [0.0, 0.0]

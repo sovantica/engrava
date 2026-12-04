@@ -11,12 +11,12 @@ surface for one acceptance criterion:
 * AC-8  sanity tolerance     (<= 0.05 delta ON vs OFF)
 * AC-8b sanity with explicit ``SearchConfig(reflection_boost=1.0)``
   (<= 0.05 delta ON vs OFF) — re-runs the sanity subset to pin
-  the search config the benchmark commits to at v0.3.0.
+  the search config the benchmark commits to.
 
 Exit code is ``0`` iff all four binding ACs pass, ``1`` if any
 binding AC fails, ``2`` if the embeddings extras are missing.
-Reference-hardware walltime is ~5 minutes (the opt-in walltime test,
-enabled with ``BENCH_SLOW=1``, asserts at most 360 seconds).
+The opt-in walltime test, enabled with ``BENCH_SLOW=1``, asserts at most
+360 seconds.
 
 Pass ``--with-reproducibility`` to additionally print a
 **reproducibility snapshot** on the bundled frozen
@@ -40,6 +40,7 @@ import sys
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, cast
 
+from engrava.benchmarks._argparse_types import positive_int
 from engrava.benchmarks.synthetic.evaluate import (
     EvaluationResult,
     measure_synthesis_coverage,
@@ -91,8 +92,7 @@ _DEFAULT_TOP_K = 5
 
 _AC9A_FLOOR = 0.80
 # AC-9b direct-neutrality ceiling.  REFLECTIONs displace direct-retrieval
-# OBS at ``reflection_boost=1.0`` (multiplier, not toggle).  Measured 0.033
-# on the curated direct subset; 0.05 carries a 34 % safety margin.
+# OBS at ``reflection_boost=1.0`` (multiplier, not toggle).
 _AC9B_CEILING = 0.05
 _AC8_CEILING = 0.05
 
@@ -140,13 +140,19 @@ class _CliArgs:
 
 @dataclass(frozen=True)
 class _BindingResult:
-    """One acceptance-criterion measurement for the binding section."""
+    """One acceptance-criterion measurement for the binding section.
+
+    ``questions`` is the number of questions the value is measured over,
+    so a reader of the JSON can turn a rate back into whole questions.
+    It is ``None`` for a producer that does not report it.
+    """
 
     label: str
     value: float
     threshold: float
     passed: bool
     rule_text: str  # e.g. ">= 0.80" or "<= 0.05"
+    questions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +253,11 @@ def _run_binding_acs(
     )
 
 
+def _question_count(dataset: tuple[SyntheticConversation, ...]) -> int:
+    """Return the number of questions the measurement runs over."""
+    return sum(len(conversation.questions) for conversation in dataset)
+
+
 def _run_ac9a_synthesis_coverage(
     *,
     provider: EmbeddingProviderProtocol,
@@ -271,6 +282,7 @@ def _run_ac9a_synthesis_coverage(
         threshold=_AC9A_FLOOR,
         passed=coverage >= _AC9A_FLOOR,
         rule_text=f">= {_AC9A_FLOOR:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -300,6 +312,7 @@ def _run_ac9b_direct_neutrality(
         threshold=_AC9B_CEILING,
         passed=delta <= _AC9B_CEILING,
         rule_text=f"<= {_AC9B_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -329,6 +342,7 @@ def _run_ac8_sanity_tolerance(
         threshold=_AC8_CEILING,
         passed=delta <= _AC8_CEILING,
         rule_text=f"<= {_AC8_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -359,6 +373,7 @@ def _run_ac8b_sanity_with_boost_one(
         threshold=_AC8_CEILING,
         passed=delta <= _AC8_CEILING,
         rule_text=f"<= {_AC8_CEILING:.2f}",
+        questions=_question_count(dataset),
     )
 
 
@@ -489,9 +504,9 @@ def _parse_args(argv: list[str] | None) -> _CliArgs:
     )
     parser.add_argument(
         "--top-k",
-        type=int,
+        type=positive_int,
         default=_DEFAULT_TOP_K,
-        help="Retrieval top-K for recall@K.  Default: %(default)s.",
+        help="Retrieval top-K for recall@K, at least 1.  Default: %(default)s.",
     )
 
     parsed = parser.parse_args(argv)

@@ -10,7 +10,7 @@ Verifies: store-time recency favours more-recently-written rows on a standalone
 explicit ``recency_now`` takes precedence over a passive ``cycle_provider`` (the
 provider is not consulted); transaction recency is off without ``recency_now``;
 an **explicit** ``current_cycle`` + ``recency_now`` ⇒ ``RecencyModeConflictError``;
-the default (no transaction args) cycle path is byte-for-byte unchanged; a
+with no transaction args the cycle-based path runs; a
 malformed ``recency_now`` / non-positive half-life ⇒ ``InvalidRecencyArgumentError``;
 a missing / malformed row timestamp ⇒ the deterministic minimum score;
 same-instant and future-dated tie-break determinism; weight-0 recency is inert
@@ -42,6 +42,7 @@ from engrava import (
 )
 from engrava.config import _parse_search
 from engrava.infrastructure.sqlite import engrava_core as _core
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 from engrava.infrastructure.sqlite.engrava_core import (
     _DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS,
     _MIN_RECENCY_SCORE,
@@ -199,8 +200,8 @@ class TestStoreTimeRecencyRanking:
         self, store: SqliteEngravaCore
     ) -> None:
         # A mixed store: an agent's fresh cycle-0 write (recent updated_at) must
-        # NOT rank oldest, even though a high-cycle row exists — the cycle-0
-        # killer bug is structurally impossible on the transaction axis.
+        # NOT rank oldest, even though a high-cycle row exists -- the cycle-0
+        # misranking is structurally impossible on the transaction axis.
         await store.create_thought(
             _thought("stale_high_cycle", updated_cycle=100, updated_at="2026-01-01T00:00:00+00:00")
         )
@@ -243,7 +244,7 @@ class TestStoreTimeRecencyRanking:
             "UPDATE thought SET updated_at = NULL WHERE thought_id IN ('b','c')"
         )
 
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a", "b", "c"},
             now=_NOW_DT,
             half_life_seconds=86400.0,
@@ -277,7 +278,7 @@ class TestDeterminismAndNoClockRead:
         # would be years and the score ~0. Asserting the exact recency_now-based
         # decay proves the ranking uses the caller instant, never a host clock.
         await store.create_thought(_thought("a", updated_at="2026-07-16T11:59:00+00:00"))
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a"},
             now=_NOW_DT,
             half_life_seconds=604800.0,
@@ -298,7 +299,7 @@ class TestDeterminismAndNoClockRead:
     def test_transaction_scorer_reads_no_clock(self) -> None:
         # Source-level guard: the transaction recency scorer must derive age from
         # the caller's ``now`` only — never a host-clock read.
-        src = inspect.getsource(SqliteEngravaCore._load_transaction_recency_scores)
+        src = inspect.getsource(RetrievalEngine._load_transaction_recency_scores)
         assert "datetime.now" not in src
         assert "utcnow" not in src
         assert ".now(" not in src
@@ -369,14 +370,13 @@ class TestRecencyModeConflict:
 
 
 # ---------------------------------------------------------------------------
-# Default-unchanged golden — COMPLETE result equality
+# Default path golden -- COMPLETE result equality
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultUnchangedGolden:
-    #: Golden captured on the pre-change base (release/v0.6.0) for the cycle-
-    #: recency path with NO transaction args, and re-verified byte-for-byte
-    #: identical on this branch. The store is embedding-free with priority and
+class TestDefaultCyclePathMatchesTheGolden:
+    #: Golden for the cycle-recency path with NO transaction args. The store is
+    #: embedding-free with priority and
     #: graph off, so the fused path is FTS (all tied -> 0.5) + cycle recency:
     #: eff_fts = 0.3/1.3, eff_rec = 1.0/1.3; cycle ages are (5-uc). Locks the
     #: existing cycle path against any perturbation from the transaction axis.
@@ -407,8 +407,8 @@ class TestDefaultUnchangedGolden:
         assert result.reflections_evicted == 0
 
     async def test_transaction_defaults_are_inert(self, store: SqliteEngravaCore) -> None:
-        # Passing the new params at their defaults (None) must be byte-for-byte
-        # identical to omitting them entirely — the additive params are inert.
+        # Passing ``recency_now`` and ``recency_now_half_life`` at their defaults (None)
+        # must be byte-for-byte identical to omitting them entirely.
         await self._seed(store)
         without = await store.search_hybrid(
             "alpha", current_cycle=5, recency_weight=1.0, recency_half_life=5, priority_weight=0.0
@@ -467,7 +467,7 @@ class TestFailurePaths:
         await store._db.execute(
             "UPDATE thought SET updated_at = NULL, created_at = NULL WHERE thought_id = 'ghost'"
         )
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"live", "ghost"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["ghost"] == _MIN_RECENCY_SCORE
@@ -481,7 +481,7 @@ class TestFailurePaths:
             "UPDATE thought SET updated_at = 'not-a-timestamp', created_at = 'also-bad' "
             "WHERE thought_id = 'garbled'"
         )
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"garbled"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["garbled"] == _MIN_RECENCY_SCORE
@@ -525,7 +525,7 @@ class TestFailurePaths:
                 (planted,),
             )
 
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"new", "old", "planted"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         fused = await store.search_hybrid(
@@ -632,7 +632,7 @@ class TestTieBreakDeterminism:
         # maximum score 1.0; two future rows tie and break by thought_id.
         await store.create_thought(_thought("f_b", updated_at="2027-01-01T00:00:00+00:00"))
         await store.create_thought(_thought("f_a", updated_at="2030-01-01T00:00:00+00:00"))
-        scores = await store._load_transaction_recency_scores(
+        scores = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"f_a", "f_b"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert scores["f_a"] == pytest.approx(1.0)
@@ -685,11 +685,11 @@ class TestNoClockRead:
             _core.datetime.datetime.now(datetime.UTC)
         with pytest.raises(_ClockReadError):
             _core.datetime.datetime.utcnow()
-        txn = await store._load_transaction_recency_scores(
+        txn = await store._retrieval._load_transaction_recency_scores(
             thought_ids={"a"}, now=_NOW_DT, half_life_seconds=604800.0
         )
         assert txn["a"] > 0.99
-        cyc = await store._load_recency_scores(
+        cyc = await store._retrieval._load_recency_scores(
             thought_ids={"a"}, current_cycle=5, recency_half_life=5
         )
         assert cyc["a"] > 0.0
@@ -697,12 +697,15 @@ class TestNoClockRead:
     async def test_recency_adds_no_clock_read_end_to_end(
         self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # End-to-end guard. The search path's ONLY wall-clock reads are the
-        # pre-existing expiry-liveness filter, never recency. Adding a
-        # recency reference (transaction OR cycle) to a fused OR fallback query
-        # makes the SAME number of clock reads as the no-recency baseline — so
-        # recency itself reads no clock. A fixed instant is returned so the
-        # liveness filter still functions; the non-expiring rows are unaffected.
+        # End-to-end guard on the wall-clock reads a search makes. Recency itself
+        # reads no clock: a call that passes ``current_cycle`` makes the SAME number
+        # of reads as one with no recency reference, on the fused and the fallback
+        # path. A call that passes ``recency_now`` makes exactly ONE read fewer:
+        # the one expiry instant every ``expires_at`` filter of the call compares
+        # against is ``recency_now`` itself, so no host-clock read is needed for it
+        # (the edge-validity read on the fused path stays). A fixed instant is
+        # returned so the liveness filter still functions; the non-expiring rows
+        # are unaffected.
         await store.create_thought(
             _thought("old", updated_cycle=2, updated_at="2026-01-01T00:00:00+00:00")
         )
@@ -720,7 +723,7 @@ class TestNoClockRead:
         _CountingClock.calls = 0
         await store.search_hybrid("alpha", priority_weight=0.0)
         base = _CountingClock.calls
-        assert base > 0  # the liveness filter does read the clock (baseline)
+        assert base > 0  # the expiry instant and the edge-validity instant read the clock
 
         _CountingClock.calls = 0
         txn = await store.search_hybrid(
@@ -730,7 +733,7 @@ class TestNoClockRead:
             recency_now_half_life=86400,
             priority_weight=0.0,
         )
-        assert _CountingClock.calls == base  # transaction recency read no clock
+        assert _CountingClock.calls == base - 1  # recency_now is the expiry instant
         assert [tid for tid, _ in txn.results] == ["new", "old"]  # it actually ran
 
         _CountingClock.calls = 0
@@ -741,13 +744,18 @@ class TestNoClockRead:
         _CountingClock.calls = 0
         await store.search_hybrid("")
         base_fb = _CountingClock.calls
+        assert base_fb > 0  # the expiry instant reads the clock
 
         _CountingClock.calls = 0
         txn_fb = await store.search_hybrid(
             "", recency_now=_NOW, recency_weight=1.0, recency_now_half_life=86400
         )
-        assert _CountingClock.calls == base_fb  # no clock read in the fallback recency
+        assert _CountingClock.calls == base_fb - 1  # recency_now is the expiry instant
         assert [tid for tid, _ in txn_fb.results] == ["new", "old"]  # it actually ran
+
+        _CountingClock.calls = 0
+        await store.search_hybrid("", current_cycle=5, recency_weight=1.0)
+        assert _CountingClock.calls == base_fb  # cycle recency read no clock
 
 
 # ---------------------------------------------------------------------------

@@ -7,9 +7,9 @@ crafted values or monkeypatched functions: the ``is_ancestor`` /
 codes and ref-format rules, which a stub cannot reproduce faithfully. Those build
 a disposable repository under ``tmp_path`` and point the module at it by
 monkeypatching ``REPO_ROOT`` -- the module resolves that constant once at
-import time, so this is the seam, and it keeps production code unchanged.
+import time, so this is the seam.
 
-``TestFailabilityOnRealHistory`` is separate again: it runs the check
+``TestFailabilityOnRealHistory`` is separate: it runs the check
 against *this* repository's own history, because a check like this is only
 worth anything once it has actually been seen red as well as green. Those
 cases are skipped when the required history is absent (e.g. a shallow CI
@@ -115,8 +115,8 @@ REQUIRES_ORIGIN_MAIN = pytest.mark.skipif(
 )
 # The exact first parent of the merge commit that brought v0.6.0 into main
 # (github.com/sovantica/engrava commit 8c044e2, "Merge pull request #49 from
-# sovantica/chore/forward-merge-the-0-6-0-release"). This is the state main
-# was in before the forward merge landed -- not a synthetic scenario.
+# sovantica/chore/forward-merge-the-0-6-0-release"): the state main was in
+# just before that forward merge. Not a synthetic scenario.
 PRE_FORWARD_MERGE_COMMIT = "4185a5d8a33dbd591125aa4ccd476c2455652b3d"
 REQUIRES_PRE_FORWARD_MERGE_COMMIT = pytest.mark.skipif(
     not _ref_exists(PRE_FORWARD_MERGE_COMMIT),
@@ -1536,17 +1536,15 @@ class TestFailabilityOnRealHistory:
     Green: ``origin/main`` contains the newest version tag, so the gate
     passes.
 
-    Red: the merge commit that forward-merged v0.6.0 into main is
-    8c044e2 ("Merge pull request #49 from
-    sovantica/chore/forward-merge-the-0-6-0-release"); its first parent,
-    pinned above as PRE_FORWARD_MERGE_COMMIT, is the state of main just
-    before that forward merge landed, and does not contain v0.6.0.
+    Red: ``PRE_FORWARD_MERGE_COMMIT``, pinned above, is the first parent of
+    the merge commit that forward-merged v0.6.0 into main -- the state of
+    main just before that merge -- and does not contain v0.6.0.
     Checking the tool against that exact commit is not a synthetic
     scenario -- it is the window this check exists to close, captured as
     real history.
     """
 
-    def test_origin_main_today_contains_the_newest_version_tag(self, gate_module: object) -> None:
+    def test_origin_main_contains_the_newest_version_tag(self, gate_module: object) -> None:
         passed, messages = gate_module.run_gate(branch="refs/remotes/origin/main")  # type: ignore[attr-defined]
         assert passed is True, messages
         assert any(line.startswith("PASS") for line in messages)

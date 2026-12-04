@@ -70,7 +70,7 @@ depend on a time bound:
   simulates a 0.2 s embedding call and passes only if the writer waiting behind
   it acquires the lock inside the 2 s bound the test sets.
 * ``test_deduplication_across_stores_raises_instead_of_duplicating`` and
-  ``test_confirmation_counting_across_stores_now_raises_instead_of_racing``
+  ``test_confirmation_counting_across_stores_raises_instead_of_racing``
   set the second store's SQLite busy timeout to 20 ms and expect its attempts
   to run out.
 
@@ -106,6 +106,7 @@ from engrava import (
     WriteLockTimeoutError,
 )
 from engrava.infrastructure.sqlite.engrava_core import _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS
+from tests._async_support import gather_structured
 from tests.test_derived_records_seam import ListProducer, _child, _source
 from tests.test_partial_field_updates import _interleave_once
 
@@ -302,7 +303,7 @@ async def two_stores(
 class TestOneStoreManyTasks:
     """What sharing a single store between concurrent tasks does and does not buy."""
 
-    async def test_interleaved_edits_to_different_fields_now_reject_the_second(
+    async def test_interleaved_edits_to_different_fields_reject_the_second(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -332,7 +333,7 @@ class TestOneStoreManyTasks:
         assert row["essence"] == "essence"
         assert row["priority"] == Priority.P1.value
 
-    async def test_interleaved_edits_to_one_field_now_reject_the_second(
+    async def test_interleaved_edits_to_one_field_reject_the_second(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -428,7 +429,7 @@ class TestOneStoreManyTasks:
         assert exc_info.value.entity_id == "t-1"
         assert exc_info.value.expected_version == 0
 
-    async def test_upsert_by_hash_now_raises_on_a_competing_edit(
+    async def test_upsert_by_hash_raises_on_a_competing_edit(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -471,11 +472,11 @@ class TestEdgeAndActionUpdatesCarryARevisionGuard:
     the row was read raises ``StaleDataError`` rather than being discarded.
     ``update_action`` also writes through a ``revision``-guarded ``UPDATE``
     when its status changes;
-    ``test_interleaved_action_moves_now_reject_before_landing`` below
+    ``test_interleaved_action_moves_reject_before_landing`` below
     exercises that case.
     """
 
-    async def test_interleaved_edge_edits_to_one_field_now_reject_the_second(
+    async def test_interleaved_edge_edits_to_one_field_reject_the_second(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -515,7 +516,7 @@ class TestStateMachineChecksUseTheStateThisCallRead:
     forbidden composite state is not reachable this way.
     """
 
-    async def test_interleaved_lifecycle_moves_now_reject_before_landing(
+    async def test_interleaved_lifecycle_moves_reject_before_landing(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -552,7 +553,7 @@ class TestStateMachineChecksUseTheStateThisCallRead:
         # which is exactly why the rejection matters here.
         assert not LifecycleStatus.ARCHIVED.can_transition_to(LifecycleStatus.DONE)
 
-    async def test_interleaved_action_moves_now_reject_before_landing(
+    async def test_interleaved_action_moves_reject_before_landing(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -609,7 +610,7 @@ class TestInProcessCriticalSection:
     same ``SqliteEngravaCore._write_lock``.
     """
 
-    async def test_a_second_tasks_read_now_sees_the_firsts_committed_write(
+    async def test_a_second_tasks_read_sees_the_firsts_committed_write(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -673,7 +674,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         # reads[0] is A's own initial read (the original, pre-edit essence);
         # reads[1] is B's own initial read -- the one this test is about.
@@ -687,7 +688,7 @@ class TestInProcessCriticalSection:
         row = await _row(db, "t-1")
         assert row["essence"] == "from B"
 
-    async def test_a_committed_cycle_stamp_no_longer_spuriously_rejects_a_pending_edit(
+    async def test_a_committed_cycle_stamp_does_not_spuriously_reject_a_pending_edit(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -715,7 +716,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         assert a_result.updated_cycle == 5
         assert b_result.essence == "from B"
@@ -787,7 +788,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        a_result, b_result = await asyncio.gather(_task_a(), _task_b())
+        a_result, b_result = await gather_structured(_task_a(), _task_b())
 
         assert a_result.essence == "from A"
         assert b_result.priority == Priority.P1
@@ -962,7 +963,7 @@ class TestInProcessCriticalSection:
                 _thought("t-other", content="unrelated content"),
             )
 
-        bulk_result, writer_result = await asyncio.gather(_bulk(), _unrelated_writer())
+        bulk_result, writer_result = await gather_structured(_bulk(), _unrelated_writer())
 
         assert bulk_result[0].thought_id == "t-bulk-1"
         assert writer_result.thought_id == "t-other"
@@ -1040,7 +1041,7 @@ class TestInProcessCriticalSection:
 
         assert await _thought_ids(db) == []
 
-    async def test_dedup_probe_rollback_no_longer_discards_another_tasks_write(
+    async def test_dedup_probe_rollback_does_not_discard_another_tasks_write(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -1080,7 +1081,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await b_task
 
-        _, b_result = await asyncio.gather(_task_a(), _task_b())
+        _, b_result = await gather_structured(_task_a(), _task_b())
 
         assert b_result.thought_id == "t-b"
         # A's failed dedup insert contributed nothing; B's unrelated write is
@@ -1088,7 +1089,7 @@ class TestInProcessCriticalSection:
         # are present, and nothing was discarded that should not have been.
         assert set(await _thought_ids(db)) == {"t-a", "t-b"}
 
-    async def test_cleanup_expired_read_is_now_inside_its_own_critical_section(
+    async def test_cleanup_expired_read_is_inside_its_own_critical_section(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -1105,8 +1106,9 @@ class TestInProcessCriticalSection:
         follow it.
         """
         await store.create_thought(
-            _thought("t-expired", content="already expired"),
-            expires_after_seconds=-100,
+            _thought("t-expired", content="already expired").model_copy(
+                update={"expires_at": "2020-01-01T00:00:00+00:00"}
+            )
         )
         select_prefix = "SELECT thought_id, pinned FROM thought WHERE expires_at"
         original_execute = store._db.execute
@@ -1194,7 +1196,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await writer_task
 
-        _, writer_result = await asyncio.gather(_derive(), _unrelated_writer())
+        _, writer_result = await gather_structured(_derive(), _unrelated_writer())
 
         assert writer_result.thought_id == "t-other"
         # The failed derived child never landed (its insert was unwound); the
@@ -1291,7 +1293,7 @@ class TestInProcessCriticalSection:
             resume.set()
             return await writer_task
 
-        _, writer_result = await asyncio.gather(_derive(), _unrelated_writer())
+        _, writer_result = await gather_structured(_derive(), _unrelated_writer())
 
         assert writer_result.thought_id == "t-other"
         # The unwind actually completed -- not skipped by a timeout on a fresh
@@ -1337,7 +1339,7 @@ class TestOneStorePerEventLoop:
         The uncontended fast path never binds, which is what makes this
         dangerous in practice: a store shared across loops looks healthy until
         two callers first contend. Both halves are asserted here so the
-        documented reason cannot quietly become as wrong as the one it replaced.
+        documented reason cannot quietly become wrong.
 
         Provoking the rejection is also a way to strand a task, so the test
         asserts its own cleanliness. The rejection is raised by one of two
@@ -1439,7 +1441,7 @@ class TestSuspendAutoCommitIsStoreWide:
     blocks until the window closes, then runs as its own, independent write.
     """
 
-    async def test_another_tasks_write_now_waits_and_survives_the_window(
+    async def test_another_tasks_write_waits_and_survives_the_window(
         self,
         store: SqliteEngravaCore,
         db: aiosqlite.Connection,
@@ -1590,7 +1592,7 @@ class TestTwoStoresOneFile:
     down) orders stores through the database's own write lock instead.
     """
 
-    async def test_an_edit_from_a_second_store_is_now_caught_not_discarded(
+    async def test_an_edit_from_a_second_store_is_caught_not_discarded(
         self,
         two_stores: tuple[SqliteEngravaCore, SqliteEngravaCore, aiosqlite.Connection],
     ) -> None:
@@ -1665,7 +1667,7 @@ class TestTwoStoresOneFile:
         # rolled back once the interleaved call raised into it.
         assert await _thought_ids(conn_a) == []
 
-    async def test_confirmation_counting_across_stores_now_raises_instead_of_racing(
+    async def test_confirmation_counting_across_stores_raises_instead_of_racing(
         self,
         two_stores: tuple[SqliteEngravaCore, SqliteEngravaCore, aiosqlite.Connection],
     ) -> None:

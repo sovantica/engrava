@@ -16,7 +16,7 @@ pull requests, discussions, the release notes, and any official
 communication channel that represents the project (for example an
 engrava account on a social platform, or the engrava.ai website).
 
-It also applies to individuals representing the project in public —
+It also applies to individuals representing the project in public:
 speaking at a conference about engrava, posting as a maintainer, or
 otherwise acting on the project's behalf.
 

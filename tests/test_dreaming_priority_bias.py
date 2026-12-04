@@ -2,7 +2,7 @@
 
 Covers:
 
-* ``DreamingConfig.max_p1_fraction`` cap enforcement during promotion
+* ``DreamingConfig.max_p1_fraction`` promotion budget during promotion
 * ``DreamingConfig.promote_targets`` type filter (OBS_ONLY / REFL_ONLY / ALL)
 * ``DreamingConfig.reflection_default_priority`` applied to newly-created
   REFLECTION thoughts
@@ -10,15 +10,13 @@ Covers:
 * Config validation (invalid values raise ``ValueError``)
 * Backfill ``rebalance_p1.rebalance()`` idempotence and demote logic
 * Observability — ``dreaming.run_consolidation`` log line carries the
-  post-run P1 fraction (so dashboards can chart cap saturation)
-* Concurrency — two simultaneous ``run_consolidation`` invocations on
-  the same store keep the corpus within the cap (no double-promotion
-  race past ``max_p1_fraction``)
+  post-run P1 fraction (so dashboards can chart budget saturation)
+* Concurrency -- two ``run_consolidation`` invocations started together on
+  one store; the test asserts the P1 count its fixture ends with
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -30,6 +28,7 @@ from engrava.config import DreamingConfig, DreamingGates, EdgeCreationConfig
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
+from tests._async_support import gather_structured
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -117,7 +116,7 @@ class TestP1FractionCap:
     """``max_p1_fraction`` limits how many thoughts get promoted to P1."""
 
     async def test_promote_respects_max_p1_fraction(self, store: SqliteEngravaCore) -> None:
-        """With 100 thoughts and max=0.05, at most 5 reach P1."""
+        """With 100 thoughts, no P1 and max=0.05, a run promotes at most 5."""
         for i in range(100):
             await store.create_thought(_thought(f"t-{i:03d}"))
 
@@ -152,8 +151,8 @@ class TestP1FractionCap:
         for i in range(20):
             await store.create_thought(_thought(f"c-{i:02d}"))
 
-        # cap = 0% → available_slots = 0 immediately (max(1, int(20*0.0)) = 1 but 0 P1 → 1 slot)
-        # Let's use a tighter setup: 1 P1 out of 10 = 10%, cap=0.05 → 0 slots
+        # 21 thoughts, one of them P1: the budget at 0.05 is
+        # max(1, int(21 * 0.05)) = 1, which that P1 already uses, so no slot is left.
         stored_p1 = await store.create_thought(_thought("already-p1"))
         await store.update_thought(stored_p1.thought_id, priority="P1")
 
@@ -181,20 +180,22 @@ class TestP1FractionCap:
             if i < 3:
                 await store.update_thought(t.thought_id, priority="P1")
 
-        # 10 total, 3 P1 → cap 5% → max_p1=1; available_slots already negative → capped
-        # But the 3 already-P1 should not be promoted again
+        # 10 thoughts, 3 of them P1: the budget at 0.50 is max(1, int(10 * 0.50)) = 5,
+        # so 2 slots remain. The 3 existing P1 thoughts must not be promoted again.
         ext = DreamingExtension(config=_cap_cfg(max_p1_fraction=0.50, max_per_run=20))
         await ext.run_consolidation(store, current_cycle=1)
 
-        # None of the already-P1 thoughts should be "promoted" (update to P1 when already P1)
-        # The 3 already-P1 thoughts are still ACTIVE candidates — they pass gates and score,
-        # but the code does update_thought on them (idempotent). What matters is fraction cap.
+        # The 3 existing P1 thoughts are still ACTIVE candidates, but
+        # ``_apply_promotions`` skips them (``continue``), so only the 2 free
+        # slots can add P1: 5 of 10 at most.
         p1_after = await store.count_thoughts(priority="P1")
         total = await store.count_thoughts()
         assert p1_after / total <= 0.50 + 1e-9
 
-    async def test_consecutive_runs_stay_within_cap(self, store: SqliteEngravaCore) -> None:
-        """Multiple consecutive consolidation runs never exceed the cap."""
+    async def test_consecutive_runs_stay_within_the_promotion_budget(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """Five consecutive runs over 50 thoughts at max=0.10 leave at most 10 % at P1."""
         for i in range(50):
             await store.create_thought(_thought(f"s-{i:02d}"))
 
@@ -513,7 +514,7 @@ class TestE2EDreamingP1Cap:
 
 
 class TestPromoteLogsP1Fraction:
-    """Spec test #10 — every consolidation run logs its post-cap P1 fraction.
+    """Every consolidation run logs its post-cap P1 fraction.
 
     Operators rely on this line to chart cap saturation over time and
     detect the case where a corpus has stopped accepting new P1
@@ -556,29 +557,23 @@ class TestPromoteLogsP1Fraction:
 
 
 # ---------------------------------------------------------------------------
-# 8. Concurrency — two consolidation runs cannot race past the cap
+# 8. Concurrency -- two consolidation runs started together on one store
 # ---------------------------------------------------------------------------
 
 
-class TestPromoteConcurrentSafe:
-    """Spec test #15 — concurrent consolidation runs respect the cap collectively.
+class TestConcurrentConsolidationRuns:
+    """Two consolidation runs started together on one store.
 
-    The promotion path uses ``store.update_thought`` whose underlying
-    SQL is parameterised and committed eagerly, but the cap arithmetic
-    is computed at the start of each ``run_consolidation``.  Two
-    overlapping runs could in principle each see ``available_slots = N``
-    and double-promote up to ``2*N`` thoughts.  This test forces that
-    overlap with ``asyncio.gather`` and asserts the final P1 count
-    never exceeds the ceiling implied by the cap.
-
-    On a single SQLite connection (``aiosqlite``) the writes serialise
-    through the connection-level lock, so the realistic worst case is
-    a small overshoot — we assert the slack relative to the ceiling
-    is small (at most one extra promotion per concurrent run) so any
-    future regression that lets the slack grow unbounded fails loudly.
+    Each ``run_consolidation`` reads the P1 count at its start to work out its
+    available slots, so two overlapping runs can each see the same slots and
+    each promote that many: the budget arithmetic of two runs is not atomic.
+    This test starts two runs with ``asyncio.gather`` (nothing forces the two
+    reads to come before either promotion) and asserts the P1 count its
+    fixture ends with: at most the single-run budget plus 2. It states no
+    general bound on concurrent runs.
     """
 
-    async def test_two_concurrent_runs_stay_within_cap(
+    async def test_two_concurrent_runs_end_with_at_most_the_budget_plus_two_p1(
         self,
         store: SqliteEngravaCore,
     ) -> None:
@@ -589,7 +584,7 @@ class TestPromoteConcurrentSafe:
         ext_a = DreamingExtension(config=cfg)
         ext_b = DreamingExtension(config=cfg)
 
-        result_a, result_b = await asyncio.gather(
+        result_a, result_b = await gather_structured(
             ext_a.run_consolidation(store, current_cycle=1),
             ext_b.run_consolidation(store, current_cycle=1),
         )
@@ -597,10 +592,10 @@ class TestPromoteConcurrentSafe:
         total = await store.count_thoughts()
         p1 = await store.count_thoughts(priority="P1")
 
-        # Ceiling: max_p1_fraction * total, plus one-extra-per-run slack
-        # for the inherently racy slot computation at run start.
+        # Ceiling: the single-run budget, max(1, int(total * 0.10)), plus an
+        # allowance of 2 that is this fixture's assertion, not a bound.
         ceiling = max(1, int(total * 0.10))
-        slack = 2  # one per concurrent run
+        slack = 2
         assert p1 <= ceiling + slack, (
             f"concurrent runs over-promoted: {p1} P1 thoughts vs ceiling={ceiling} + slack={slack}"
         )

@@ -8,6 +8,7 @@ the SQL-compilation contract of ``FieldPredicate`` / ``MetadataFilter`` /
 from __future__ import annotations
 
 import math
+import sqlite3
 
 import pytest
 
@@ -22,6 +23,15 @@ from engrava.domain.models.filters import (
 )
 
 _COL = "t.metadata_json"
+
+
+def _read(column: str = _COL) -> str:
+    """The SQL a one-key path compiles to: a guarded fast path and an exact fallback."""
+    return (
+        f"CASE WHEN typeof({column}) = 'text' AND {column} NOT GLOB '*\\u0000*' "  # noqa: S608
+        f"THEN json_extract({column}, ?) "
+        f"ELSE (SELECT value FROM json_each({column}) WHERE key = ? LIMIT 1) END"
+    )
 
 
 class TestFieldPredicateConstruction:
@@ -145,21 +155,21 @@ class TestFieldPredicateCompile:
     def test_eq_scalar(self) -> None:
         """EQ of a scalar compiles to an equality with bound path + value."""
         sql, params = FieldPredicate("$.k", FieldOp.EQ, "v").compile(column=_COL)
-        assert sql == "json_extract(t.metadata_json, ?) = ?"
-        assert params == ["$.k", "v"]
+        assert sql == f"{_read()} = ?"
+        assert params == ["$.k", "k", "v"]
 
     def test_eq_none_is_null(self) -> None:
         """EQ None compiles to IS NULL (matches missing path and JSON null)."""
         sql, params = FieldPredicate("$.k", FieldOp.EQ, None).compile(column=_COL)
-        assert sql == "json_extract(t.metadata_json, ?) IS NULL"
-        assert params == ["$.k"]
+        assert sql == f"{_read()} IS NULL"
+        assert params == ["$.k", "k"]
 
     def test_in_binds_collection_as_one_param(self) -> None:
         """IN binds the whole collection as a single JSON-array parameter."""
         sql, params = FieldPredicate("$.k", FieldOp.IN, ["a", "b", "c"]).compile(column=_COL)
         assert "json_each(?)" in sql
-        # path + one JSON-array param only — no per-element placeholders.
-        assert params == ["$.k", '["a", "b", "c"]']
+        # path + key + one JSON-array param only, no per-element placeholders.
+        assert params == ["$.k", "k", '["a", "b", "c"]']
 
     def test_in_empty_matches_nothing(self) -> None:
         """An empty IN compiles to a contradiction (matches nothing), not a syntax error."""
@@ -172,13 +182,61 @@ class TestFieldPredicateCompile:
         sql, params = FieldPredicate("$.k", FieldOp.IN, ["a", None]).compile(column=_COL)
         assert "IS NULL" in sql
         assert "json_each(?)" in sql
-        assert params == ["$.k", '["a"]', "$.k"]
+        assert params == ["$.k", "k", '["a"]', "$.k", "k"]
 
     def test_in_only_null(self) -> None:
         """IN of only None compiles to a single IS NULL branch."""
         sql, params = FieldPredicate("$.k", FieldOp.IN, [None]).compile(column=_COL)
-        assert sql == "(json_extract(t.metadata_json, ?) IS NULL)"
-        assert params == ["$.k"]
+        assert sql == f"({_read()} IS NULL)"
+        assert params == ["$.k", "k"]
+
+
+class TestPathReading:
+    """A one-key path is read key by key; every other path with ``json_extract``."""
+
+    @pytest.mark.parametrize("path", ["$.k", "$.scope", "$.k_2", "$.A1"])
+    def test_a_one_key_path_is_an_exact_key_match(self, path: str) -> None:
+        sql, params = FieldPredicate(path, FieldOp.EQ, "v").compile(column=_COL)
+
+        assert sql == f"{_read()} = ?"
+        assert params == [path, path[2:], "v"]
+
+    @pytest.mark.parametrize("path", ["$", "$.a.b", "$.tags[0]", "$[3]", "$.x[10].y"])
+    def test_every_other_path_keeps_json_extract(self, path: str) -> None:
+        sql, params = FieldPredicate(path, FieldOp.EQ, "v").compile(column=_COL)
+
+        assert sql == "json_extract(t.metadata_json, ?) = ?"
+        assert params == [path, "v"]
+
+    @pytest.mark.parametrize(
+        ("document", "expected_scope"),
+        [
+            ('{"scope": "b"}', "b"),
+            ('{"scope\\u0000": "a", "scope": "b"}', "b"),
+            ('{"scope\\u0000": "a"}', None),
+            ('{"scope\\u0000x": "a", "scope": "b"}', "b"),
+            ('{"\\u0000scope": "a", "scope": "b"}', "b"),
+            ('{"scope": "a", "scope\\u0000": "x", "scope": "b"}', "a"),
+            ('{"sc\\u006fpe": "c"}', "c"),
+            ("[]", None),
+            ("7", None),
+            ('{"other": 1}', None),
+        ],
+    )
+    def test_the_key_match_is_exact_and_first_wins(
+        self, document: str, expected_scope: str | None
+    ) -> None:
+        """SQLite's path lookup would read 'a' for the NUL-bearing keys; the match must not."""
+        connection = sqlite3.connect(":memory:")
+        connection.execute("CREATE TABLE t (m TEXT)")
+        connection.execute("INSERT INTO t VALUES (?)", (document,))
+        for value, expected in ((expected_scope, True), ("zzz", False)):
+            predicate = FieldPredicate("$.scope", FieldOp.EQ, value)
+            sql, params = predicate.compile(column="m")
+
+            matched = connection.execute(f"SELECT COUNT(*) FROM t WHERE {sql}", params).fetchone()  # noqa: S608
+
+            assert bool(matched[0]) is expected, (document, value)
 
 
 class TestMetadataFilter:
@@ -202,7 +260,7 @@ class TestMetadataFilter:
         )
         sql, params = mf.compile(column=_COL)
         assert " AND " in sql
-        assert params == ["$.a", 1, "$.b", "x"]
+        assert params == ["$.a", "a", 1, "$.b", "b", "x"]
 
     def test_predicate_count_cap(self) -> None:
         """A predicate count beyond the documented max is rejected at construction."""
@@ -281,9 +339,9 @@ class TestVisibilityQueryFilter:
     def test_allowed_only_omits_owner_branch(self) -> None:
         """With owner=None only the visibility IN branch is emitted."""
         sql, params = VisibilityQueryFilter({"public"}).compile(column=_COL)
-        assert "$.owner" not in sql
+        assert "owner" not in sql
         assert "json_each(?)" in sql
-        assert params == ['["public"]']
+        assert params == ["$.visibility", "visibility", '["public"]']
 
     def test_public_or_mine_is_parenthesised(self) -> None:
         """allowed + owner emits a parenthesised OR group (precedence-safe)."""
@@ -291,20 +349,18 @@ class TestVisibilityQueryFilter:
         assert sql.startswith("(")
         assert sql.endswith(")")
         assert " OR " in sql
-        assert "$.owner" in sql
-        assert params == ['["public"]', "alice"]
+        assert params == ["$.visibility", "visibility", '["public"]', "$.owner", "owner", "alice"]
 
     def test_owner_only(self) -> None:
         """owner with empty allowed emits only the owner branch."""
         sql, params = VisibilityQueryFilter(frozenset(), owner="bob").compile(column=_COL)
-        assert "$.visibility" not in sql
-        assert "$.owner" in sql
-        assert params == ["bob"]
+        assert "json_each(?)" not in sql
+        assert params == ["$.owner", "owner", "bob"]
 
     def test_allowed_is_sorted_for_stability(self) -> None:
         """The bound allowed-set is sorted so the param is deterministic."""
         _, params = VisibilityQueryFilter({"c", "a", "b"}).compile(column=_COL)
-        assert params == ['["a", "b", "c"]']
+        assert params == ["$.visibility", "visibility", '["a", "b", "c"]']
 
 
 class TestCompileEffectivePredicate:
@@ -330,14 +386,24 @@ class TestCompileEffectivePredicate:
         assert sql.startswith("CASE WHEN json_valid(t.metadata_json) THEN (")
         assert sql.endswith(") ELSE 0 END")
         # The visibility OR group is inside the guarded predicate.
-        assert "$.owner" in sql
+        assert " OR " in sql
         assert " AND " in sql
-        assert params == ["$.a", 1, '["public"]', "alice"]
+        assert params == [
+            "$.a",
+            "a",
+            1,
+            "$.visibility",
+            "visibility",
+            '["public"]',
+            "$.owner",
+            "owner",
+            "alice",
+        ]
 
     def test_visibility_only(self) -> None:
         """Visibility alone still produces a guarded predicate."""
         result = compile_effective_predicate(None, VisibilityQueryFilter({"public"}), column=_COL)
         assert result is not None
-        sql, _ = result
+        sql, params = result
         assert "json_valid" in sql
-        assert "$.visibility" in sql
+        assert params[0] == "$.visibility"

@@ -6,9 +6,53 @@ carries structured context for logging and debugging.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+#: Why ``supersede_thought`` refused a call; see :class:`SupersessionError`.
+SupersessionReason = Literal[
+    "predecessor_superseded",
+    "predecessor_closed",
+    "instant_before_start",
+    "successor_valid_from_mismatch",
+    "successor_interval_inverted",
+    "successor_exists",
+    "self_supersession",
+]
+
+_ErrorT = TypeVar("_ErrorT", bound="EngravaError")
+
+
+def _restore(cls: type[_ErrorT], args: tuple[object, ...]) -> _ErrorT:
+    """Rebuild an engrava error for pickle and copy without running its constructor.
+
+    The constructors take structured arguments and format the message from
+    them, so calling one with the formatted ``args`` would fail or format the
+    message twice. This allocates the instance, gives it ``args`` and leaves
+    the attributes to the state that pickle or copy applies afterwards.
+
+    Args:
+        cls: The exact class of the error being rebuilt.
+        args: The ``args`` of the error being rebuilt.
+
+    Returns:
+        An instance of ``cls`` with ``args`` set and no other state yet.
+
+    """
+    instance = cls.__new__(cls)
+    BaseException.__init__(instance, *args)
+    return instance
+
 
 class EngravaError(Exception):
     """Base exception for all engrava domain errors.
+
+    Every subclass survives ``pickle``, ``copy.copy`` and ``copy.deepcopy``
+    with the same type, ``args`` and attributes, so an error raised in a
+    worker process reaches its parent unchanged. The cause, the context and
+    the traceback do not cross, as for any Python exception.
 
     Args:
         message: Human-readable error description.
@@ -18,6 +62,28 @@ class EngravaError(Exception):
     def __init__(self, message: str) -> None:
         self.message = message
         super().__init__(message)
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        Callable[[type[EngravaError], tuple[object, ...]], EngravaError],
+        tuple[type[EngravaError], tuple[object, ...]],
+        dict[str, Any],
+    ]:
+        """Rebuild any subclass from its class, ``args`` and attributes.
+
+        The restore never calls the subclass constructor, so a subclass needs
+        no reduction of its own while its state lives in ``__dict__`` and its
+        instances are allocated by ``cls.__new__(cls)``. A subclass with
+        ``__slots__``, a ``__new__`` that requires arguments, or an
+        ``ExceptionGroup`` base needs its own reduction.
+
+        Returns:
+            The restore function, its arguments, and the attribute dictionary
+            that pickle and copy apply to the restored instance.
+
+        """
+        return (_restore, (type(self), self.args), self.__dict__)
 
 
 class InvalidTransitionError(EngravaError):
@@ -63,28 +129,68 @@ class ActionNotFoundError(EngravaError):
         super().__init__(f"Action not found: {action_id}")
 
 
+class EdgeNotFoundError(EngravaError, ValueError):
+    """Raised when an edge record is not found.
+
+    ``update_edge`` and ``invalidate_edge`` raise it for an id that names no
+    edge. It is also a :class:`ValueError`, so a handler for the bare
+    ``ValueError("Edge not found: ...")`` keeps catching it. ``delete_edge`` does
+    not raise it: a delete of an absent id returns ``False``, or raises
+    :class:`StaleDataError` when it holds a token.
+
+    Args:
+        edge_id: The ID that was not found.
+
+    """
+
+    def __init__(self, edge_id: str) -> None:
+        self.edge_id = edge_id
+        super().__init__(f"Edge not found: {edge_id}")
+
+
 class StaleDataError(EngravaError):
-    """Raised when a guarded write matches no row.
+    """Raised when a guarded write matches no row, or a held token is stale.
 
-    Two situations produce that, and this error does not tell them apart:
-    another guarded write landed on this row (bumping its ``revision``)
-    between this operation's read and its write, or the row was deleted in
-    that window. Either way nothing of the operation was applied.
+    Without a caller token, two situations produce a guarded write that
+    matches no row, and this error does not tell them apart: another guarded
+    write landed on this row (bumping its ``revision``) between this
+    operation's read and its write, or the row was deleted in that window.
+    Either way nothing of the operation was applied.
 
-    Unlike the ``updated_cycle`` guard this replaced — which nothing in
-    engrava advanced on its own, so an ordinary competing edit passed it
-    silently — the engine bumps ``revision`` by one on *every* guarded write
-    to a row, automatically. So this error now means what its name says: the
-    row really did move since this call read it (or it is gone). It is still
-    broader than "the row changed" in one direction — a delete raises it too,
-    since there is no longer a row to distinguish "moved" from "gone" against.
-    Recover by re-reading the record (which may now be gone) and recomputing
-    the change.
+    The engine bumps ``revision`` by one on *every* guarded write to a row,
+    automatically. So, for a call without a token, this error means
+    what its name says: the row really did move since this call read it (or it
+    is gone). It is still broader than "the row changed" in one direction: a
+    delete raises it too, since there is no longer a row to distinguish
+    "moved" from "gone" against. Recover by re-reading the record (which may
+    now be gone) and recomputing the change.
+
+    A write given an ``expected_revision`` token has a second, earlier cause.
+    Right after reading the row, before any write is attempted, the engine
+    compares the token with the row: if the token's ``revision`` is not the
+    row's, or the token's restore epoch is not the database's (``engrava
+    restore`` completed since the token was issued), the write is refused with this
+    error even though the row may be unchanged, as when only the epoch moved.
+    That check follows the argument checks (an engine-owned field, a token
+    that cannot belong to the call) and comes before every validation that
+    depends on the stored row, so a stale token is reported even for a write
+    the stored row would have refused. A token that is malformed, or belongs
+    to another entity, raises :class:`InvalidRevisionTokenError` instead.
+
+    A conditional delete (``delete_thought`` or ``delete_edge`` given an
+    ``expected_revision``) raises it when the row is gone, its ``revision``
+    moved, or the restore epoch moved since the token was issued: with a token
+    an absent row is stale, not ``False``. Nothing is deleted when it is raised.
+    A trigger that vetoes such a delete is not stale only while the row is still
+    at the token's revision and the restore epoch is unchanged: then nothing
+    moved and the delete returns ``False`` as an unconditional one does. A veto
+    after which either has changed is stale.
 
     Args:
         entity_type: Type of entity (e.g., 'ThoughtRecord').
         entity_id: Identifier of the entity.
-        expected_version: The ``revision`` the caller's guarded write expected.
+        expected_version: The ``revision`` the caller's guarded write expected;
+            with a token, the revision the token names.
 
     """
 
@@ -95,6 +201,117 @@ class StaleDataError(EngravaError):
         super().__init__(
             f"Stale data: {entity_type} {entity_id} was modified since version {expected_version}"
         )
+
+
+class InvalidRevisionTokenError(EngravaError):
+    """Raised when an ``expected_revision`` token cannot belong to the call.
+
+    The token a write is given must be one the engine issued, for the entity
+    the write targets. This error means it is not: the string is malformed or
+    carries a version prefix this engine does not know, or it was issued for a
+    different entity type or a different id than the call's target. In
+    ``upsert_by_hash`` the id is compared with the row the content hash
+    matched, so it can only be checked once the probe has found that row.
+
+    It is a mistake in the call's arguments, not a sign that the data moved:
+    a token that is well formed but out of date raises
+    :class:`StaleDataError` instead. Recover by passing a token read from the
+    same entity, unchanged.
+
+    Args:
+        reason: Why the token cannot be used. Never contains the token itself.
+
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Invalid revision token: {reason}")
+
+
+class EngineOwnedFieldError(EngravaError):
+    """Raised when an update names a field the engine owns.
+
+    ``update_thought`` and ``update_edge`` refuse ``confirmation_count``,
+    ``access_count``, ``last_accessed_at`` and ``action_outcome_score``. The
+    engine maintains those columns itself: confirmations are recorded by
+    ``confirm_thought`` (or by a deduplication hit), accesses by
+    ``record_access`` and retrieval, and ``action_outcome_score`` is derived
+    from the thought's actions. The refusal is about the call's arguments, so
+    it is raised before anything is read or written, whatever the value
+    (even one equal to the stored value), and nothing of the call is applied.
+
+    Recover by dropping the named fields from the call. To record a
+    confirmation, call ``confirm_thought`` instead of passing
+    ``confirmation_count``.
+
+    Args:
+        entity_type: Type of entity the update targeted (``'ThoughtRecord'``
+            or ``'EdgeRecord'``).
+        fields: The engine-owned field names the call passed. Stored as a
+            sorted tuple.
+
+    """
+
+    def __init__(self, entity_type: str, fields: tuple[str, ...]) -> None:
+        self.entity_type = entity_type
+        self.fields = tuple(sorted(fields))
+        message = f"{entity_type} fields owned by the engine cannot be updated: " + ", ".join(
+            self.fields
+        )
+        if entity_type == "ThoughtRecord" and "confirmation_count" in self.fields:
+            message += "; use confirm_thought() to record a confirmation"
+        super().__init__(message)
+
+
+class SupersessionError(EngravaError, ValueError):
+    """Raised when ``supersede_thought`` refuses a call before it writes anything.
+
+    The call replaces a predecessor thought with a successor at one instant.
+    It is refused, with nothing written, in one of seven cases, told apart by
+    ``reason``:
+
+    * ``"self_supersession"``: the successor has the predecessor's id.
+    * ``"predecessor_superseded"``: a ``SUPERSEDES`` edge already points at the
+      predecessor, whatever its instant. A thought has at most one successor
+      through this verb, so a chain cannot branch.
+    * ``"predecessor_closed"``: the predecessor's ``valid_until`` is set and is
+      at or before the instant. A ``valid_until`` after the instant (a planned
+      end, or one set by ``invalidate_thought``) is not a refusal: the
+      supersession moves it back to the instant.
+    * ``"instant_before_start"``: the instant is before the predecessor's
+      ``valid_from``.
+    * ``"successor_valid_from_mismatch"``: the successor carries a
+      ``valid_from`` that is not the instant.
+    * ``"successor_interval_inverted"``: the successor's ``valid_until`` is
+      before the instant.
+    * ``"successor_exists"``: a thought with the successor's id already exists.
+      A supersession always inserts a new row and never deduplicates.
+
+    The successor checks are made on the record as the store's pre-insert seam
+    returned it. A missing predecessor raises :class:`ThoughtNotFoundError` and
+    a stale token raises :class:`StaleDataError`, as for ``invalidate_thought``.
+    It is also a :class:`ValueError`, like the other refusals of an argument
+    the caller can correct.
+
+    Args:
+        reason: Which refusal this is.
+        predecessor_id: The id of the thought to supersede.
+        successor_id: The id of the successor record, as the call checked it.
+        message: Human-readable description.
+
+    """
+
+    def __init__(
+        self,
+        reason: SupersessionReason,
+        predecessor_id: str,
+        successor_id: str,
+        message: str,
+    ) -> None:
+        self.reason: SupersessionReason = reason
+        self.predecessor_id = predecessor_id
+        self.successor_id = successor_id
+        super().__init__(message)
 
 
 class ReadOnlyViolationError(EngravaError):
@@ -113,8 +330,35 @@ class ReadOnlyViolationError(EngravaError):
         super().__init__(f"Write operation blocked on read-only store: {operation}")
 
 
+class ReadOnlyOpenError(EngravaError):
+    """Raised when a database cannot be opened read-only.
+
+    Raised by :func:`engrava.open_read_only` for the two cases a read-only open
+    refuses on purpose instead of working around:
+
+    * the database file does not exist (a read-only open never creates one);
+    * the database is in WAL mode, its directory is not writable by this
+      process, and no other connection holds it open, so SQLite cannot create
+      the shared-memory file (``-shm``) a WAL reader needs. The open never
+      falls back to ``immutable=1``, which takes no locks and would read
+      inconsistently once a writer appears.
+
+    The message names the cause and, for the second case, the ways out. The
+    original ``sqlite3`` error is chained as ``__cause__``.
+
+    Args:
+        message: Human-readable description of the cause.
+
+    """
+
+
 class EmbeddingProviderContractError(EngravaError):
-    """Raised when a configured embedding provider omits a required protocol member.
+    """Raised when a configured embedding provider breaks the provider protocol.
+
+    Two breaches share this type: a provider that omits a required protocol
+    member (described first), and a provider whose batch call returns a number
+    of vectors different from the number of texts it was given (described
+    last).
 
     :class:`~engrava.domain.protocols.embedding_provider.EmbeddingProviderProtocol`
     has required ``dimension`` and ``model_name`` as public members since the
@@ -137,9 +381,23 @@ class EmbeddingProviderContractError(EngravaError):
     The originating ``AttributeError`` is chained as ``__cause__`` so the
     traceback still shows where the read happened.
 
+    A batch call (``embed_batch``, or ``embed_document_batch`` for a
+    role-aware provider) must return exactly one vector per input text, in
+    order. When ``bulk_store`` gets a different count, it raises this error
+    with *expected_count* and *returned_count* set, before any vector is paired
+    with a row. Like an absent member, it is a fault in the provider, not a
+    transient failure. ``bulk_store`` routes it like any other provider
+    failure: it propagates as is, or arrives wrapped in
+    :class:`EmbeddingGenerationError` under ``require_embedding=True``.
+
     Args:
         provider_class: Name of the offending provider's class.
-        member: The required protocol member the provider does not expose.
+        member: The protocol member involved: the one the provider does not
+            expose, or the batch method that returned the wrong count.
+        expected_count: The number of texts the batch call was given, or
+            ``None`` for an absent member.
+        returned_count: The number of vectors the batch call returned, or
+            ``None`` for an absent member.
 
     Examples:
         >>> raise EmbeddingProviderContractError(
@@ -155,9 +413,25 @@ protocol.
 
     """
 
-    def __init__(self, *, provider_class: str, member: str) -> None:
+    def __init__(
+        self,
+        *,
+        provider_class: str,
+        member: str,
+        expected_count: int | None = None,
+        returned_count: int | None = None,
+    ) -> None:
         self.provider_class = provider_class
         self.member = member
+        self.expected_count = expected_count
+        self.returned_count = returned_count
+        if expected_count is not None and returned_count is not None:
+            super().__init__(
+                f"embedding provider {provider_class!r} returned {returned_count} vectors "
+                f"from {member!r} for {expected_count} texts. A batch call must return "
+                "exactly one vector per input text, in order."
+            )
+            return
         super().__init__(
             f"embedding provider {provider_class!r} does not expose the required "
             f"EmbeddingProviderProtocol member {member!r}. Add a public {member!r} "
@@ -166,18 +440,59 @@ protocol.
         )
 
 
+class EmbeddingDimensionUnknownError(EngravaError, RuntimeError):
+    """Raised by a provider's ``dimension`` while it does not know its dimension yet.
+
+    The built-in Ollama, OpenAI-compatible and Hugging Face providers learn their
+    dimension from the first embedding they produce when they are built without a
+    ``dimension`` argument, which is always the case for a provider created from
+    a configuration file. Until then reading ``dimension`` raises this error. It
+    is a signal, not a fault: the provider declares nothing yet, so the store has
+    no dimension to compare a configured sqlite-vec dimension or a vector with.
+    Opening a store and writing a vector both treat it as "no dimension declared"
+    and move on; a vector search still raises it, because a query vector cannot
+    be checked without one.
+
+    A custom provider whose ``dimension`` is not known before its first embedding
+    should raise this error from the property while that is so. Any other
+    exception raised by ``dimension`` is a failure of the provider and propagates.
+
+    It derives from :class:`RuntimeError` as well, so a handler for a bare
+    ``RuntimeError`` catches it.
+
+    Args:
+        message: Human-readable description of the cause.
+
+    Examples:
+        >>> raise EmbeddingDimensionUnknownError(
+        ...     "Dimension not yet known. Either set dimension in the constructor "
+        ...     "or call embed() first."
+        ... )
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.EmbeddingDimensionUnknownError: \
+Dimension not yet known. Either set dimension in the constructor or call embed() first.
+
+    """
+
+
 class EmbeddingModelMismatchError(EngravaError):
     """Raised when the configured embedding model differs from the stored one.
 
     Once a database has embeddings for a specific model, opening it with
     a different model would produce incompatible vectors. This error
-    enforces model immutability at the database level.
+    enforces model immutability at the database level. There is no in-place
+    migration: use the matching provider, or move the data by taking a
+    snapshot and restoring it with ``engrava restore --clear --re-embed``
+    into a database configured with the new provider.
 
     Args:
         stored_model: Model name recorded in ``_metadata``.
         configured_model: Model name from the current provider.
         stored_dimension: Dimension recorded in ``_metadata``.
-        configured_dimension: Dimension from the current provider.
+        configured_dimension: Dimension from the current provider, or ``None``
+            when the provider does not know it yet (a check that runs before
+            the provider's first embedding cannot ask it).
 
     """
 
@@ -186,21 +501,26 @@ class EmbeddingModelMismatchError(EngravaError):
         stored_model: str,
         configured_model: str,
         stored_dimension: int,
-        configured_dimension: int,
+        configured_dimension: int | None,
     ) -> None:
         self.stored_model = stored_model
         self.configured_model = configured_model
         self.stored_dimension = stored_dimension
         self.configured_dimension = configured_dimension
+        provider_dimension = (
+            "" if configured_dimension is None else f" (dim={configured_dimension})"
+        )
         super().__init__(
             f"Embedding model mismatch: database has '{stored_model}' "
-            f"(dim={stored_dimension}), but provider offers '{configured_model}' "
-            f"(dim={configured_dimension}). Use a new database or matching provider."
+            f"(dim={stored_dimension}), but provider offers '{configured_model}'"
+            f"{provider_dimension}. Use the matching provider, or move the data: "
+            "snapshot it, then restore with --clear --re-embed into a database "
+            "configured with the new provider."
         )
 
 
 class VectorDimensionMismatchError(EngravaError):
-    """Raised when a query vector's length differs from the store's dimension.
+    """Raised when a vector's length differs from the store's dimension.
 
     :meth:`SqliteEngravaCore.search_similar` computes cosine similarity between
     the query vector and every stored embedding, an operation that is only
@@ -213,10 +533,16 @@ class VectorDimensionMismatchError(EngravaError):
     all-zero vector is still a dimension error rather than a degenerate-vector
     degradation.
 
+    :meth:`SqliteEngravaCore.store_embedding` raises the same error, with
+    *thought_id* set, for a vector it is asked to store whose length differs
+    from the dimension the store declares; nothing is written in that case.
+
     Args:
         expected: The embedding dimension the store expects (from its configured
             vector backend, embedding provider, or stored embeddings).
-        actual: The length of the offending query vector.
+        actual: The length of the offending vector.
+        thought_id: The thought a refused vector was to be stored for, or
+            ``None`` for a query vector.
 
     Examples:
         >>> raise VectorDimensionMismatchError(expected=384, actual=383)
@@ -224,13 +550,26 @@ class VectorDimensionMismatchError(EngravaError):
             ...
         engrava.domain.exceptions.VectorDimensionMismatchError: \
 query vector dimension mismatch: store expects 384, got 383
+        >>> raise VectorDimensionMismatchError(expected=384, actual=383, thought_id="t-1")
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.VectorDimensionMismatchError: \
+vector dimension mismatch for thought 't-1': store expects 384, got 383
 
     """
 
-    def __init__(self, *, expected: int, actual: int) -> None:
+    def __init__(self, *, expected: int, actual: int, thought_id: str | None = None) -> None:
         self.expected = expected
         self.actual = actual
-        super().__init__(f"query vector dimension mismatch: store expects {expected}, got {actual}")
+        self.thought_id = thought_id
+        if thought_id is None:
+            message = f"query vector dimension mismatch: store expects {expected}, got {actual}"
+        else:
+            message = (
+                f"vector dimension mismatch for thought {thought_id!r}: "
+                f"store expects {expected}, got {actual}"
+            )
+        super().__init__(message)
 
 
 class EmbeddingQueryPrefixMismatchError(EngravaError):
@@ -316,8 +655,7 @@ class EmbeddingGenerationError(EngravaError):
     See ``docs/api-reference.md``'s ``bulk_store`` and
     ``EmbeddingGenerationError`` entries for the fuller treatment. By
     default the store logs a ``WARNING`` naming the thought and re-raises
-    the provider's own exception (behaviour is unchanged for existing
-    callers). When the operator opts in via
+    the provider's own exception. When the operator opts in via
     ``embeddings.require_embedding = true`` (or ``require_embedding=True``
     on the store), that failure is instead normalised into this typed
     error — an explicit fail-fast signal whose durability outcome depends
@@ -403,14 +741,15 @@ class DuplicateEdgeError(EngravaError):
 
 
 class InvalidFilterError(EngravaError):
-    """Raised when a metadata/visibility filter is invalid at construction.
+    """Raised when a metadata/visibility filter, or a search's filter argument, is invalid.
 
     Covers value-domain violations (a non-finite float, an out-of-range
     integer, a scalar of an unsupported type), an empty
     :class:`~engrava.domain.models.filters.VisibilityQueryFilter`, an
     unsupported operator, and a predicate count beyond the documented
-    maximum. The error is always raised at *filter construction* — never
-    mid-query — so a compiled filter that reaches the store is known-good.
+    maximum. Those are raised when the filter is built. ``search_hybrid`` also
+    raises it at call time, before any query runs, for a ``collapse_max_per_unit``
+    below ``1``.
 
     Args:
         message: Human-readable description of why the filter is invalid.
@@ -548,10 +887,12 @@ class CoreMigrationError(EngravaError):
 
 
 class SchemaVersionError(EngravaError):
-    """Raised when ``ensure_schema`` refuses to open a database as-is.
+    """Raised when ``ensure_schema`` or a read-only open refuses a database as-is.
 
-    Three distinct refusals share this type, all because the engine has been
-    handed a database it cannot safely bring to a known state on its own:
+    Four distinct refusals share this type, all because the engine has been
+    handed a database it cannot safely bring to a known state on its own, or,
+    for the last, one it will not bring to a known state because the open is
+    read-only:
 
     * ``"populated_sub_floor"`` — the stamped ``user_version`` is below the
       version the bootstrap script assumes (empty), but the file already
@@ -570,15 +911,23 @@ class SchemaVersionError(EngravaError):
       this build's head version. The migration registry has no step to run
       and nothing tells the caller that the file was written by a newer
       engrava.
+    * ``"behind_head_read_only"``: raised by :func:`engrava.open_read_only`
+      only: the stamped ``user_version`` is lower than this build's head
+      version. A read-only open never migrates, and the library's reads assume
+      the head schema, so it refuses instead of reading a schema it does not
+      understand. Open the database once read-write (or run
+      ``engrava migrate``) first.
 
-    Constructed via :meth:`populated_sub_floor`, :meth:`stale_shape_sub_floor`
-    or :meth:`newer_than_head` rather than directly, so the message is always
-    built from the same version numbers the caller already has.
+    Constructed via :meth:`populated_sub_floor`, :meth:`stale_shape_sub_floor`,
+    :meth:`newer_than_head` or :meth:`behind_head_read_only` rather than
+    directly, so the message is always built from the same version numbers the
+    caller already has.
 
     Args:
         current_version: The database's stamped ``user_version``.
         reason: Which refusal this is — ``"populated_sub_floor"``,
-            ``"stale_shape_sub_floor"`` or ``"newer_than_head"``.
+            ``"stale_shape_sub_floor"``, ``"newer_than_head"`` or
+            ``"behind_head_read_only"``.
         message: Human-readable description, built by the named constructor.
 
     """
@@ -615,7 +964,7 @@ class SchemaVersionError(EngravaError):
         """Build the refusal for a sub-floor database bootstrapped over an older shape.
 
         The message states only what the branch that raises this actually
-        established: :meth:`SqliteEngravaCore._has_any_core_table` already
+        established: :meth:`CoreSchemaMigrator._has_any_core_table` already
         found zero rows in every core table. It does not follow that the
         file is otherwise empty or safe to discard — a sub-floor database
         can still carry data in a non-core (e.g. extension) table that this
@@ -666,6 +1015,27 @@ class SchemaVersionError(EngravaError):
         )
         return cls(current_version, "newer_than_head", message)
 
+    @classmethod
+    def behind_head_read_only(cls, current_version: int, head_version: int) -> SchemaVersionError:
+        """Build the refusal for a read-only open of a database behind this build's head.
+
+        Args:
+            current_version: The database's stamped ``user_version``.
+            head_version: This build's head core schema version.
+
+        Returns:
+            A :class:`SchemaVersionError` describing the refusal.
+
+        """
+        message = (
+            f"Database is stamped user_version={current_version}, behind this "
+            f"engrava build's head version (v{head_version}). A read-only open "
+            "never migrates and this build's reads assume the head schema. "
+            "Open the database once read-write (engrava.open_store) or run "
+            "'engrava migrate' first, then open it read-only."
+        )
+        return cls(current_version, "behind_head_read_only", message)
+
 
 class DerivedRecordError(EngravaError):
     """Raised when the derived-records extension seam rejects a producer result.
@@ -673,7 +1043,10 @@ class DerivedRecordError(EngravaError):
     Covers the deterministic, content-independent failure modes of the seam:
     a returned sequence that exceeds ``DeriveGates.max_derived_per_source``,
     or a derived record whose core-assigned identity would collide with its
-    own source thought (a self-referential ``DERIVED_FROM`` edge). It is
+    own source thought (a self-referential ``DERIVED_FROM`` edge). It also
+    covers the scope rules: a derived child takes its source's scope, so a
+    record that sets another ``metadata.scope``, a source holding a scope outside
+    the scope grammar, and a reused row of another scope are all rejected. It is
     **not** used for producer-internal exceptions (those propagate or are
     logged verbatim per ``DeriveGates.on_error``).
 
@@ -722,7 +1095,7 @@ source thought not found: 't-404'
 
 
 class CycleProviderError(EngravaError):
-    """Raised when a configured cycle provider returns an invalid value.
+    """Raised when a configured cycle provider returns an invalid value or raises.
 
     A ``runtime_checkable``
     :class:`~engrava.domain.protocols.cycle_provider.CycleProvider` protocol
@@ -735,13 +1108,22 @@ class CycleProviderError(EngravaError):
     violation surfaced as this typed error, rather than a bare ``TypeError`` /
     ``ValueError`` leaking out of downstream recency arithmetic.
 
+    A provider whose ``current_cycle()`` *raises* is surfaced the same way: the
+    store raises this error from the original exception, which stays reachable
+    as ``__cause__``. The message names the provider's type and leaves out the
+    original's text. A ``BaseException`` that is not an ``Exception`` (a
+    cancellation, ``KeyboardInterrupt``, ``SystemExit``) propagates unchanged,
+    and so do a ``CycleProviderError`` or a ``CorruptRecordError`` the provider
+    raises itself (a provider may read the store).
+
     Engrava can only enforce value *validity* here — a provider's *purity*
     (that its value is not wall-clock-derived and does not conflate the
     operation-count / cognitive-cycle / wall-time axes) is the configuring
     consumer's contract, not something the core can check.
 
     Args:
-        reason: Human-readable description of why the pulled value is invalid.
+        reason: Human-readable description of why the pulled value is invalid, or
+            of the provider call that raised.
 
     Examples:
         >>> str(CycleProviderError("expected int, got str"))
@@ -792,7 +1174,8 @@ class InvalidRecencyArgumentError(EngravaError):
 
     Covers a ``recency_now`` that is not a valid ISO-8601 timestamp or has no
     UTC form within the supported ``datetime`` range, and a non-positive
-    ``recency_now_half_life``. It is raised at the ``search_hybrid``
+    ``recency_now_half_life`` given with ``recency_now`` (without it the
+    half-life is ignored). It is raised at the ``search_hybrid``
     / ``recall`` call boundary (never mid-ranking), a typed sibling of
     :class:`RecencyModeConflictError` so callers can catch a specific engrava
     error rather than a bare ``ValueError``. For a malformed timestamp the
@@ -824,16 +1207,17 @@ class ConnectionQuarantinedError(EngravaError):
     in the derived-records seam, and the unwind ultimately failed, so the
     connection may still hold an open transaction. Continuing to use such a
     connection could flush an orphaned partial write or run later operations on
-    an indeterminate transaction, so every public operation fails fast with
-    this error instead. The condition is terminal for the store instance: a new
-    store over a fresh connection must be constructed to recover.
+    an indeterminate transaction, so every public operation that reaches the
+    database fails fast with this error instead. The condition is terminal for
+    the store instance: a new store over a fresh connection must be constructed
+    to recover.
 
     Scope: quarantine revokes *admission* — every NEW operation on the store or
-    its journal fails fast with this error, so no write/commit can flush an
-    orphaned transaction. It does not retract an operation already admitted
-    before revocation: a reader admitted just before revocation may complete its
-    in-flight read on the pre-revocation connection (a possibly-stale read,
-    never a commit).
+    its journal that reaches the database fails fast with this error, so no
+    write/commit can flush an orphaned transaction. It does not retract an
+    operation already admitted before revocation: a reader admitted just before
+    revocation may complete its in-flight read on the pre-revocation connection
+    (a possibly-stale read, never a commit).
 
     Args:
         reason: Human-readable description of why the connection was quarantined.
@@ -852,7 +1236,7 @@ class ConnectionQuarantinedError(EngravaError):
 class WriteContentionError(EngravaError):
     """Raised when a guarded write cannot get past lock contention.
 
-    Two distinct mechanisms raise this, both converting a raw
+    Three distinct mechanisms raise this, all converting a raw
     :class:`sqlite3.OperationalError` (``database is locked``) into a typed,
     catchable failure:
 
@@ -868,28 +1252,44 @@ class WriteContentionError(EngravaError):
       times with backoff on top of that; this error is raised only once both
       are exhausted (``attempts`` reflects that count).
     * The ``revision``-guarded update paths. ``update_thought``,
-      ``restore_thought``, ``update_edge`` and ``update_action`` each execute
-      at most one guarded ``UPDATE`` per call — ``update_edge`` executes none
-      when the merged change leaves every column equal to its current value,
-      since there is then nothing to write; if that single ``execute()`` does
-      run and reports lock contention (after SQLite's own busy-timeout wait),
-      it is converted here too, rather than left to leak as a raw driver
-      error — this is not retried at the application level (``attempts`` is
-      always ``1``), since a caller is already free to retry the whole
-      operation.
+      ``restore_thought``, ``update_edge`` and ``update_action``: if the
+      guarded ``UPDATE`` keeps reporting lock contention for the connection's
+      whole ``PRAGMA busy_timeout``, it is converted here too, rather than
+      left to leak as a raw driver error. The store runs the same statement
+      again, with the same revision guard, while less than the timeout has
+      elapsed since the first attempt, so a loser whose winner has committed
+      meanwhile gets :class:`StaleDataError` instead, and ``attempts`` counts
+      the attempts made. Inside a transaction the caller opened, or a
+      ``suspend_auto_commit()`` window, there is one attempt (``attempts`` is
+      ``1``) and the caller owns the retry.
+    * A schema or extension migration at open. ``ensure_schema()``, the
+      factory's connection setup and ``engrava migrate`` wait for a peer's
+      write lock under one budget per open (60 seconds). Once it is spent the
+      open rolls back what it holds and raises this, with ``operation``
+      naming the step (``"connection setup"``, ``"schema setup"``,
+      ``"core schema bootstrap"``, ``"core migration to schema version 13"``,
+      an extension migration, ``"sqlite-vec index setup"`` or
+      ``"sqlite-vec index rebuild"``) and
+      ``attempts`` counting the tries of the last wait. A later open carries on
+      from the last step that committed.
 
-    Retrying the call outright is safe in both cases: whichever transaction
-    would have done the work never started (the dedup case) or made no
-    change (a contended ``UPDATE`` affects zero rows when it fails to
-    execute at all), so nothing was read or written under it — there is no
-    partial state to reconcile, only contention to wait out.
+    Retrying the call outright is safe in all three cases: whichever
+    transaction would have done the work never started (the dedup case),
+    made no change (a contended ``UPDATE`` affects zero rows when it fails
+    to execute at all) or was rolled back before this error was raised (a
+    migration step), so nothing was read or written under it that survives
+    -- there is no partial state to reconcile, only contention to wait out.
 
     Args:
         operation: Name of the guarded method that could not get the lock
-            (e.g. ``"create_thought"``, ``"update_thought"``).
+            (e.g. ``"create_thought"``, ``"update_thought"``) or, for a
+            migrating open, the step that could not (e.g.
+            ``"core migration to schema version 13"``).
         attempts: Number of attempts made before giving up — the number of
-            ``BEGIN IMMEDIATE`` attempts for the dedup window, always ``1``
-            for a guarded update's single ``execute()``.
+            ``BEGIN IMMEDIATE`` attempts for the dedup window, the attempts at
+            the guarded ``UPDATE`` for a guarded update (``1`` inside a
+            caller's transaction or window), and the tries of the last
+            waited-on operation for a migrating open.
 
     Examples:
         >>> raise WriteContentionError(operation="create_thought", attempts=3)
@@ -948,7 +1348,7 @@ class WriteLockTimeoutError(EngravaError):
     failure and unwind, which lets the window's own task resume and close its
     transaction. Fix that caller by driving every write on a given store
     instance that is inside an open transaction-deferral window from the one
-    task that opened it (nested calls on that same task are always safe) —
+    task that opened it (nested calls on that same task re-enter the lock) --
     never from a task spawned and joined inside the window. See the
     concurrency documentation.
 
@@ -1027,3 +1427,95 @@ class DedupLockReentryError(EngravaError):
             "while a dedup hit's update is still under _write_lock and "
             "_dedup_lock; see docs/extension-hooks.md §1B.3."
         )
+
+
+class CorruptRecordError(EngravaError):
+    """Raised when a stored thought, edge or journal entry cannot be turned into its record.
+
+    A stored ``metadata_json`` or ``provenance`` that SQLite accepts but engrava
+    cannot decode (invalid UTF-8, JSON that is not an object, a nested array, an
+    integer past Python's digit limit, nesting past the recursion limit, a
+    provenance that is not a provenance object) can come from a hand-edited or
+    damaged database file, or from a restored snapshot (``engrava restore``
+    checks the type of these columns, not their content). Every read that
+    hydrates such a row raises this error, naming the row, and so does
+    every write that reads it to change it other than a repair
+    (``update_thought`` or ``update_edge`` that replaces every damaged column,
+    ``delete_thought``, ``delete_edge``). Some writes do not raise it, among
+    them the access counters of ``record_access`` and ``flush_access_buffer``,
+    which never read the payload, and the retirement of a REFLECTION when a
+    delete removes a thought it summarises, which tolerates damaged payloads.
+    The error-handling guide names others and says what a call writes before it
+    refuses.
+
+    A journal entry that cannot be read (a text column that is not valid text in
+    the database encoding or holds a BLOB, a ``delta`` that is not JSON) is the
+    same kind of damage: ``get_entries`` raises this error for it with
+    ``record_kind="journal_entry"``, while ``verify_journal`` reports it as a failed
+    verification instead of raising.
+
+    **The message is safe by construction.** It is a fixed template of the fields
+    below; the stored text, a driver label and the original exception never enter
+    it, and the original exception is attached neither as ``__cause__`` nor as
+    ``__context__``.
+
+    Args:
+        record_kind: ``"thought"``, ``"edge"`` or ``"journal_entry"``, or ``None``
+            when a raw reader (MindQL) cannot tell which table the undecodable
+            value came from.
+        record_id: The id of the stored row, or ``None`` when it is not known (a
+            journal entry whose ``entry_id`` is itself unreadable).
+        columns: The damaged columns (``"metadata_json"``, ``"provenance"``; for a
+            journal entry any of its columns, in table order), or an empty tuple
+            when they are not known. For a row the store read,
+            ``cause_types[i]`` is the failure of ``columns[i]``.
+        cause_types: The type names of the decoding failures (for example
+            ``"UnicodeDecodeError"`` or ``"ValidationError"``). Names only,
+            never a message.
+        repair_blocked: ``True`` only when the row's ``provenance`` is a value
+            SQLite itself cannot parse, so the expression indexes over it make
+            every ``UPDATE`` that sets it, ``DELETE`` and ``INSERT OR REPLACE`` of
+            the row fail inside SQLite. The call that raised it wrote nothing; the
+            recovery is in the error-handling guide.
+
+    Examples:
+        >>> raise CorruptRecordError("thought", "t-1", ("metadata_json",), ("ValidationError",))
+        Traceback (most recent call last):
+            ...
+        engrava.domain.exceptions.CorruptRecordError: stored thought 't-1' cannot be read: \
+column metadata_json holds a payload that cannot be decoded (ValidationError)
+
+    """
+
+    def __init__(
+        self,
+        record_kind: Literal["thought", "edge", "journal_entry"] | None,
+        record_id: str | None,
+        columns: tuple[str, ...] = (),
+        cause_types: tuple[str, ...] = (),
+        repair_blocked: bool = False,  # noqa: FBT001, FBT002 -- part of the published positional signature
+    ) -> None:
+        self.record_kind: Literal["thought", "edge", "journal_entry"] | None = record_kind
+        self.record_id = record_id
+        self.columns = tuple(columns)
+        self.cause_types = tuple(cause_types)
+        self.repair_blocked = repair_blocked
+        subject = "a stored value" if record_kind is None else f"stored {record_kind}"
+        if record_id is not None:
+            subject = f"{subject} {record_id!r}"
+        where = ""
+        if self.columns:
+            noun = "column" if len(self.columns) == 1 else "columns"
+            verb = "holds" if len(self.columns) == 1 else "hold"
+            where = f": {noun} {', '.join(self.columns)} {verb} a payload that cannot be decoded"
+        causes = f" ({', '.join(self.cause_types)})" if self.cause_types else ""
+        if repair_blocked:
+            message = (
+                f"{subject} cannot be updated, replaced or deleted: its provenance is a value "
+                "the database itself cannot parse, so the write is refused before it starts"
+            )
+        elif where:
+            message = f"{subject} cannot be read{where}{causes}"
+        else:
+            message = f"{subject} cannot be decoded{causes}"
+        super().__init__(message)

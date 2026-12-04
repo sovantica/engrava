@@ -11,19 +11,26 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import sys
 import threading
 import time
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 import aiosqlite
 import aiosqlite.core as aiosqlite_core
 import pytest
 
 from engrava.infrastructure.sqlite import aiosqlite_connect
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import (
+    absolute_read_only_uri,
+    connect,
+    read_only_uri,
+    read_write_target,
+)
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from typing import NoReturn
 
 #: How long the worker's stop-item ``get()`` call is delayed. A caller that
@@ -210,3 +217,140 @@ async def test_connect_reraises_the_identical_exception_object(
         await connect("ignored")
 
     assert exc_info.value is sentinel
+
+
+class TestReadWriteTarget:
+    """The name handed to a read-write connect is absolute, so it is never read as a URI."""
+
+    def test_a_relative_name_becomes_absolute_against_the_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert read_write_target("file:data.db") == str(tmp_path / "file:data.db")
+        assert read_write_target(Path("sub") / "data.db") == str(tmp_path / "sub" / "data.db")
+
+    def test_the_working_directory_is_read_at_the_time_of_the_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        monkeypatch.chdir(tmp_path / "a")
+        first = read_write_target("x.db")
+        monkeypatch.chdir(tmp_path / "b")
+
+        assert first == str(tmp_path / "a" / "x.db")
+        assert read_write_target("x.db") == str(tmp_path / "b" / "x.db")
+
+    def test_an_absolute_name_is_returned_unchanged(self, tmp_path: Path) -> None:
+        target = tmp_path / "file:data.db"
+
+        assert read_write_target(target) == str(target)
+        assert read_write_target(str(target)) == str(target)
+
+    @pytest.mark.parametrize("memory", [":memory:", Path(":memory:")])
+    def test_the_in_memory_name_is_returned_as_it_is(self, memory: str | Path) -> None:
+        assert read_write_target(memory) == ":memory:"
+
+
+#: Absolute paths of every flavour and the URI each one must give.
+_READ_ONLY_URIS: list[tuple[PurePath, str]] = [
+    (PurePosixPath("/data/a.db"), "file:///data/a.db?mode=ro"),
+    (PurePosixPath("/data/a b.db"), "file:///data/a%20b.db?mode=ro"),
+    (PurePosixPath("/data/what?.db"), "file:///data/what%3F.db?mode=ro"),
+    (PurePosixPath("/data/tag#1.db"), "file:///data/tag%231.db?mode=ro"),
+    (PurePosixPath("/data/50%.db"), "file:///data/50%25.db?mode=ro"),
+    (PurePosixPath("/data/100%25.db"), "file:///data/100%2525.db?mode=ro"),
+    (PurePosixPath("/data/file:literal.db"), "file:///data/file%3Aliteral.db?mode=ro"),
+    (PureWindowsPath("C:/data/a.db"), "file:///C:/data/a.db?mode=ro"),
+    (PureWindowsPath("d:\\data\\a b#1.db"), "file:///d:/data/a%20b%231.db?mode=ro"),
+    (PureWindowsPath("C:\\50%.db"), "file:///C:/50%25.db?mode=ro"),
+    (PureWindowsPath("\\\\server\\share\\literal.db"), "file:////server/share/literal.db?mode=ro"),
+    (
+        PureWindowsPath("\\\\server\\share\\a b#1\\50%.db"),
+        "file:////server/share/a%20b%231/50%25.db?mode=ro",
+    ),
+]
+
+
+class TestAbsoluteReadOnlyUri:
+    """The read-only URI always has an empty authority, whatever flavour the path is."""
+
+    @pytest.mark.parametrize(("path", "expected"), _READ_ONLY_URIS)
+    def test_the_uri_for_each_flavour_of_path(self, path: PurePath, expected: str) -> None:
+        assert absolute_read_only_uri(path) == expected
+
+    @pytest.mark.parametrize("path", [path for path, _ in _READ_ONLY_URIS])
+    def test_the_authority_is_empty_and_the_path_round_trips(self, path: PurePath) -> None:
+        parts = urlsplit(absolute_read_only_uri(path))
+
+        assert parts.scheme == "file"
+        assert parts.netloc == ""
+        assert parts.query == "mode=ro"
+        assert parts.fragment == ""
+        posix = path.as_posix()
+        assert unquote(parts.path) == (posix if posix.startswith("/") else f"/{posix}")
+
+    def test_a_network_path_is_not_spelled_with_its_server_as_the_authority(self) -> None:
+        uri = absolute_read_only_uri(PureWindowsPath("\\\\server\\share\\literal.db"))
+
+        assert not uri.startswith("file://server")
+        assert uri == "file:////server/share/literal.db?mode=ro"
+
+    def test_a_relative_path_is_read_as_if_rooted_at_the_slash(self) -> None:
+        assert absolute_read_only_uri(PurePosixPath("data/a.db")) == "file:///data/a.db?mode=ro"
+
+    def test_read_only_uri_resolves_a_relative_path_against_the_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert read_only_uri(Path("what?#50%.db")) == absolute_read_only_uri(
+            (tmp_path / "what?#50%.db").resolve()
+        )
+
+    def test_a_posix_uri_opens_the_database_read_only(self, tmp_path: Path) -> None:
+        database = tmp_path / "what?#50%.db"
+        writer = sqlite3.connect(database)
+        try:
+            writer.execute("CREATE TABLE t (x INTEGER)")
+            writer.execute("INSERT INTO t VALUES (1)")
+            writer.commit()
+        finally:
+            writer.close()
+
+        reader = sqlite3.connect(read_only_uri(database), uri=True)
+        try:
+            assert reader.execute("SELECT x FROM t").fetchall() == [(1,)]
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                reader.execute("INSERT INTO t VALUES (2)")
+        finally:
+            reader.close()
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="a leading double slash is a network path there"
+    )
+    def test_sqlite_accepts_the_empty_authority_spelling_of_a_double_slash_path(
+        self, tmp_path: Path
+    ) -> None:
+        """The URI for a network path parses: SQLite finds an empty authority and a local path."""
+        database = tmp_path / "double.db"
+        writer = sqlite3.connect(database)
+        try:
+            writer.execute("CREATE TABLE t (x INTEGER)")
+            writer.commit()
+        finally:
+            writer.close()
+        uri = absolute_read_only_uri(PurePosixPath(f"/{database.as_posix()}"))
+        assert uri.startswith("file:////")
+
+        reader = sqlite3.connect(uri, uri=True)
+        try:
+            assert reader.execute("SELECT COUNT(*) FROM t").fetchone() == (0,)
+        finally:
+            reader.close()
+
+    def test_sqlite_refuses_the_server_name_as_an_authority(self) -> None:
+        """Why the empty authority is needed: SQLite rejects the server name before any lookup."""
+        with pytest.raises(sqlite3.OperationalError, match="invalid uri authority"):
+            sqlite3.connect("file://server/share/literal.db?mode=ro", uri=True)

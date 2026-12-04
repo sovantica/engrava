@@ -55,13 +55,15 @@ if TYPE_CHECKING:
 async def db() -> AsyncIterator[aiosqlite.Connection]:
     """Create an in-memory SQLite database with core schema."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode = WAL")
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
-    yield conn
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode = WAL")
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn)
+        await store.ensure_schema()
+        yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
@@ -505,8 +507,8 @@ async def _sqlite_master_snapshot(conn: aiosqlite.Connection) -> list[tuple[obje
 
 # Every single-statement write/DDL/transaction-control shape an extension
 # handler might try through the accessor. Each must be refused by the guard
-# before it reaches SQLite -- at the base (the handler holding the live
-# connection, as before this boundary existed), every one of these lands.
+# before it reaches SQLite -- on the live connection itself, every one of
+# these lands.
 _EXTENSION_WRITE_ATTEMPTS: tuple[tuple[str, str], ...] = (
     (
         "insert",
@@ -529,10 +531,9 @@ _EXTENSION_WRITE_ATTEMPTS: tuple[tuple[str, str], ...] = (
 class TestReadOnlyAccessorWriteRefusal:
     """Every single-statement write attempt through the accessor is refused.
 
-    Mirrors the spec's failability table: at the base (an extension handler
-    holding the live connection), each of these writes lands; through the
-    accessor it must raise ``MindQLParseError`` before it ever reaches SQLite,
-    leaving the database unchanged.
+    On the live connection each of these writes lands; through the accessor it
+    must raise ``MindQLParseError`` before it ever reaches SQLite, leaving the
+    database unchanged.
     """
 
     @pytest.mark.parametrize(
@@ -564,9 +565,9 @@ class TestReadOnlyAccessorWriteRefusal:
     ) -> None:
         """A second statement smuggled after a real ``SELECT`` is also refused.
 
-        At the base (the raw connection, no guard at all) this very string
+        On the raw connection (no guard at all) this very string
         raises ``sqlite3.ProgrammingError`` from the driver itself, not a
-        MindQL error -- that is the base failure this test must *not* accept.
+        MindQL error -- that is the failure this test must *not* accept.
         """
         accessor = ReadOnlyAccessor(populated_db)
         ids_before = await _thought_id_list(populated_db)
@@ -627,7 +628,7 @@ class TestReadOnlyCursorBoundary:
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
-        """fetchone / fetchmany / async iteration / description all still work."""
+        """fetchone / fetchmany / async iteration / description all work."""
         accessor = ReadOnlyAccessor(populated_db)
 
         cursor = await accessor.execute(
@@ -722,8 +723,7 @@ class TestExtensionGuardRunsOnEveryPath:
         """A read-only ``LAYER`` handler is unaffected by the boundary.
 
         Parameterised ``SELECT``, ``fetchall``, ``cursor.description`` --
-        returns the same rows and column names it did before this boundary
-        existed.
+        returns its rows and column names.
         """
 
         async def _layer_handler(
@@ -1171,19 +1171,19 @@ class TestExecutorTemporalTableGuard:
             await store.execute_mindql(query)
 
 
-class TestBackwardCompatibility:
-    """A query without a temporal predicate behaves exactly as before."""
+class TestQueriesWithoutATemporalPredicate:
+    """A query without a temporal predicate returns its plain row set."""
 
-    async def test_find_without_temporal_unchanged(
+    async def test_find_without_temporal_returns_the_plain_row_set(
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
         store = SqliteEngravaCore(populated_db)
         before = await store.execute_mindql(parse("FIND thoughts WHERE priority = 'P1'"))
-        # No temporal predicate → the historical row set is returned verbatim.
+        # No temporal predicate -> the plain row set is returned verbatim.
         assert {row["thought_id"] for row in before.rows} == {"t-000", "t-001"}
 
-    async def test_find_all_without_temporal_unchanged(
+    async def test_find_all_without_temporal_returns_the_plain_row_set(
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
@@ -1576,6 +1576,59 @@ class TestExecutorBooleanExpression:
 
 
 # ---------------------------------------------------------------------------
+# Comparison operators on both WHERE paths
+# ---------------------------------------------------------------------------
+
+# ``populated_db`` holds t-000 .. t-004 with ``updated_cycle`` 1 .. 5, so the pivot 3 sits on t-002
+# and every operator selects a different set around it: a swap, a one-off boundary or a collapse to
+# ``=`` changes the set.
+_OPERATOR_SETS: dict[str, set[str]] = {
+    "=": {"t-002"},
+    "!=": {"t-000", "t-001", "t-003", "t-004"},
+    ">": {"t-003", "t-004"},
+    "<": {"t-000", "t-001"},
+    ">=": {"t-002", "t-003", "t-004"},
+    "<=": {"t-000", "t-001", "t-002"},
+}
+
+# A single comparison (or a pure AND) is compiled on the flat ``conditions`` path. An OR (or an IN,
+# or parentheses) is compiled on the ``where`` tree path, which looks the operator up on its own;
+# the second arm matches nothing, so the set is the first arm's.
+_OPERATOR_QUERIES: dict[str, str] = {
+    "flat": "{head}",
+    "tree": "{head} OR thought_id = 'absent'",
+}
+
+
+class TestComparisonOperatorsSelectTheirRows:
+    """Each operator of the table is run, against rows on both sides of the pivot and on it."""
+
+    @pytest.mark.parametrize("path", sorted(_OPERATOR_QUERIES))
+    @pytest.mark.parametrize("operator", sorted(_OPERATOR_SETS))
+    async def test_find_selects_exactly_the_rows_the_operator_means(
+        self, populated_db: aiosqlite.Connection, operator: str, path: str
+    ) -> None:
+        where = _OPERATOR_QUERIES[path].format(head=f"updated_cycle {operator} 3")
+        query = parse(f"FIND thoughts WHERE {where}")
+        assert (query.where is not None) == (path == "tree")
+
+        result = await MindQLExecutor(populated_db).execute(query)
+
+        assert {row["thought_id"] for row in result.rows} == _OPERATOR_SETS[operator]
+
+    @pytest.mark.parametrize("path", sorted(_OPERATOR_QUERIES))
+    @pytest.mark.parametrize("operator", sorted(_OPERATOR_SETS))
+    async def test_count_agrees_with_the_rows_the_operator_selects(
+        self, populated_db: aiosqlite.Connection, operator: str, path: str
+    ) -> None:
+        where = _OPERATOR_QUERIES[path].format(head=f"updated_cycle {operator} 3")
+
+        result = await MindQLExecutor(populated_db).execute(parse(f"COUNT thoughts WHERE {where}"))
+
+        assert result.count == len(_OPERATOR_SETS[operator])
+
+
+# ---------------------------------------------------------------------------
 # ORDER BY
 # ---------------------------------------------------------------------------
 
@@ -1858,11 +1911,11 @@ class TestExecutorSelectParams:
         result = await executor.execute(q)
         assert {row["thought_id"] for row in result.rows} == {"t-000", "t-001"}
 
-    async def test_select_without_params_unchanged(
+    async def test_select_without_params_runs_with_no_bound_params(
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
-        # select_params=None behaves exactly as before (no bound params).
+        # select_params=None runs with no bound params.
         executor = MindQLExecutor(populated_db)
         q = parse("SELECT thought_id FROM thought WHERE lifecycle_status = 'ACTIVE'")
         assert q.select_params is None
@@ -1908,8 +1961,8 @@ class TestExecutorSelectParams:
 # ---------------------------------------------------------------------------
 
 
-class TestZeroRegressionFlatPath:
-    """A pure-AND WHERE must keep the historical flat path (``where`` is None)."""
+class TestPureAndWhereTakesTheFlatPath:
+    """A pure-AND WHERE takes the flat path (``where`` is None)."""
 
     def test_simple_comparison_leaves_where_none(self) -> None:
         q = parse("FIND thoughts WHERE priority = 'P1'")
@@ -1927,12 +1980,13 @@ class TestZeroRegressionFlatPath:
         assert len(q.conditions) == 1
         assert len(q.temporal_predicates) == 1
 
-    async def test_flat_temporal_sql_identical_to_pre_feature(
+    async def test_flat_temporal_sql_is_the_flat_builders_output(
         self,
         populated_db: aiosqlite.Connection,
     ) -> None:
-        # The compiled SQL for a pure-AND temporal query is byte-identical to
-        # what the historical flat builder produced (conditions then temporal).
+        # The compiled SQL for a pure-AND temporal query is what the flat
+        # builder produces (conditions then temporal), with the id
+        # tiebreak every FIND ends with.
         executor = MindQLExecutor(populated_db)
         explain = await executor.execute(
             parse(f"EXPLAIN FIND thoughts WHERE priority = 'P1' AND valid_at '{_T_JAN}'")
@@ -1944,6 +1998,7 @@ class TestZeroRegressionFlatPath:
             "SELECT * FROM thought WHERE priority = ? "  # noqa: S608
             "AND (valid_from IS NULL OR valid_from <= ?) "
             "AND (valid_until IS NULL OR valid_until > ?) "
+            "ORDER BY thought_id DESC "
             f"LIMIT {executor_module.DEFAULT_FIND_LIMIT}"
         )
         assert sql == expected_sql
@@ -2186,7 +2241,7 @@ class TestParserQuotedValueWhitespacePreserved:
         assert isinstance(left, Comparison), case_id
         assert left.value == value, case_id
 
-    def test_irregular_whitespace_between_keywords_parses_as_before(self) -> None:
+    def test_irregular_whitespace_between_keywords_parses_like_a_single_space(self) -> None:
         # Tabs, newlines, and repeated spaces *outside* any literal separate
         # the verb, table name, and clause keywords exactly as a single space
         # would — only whitespace *inside* a quoted value is special.
@@ -2408,6 +2463,8 @@ _EXPECTED_FILTERABLE_COLUMNS: dict[str, list[str]] = {
         "confirmation_count",
         "created_cycle",
         "updated_cycle",
+        "created_at",
+        "updated_at",
     ],
     "edge": [
         "edge_id",
@@ -2593,7 +2650,13 @@ class TestExecutorTableIdentifierValidation:
                 MindQLQuery(command=MindQLCommand.FIND, table=table, explain=True),
             )
             # Not just "no exception": the plan must name the table asked for.
-            find_sql = f"SELECT * FROM {table} LIMIT 100"  # noqa: S608 -- expectation
+            id_column = {
+                "thought": "thought_id",
+                "edge": "edge_id",
+                "embedding": "embedding_id",
+                "action": "action_id",
+            }[table]
+            find_sql = f"SELECT * FROM {table} ORDER BY {id_column} DESC LIMIT 100"  # noqa: S608 -- expectation
             assert found.rows[0]["sql"] == find_sql
             ran_find = await store.execute_mindql(
                 MindQLQuery(command=MindQLCommand.FIND, table=table),
@@ -2686,7 +2749,7 @@ class TestExecutorSortDirectionValidation:
         self,
         guarded_db: aiosqlite.Connection,
     ) -> None:
-        # A constructed query carrying a lowercase direction executes today;
+        # A constructed query carrying a lowercase direction executes;
         # the guard normalises the case instead of rejecting the shape.
         store = SqliteEngravaCore(guarded_db)
         query = MindQLQuery(
@@ -2733,7 +2796,7 @@ class TestExecutorSortDirectionValidation:
             ),
         )
         assert plan.rows[0]["sql"] == (
-            "SELECT * FROM thought ORDER BY created_cycle DESC LIMIT 100"
+            "SELECT * FROM thought ORDER BY created_cycle DESC, thought_id DESC LIMIT 100"
         )
 
     async def test_parser_directions_still_sort_both_ways(
@@ -2848,7 +2911,7 @@ class TestExecutorRowBoundValidation:
         )
 
         result = await store.execute_mindql(query)
-        # Pre-guard the subclass commented the OFFSET out and returned t-000.
+        # A subclass that commented the OFFSET out would return t-000.
         assert [row["thought_id"] for row in result.rows] == ["t-003"]
 
         explained = await store.execute_mindql(
@@ -3060,7 +3123,8 @@ class TestExecutorBooleanJoinerValidation:
             ),
         )
         assert plan.rows[0]["sql"] == (
-            "SELECT * FROM thought WHERE (priority = ? OR priority = ?) LIMIT 100"
+            "SELECT * FROM thought WHERE (priority = ? OR priority = ?) "
+            "ORDER BY thought_id DESC LIMIT 100"
         )
 
     async def test_parser_joiners_still_compile(
@@ -3257,7 +3321,7 @@ class TestAllowedColumnsAllowlist:
             ),
         )
         assert sorted_plan.rows[0]["sql"] == (
-            "SELECT * FROM thought ORDER BY priority ASC LIMIT 100"
+            "SELECT * FROM thought ORDER BY priority ASC, thought_id DESC LIMIT 100"
         )
 
     def test_allowlist_covers_exactly_the_grammar_tables(self) -> None:
@@ -3379,8 +3443,8 @@ _SMUGGLED_PAYLOAD = "SELECT 1; DELETE FROM thought"
 class _LyingSelectSql(str):
     """Answers ``strip`` with itself and ``upper`` with a SELECT it is not.
 
-    The reported vector. An inspection built from these two methods sees a
-    read; the buffer SQLite receives is a write.
+    An inspection built from these two methods sees a read; the buffer
+    SQLite receives is a write.
     """
 
     __slots__ = ()
@@ -3829,12 +3893,10 @@ class TestSelectPassthroughLegitimateShapes:
 class TestSelectGuardReadsCommentsAndQuotedIdentifiers:
     """The single-statement scan matches SQLite's own tokens, not a naive ``;`` count.
 
-    Each case reproduces a row of the defect this scan replaces: a comment
-    that used to hide a real second statement from the old guard (which
-    blanked only single-quoted literals, so a quote mark *inside* a comment
-    opened a false "literal" of its own), or a valid single statement the old
-    guard refused because it had no notion of comments or quoted
-    identifiers.
+    Each case is a shape that a guard blanking only single-quoted literals gets wrong:
+    a comment that hides a real second statement (a quote mark *inside* a comment
+    opens a false "literal" of its own), or a valid single statement refused for
+    want of any notion of comments or quoted identifiers.
     """
 
     @pytest.mark.parametrize(
@@ -3880,29 +3942,27 @@ class TestSelectGuardReadsCommentsAndQuotedIdentifiers:
             ),
         ],
     )
-    def test_a_statement_sqlite_runs_is_no_longer_refused(self, sql: str, expected: str) -> None:
+    def test_a_statement_sqlite_runs_is_accepted(self, sql: str, expected: str) -> None:
         assert executor_module._guard_select_sql(sql) == expected
 
 
 class TestSelectGuardReadsParameterTokens:
     """A ``$``/``@``/``:``/``#`` parameter token is one token, not a comment opener.
 
-    Regression: the scan above started a comment at the first ``--`` or
-    ``/*`` it saw, with no notion that SQLite's tokenizer never reaches that
-    point inside a parameter token's ``(...)`` extension — there, every
-    character up to the first whitespace or ``)`` is part of the token,
-    comment openers, quotes, and ``;`` alike. ``$a(--); SELECT 2`` and
-    ``$a(/*); SELECT 2`` therefore *passed* the old scan (the fake "comment"
-    swallowed the real separator and the second statement with it), and a
-    real ``;`` inside ``$a(;)`` was *refused* (the scan saw a bare ``;`` with
-    no idea it sat inside a token).
+    A scan that started a comment at the first ``--`` or ``/*`` it saw would have
+    no notion that SQLite's tokenizer never reaches that point inside a
+    parameter token's ``(...)`` extension -- there, every character up to the
+    first whitespace or ``)`` is part of the token, comment openers, quotes, and
+    ``;`` alike. ``$a(--); SELECT 2`` and ``$a(/*); SELECT 2`` would therefore
+    *pass* such a scan (the fake "comment" swallowing the real separator and the
+    second statement with it), and a real ``;`` inside ``$a(;)`` would be
+    *refused* (the scan seeing a bare ``;`` with no idea it sat inside a token).
 
     Token start matters too: ``$`` is itself one of SQLite's IdChars, so a
     ``$`` immediately after another IdChar (``a$a``) is never a fresh
     parameter token — only more of the identifier it is already part of.
     ``a$a(--)`` is therefore the identifier ``a$a``, then ``(``, then a real
-    ``--`` comment, exactly as before this change; the rows below confirm
-    the fix does not swallow that case too.
+    ``--`` comment; the rows below confirm that case is not swallowed too.
     """
 
     @pytest.mark.parametrize(
@@ -3944,7 +4004,7 @@ class TestSelectGuardReadsParameterTokens:
             ),
         ],
     )
-    def test_a_statement_sqlite_runs_is_no_longer_refused(self, sql: str) -> None:
+    def test_a_statement_sqlite_runs_is_accepted(self, sql: str) -> None:
         # SQLite on ``SELECT $a(;)``: ``sqlite3.ProgrammingError: Incorrect
         # number of bindings supplied. The current statement uses 1, and
         # there are 0 supplied.`` — reached only *after* SQLite's own check
@@ -3969,7 +4029,7 @@ class TestSelectGuardReadsParameterTokens:
         # alternative instead: a planted mutation that treats every
         # ``$``/``@``/``:``/``#`` as a fresh parameter token start, with no
         # exception for one that is mid-identifier, turns the second row
-        # (but not the first) red — see the WS's failability report.
+        # (but not the first) red.
         assert executor_module._guard_select_sql(sql) == sql
 
 
@@ -4032,7 +4092,7 @@ _ORACLE_SEPARATOR_TAILS = (
     "; garbage not sql",
 )
 
-#: Generated statements compared per run. "A few thousand", per the spec.
+#: Generated statements compared per run: a few thousand.
 _ORACLE_SWEEP_SIZE = 4000
 
 
@@ -4064,8 +4124,8 @@ def _oracle_sqlite_accepts(sql: str, conn: sqlite3.Connection) -> bool | None:
         the missing-bindings check described above; ``False`` if SQLite
         raised its "only one statement" error; or ``None`` when SQLite
         rejected ``sql`` for any other, unrelated reason (a syntax or
-        name-resolution error in the first statement) — the case the spec
-        says to skip, since that is not a verdict about how many statements
+        name-resolution error in the first statement) -- the case to skip, since
+        that is not a verdict about how many statements
         ``sql`` holds.
 
     """
@@ -4142,9 +4202,9 @@ class TestSelectGuardAgreesWithSqliteOracle:
 class TestKeywordWordBoundary:
     """``AND`` / ``OR`` are recognised only as a whole word, never mid-word.
 
-    Reproduces the defect where ``_WhereTokenizer``'s keyword regex checked a
-    word boundary only after the keyword, so ``OR`` inside ``vendor`` (or any
-    value ending in ``or``/``and``) was mistaken for the operator.
+    ``_WhereTokenizer``'s keyword regex checks a word boundary before the keyword
+    as well as after it, so ``OR`` inside ``vendor`` (or any value ending in
+    ``or``/``and``) is not mistaken for the operator.
     """
 
     def test_value_ending_in_or_combined_with_real_or(self) -> None:
@@ -4191,7 +4251,7 @@ class TestKeywordWordBoundary:
     @pytest.mark.parametrize("keyword", ["OR", "or"])
     def test_tight_parens_around_or_still_parse(self, keyword: str) -> None:
         # No space before/after OR: the preceding ')' already makes a real
-        # boundary, and must keep doing so. Both cases matter: with the
+        # boundary. Both cases matter: with the
         # upper-case keyword, a mutation that stops recognising it as a
         # keyword can still accidentally reconstruct the same tree from a
         # mis-scanned operand fragment that happens to read "OR" — only the
@@ -4327,7 +4387,7 @@ class TestQuoteAwareTrailingClauses:
         assert q.offset is None
         assert q.conditions[0].value == "OFFSET 5"
 
-    def test_real_order_by_after_a_literal_still_works(self) -> None:
+    def test_a_real_order_by_after_a_literal_parses(self) -> None:
         q = parse("FIND thoughts WHERE essence = 'x' ORDER BY created_cycle DESC LIMIT 5 OFFSET 1")
         assert q.where is None
         assert q.conditions[0].value == "x"
@@ -4387,8 +4447,8 @@ class TestQuoteEscape:
         in_result = await executor.execute(parse("FIND thoughts WHERE source IN ('O''Brien')"))
         assert [row["thought_id"] for row in in_result.rows] == ["t-obrien"]
 
-    def test_unterminated_literal_still_raises_the_same_message(self) -> None:
-        # Unchanged by the escape addition: this message must not move.
+    def test_an_unterminated_literal_raises_the_unterminated_message(self) -> None:
+        # This message must not move.
         with pytest.raises(MindQLParseError, match="Unterminated string literal in WHERE clause"):
             parse("FIND thoughts WHERE source = 'unterminated")
 
@@ -4402,7 +4462,7 @@ class TestDanglingBooleanKeyword:
     """A dangling or doubled ``AND``/``OR`` is rejected, never silently fixed up."""
 
     def test_trailing_and_rejected(self) -> None:
-        # A trailing AND used to be silently dropped.
+        # A trailing AND is rejected, not silently dropped.
         with pytest.raises(MindQLParseError, match="Dangling 'AND'"):
             parse("FIND thoughts WHERE priority = 'P1' AND")
 
@@ -4415,8 +4475,7 @@ class TestDanglingBooleanKeyword:
             parse("FIND thoughts WHERE priority = 'P1' AND AND source = 'x'")
 
     def test_trailing_or_rejected(self) -> None:
-        # Already correct at the base (tree path); kept here as the fourth
-        # shape the requirement names, alongside the three AND shapes above.
+        # The tree path; the fourth shape, alongside the three AND shapes above.
         with pytest.raises(MindQLParseError):
             parse("FIND thoughts WHERE priority = 'P1' OR")
 
@@ -4437,8 +4496,8 @@ class TestWhereNestingDepthLimit:
     def test_default_recursion_limit_depth_raises_parse_error_not_recursion_error(
         self,
     ) -> None:
-        # At the base, 1,000 levels (the default sys recursion limit) raises
-        # RecursionError. It must now raise MindQLParseError instead.
+        # 1,000 levels (the default sys recursion limit) must raise
+        # MindQLParseError, not RecursionError.
         with pytest.raises(MindQLParseError, match="nested too deeply"):
             parse(_nested_where(1000))
 
@@ -4458,14 +4517,15 @@ class TestWhereNestingDepthLimit:
 
 
 # ---------------------------------------------------------------------------
-# Property-style sweep: previously-valid queries parse the same way
+# Property-style sweep: valid queries parse the same way
 # ---------------------------------------------------------------------------
 #
-# A corpus of queries spanning the pre-existing grammar (simple comparisons,
+# A corpus of queries spanning the established grammar (simple comparisons,
 # AND / OR / parentheses, IN, temporal predicates, ORDER BY, LIMIT, OFFSET,
 # EXPLAIN) is checked against a handful of structural invariants that a
-# change to the shared tokenizer/splitter could silently break — this is
-# what shows the fix for the six defects above did not change anything else.
+# change to the shared tokenizer/splitter could silently break -- this is
+# what shows the dangling-keyword, quoting and nesting rules above leave every
+# other query parsing the same way.
 
 # Each leaf carries both the form it parses to on the flat path (``None``
 # when the leaf itself forces the tree, e.g. ``IN``) and the form it parses
@@ -4593,8 +4653,8 @@ _SWEEP_PREFIXES: dict[str, str] = {
 }
 
 
-class TestParseResultUnchangedSweep:
-    """A generated corpus of previously-valid queries keeps parsing the same way."""
+class TestGeneratedQueriesParseConsistently:
+    """A generated corpus of valid queries parses to the expected result."""
 
     @pytest.mark.parametrize(
         ("body", "forces_tree", "expected"),

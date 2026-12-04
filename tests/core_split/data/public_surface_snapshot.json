@@ -1,0 +1,422 @@
+{
+  "members": {
+    "__init__": {
+      "kind": "function",
+      "signature": "(self, db: 'aiosqlite.Connection', hooks: 'EngravaHooksProtocol | None' = None, *, embedding_provider: 'EmbeddingProviderProtocol | None' = None, auto_embed: 'bool' = False, require_embedding: 'bool' = False, search_config: 'SearchConfig | None' = None, journal_enabled: 'bool' = False, ttl_strategy: 'str' = 'archive', ttl_check_every_n: 'int' = 0, ttl_default_seconds: 'int | None' = None, metrics_config: 'MetricsConfig | None' = None, manifests: 'Sequence[ExtensionManifest]' = (), access_tracking_enabled: 'bool' = False, hygiene_policy: 'HygienePolicyConfig | None' = None, derive_gates: 'DeriveGates | None' = None, cycle_provider: 'CycleProvider | None' = None, write_lock_acquire_timeout_seconds: 'float' = 600.0, close_timeout_seconds: 'float' = 30.0) -> 'None'"
+    },
+    "_configure_vector_backend": {
+      "kind": "coroutine function",
+      "signature": "(self, *, backend_name: 'str', embedding_dimension: 'int', budget: 'ContentionBudget | None' = None) -> 'None'"
+    },
+    "_probe_fts": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'None'"
+    },
+    "_row_to_thought": {
+      "kind": "function",
+      "signature": "(self, row: 'aiosqlite.Row') -> 'ThoughtRecord'"
+    },
+    "attach_dreaming_extension": {
+      "kind": "function",
+      "signature": "(self, extension: 'DreamingConsolidatorProtocol') -> 'None'"
+    },
+    "backfill_embeddings": {
+      "kind": "coroutine function",
+      "signature": "(self, *, batch_size: 'int' = 64, limit: 'int | None' = None) -> 'EmbeddingBackfillResult'"
+    },
+    "bulk_store": {
+      "kind": "coroutine function",
+      "signature": "(self, thoughts: 'list[ThoughtRecord]', *, deduplicate: 'bool' = False) -> 'list[ThoughtRecord]'"
+    },
+    "cleanup_expired": {
+      "kind": "coroutine function",
+      "signature": "(self, now: 'str | None' = None, *, exclude_id: 'str | None' = None) -> 'CleanupResult'"
+    },
+    "close": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'None'"
+    },
+    "confirm_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'ThoughtRecord'"
+    },
+    "consolidate": {
+      "kind": "coroutine function",
+      "signature": "(self, *, current_cycle: 'int | None' = None) -> 'ConsolidationResult'"
+    },
+    "consolidated_member_ids": {
+      "kind": "coroutine function",
+      "signature": "(self, reflection_id: 'str') -> 'list[str]'"
+    },
+    "consolidated_source_statuses": {
+      "kind": "coroutine function",
+      "signature": "(self, reflection_id: 'str') -> 'list[str]'"
+    },
+    "count_thoughts": {
+      "kind": "coroutine function",
+      "signature": "(self, *, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, priority: 'str | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None) -> 'int'"
+    },
+    "create_action": {
+      "kind": "coroutine function",
+      "signature": "(self, action: 'ActionRecord') -> 'ActionRecord'"
+    },
+    "create_edge": {
+      "kind": "coroutine function",
+      "signature": "(self, edge: 'EdgeRecord') -> 'EdgeRecord'"
+    },
+    "create_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought: 'ThoughtRecord', *, expires_after_seconds: 'int | None' = None, deduplicate: 'bool' = False) -> 'ThoughtRecord'"
+    },
+    "delete_edge": {
+      "kind": "coroutine function",
+      "signature": "(self, edge_id: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'bool'"
+    },
+    "delete_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'bool'"
+    },
+    "derive_existing": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'DeriveResult'"
+    },
+    "ensure_schema": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'None'"
+    },
+    "execute_mindql": {
+      "kind": "coroutine function",
+      "signature": "(self, query: 'MindQLQuery', *, extensions: 'dict[str, MindQLExtension] | None' = None) -> 'MindQLResult'"
+    },
+    "flush_access_buffer": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'int'"
+    },
+    "from_config": {
+      "kind": "classmethod",
+      "signature": "(config_path: 'str | Path', *, cycle_provider: 'CycleProvider | None' = None, write_lock_acquire_timeout_seconds: 'float' = 600.0, close_timeout_seconds: 'float' = 30.0) -> 'Self'"
+    },
+    "fts_match_failure_count": {
+      "kind": "property",
+      "signature": "(self) -> 'int'"
+    },
+    "get_action_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, action_id: 'str') -> 'Versioned[ActionRecord] | None'"
+    },
+    "get_actions": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'list[ActionRecord]'"
+    },
+    "get_edge_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, edge_id: 'str') -> 'Versioned[EdgeRecord] | None'"
+    },
+    "get_edges": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', *, direction: 'str' = 'BOTH', limit: 'int | None' = None) -> 'list[EdgeRecord]'"
+    },
+    "get_embedding": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'EmbeddingRecord | None'"
+    },
+    "get_or_create": {
+      "kind": "coroutine function",
+      "signature": "(self, thought: 'ThoughtRecord', *, expires_after_seconds: 'int | None' = None) -> 'tuple[ThoughtRecord, bool]'"
+    },
+    "get_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'ThoughtRecord | None'"
+    },
+    "get_thought_versioned": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'Versioned[ThoughtRecord] | None'"
+    },
+    "get_thoughts": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_ids: 'Sequence[str]') -> 'list[ThoughtRecord | None]'"
+    },
+    "invalidate_edge": {
+      "kind": "coroutine function",
+      "signature": "(self, edge_id: 'str', valid_until: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'EdgeRecord'"
+    },
+    "invalidate_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', valid_until: 'str', *, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
+    },
+    "journal": {
+      "kind": "property",
+      "signature": "(self) -> 'JournalWriter | None'"
+    },
+    "list_edges": {
+      "kind": "coroutine function",
+      "signature": "(self, *, edge_type: 'EdgeType | None' = None, source: 'KnowledgeSource | None' = None, filters: 'MetadataFilter | None' = None, endpoint_filters: 'MetadataFilter | None' = None, limit: 'int' = 5000, offset: 'int' = 0) -> 'list[EdgeRecord]'"
+    },
+    "list_thoughts": {
+      "kind": "coroutine function",
+      "signature": "(self, *, priority: 'str | None' = None, lifecycle_status: 'str | None' = None, thought_type: 'str | None' = None, min_cycle: 'int | None' = None, max_cycle: 'int | None' = None, visibility: 'str | None' = None, exclude_visibility: 'str | None' = None, include_expired: 'bool' = False, provenance_filter: 'MetadataFilter | None' = None, filters: 'MetadataFilter | None' = None, valid_time: 'ValidTime | None' = None, order_by: \"Literal['updated_cycle', 'updated_at', 'created_at']\" = 'updated_cycle', limit: 'int' = 50, offset: 'int' = 0) -> 'list[ThoughtRecord]'"
+    },
+    "max_cycle": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'int'"
+    },
+    "metrics": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'EngravaMetrics'"
+    },
+    "prepare_thought_for_insert": {
+      "kind": "coroutine function",
+      "signature": "(self, thought: 'ThoughtRecord') -> 'ThoughtRecord'"
+    },
+    "recall": {
+      "kind": "coroutine function",
+      "signature": "(self, query: 'str', *, top_k: 'int' = 10, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, valid_time: 'ValidTime | None' = None, thought_visibility: 'ThoughtVisibility | str | None' = None, exclude_thought_visibility: 'ThoughtVisibility | str | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
+    },
+    "record_access": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str') -> 'None'"
+    },
+    "reflections_consolidated_from": {
+      "kind": "coroutine function",
+      "signature": "(self, source_id: 'str') -> 'list[str]'"
+    },
+    "remember": {
+      "kind": "coroutine function",
+      "signature": "(self, text: 'str', *, thought_type: 'ThoughtType' = <ThoughtType.OBSERVATION: 'OBSERVATION'>, priority: 'Priority' = <Priority.P2: 'P2'>, lifecycle_status: 'LifecycleStatus' = <LifecycleStatus.ACTIVE: 'ACTIVE'>, source: 'str' = 'agent', metadata: 'dict[str, MetadataValue] | None' = None, deduplicate: 'bool' = False) -> 'ThoughtRecord'"
+    },
+    "restore_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', *, current_cycle: 'int | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
+    },
+    "retire_orphan_reflections": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'int'"
+    },
+    "run_hygiene": {
+      "kind": "coroutine function",
+      "signature": "(self, *, current_cycle: 'int | None' = None, now: 'datetime.datetime | None' = None) -> 'HygieneResult'"
+    },
+    "scope_partitions": {
+      "kind": "coroutine function",
+      "signature": "(self, *, lifecycle_status: 'str' = 'ACTIVE') -> 'list[ScopeKey]'"
+    },
+    "search_fts": {
+      "kind": "coroutine function",
+      "signature": "(self, query: 'str', top_k: 'int' = 10, *, include_archived: 'bool' = False, _filter_clause: 'tuple[str, list[object]] | None' = None, _expiry_now: 'str | None' = None) -> 'list[tuple[str, float]]'"
+    },
+    "search_hybrid": {
+      "kind": "coroutine function",
+      "signature": "(self, query_text: 'str', query_vector: 'list[float] | None' = None, *, top_k: 'int' = 10, fts_weight: 'float | None' = None, vector_weight: 'float | None' = None, recency_weight: 'float | None' = None, recency_half_life: 'int | None' = None, current_cycle: 'int | None' = None, recency_now: 'str | None' = None, recency_now_half_life: 'int | None' = None, fts_top_k: 'int' = 50, vector_top_k: 'int' = 50, priority_weight: 'float | None' = None, graph_weight: 'float | None' = None, graph_edge_decay: 'float | None' = None, include_reflections: 'bool' = True, reflection_boost: 'float | None' = None, thought_type: 'str | None' = None, lifecycle_status: 'str | None' = None, priority: 'str | None' = None, filters: 'MetadataFilter | None' = None, visibility: 'VisibilityQueryFilter | None' = None, valid_time: 'ValidTime | None' = None, thought_visibility: 'ThoughtVisibility | str | None' = None, exclude_thought_visibility: 'ThoughtVisibility | str | None' = None, collapse_key: 'str | Sequence[str] | None' = None, collapse_max_per_unit: 'int | None' = None, include_archived: 'bool' = False) -> 'HybridSearchResult'"
+    },
+    "search_reflections_only": {
+      "kind": "coroutine function",
+      "signature": "(self, query_text: 'str', query_vector: 'list[float] | None' = None, *, top_k: 'int' = 10, current_cycle: 'int | None' = None) -> 'HybridSearchResult'"
+    },
+    "search_similar": {
+      "kind": "coroutine function",
+      "signature": "(self, query_vector: 'list[float]', top_k: 'int' = 10, threshold: 'float' = 0.0, *, include_archived: 'bool' = False, filters: 'MetadataFilter | None' = None, _filter_clause: 'tuple[str, list[object]] | None' = None, _pool_before_collapse: 'int | None' = None, _expiry_now: 'str | None' = None) -> 'list[tuple[str, float]]'"
+    },
+    "store_embedding": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', vector: 'list[float]', *, model_name: 'str' = 'all-MiniLM-L12-v2', embedding_id: 'str | None' = None) -> 'EmbeddingRecord'"
+    },
+    "supersede_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, predecessor_id: 'str', successor: 'ThoughtRecord', *, at: 'str | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'SupersessionResult'"
+    },
+    "suppress_access_tracking": {
+      "kind": "async context manager",
+      "signature": "(self) -> 'AsyncIterator[None]'"
+    },
+    "suspend_auto_commit": {
+      "kind": "async context manager",
+      "signature": "(self) -> 'AsyncIterator[None]'"
+    },
+    "thought_exists_by_source": {
+      "kind": "coroutine function",
+      "signature": "(self, *, source: 'str', thought_type_value: 'str', filters: 'MetadataFilter | None' = None) -> 'bool'"
+    },
+    "update_action": {
+      "kind": "coroutine function",
+      "signature": "(self, action_id: 'str', *, status: 'ActionStatus | None' = None, verification_status: 'VerificationStatus | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ActionRecord'"
+    },
+    "update_edge": {
+      "kind": "coroutine function",
+      "signature": "(self, edge_id: 'str', *, expected_revision: 'RevisionToken | None' = None, **changes: 'object') -> 'EdgeRecord'"
+    },
+    "update_thought": {
+      "kind": "coroutine function",
+      "signature": "(self, thought_id: 'str', *, expected_revision: 'RevisionToken | None' = None, **changes: 'object') -> 'ThoughtRecord'"
+    },
+    "upsert_by_hash": {
+      "kind": "coroutine function",
+      "signature": "(self, thought: 'ThoughtRecord', *, expires_after_seconds: 'int | None' = None, expected_revision: 'RevisionToken | None' = None) -> 'ThoughtRecord'"
+    },
+    "vector_arm_degradation_count": {
+      "kind": "property",
+      "signature": "(self) -> 'int'"
+    },
+    "verify_embedding_model": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'None'"
+    },
+    "verify_journal": {
+      "kind": "coroutine function",
+      "signature": "(self) -> 'JournalIntegrityResult'"
+    }
+  },
+  "module_names": [
+    "CORE_SCHEMA_HEAD_VERSION",
+    "SqliteEngravaCore",
+    "_ACCESS_BUFFER_DEFAULT_CAP",
+    "_ACCESS_EVICTION_WARNING_INTERVAL_SECONDS",
+    "_ACCESS_FLUSH_DEFER_SECONDS",
+    "_AccessBuffer",
+    "_BUSY_ERRORCODES",
+    "_CANONICAL_FRACTION_GLOB",
+    "_CANONICAL_TIMESTAMP_COLUMNS",
+    "_CANONICAL_WHOLE_SECOND_GLOB",
+    "_CLOSE_TIMEOUT_SECONDS",
+    "_CONFIRMED_VERIFICATION_OUTCOME",
+    "_CORE_SCHEMA_BOOTSTRAP_FLOOR",
+    "_CORE_TABLE_NAMES",
+    "_DEDUP_BEGIN_MAX_ATTEMPTS",
+    "_DEDUP_BEGIN_RETRY_BASE_SECONDS",
+    "_DEFAULT_RECENCY_NOW_HALF_LIFE_SECONDS",
+    "_DERIVATION_ORIGIN",
+    "_DERIVED_EDGE_NAMESPACE",
+    "_DERIVED_ESSENCE_MAX_CHARS",
+    "_DERIVED_SCOPED_THOUGHT_NAMESPACE",
+    "_DERIVED_THOUGHT_NAMESPACE",
+    "_DedupLock",
+    "_DeleteAtomicResult",
+    "_DeleteExpectation",
+    "_DerivationOutcome",
+    "_EDGE_METADATA_ADAPTER",
+    "_ENGINE_OWNED_FIELDS",
+    "_FK_RECREATE_TARGET_VERSION",
+    "_FOREIGN_KEY_CONSTRAINT_ERRORCODE",
+    "_FTS_BOOLEAN_OPERATORS",
+    "_FTS_FIELD_FILTER_RE",
+    "_FTS_UNSAFE_CHAR_RE",
+    "_HygieneGcOutcome",
+    "_IN_DERIVATION",
+    "_LatencyRingBuffer",
+    "_MEMBER_ABSENT",
+    "_METADATA_DOCUMENT_PREFIX_FINGERPRINT",
+    "_METADATA_QUERY_PREFIX",
+    "_METADATA_REJECT_BYTES",
+    "_METADATA_WARN_BYTES",
+    "_MIN_RECENCY_SCORE",
+    "_ORIGIN_DERIVE_EXISTING",
+    "_ORPHAN_SWEEP_PAGE_SIZE",
+    "_PAYLOAD_CODECS",
+    "_PAYLOAD_ERRORS",
+    "_Params",
+    "_QuarantinedConnection",
+    "_RECENCY_NUDGE_THRESHOLD",
+    "_RESIDUE_LOOKUP_CHUNK",
+    "_Result",
+    "_SCOPE_CHECK_CHUNK",
+    "_SQLITE_MAX_VARS",
+    "_STORED_PAYLOAD_COLUMNS",
+    "_SUPPRESS_NESTED_AUTO_COMMIT",
+    "_SUPPRESS_SEARCH_METRICS",
+    "_SanitizedRow",
+    "_StoredPayloads",
+    "_TERMINAL_ACTION_STATUSES",
+    "_THOUGHT_METADATA_ADAPTER",
+    "_TIMESTAMP_NORMALISATION_BATCH_SIZE",
+    "_TTL_MESSAGE_MAX_BITS",
+    "_TaskReentrantLock",
+    "_UNIQUE_CONSTRAINT_ERRORCODES",
+    "_VEC0_OVERFETCH_CAP",
+    "_VersionedRow",
+    "_VersionedThoughtRow",
+    "_WARNED_CANDIDATES",
+    "_WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS",
+    "_ZERO_FRACTION_GLOB",
+    "_action_outcome_value",
+    "_aggregate_action_outcome",
+    "_archived_exclusion_sql",
+    "_build_embed_input",
+    "_build_update_sql",
+    "_checked_scope_key",
+    "_clamp_decay",
+    "_close_quietly",
+    "_collapse_fts_wildcards",
+    "_collapse_ranked_by_unit",
+    "_compute_content_hash",
+    "_cosine_similarity",
+    "_decode_consolidated",
+    "_decode_provenance",
+    "_decode_stored_metadata",
+    "_derived_child_id",
+    "_derived_edge_id",
+    "_derived_scope",
+    "_derived_thought_id",
+    "_describe_ttl_value",
+    "_document_prefix_fingerprint",
+    "_edge_to_core_columns",
+    "_embed_document",
+    "_embed_documents_batch",
+    "_embed_query",
+    "_encode_consolidated",
+    "_encode_provenance",
+    "_ensure_utc",
+    "_essence_from_content",
+    "_expiry_instant",
+    "_format_fts_bare_fragment",
+    "_fragment_exposes_fts_operator",
+    "_has_balanced_quoted_phrase",
+    "_has_derived_identity",
+    "_hygiene_inactive_enough",
+    "_hygiene_protected",
+    "_is_busy_error",
+    "_is_foreign_key_violation",
+    "_is_unique_violation",
+    "_monotonic_now",
+    "_normalize_collapse_key",
+    "_normalize_fts_query",
+    "_normalize_fts_query_bare",
+    "_normalize_fts_token",
+    "_normalize_min_max",
+    "_parse_recency_now",
+    "_parse_row_timestamp",
+    "_payload_safe_columns",
+    "_provider_dimension",
+    "_provider_dimension_if_declared",
+    "_query_is_expert_syntax",
+    "_query_vector_is_degenerate",
+    "_read_payload_codec",
+    "_read_stored_payloads",
+    "_refuse_damaged_stored_thoughts",
+    "_refuse_engine_owned_fields",
+    "_refuse_if_damaged",
+    "_refuse_self_edge",
+    "_replaces_every_damaged_column",
+    "_retain_ranked_by_unit",
+    "_role_prefixes",
+    "_row_to_action",
+    "_row_to_edge",
+    "_row_to_embedding",
+    "_run_cleanup_step_quietly",
+    "_sanitize_fts_bare_token",
+    "_scope_key_of_stored",
+    "_scoped_derived_thought_id",
+    "_sort_scored_descending",
+    "_split_expired_by_pinned",
+    "_stored_text",
+    "_strip_fts_boundary_punctuation",
+    "_validate_expires_after_seconds",
+    "_validate_metadata",
+    "_validate_metadata_value",
+    "_validate_provenance",
+    "_validate_provider_cycle",
+    "_validate_stored_metadata",
+    "_validate_stored_payloads",
+    "_validate_thought_scope",
+    "_warn_once_per_candidate",
+    "logger"
+  ]
+}

@@ -15,12 +15,13 @@ Covers:
 - Auto-cleanup cadence (check_every_n_operations)
 - ReadOnlyEngrava.cleanup_expired() blocked
 - Edge cases: None TTL, past expires_at on create, concurrent cleanup
-- Backward compat: no ttl config = identical behavior
+- No ttl config: the defaults apply
 """
 
 from __future__ import annotations
 
 import datetime
+import types
 from typing import TYPE_CHECKING
 
 import aiosqlite
@@ -41,6 +42,8 @@ from engrava import (
 )
 from engrava.config import ConfigError, _parse_ttl
 from engrava.domain.exceptions import ReadOnlyViolationError
+from engrava.infrastructure.sqlite import engrava_core as _core_module
+from engrava.infrastructure.sqlite.core import retrieval as _retrieval_module
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -56,13 +59,15 @@ if TYPE_CHECKING:
 async def db() -> AsyncIterator[aiosqlite.Connection]:
     """In-memory SQLite database with core-7 schema."""
     conn = await aiosqlite.connect(":memory:")
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode = WAL")
-    await conn.execute("PRAGMA foreign_keys = ON")
-    store = SqliteEngravaCore(conn)
-    await store.ensure_schema()
-    yield conn
-    await conn.close()
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode = WAL")
+        await conn.execute("PRAGMA foreign_keys = ON")
+        store = SqliteEngravaCore(conn)
+        await store.ensure_schema()
+        yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
@@ -286,7 +291,7 @@ class TestSchemaMigration:
         cursor = await db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert row[0] == 21
+        assert row[0] == 22
 
     async def test_expires_at_column_exists(self, db: aiosqlite.Connection) -> None:
         cursor = await db.execute("PRAGMA table_info(thought)")
@@ -318,7 +323,7 @@ class TestSchemaMigration:
         cursor = await conn.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert row[0] == 21
+        assert row[0] == 22
         await conn.close()
 
 
@@ -471,6 +476,25 @@ class TestCleanupArchive:
         result = await store.cleanup_expired(now=far_future)
         assert result.expired_count == 1
 
+    @pytest.mark.parametrize(
+        ("offset_us", "taken"),
+        [(-1, False), (0, True), (1, True)],
+        ids=["one-us-before", "at-the-instant", "one-us-after"],
+    )
+    async def test_cleanup_takes_a_row_at_its_expiry_instant_and_not_before(
+        self, store: SqliteEngravaCore, offset_us: int, taken: bool
+    ) -> None:
+        # A non-zero microsecond part keeps the stored text and the canonical form the same shape.
+        expires = datetime.datetime(2030, 1, 1, 0, 0, 0, 500_000, tzinfo=datetime.UTC)
+        await store.create_thought(
+            _make_thought(thought_id="t-edge", expires_at=expires.isoformat())
+        )
+        now = expires + datetime.timedelta(microseconds=offset_us)
+
+        result = await store.cleanup_expired(now=now.isoformat())
+
+        assert result.expired_count == (1 if taken else 0)
+
 
 class TestCleanupArchiveWroteAnythingDiscrimination:
     """The ARCHIVE branch's ``wrote_anything`` must reflect what the UPDATE actually did.
@@ -571,17 +595,15 @@ class TestCleanupArchiveWroteAnythingDiscrimination:
         finally:
             await db.close()
 
-    async def test_journal_entry_for_a_vetoed_archive_is_durable(self, tmp_path: Path) -> None:
-        """A vetoed archive's own journal insert must not be discarded either.
+    async def test_no_journal_entry_for_a_vetoed_archive(self, tmp_path: Path) -> None:
+        """A vetoed archive is not journaled: history records only what happened.
 
-        ``wrote_anything`` is sampled after the journal append, not right
-        after the archive ``UPDATE``. A ``BEFORE UPDATE`` veto leaves the
-        per-UPDATE delta at zero, but ``JournalWriter.append`` still inserts a
-        real ``UPDATE_THOUGHT`` row regardless of whether the archive itself
-        took effect, and that row must be committed rather than discarded by
-        the batch's closing rollback.
+        A ``BEFORE UPDATE`` veto leaves the thought as it was and the archive
+        ``UPDATE`` at zero rows, so no ``UPDATE_THOUGHT`` entry is appended for
+        it (the hygiene archive stage never appended one either). With nothing
+        written, the batch commits nothing and leaves no transaction open.
         """
-        db, db_path = await self._open(tmp_path, "archive-veto-journal-durable.sqlite")
+        db, db_path = await self._open(tmp_path, "archive-veto-no-journal.sqlite")
         try:
             store = SqliteEngravaCore(db, journal_enabled=True)
             past = _past_ts()
@@ -603,16 +625,16 @@ class TestCleanupArchiveWroteAnythingDiscrimination:
             assert fetched.lifecycle_status == LifecycleStatus.CREATED, (
                 "the veto must leave the thought unarchived"
             )
+            assert db.in_transaction is False
 
             other = await aiosqlite.connect(str(db_path))
             try:
                 cursor = await other.execute("SELECT COUNT(*) FROM journal_entry")
                 row = await cursor.fetchone()
                 assert row is not None
-                assert row[0] == journal_rows_before + 1, (
-                    "the UPDATE_THOUGHT journal entry for this candidate must "
-                    "be committed even though the archive UPDATE itself "
-                    "matched zero rows"
+                assert row[0] == journal_rows_before, (
+                    "no UPDATE_THOUGHT journal entry may be written for an "
+                    "archive the trigger vetoed"
                 )
             finally:
                 await other.close()
@@ -880,6 +902,98 @@ class TestSearchExclusion:
         assert "t-future" in ids
 
 
+# A non-zero microsecond part gives an expiry one microsecond either side the same textual
+# shape as the value each read binds as "now".
+_EDGE_NOW = datetime.datetime(2030, 6, 1, 12, 0, 0, 500_000, tzinfo=datetime.UTC)
+_ONE_US = datetime.timedelta(microseconds=1)
+
+
+class _EdgeClock(datetime.datetime):
+    """``datetime.datetime`` whose ``now`` is the frozen instant."""
+
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return _EDGE_NOW if tz is None else _EDGE_NOW.astimezone(tz)
+
+
+def _freeze_read_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Freeze the clock every read path samples: the core module's and the retrieval module's."""
+    shim = types.SimpleNamespace(
+        **{name: getattr(datetime, name) for name in dir(datetime) if not name.startswith("__")}
+    )
+    shim.datetime = _EdgeClock
+    monkeypatch.setattr(_core_module, "datetime", shim)
+    monkeypatch.setattr(_retrieval_module, "datetime", shim)
+
+
+def _observation(thought_id: str, expires_at: datetime.datetime) -> ThoughtRecord:
+    return ThoughtRecord(
+        thought_id=thought_id,
+        thought_type=ThoughtType.OBSERVATION,
+        essence="Test thought",
+        content="Full content",
+        priority=Priority.P3,
+        lifecycle_status=LifecycleStatus.ACTIVE,
+        created_cycle=0,
+        updated_cycle=0,
+        source="test",
+        expires_at=expires_at.isoformat(),
+    )
+
+
+class TestAThoughtExpiresAtItsExpiryInstant:
+    """``expires_at`` equal to "now" has expired; one microsecond later it has not."""
+
+    async def test_every_read_path_hides_a_row_at_its_expiry_instant_and_not_before(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expiries = {
+            "word-before": _EDGE_NOW - _ONE_US,
+            "word-equal": _EDGE_NOW,
+            "word-after": _EDGE_NOW + _ONE_US,
+        }
+        for thought_id, instant in expiries.items():
+            await store.create_thought(_observation(thought_id, instant))
+            await store.store_embedding(thought_id, [1.0, 0.0, 0.0, 0.0], model_name="test")
+        _freeze_read_clocks(monkeypatch)
+
+        listed = {t.thought_id for t in await store.list_thoughts()}
+        counted = await store.count_thoughts()
+        fts = {tid for tid, _ in await store.search_fts("Full")}
+        similar = {tid for tid, _ in await store.search_similar([1.0, 0.0, 0.0, 0.0])}
+        hybrid = {
+            tid for tid, _ in (await store.search_hybrid("Full", [1.0, 0.0, 0.0, 0.0])).results
+        }
+
+        assert listed == {"word-after"}
+        assert counted == 1
+        assert fts == {"word-after"}
+        assert similar == {"word-after"}
+        assert hybrid == {"word-after"}
+
+    async def test_the_eligibility_filters_hide_a_row_at_its_expiry_instant(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The post-filter and the reflection-source expansion gate share the boundary."""
+        expiries = {
+            "obs-before": _EDGE_NOW - _ONE_US,
+            "obs-equal": _EDGE_NOW,
+            "obs-after": _EDGE_NOW + _ONE_US,
+        }
+        for thought_id, instant in expiries.items():
+            await store.create_thought(_observation(thought_id, instant))
+        _freeze_read_clocks(monkeypatch)
+        candidates = list(expiries)
+
+        post_filter = await store._retrieval._filter_expired_results(
+            [(tid, 0.5) for tid in candidates]
+        )
+        expansion_pool = await store._retrieval._filter_observation_ids(candidates)
+
+        assert [tid for tid, _ in post_filter] == ["obs-after"]
+        assert expansion_pool == frozenset({"obs-after"})
+
+
 # =====================================================================
 # 10. Auto-cleanup cadence
 # =====================================================================
@@ -988,12 +1102,12 @@ class TestEdgeCases:
 
 
 # =====================================================================
-# 13. Backward compatibility
+# 13. Without TTL config
 # =====================================================================
 
 
-class TestBackwardCompat:
-    """Without TTL config, behavior should be identical to pre-TTL."""
+class TestWithoutTtlConfig:
+    """Without TTL config, the defaults apply and the store works."""
 
     async def test_no_ttl_config_defaults(self) -> None:
         cfg = _parse_ttl(None)
@@ -1032,18 +1146,15 @@ class TestIntegration:
         created = await store.create_thought(t, expires_after_seconds=1)
         assert created.expires_at is not None
 
-        # Not yet expired: use now = 0.5s from now.
-        now_plus_half = (
-            datetime.datetime.now(datetime.UTC) + datetime.timedelta(milliseconds=500)
-        ).isoformat()
-        result = await store.cleanup_expired(now=now_plus_half)
+        # Both instants come from the stored expiry, so a slow host cannot move
+        # the first one past it.
+        expires_at = datetime.datetime.fromisoformat(created.expires_at)
+        before_expiry = (expires_at - datetime.timedelta(milliseconds=500)).isoformat()
+        result = await store.cleanup_expired(now=before_expiry)
         assert result.expired_count == 0
 
-        # Expired: use now = 2s from now.
-        now_plus_two = (
-            datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=2)
-        ).isoformat()
-        result = await store.cleanup_expired(now=now_plus_two)
+        after_expiry = (expires_at + datetime.timedelta(seconds=1)).isoformat()
+        result = await store.cleanup_expired(now=after_expiry)
         assert result.expired_count == 1
 
         fetched = await store.get_thought("t-session")
@@ -1198,14 +1309,14 @@ class TestSqliteVecExpiredFilter:
 
         # Simulate results that would come from sqlite-vec.
         results = [("t-exp", 0.9), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
 
         ids = [r[0] for r in filtered]
         assert "t-exp" not in ids
         assert "t-ok" in ids
 
     async def test_filter_empty_input(self, store: SqliteEngravaCore) -> None:
-        filtered = await store._filter_expired_results([])
+        filtered = await store._retrieval._filter_expired_results([])
         assert filtered == []
 
     async def test_filter_keeps_non_expired(
@@ -1217,7 +1328,7 @@ class TestSqliteVecExpiredFilter:
         await store.create_thought(_make_thought(thought_id="t-ok"))
 
         results = [("t-future", 0.9), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
         assert len(filtered) == 2
 
     async def test_filter_drops_an_id_with_no_thought_row_at_all(
@@ -1237,7 +1348,7 @@ class TestSqliteVecExpiredFilter:
         await store.create_thought(_make_thought(thought_id="t-ok"))
 
         results = [("t-never-existed", 0.95), ("t-ok", 0.8)]
-        filtered = await store._filter_expired_results(results)
+        filtered = await store._retrieval._filter_expired_results(results)
 
         ids = [r[0] for r in filtered]
         assert "t-never-existed" not in ids
@@ -1250,12 +1361,10 @@ class TestSqliteVecExpiredFilter:
         """The all-unresolvable case: dropping every id must not fall back to keeping them.
 
         A degenerate empty-eligible-set result must not be read as "nothing
-        to exclude, return the input unchanged" — the earlier exclusion-form
-        query had exactly that shortcut, and inverting the polarity without
-        also dropping it would silently keep every phantom hit whenever none
-        of them happened to resolve.
+        to exclude, return the input unchanged": that shortcut would silently
+        keep every phantom hit whenever none of them happened to resolve.
         """
-        filtered = await store._filter_expired_results([("t-a", 0.9), ("t-b", 0.5)])
+        filtered = await store._retrieval._filter_expired_results([("t-a", 0.9), ("t-b", 0.5)])
         assert filtered == []
 
 

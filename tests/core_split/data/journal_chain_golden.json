@@ -1,0 +1,126 @@
+{
+  "first_format": [
+    {
+      "sequence_number": 1,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "ea3ced447d7a7f028f21fb3dbb9697cbcb647d33c2f6a12deb1c96104d6f3f61"
+    },
+    {
+      "sequence_number": 2,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "2199e436ab0b16bf191c501c6bb2ebf78d77279f7a9a61ba4d66560f7c339c0a"
+    },
+    {
+      "sequence_number": 3,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-ttl",
+      "entry_hash": "e1cda432d632a0b0d5ad3dc2af4006c44ab8669c8f3ec911bb8ff5faf5115c4d"
+    },
+    {
+      "sequence_number": 4,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-ttl",
+      "entry_hash": "aedd72447a7b7864d16bc3458fc0fb6a654b78d83dad0eb0dc575cd4fa495ae5"
+    },
+    {
+      "sequence_number": 5,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-eligible",
+      "entry_hash": "22964ce0e2e2ed7cad3b406574f3719c8071342b9b1bb3db84b1c112a01e2314"
+    },
+    {
+      "sequence_number": 6,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "433a4673d6931dc17cf20415ca15b93e9e21d2dfea67e42e74b1dd9dcc787985"
+    },
+    {
+      "sequence_number": 7,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-eligible",
+      "entry_hash": "13f913769e4ba620013d260ab44cc2b27a69412fb43c1d632f015da397d4db0f"
+    },
+    {
+      "sequence_number": 8,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "611b259d220c064d0bbf65e870e3f885a7116472f781a68c450db1e71cb46109"
+    },
+    {
+      "sequence_number": 9,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "2b87dba6c291b609d6eb721f883dfa33a203598bdaed28cbface88cbc1e86e3e"
+    },
+    {
+      "sequence_number": 10,
+      "mutation_type": "DELETE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "7c98d58bf4b7164fe1edb8498260861eaab31df86c82622ae7b563f279598553"
+    }
+  ],
+  "second_format": [
+    {
+      "sequence_number": 1,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "b04bdd4f0ee0cd9514228a7cec301af8efe5a78032d7f6048c8d1b8e7d449bde"
+    },
+    {
+      "sequence_number": 2,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "6c4653d6164bd82671b4a3794d7a591b96edbff55cd5acde0d1ab4be64058620"
+    },
+    {
+      "sequence_number": 3,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-ttl",
+      "entry_hash": "3915f6dbdce81fb7cbbe61e83fd020416d225e8cbd815102b2e11d2fe9e67029"
+    },
+    {
+      "sequence_number": 4,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-ttl",
+      "entry_hash": "d2f3887742cebe3297539a8e3e757c6695073798fdcc2376581d543062013dc8"
+    },
+    {
+      "sequence_number": 5,
+      "mutation_type": "INSERT_THOUGHT",
+      "target_id": "t-eligible",
+      "entry_hash": "34bfc72672453380643a049f91180d97c27afb0d8aad48926e2ebba7c61f1fa6"
+    },
+    {
+      "sequence_number": 6,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "16701a1c967234f7b6c4b7f2d9b4bacce8f833240acd71309370e7d7e4f637ac"
+    },
+    {
+      "sequence_number": 7,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-eligible",
+      "entry_hash": "11039b1551986f4d86be7c042522708d3c558d5322c6212ad946d1b5c1a7a272"
+    },
+    {
+      "sequence_number": 8,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "eef8f3033eb1fb8b02070d9084c5bb5cdf9f73a33d38f6bdd2cff8aed7bd9765"
+    },
+    {
+      "sequence_number": 9,
+      "mutation_type": "UPDATE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "287631666da145d0573f9790a1b04e5ec8489f37d42ce3e2c760e374d2ae7061"
+    },
+    {
+      "sequence_number": 10,
+      "mutation_type": "DELETE_THOUGHT",
+      "target_id": "t-create",
+      "entry_hash": "2af555248c6df0c4207b2fd148e4efe6340b5e75f1acfa1b72e72dc357ac98b0"
+    }
+  ]
+}

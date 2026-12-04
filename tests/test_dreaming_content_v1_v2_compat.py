@@ -1,12 +1,12 @@
-"""Backward-compat tests — v1 reader handles v2 content gracefully.
+"""A v1 reader handles v2 content gracefully.
 
 The dreaming extension emits structural REFLECTION content schema
-v2, but legacy code paths and external consumers built against v1
-must keep working.  These tests pin three properties:
+v2, and legacy code paths and external consumers built against v1
+read it.  These tests pin three properties:
 
 * A v1-only reader (i.e. code that reads only the three legacy fields
-  ``member_ids``, ``keywords``, ``cluster_hash``) keeps working when
-  handed a v2 dict — extra fields are JSON noise from its perspective
+  ``member_ids``, ``keywords``, ``cluster_hash``) reads a v2 dict:
+  extra fields are JSON noise from its perspective
   and ``json.loads`` does not raise on them.
 * The v2 reader (``parse_reflection_content``) round-trips legacy v1
   content (no ``version`` field) without error.

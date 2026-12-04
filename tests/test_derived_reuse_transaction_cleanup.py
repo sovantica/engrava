@@ -5,9 +5,9 @@ inside their own ``_write_readback_savepoint`` unit, opening ``BEGIN
 IMMEDIATE`` when no transaction is already open. On a ``UNIQUE``-conflict
 reuse the insert aborts and the unit still exits cleanly (a plain
 ``RELEASE``, never an unwind), but the transaction the call opened for
-itself used to stay open after that clean exit -- holding SQLite's write
+itself must not stay open after that clean exit, holding SQLite's write
 lock until some unrelated later commit happened to flush it. These tests pin
-the fixed behaviour: on a reuse, a transaction a call opened for itself is
+that: on a reuse, a transaction a call opened for itself is
 rolled back (never committed -- nothing was written); a transaction a caller
 already held when the call started is left exactly as it was.
 
@@ -236,8 +236,8 @@ async def test_empty_window_rerun_with_edge_leaves_no_transaction_open(tmp_path:
 
             second = await store.derive_existing(source.thought_id)
             assert (second.created, second.reused, second.skipped) == (0, 1, 0)
-            # RED on the unfixed code: the reuse's own self-opened empty
-            # transaction leaks, leaving this True.
+            # The reuse's own self-opened empty transaction must not leak;
+            # a leak leaves this True.
             assert store._db.in_transaction is False
 
             await store.create_thought(_source("later-in-window", "later body"))
@@ -276,7 +276,7 @@ async def test_empty_window_rerun_without_edge_leaves_no_transaction_open(
 
             result = await store.derive_existing(source.thought_id)
             assert (result.created, result.reused, result.skipped) == (0, 1, 0)
-            # RED on the unfixed code.
+            # A leaked self-opened transaction would leave this True.
             assert store._db.in_transaction is False
 
         assert store._db.in_transaction is False
@@ -367,8 +367,7 @@ async def test_rerun_reuse_rolls_back_not_commits_child_only(
 
 
 # ---------------------------------------------------------------------------
-# A transaction the caller already held is never touched by the reuse exit --
-# these pin behaviour that must hold both before and after the fix.
+# A transaction the caller already held is never touched by the reuse exit.
 # ---------------------------------------------------------------------------
 
 

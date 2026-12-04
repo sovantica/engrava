@@ -1,80 +1,32 @@
-"""Extension manifest discovery helper.
+"""Deprecated alias for the manifest-discovery module.
 
-Provides an **opt-in** utility to discover installed extension packages by
-scanning the ``engrava.extensions`` entry-point group.  The result is
-intended to be passed explicitly to ``SqliteEngravaCore``::
+``engrava.extensions.discovery`` is not an extension in the architectural
+sense used by this package: it is the loader that finds extensions, which
+infrastructure needs in order to function, and it lives at
+:mod:`engrava.infrastructure.extension_discovery`.  Import
+``discover_manifests`` from there, or from the ``engrava`` package.
 
-    from engrava.extensions.discovery import discover_manifests
-    from engrava import SqliteEngravaCore
-
-    store = SqliteEngravaCore(db, manifests=discover_manifests())
-    await store.ensure_schema()
-
-Automatic discovery is intentionally not performed by the store itself —
-schema migrations have side-effects (ALTER TABLE, CREATE TABLE) and should
-only run when the caller opts in.
+This module is an **alias**, not a re-export.  It installs the *same* module
+object under this name in :data:`sys.modules`, so a consumer who patches an
+attribute through this path is observed through
+:mod:`engrava.infrastructure.extension_discovery`, exactly as
+for :mod:`engrava.extensions.vector_sqlite_vec`.  Importing it emits a
+:class:`DeprecationWarning`; the alias is removed in a later minor release.
 """
 
 from __future__ import annotations
 
-import logging
-from importlib.metadata import entry_points
-from typing import TYPE_CHECKING
+import sys
+import warnings
 
-if TYPE_CHECKING:
-    from engrava.domain.manifest import ExtensionManifest
+from engrava.infrastructure import extension_discovery as _extension_discovery
 
-logger = logging.getLogger(__name__)
+warnings.warn(
+    "engrava.extensions.discovery is deprecated and will be removed in a later minor "
+    "release; import discover_manifests from engrava.infrastructure.extension_discovery "
+    "(or from engrava) instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
-_DEFAULT_GROUP = "engrava.extensions"
-
-
-def discover_manifests(group: str = _DEFAULT_GROUP) -> list[ExtensionManifest]:
-    """Return ``ExtensionManifest`` objects from installed packages.
-
-    Scans *group* for entry points whose loaded value is either an
-    ``ExtensionManifest`` instance or a no-argument callable that returns one.
-    Entry points that fail to load are skipped with a ``WARNING`` log.
-
-    This function is **opt-in**: the caller decides whether to enable
-    discovery and passes the result explicitly to the store constructor.
-
-    Args:
-        group: Entry-point group name to scan.
-            Defaults to ``"engrava.extensions"``.
-
-    Returns:
-        Ordered list of discovered ``ExtensionManifest`` instances.
-
-    Examples:
-        >>> from engrava.extensions.discovery import discover_manifests
-        >>> manifests = discover_manifests()  # doctest: +SKIP
-        >>> store = SqliteEngravaCore(db, manifests=manifests)  # doctest: +SKIP
-
-    """
-    from engrava.domain.manifest import ExtensionManifest  # noqa: PLC0415
-
-    result: list[ExtensionManifest] = []
-    for ep in entry_points(group=group):
-        try:
-            obj = ep.load()
-            if callable(obj) and not isinstance(obj, ExtensionManifest):
-                obj = obj()
-            if isinstance(obj, ExtensionManifest):
-                result.append(obj)
-            else:
-                logger.warning(
-                    "Entry point %r in group %r yielded %r instead of an "
-                    "ExtensionManifest; skipping.",
-                    ep.name,
-                    group,
-                    type(obj).__name__,
-                )
-        except Exception:
-            logger.warning(
-                "Failed to load extension manifest %r from group %r.",
-                ep.name,
-                group,
-                exc_info=True,
-            )
-    return result
+sys.modules[__name__] = _extension_discovery

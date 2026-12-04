@@ -118,6 +118,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Before anything is installed or built: every tracked path and file, and
+      # the message of every commit reachable from HEAD (a superset of what
+      # semantic-release reads, whichever tag it takes as the last release).
+      # A hit stops the job before semantic-release analyses a commit. The
+      # terms come from the PUBLISH_DENYLIST repository secret; a missing or
+      # empty secret fails this step, so there is no publish without a scan.
+      - name: Scan the tracked tree and the commit history for private names
+        env:
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: python3 scripts/check_publish_denylist.py --tree --history
       # scripts/verify_release_content_scan.sh runs later, from inside the
       # `prepare` step of "Run semantic-release" below, and expects a
       # gitleaks binary already at the repository root. Installed here,
@@ -158,8 +168,13 @@ jobs:
           key: hf-${{ runner.os }}-sentence-transformers-all-MiniLM-L6-v2-v1
       - name: Install CPU-only torch
         run: python -m pip install --no-deps torch --index-url https://download.pytorch.org/whl/cpu
+      # Every command that builds from the checkout runs through the gate: its
+      # output is captured, what it generated is scanned, and only a clean
+      # output is printed. Building prints generated file names into the log.
       - name: Install release-gate dependencies
-        run: pip install -e ".[embeddings-local]" build twine
+        env:
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: python scripts/check_publish_denylist.py --run -- pip install -e ".[embeddings-local]" build twine
       - name: Check CPU-only torch
         run: python scripts/check_cpu_only_torch.py
       - name: Generate release app token
@@ -177,7 +192,12 @@ jobs:
           HF_HUB_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           TRANSFORMERS_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           HF_HUB_DISABLE_TELEMETRY: "1"
-        run: npx semantic-release
+          # The wrapper reads the terms from here. --pass-denylist keeps them in
+          # semantic-release's environment because its prepare command in
+          # .releaserc.json runs the gate again; the other wrapped steps never
+          # see the terms.
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: python scripts/check_publish_denylist.py --run --pass-denylist -- npx semantic-release
       - name: Detect whether a release was published
         id: detect
         run: |
@@ -196,23 +216,22 @@ jobs:
       # because the case it is aimed at (F2: release-target.json declares a
       # version and this run published nothing) is one the `detect` step
       # above treats as a clean, green no-op. See
-      # scripts/check_release_target_was_published.py for the check and its
+      # scripts/check_release_target_tag_is_reachable.py for the check and its
       # documented boundary (it only proves the declared target's tag
       # exists somewhere in this checkout's history, this run or an earlier
       # one — not that this run was the one that produced it).
       - name: Fail if the declared release target's tag is not reachable from HEAD
-        run: python scripts/check_release_target_was_published.py
+        run: python scripts/check_release_target_tag_is_reachable.py
       # dist/ at this point is exactly what scripts/verify_release_artifacts.sh
       # built and gated inside semantic-release's `prepare` step, before the
       # tag and the GitHub Release above were created. The publish job
       # consumes this artifact rather than rebuilding.
       #
-      # retention-days is 90 (the GitHub maximum), not the default 90-day-or-
-      # less shorter window some teams pick for build scratch: by the time
-      # this artifact exists, the tag and the GitHub Release already exist
-      # too, so if `publish` needs to be re-run after the artifact has
-      # expired, the release is permanently half-finished — announced, with
-      # no way to complete it without a second build the gates never saw.
+      # retention-days is 90: by the time this artifact exists, the tag and
+      # the GitHub Release already exist too, so if `publish` needs to be
+      # re-run after the artifact has expired, the release is permanently
+      # half-finished -- announced, with no way to complete it without a second
+      # build the gates never saw.
       # Failing closed (no artifact, no re-run) is correct; making that
       # failure unlikely is worth the retention budget.
       - name: Upload verified release artifacts
@@ -263,3 +282,8 @@ jobs:
           python -m twine check dist/*.whl dist/*.tar.gz
       - name: Publish to PyPI (OIDC, no token)
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Each uploaded file carries a PyPI attestation. The action does this
+          # by default for trusted publishing; the input states it so
+          # docs/security.md does not rest on a default.
+          attestations: true

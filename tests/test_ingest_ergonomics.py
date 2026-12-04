@@ -604,7 +604,7 @@ async def test_upsert_by_hash_update_branch_still_commits_pending_work(
     store: SqliteEngravaCore,
     db: aiosqlite.Connection,
 ) -> None:
-    """Control: the mutable-field-update branch keeps committing, unchanged.
+    """Control: the mutable-field-update branch commits.
 
     Unlike the no-op branch (see the sibling test above), this branch does
     write: it delegates to :meth:`SqliteEngravaCore.update_thought`, which
@@ -1408,7 +1408,7 @@ async def test_update_reembed_failure_raises_typed_under_strict(
 
 
 # ---------------------------------------------------------------------------
-# Additive: existing behaviour unchanged
+# Defaults: duplicate insertion and deduplication
 # ---------------------------------------------------------------------------
 
 
@@ -1416,18 +1416,18 @@ async def test_create_thought_default_still_creates_duplicates(
     store: SqliteEngravaCore,
     db: aiosqlite.Connection,
 ) -> None:
-    """Existing ``create_thought`` default (``deduplicate=False``) is unchanged."""
+    """``create_thought`` with the default ``deduplicate=False`` inserts every call as a row."""
     content = "Legacy caller content inserted repeatedly."
     for i in range(3):
         await store.create_thought(_thought(f"t-legacy-{i}", content=content))
     assert await _count(db, "SELECT COUNT(*) FROM thought") == 3
 
 
-async def test_deduplicate_true_behaviour_unchanged(
+async def test_deduplicate_true_collapses_to_one_row_and_bumps_confirmation(
     store: SqliteEngravaCore,
     db: aiosqlite.Connection,
 ) -> None:
-    """``deduplicate=True`` still collapses to one row and bumps confirmation."""
+    """``deduplicate=True`` collapses to one row and bumps confirmation."""
     content = "Dedup path must remain byte-identical to before."
     records = [
         await store.create_thought(_thought(f"t-dedup-{i}", content=content), deduplicate=True)
@@ -1457,16 +1457,16 @@ async def test_single_create_still_embeds_when_not_bulk(
 # ---------------------------------------------------------------------------
 
 
-def test_protocol_exposes_new_ingest_methods() -> None:
-    """``EngravaCoreProtocol`` declares the new ingest primitives."""
+def test_protocol_exposes_the_ingest_methods() -> None:
+    """``EngravaCoreProtocol`` declares the ingest primitives."""
     from engrava.domain.protocols.engrava_core import EngravaCoreProtocol
 
     for name in ("get_or_create", "upsert_by_hash", "bulk_store"):
         assert hasattr(EngravaCoreProtocol, name)
 
 
-async def test_readonly_blocks_new_ingest_writes() -> None:
-    """The read-only wrapper accepts the new signatures and raises cleanly."""
+async def test_readonly_blocks_the_ingest_writes() -> None:
+    """The read-only wrapper accepts the ingest signatures and raises cleanly."""
     from engrava.domain.exceptions import ReadOnlyViolationError
     from engrava.infrastructure.read_only_store import ReadOnlyEngrava
 

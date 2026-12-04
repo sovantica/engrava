@@ -35,12 +35,18 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _format_fts_bare_fragment,
     _normalize_fts_query,
 )
+from tests.test_hot_path_index_migration import _plan_of_the_statement_run_by
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
 _DIM = 8
+
+#: Most VM steps the lookup of the REFLECTIONs that consolidated one source may take in a
+#: store of 400 of them. Seeking the edge first takes about 50; starting at the type index
+#: and probing the edge for each REFLECTION takes about 4,000.
+_EDGE_FIRST_STEP_CEILING = 500
 
 
 def _unit_vector(seed: int, dim: int = _DIM) -> list[float]:
@@ -109,7 +115,7 @@ async def _seed_mixed_store(store: SqliteEngravaCore) -> tuple[list[str], list[s
 
 
 # ---------------------------------------------------------------------------
-# Item 2 — numpy-arm batch decode is bit-identical to per-row struct.unpack
+# numpy-arm batch decode is bit-identical to per-row struct.unpack
 # ---------------------------------------------------------------------------
 
 
@@ -175,7 +181,7 @@ class TestNumpyBatchDecode:
 
         The batch fast path is only taken when every blob has the expected
         length; a short/corrupt row abandons it for the original per-row decode,
-        which raises exactly as before (``struct.error``) — the point is that
+        which raises ``struct.error`` -- the point is that
         the fast path never silently changes that behaviour.
         """
         t = await store.create_thought(_thought("short-1", essence="alpha"))
@@ -192,7 +198,7 @@ class TestNumpyBatchDecode:
 
 
 # ---------------------------------------------------------------------------
-# Item 1 — search_reflections_only batches its embedding fetch (O(1) queries)
+# search_reflections_only batches its embedding fetch (O(1) queries)
 # ---------------------------------------------------------------------------
 
 
@@ -274,16 +280,16 @@ class TestReflectionsOnlyBatchFetch:
 
         single = await store.get_embedding(r.thought_id)
         assert single is not None
-        batched = await store._batch_fetch_embedding_blobs([r.thought_id])
+        batched = await store._retrieval._batch_fetch_embedding_blobs([r.thought_id])
         dim, blob = batched[r.thought_id]
         assert dim == single.dimension
         assert blob == single.vector_blob
 
     async def test_missing_embedding_scored_zero(self, store: SqliteEngravaCore) -> None:
-        """A REFLECTION with no embedding row is scored 0.0, as before.
+        """A REFLECTION with no embedding row is scored 0.0.
 
         The batched fetch omits ids with no embedding row; the scoring loop
-        maps those to 0.0 exactly as the per-row ``emb is None`` branch did.
+        maps those to 0.0.
         """
         r_scored = await store.create_thought(
             _thought("r-scored", thought_type=ThoughtType.REFLECTION, essence="alpha yes")
@@ -307,7 +313,7 @@ class TestReflectionsOnlyBatchFetch:
 # ---------------------------------------------------------------------------
 
 
-class TestRankingRegression:
+class TestRankingStability:
     """The full retrieval surface produces stable, deterministic rankings."""
 
     async def test_recall_and_hybrid_deterministic(self, store: SqliteEngravaCore) -> None:
@@ -334,7 +340,7 @@ class TestRankingRegression:
 
 
 # ---------------------------------------------------------------------------
-# Item 3 — composite (edge_type, to_thought_id) index + idempotent migration
+# composite (edge_type, to_thought_id) index + idempotent migration
 # ---------------------------------------------------------------------------
 
 
@@ -360,24 +366,23 @@ class TestCompositeEdgeIndex:
             )
 
     async def test_inbound_edge_type_query_uses_composite_index(
-        self, store: SqliteEngravaCore
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``to_thought_id = ? AND edge_type = ?`` seeks ``idx_edge_type_to``.
 
-        This is the ``reflections_consolidated_from`` scan shape. Before the
+        This is the ``reflections_consolidated_from`` scan shape. Without the
         composite index it could only seek ``to_thought_id`` (single-column
         ``idx_edge_to_thought``) and test ``edge_type`` as a residual; the
         composite lets one seek satisfy both predicates.
         """
         await self._seed_edges(store)
-        sql = (
-            "SELECT DISTINCT t.thought_id AS thought_id FROM edge e "
-            "JOIN thought t ON e.from_thought_id = t.thought_id "
-            "WHERE e.to_thought_id = ? AND e.edge_type = 'CONSOLIDATED_FROM' "
-            "AND t.thought_type = 'REFLECTION'"
+        # The statement the method really runs, not a copy of its text.
+        plan = " ".join(
+            str(row["detail"])
+            for row in await _plan_of_the_statement_run_by(
+                store, monkeypatch, store.reflections_consolidated_from("child-0")
+            )
         )
-        cursor = await store._db.execute("EXPLAIN QUERY PLAN " + sql, ("child-0",))
-        plan = " ".join(str(row["detail"]) for row in await cursor.fetchall())
 
         # The composite index is used (the perf guarantee) and there is no full
         # table scan (the robust invariant). The exact operator-order substring
@@ -386,6 +391,69 @@ class TestCompositeEdgeIndex:
         # test_index_present_after_bootstrap.
         assert "idx_edge_type_to" in plan
         assert "SCAN edge" not in plan  # no full table scan
+
+    @pytest.mark.parametrize("statistics", ["no-statistics", "analysed"])
+    async def test_reflections_consolidated_from_starts_at_the_edge_with_many_reflections(
+        self, store: SqliteEngravaCore, monkeypatch: pytest.MonkeyPatch, statistics: str
+    ) -> None:
+        """The statement the method runs seeks the edge first, however many REFLECTIONs exist.
+
+        The engine never runs ``ANALYZE``, and without statistics a plain join of
+        ``edge`` to ``thought`` may start at the covering ``(thought_type, thought_id,
+        ...)`` index and probe ``edge`` once per REFLECTION: the cost then grows with
+        the number of REFLECTIONs instead of staying at the sources of one thought. The
+        plan, and the steps the statement takes, are held for a store with 400
+        REFLECTIONs that was never analysed, and for one that was.
+        """
+        reflections, sources = 400, 5
+        await store._db.executemany(
+            "INSERT INTO thought (thought_id, thought_type, essence, content, priority) "
+            "VALUES (?, ?, 'e', 'c', 'P3')",
+            [(f"r-{r}", "REFLECTION") for r in range(reflections)]
+            + [(f"c-{r}-{k}", "OBSERVATION") for r in range(reflections) for k in range(sources)],
+        )
+        await store._db.executemany(
+            "INSERT INTO edge (edge_id, from_thought_id, to_thought_id, edge_type) "
+            "VALUES (?, ?, ?, 'CONSOLIDATED_FROM')",
+            [
+                (f"e-{r}-{k}", f"r-{r}", f"c-{r}-{k}")
+                for r in range(reflections)
+                for k in range(sources)
+            ],
+        )
+        await store._db.commit()
+        if statistics == "analysed":
+            await store._db.execute("ANALYZE")
+            await store._db.commit()
+        else:
+            cursor = await store._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'"
+            )
+            assert await cursor.fetchone() is None, "the store was analysed"
+
+        plan = await _plan_of_the_statement_run_by(
+            store, monkeypatch, store.reflections_consolidated_from("c-7-3")
+        )
+        details = [str(row["detail"]) for row in plan]
+
+        assert details[0].startswith("SEARCH e USING INDEX idx_edge_type_to"), details
+        assert details[1].startswith("SEARCH t USING"), details
+        assert "thought_id=?" in details[1], details
+        assert not any(d.startswith("SCAN") for d in details), details
+        assert await store.reflections_consolidated_from("c-7-3") == ["r-7"]
+
+        counted = [0]
+
+        def tick() -> int:
+            counted[0] += 1
+            return 0
+
+        await store._db.set_progress_handler(tick, 1)
+        try:
+            await store.reflections_consolidated_from("c-7-3")
+        finally:
+            await store._db.set_progress_handler(None, 1)
+        assert counted[0] < _EDGE_FIRST_STEP_CEILING, counted[0]
 
     async def test_graph_signal_query_avoids_full_scan(self, store: SqliteEngravaCore) -> None:
         """The graph-signal edge query never full-scans the ``to_thought_id`` side.
@@ -427,7 +495,7 @@ class TestCompositeEdgeIndex:
             cursor = await conn.execute("PRAGMA user_version")
             row = await cursor.fetchone()
             assert row is not None
-            assert int(row[0]) == 21
+            assert int(row[0]) == 22
 
             cursor = await conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_edge_type_to'"
@@ -437,7 +505,7 @@ class TestCompositeEdgeIndex:
             await conn.close()
 
     async def test_reflections_consolidated_from_correct(self, store: SqliteEngravaCore) -> None:
-        """The optimised query still returns the right rows (results unchanged)."""
+        """The query returns the right rows."""
         await self._seed_edges(store)
         # ``child-0`` was consolidated by the REFLECTION ``parent``.
         parents = await store.reflections_consolidated_from("child-0")
@@ -445,7 +513,7 @@ class TestCompositeEdgeIndex:
 
 
 # ---------------------------------------------------------------------------
-# Item 6 — hyphen preservation in the FTS bare-fragment formatter
+# hyphen preservation in the FTS bare-fragment formatter
 # ---------------------------------------------------------------------------
 
 
@@ -461,6 +529,8 @@ class TestHyphenPreservation:
         assert _format_fts_bare_fragment("co-work*", in_bare_query=True) == '"co-work"*'
 
     def test_normalize_keeps_hyphenated_term_whole(self) -> None:
-        """The full normaliser does not split a hyphenated term into pieces."""
-        assert _normalize_fts_query("well-being") == '"well-being"'
-        assert _normalize_fts_query("state-of-the-art system") == ('"state-of-the-art" OR system')
+        """The full normaliser keeps a hyphenated term whole, first, and adds its parts."""
+        assert _normalize_fts_query("well-being") == '"well-being" OR well OR being'
+        assert _normalize_fts_query("state-of-the-art system") == (
+            '"state-of-the-art" OR state OR of OR the OR art OR system'
+        )

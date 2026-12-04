@@ -1,6 +1,6 @@
 """Whole-ladder schema migration hardening for ``ensure_schema``.
 
-``ensure_schema`` migrates a database up to the head ``user_version`` (21)
+``ensure_schema`` migrates a database up to the head ``user_version`` (22)
 through an ordered migration registry plus a loop over a chain of per-version
 ``_migrate_core_v*`` helpers. Existing suites cover single rungs (the
 v13->v14 hot-path indexes and the v18->v19 edge metadata column); this module
@@ -11,22 +11,24 @@ undetected.
 Four properties are asserted:
 
 * **Exhaustive convergence.** For every seed version ``v`` in
-  ``{fresh, 2..20}`` a *real-shape* schema-at-``v`` fixture (the actual tables,
+  ``{fresh, 2..21}`` a *real-shape* schema-at-``v`` fixture (the actual tables,
   columns, indexes and FTS tokenizer that version shipped — reconstructed from
   the migration helpers and cross-checked against the historical
   ``schema_core.sql``) is stamped, pre-migration rows are written, and
-  ``ensure_schema`` must land at v21, be idempotent on a second run, and leave
+  ``ensure_schema`` must land at v22, be idempotent on a second run, and leave
   every pre-existing thought / edge / embedding queryable through the public
   read surface (get / list / FTS / hybrid). A post-migration API write must
   also succeed — the exact failure mode ("a missing column makes the first
   write raise") the ladder hardening guards against.
 
-* **Fresh-vs-migrated parity.** A database bootstrapped fresh at v20 and one
+* **Fresh-vs-migrated parity.** A database bootstrapped fresh at the head and one
   migrated up from an old version must be structurally equivalent — same
-  columns (name, type, nullability, default, PK), same foreign keys, same
-  indexes, same triggers, same FTS config. A discriminating revert (a
-  migration that adds a column with a different default) must break parity, so
-  the check is not a tautology.
+  columns (name, type, nullability, default, PK), same foreign keys (with
+  their update action), same indexes (by definition, string literals included,
+  and the columns behind each UNIQUE / PRIMARY KEY constraint), same triggers,
+  same FTS config and the same stamped ``user_version``. A discriminating
+  revert (a migration that adds a column with a different default) must break
+  parity, so the check is not a tautology.
 
 * **Real pip-install upgrade matrix.** Wired into CI via a dedicated job (see
   ``.github/workflows/ci.yml``); the opt-in env gate on
@@ -65,13 +67,19 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
-from engrava.domain.exceptions import CoreMigrationError, SchemaVersionError
+from engrava.domain.exceptions import (
+    CoreMigrationError,
+    SchemaVersionError,
+    WriteContentionError,
+)
+from engrava.infrastructure.sqlite import contention
+from engrava.infrastructure.sqlite.core.migrator import CoreSchemaMigrator
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
-_HEAD_VERSION = 21
+_HEAD_VERSION = 22
 
 # The user (non-shadow) tables that exist at head v20, compared column-by-column
 # for fresh-vs-migrated parity. This list mirrors a source of truth (the tables a
@@ -141,7 +149,7 @@ def _thought_columns(target: int) -> list[str]:
     """Return the ``thought`` column definitions present at ``target``.
 
     Column order matches the historical fresh DDL: ``content_hash`` sits at
-    position five (as it has since the first public release, v12), while every
+    position five, while every
     later column is appended in introduction order.
     """
     cols = [
@@ -420,14 +428,33 @@ async def _seed_legacy_rows(db: aiosqlite.Connection) -> None:
 def _norm_sql(sql: str) -> str:
     """Collapse whitespace and tighten spacing around ``(`` ``)`` ``,``.
 
-    ``sqlite_master.sql`` preserves the original statement text, so the fresh
-    multi-line ``schema_core.sql`` DDL and the single-line migration DDL differ
-    only in benign whitespace. Normalising both to a canonical spacing lets a
+    ``sqlite_master.sql`` keeps the layout a statement was written in, so the
+    seed fixtures' DDL and the fresh multi-line ``schema_core.sql`` DDL can differ
+    in benign whitespace alone. Normalising both to a canonical spacing lets a
     real structural divergence (a renamed column, a changed predicate) still be
     caught while cosmetic layout differences are ignored.
+
+    Quoted tokens (``'x'``, ``"x"``, backticks and ``[x]``) are carried through
+    untouched: whitespace inside a string literal is data, not layout, so a
+    JSON key or a trigger literal that differs only in its spacing is a real
+    divergence and must stay visible. Comments are skipped over, so an
+    apostrophe inside one does not open a literal.
     """
-    collapsed = " ".join(sql.split())
-    return re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    assert "\x00" not in sql, "the placeholder character must not occur in the SQL"
+    literals: list[str] = []
+
+    def _protect(match: re.Match[str]) -> str:
+        if match.group("quoted") is None:
+            return match.group(0)
+        literals.append(match.group(0))
+        return f"\x00{len(literals) - 1}\x00"
+
+    # ``_SQL_LITERAL_OR_COMMENT`` is the module's one SQLite quoting scanner,
+    # defined with the bootstrap-script checks below; it is read at call time.
+    protected = _SQL_LITERAL_OR_COMMENT.sub(_protect, sql)
+    collapsed = " ".join(protected.split())
+    tightened = re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    return re.sub(r"\x00(\d+)\x00", lambda m: literals[int(m.group(1))], tightened)
 
 
 @dataclass(frozen=True)
@@ -442,26 +469,32 @@ class _SchemaShape:
 
     columns: dict[str, dict[str, tuple[str, int, str | None, int]]]
     columns_ordered: dict[str, tuple[str, ...]]
-    foreign_keys: dict[str, tuple[tuple[str, str, str, str], ...]]
+    foreign_keys: dict[str, tuple[tuple[str, str, str, str, str], ...]]
     index_names: dict[str, frozenset[str]]
     index_sql: dict[str, str]
+    constraint_indexes: dict[str, tuple[tuple[str, int, int, tuple[str, ...]], ...]]
     triggers: dict[str, str]
     fts: str
+    user_version: int
 
     def semantic_equal(self, other: _SchemaShape) -> bool:
         """Return ``True`` when two shapes are structurally equivalent.
 
         Column *order* is deliberately excluded (see ``columns_ordered`` for
-        the strict variant); every other facet — column definitions, foreign
-        keys, index presence and DDL, triggers, FTS config — must match.
+        the strict variant); every other facet must match: column definitions,
+        foreign keys, index presence and DDL, the columns behind each
+        constraint-backed index, triggers, FTS config and the stamped
+        ``user_version``.
         """
         return (
             self.columns == other.columns
             and self.foreign_keys == other.foreign_keys
             and self.index_names == other.index_names
             and self.index_sql == other.index_sql
+            and self.constraint_indexes == other.constraint_indexes
             and self.triggers == other.triggers
             and self.fts == other.fts
+            and self.user_version == other.user_version
         )
 
 
@@ -522,8 +555,9 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
 
     columns: dict[str, dict[str, tuple[str, int, str | None, int]]] = {}
     columns_ordered: dict[str, tuple[str, ...]] = {}
-    foreign_keys: dict[str, tuple[tuple[str, str, str, str], ...]] = {}
+    foreign_keys: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {}
     index_names: dict[str, frozenset[str]] = {}
+    constraint_indexes: dict[str, tuple[tuple[str, int, int, tuple[str, ...]], ...]] = {}
 
     for table in _CORE_TABLES:
         info = await db.execute(f"PRAGMA table_info({table})")
@@ -548,10 +582,30 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
                     str(row["from"]),
                     str(row["to"]),
                     str(row["on_delete"]),
+                    str(row["on_update"]),
                 )
                 for row in fk_rows
             )
         )
+
+        # A PRIMARY KEY or UNIQUE constraint creates an index with no SQL of its
+        # own, so ``index_sql`` below cannot see which columns it covers: the
+        # name alone would stay the same if one of them were dropped.
+        index_list = await db.execute(f"PRAGMA index_list({table})")
+        backed: list[tuple[str, int, int, tuple[str, ...]]] = []
+        for index_row in await index_list.fetchall():
+            if str(index_row["origin"]) == "c":
+                continue
+            info_cur = await db.execute(f"PRAGMA index_info({index_row['name']})")
+            backed.append(
+                (
+                    str(index_row["origin"]),
+                    int(index_row["unique"]),
+                    int(index_row["partial"]),
+                    tuple(str(info["name"]) for info in await info_cur.fetchall()),
+                )
+            )
+        constraint_indexes[table] = tuple(sorted(backed))
 
         idx = await db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?",
@@ -580,8 +634,10 @@ async def _capture_schema_shape(db: aiosqlite.Connection) -> _SchemaShape:
         foreign_keys=foreign_keys,
         index_names=index_names,
         index_sql=index_sql,
+        constraint_indexes=constraint_indexes,
         triggers=triggers,
         fts=fts,
+        user_version=await _user_version(db),
     )
 
 
@@ -729,7 +785,7 @@ async def _assert_api_roundtrip(store: SqliteEngravaCore) -> None:
 # 1. Exhaustive version-ladder convergence matrix
 # ---------------------------------------------------------------------------
 
-_LADDER_SEEDS: list[int | None] = [None, *range(2, 21)]
+_LADDER_SEEDS: list[int | None] = [None, *range(2, 22)]
 
 
 @pytest.mark.parametrize(
@@ -800,11 +856,12 @@ async def test_core_tables_list_matches_the_bootstrapped_schema() -> None:
 
 
 async def test_fresh_equals_migrated_from_v2() -> None:
-    """A fresh v21 database is structurally equivalent to one migrated from v2.
+    """A fresh head database is structurally equivalent to one migrated from v2.
 
     This walks the entire ladder (v2 rebuilds FTS, v11->v12 recreates the FK
     tables, v18->v19 adds the edge metadata column, v19->v20 adds the
-    thought.archived_at column, v20->v21 adds the revision columns) and
+    thought.archived_at column, v20->v21 adds the revision columns, v21->v22
+    adds three thought indexes) and
     asserts the end state matches a clean bootstrap column-for-column,
     FK-for-FK, index-for-index, trigger-for-trigger, and on the FTS config.
     """
@@ -820,7 +877,7 @@ async def test_fresh_equals_migrated_from_v2() -> None:
         await migrated.close()
 
 
-@pytest.mark.parametrize("seed_version", list(range(2, 21)))
+@pytest.mark.parametrize("seed_version", list(range(2, 22)))
 async def test_fresh_equals_migrated_every_seed(seed_version: int) -> None:
     """Parity holds for every seed version, not just v2.
 
@@ -839,7 +896,7 @@ async def test_fresh_equals_migrated_every_seed(seed_version: int) -> None:
         await migrated.close()
 
 
-@pytest.mark.parametrize("seed_version", list(range(12, 21)))
+@pytest.mark.parametrize("seed_version", list(range(12, 22)))
 async def test_fresh_equals_migrated_strict_column_order_public_range(seed_version: int) -> None:
     """Full cid-order column parity holds across the public (v12+) range.
 
@@ -865,6 +922,110 @@ async def test_fresh_equals_migrated_strict_column_order_public_range(seed_versi
         await migrated.close()
 
 
+async def _sqlite_master_sql(db: aiosqlite.Connection) -> dict[tuple[str, str], str]:
+    """Return each ``sqlite_master`` object that has SQL text, keyed by type and name."""
+    cur = await db.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+    return {(str(row["type"]), str(row["name"])): str(row["sql"]) for row in await cur.fetchall()}
+
+
+#: The blanks, empty statements and SQL comments a traced statement can start with; SQLite stores
+#: none of them.
+_LEADING_BLANKS_AND_COMMENTS_RE = re.compile(r"\A(?:\s+|;|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
+
+#: An SQL comment, which a statement may hold between its keywords.
+_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+#: A ``CREATE INDEX`` or ``CREATE TRIGGER`` statement and the name of what it makes.
+_CREATE_INDEX_OR_TRIGGER_RE = re.compile(
+    r"CREATE\s+(?:UNIQUE\s+|TEMP\s+|TEMPORARY\s+)?(?:INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[\"`\[]?\w+[\"`\]]?\s*\.\s*)?[\"`\[]?(?P<name>\w+)",
+    re.IGNORECASE,
+)
+
+
+def _index_and_trigger_statements(statements: list[str]) -> dict[str, list[str]]:
+    """Map each index or trigger the traced ``statements`` create to the text of each ``CREATE``.
+
+    Leading blanks, ``;`` and comments, and the closing ``;``, are dropped, since SQLite stores none
+    of them.
+    A statement is recognised with its comments read as blanks, so a comment between its keywords
+    does not hide it; the text kept is the statement itself.
+    """
+    created: dict[str, list[str]] = {}
+    for statement in statements:
+        body = _LEADING_BLANKS_AND_COMMENTS_RE.sub("", statement, count=1).rstrip()
+        body = body.removesuffix(";").rstrip()
+        match = _CREATE_INDEX_OR_TRIGGER_RE.match(_SQL_COMMENT_RE.sub(" ", body))
+        if match:
+            created.setdefault(match.group("name"), []).append(body)
+    return created
+
+
+async def _traced_ensure_schema(db: aiosqlite.Connection) -> list[str]:
+    """Run ``ensure_schema`` on ``db`` and return every statement it ran, in order."""
+    statements: list[str] = []
+    await db.set_trace_callback(statements.append)
+    try:
+        await SqliteEngravaCore(db).ensure_schema()
+    finally:
+        await db.set_trace_callback(None)
+    return statements
+
+
+@pytest.mark.parametrize("seed_version", list(range(12, 22)))
+async def test_a_migrated_index_or_trigger_keeps_the_fresh_text_public_range(
+    seed_version: int,
+) -> None:
+    """A migration creates each index and trigger with the text a fresh bootstrap gives it.
+
+    SQLite keeps the layout of a ``CREATE INDEX`` or ``CREATE TRIGGER`` (its line breaks and
+    spacing) in ``sqlite_master.sql``, so a step that writes one in another layout than
+    ``schema_core.sql`` leaves an upgraded database whose text differs from a fresh one, and the
+    normalised parity above does not see it. Two checks, each against the fresh database: every
+    ``CREATE`` for an index or trigger the trace of the migration shows, a recreation or one that
+    finds the object already there included, is the statement the fresh bootstrap runs for that
+    name; and every index or trigger whose stored text is new or other than the seed's after the
+    migration is stored as in the fresh database.
+    """
+    fresh = await aiosqlite.connect(":memory:")
+    fresh.row_factory = aiosqlite.Row
+    seed_only = await aiosqlite.connect(":memory:")
+    seed_only.row_factory = aiosqlite.Row
+    migrated = await aiosqlite.connect(":memory:")
+    migrated.row_factory = aiosqlite.Row
+    try:
+        fresh_created = {
+            name: texts[0]
+            for name, texts in _index_and_trigger_statements(
+                await _traced_ensure_schema(fresh)
+            ).items()
+        }
+        await _bootstrap_core_at_version(seed_only, seed_version)
+        await _bootstrap_core_at_version(migrated, seed_version)
+        migrated_created = _index_and_trigger_statements(await _traced_ensure_schema(migrated))
+        assert migrated_created, "the migration created no index or trigger to compare"
+        assert [
+            name
+            for name, texts in sorted(migrated_created.items())
+            if any(text != fresh_created.get(name) for text in texts)
+        ] == []
+
+        seeded_sql = await _sqlite_master_sql(seed_only)
+        fresh_sql = await _sqlite_master_sql(fresh)
+        migrated_sql = await _sqlite_master_sql(migrated)
+        changed = [
+            key
+            for key, sql in sorted(migrated_sql.items())
+            if key[0] in {"index", "trigger"} and seeded_sql.get(key) != sql
+        ]
+        assert changed, "no index or trigger is new after the migration, so nothing was compared"
+        assert [key for key in changed if migrated_sql[key] != fresh_sql.get(key)] == []
+    finally:
+        await fresh.close()
+        await seed_only.close()
+        await migrated.close()
+
+
 async def test_parity_check_detects_default_drift(
     fresh_db: aiosqlite.Connection,
     monkeypatch: pytest.MonkeyPatch,
@@ -878,15 +1039,15 @@ async def test_parity_check_detects_default_drift(
     unaffected by the patch and keeps the correct ``'{}'`` default.
     """
 
-    async def _broken_v18_to_v19(self: SqliteEngravaCore) -> None:
+    async def _broken_v18_to_v19(self: CoreSchemaMigrator) -> None:
         if not await self._table_exists("edge"):
             return
         if not await self._column_exists("edge", "metadata_json"):
-            await self._db.execute(
+            await self._core._db.execute(
                 "ALTER TABLE edge ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{\"drift\": 1}'"
             )
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v18_to_v19", _broken_v18_to_v19)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v18_to_v19", _broken_v18_to_v19)
 
     await _bootstrap_core_at_version(fresh_db, 18)
     await SqliteEngravaCore(fresh_db).ensure_schema()
@@ -905,6 +1066,213 @@ async def test_parity_check_detects_default_drift(
     )
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Layout outside a quoted token is still collapsed and tightened.
+        ("CREATE INDEX i ON t ( a ,\n   b )", "CREATE INDEX i ON t(a,b)"),
+        # Whitespace inside a string literal is data, not layout.
+        ("json_extract(p, '$.a  b')", "json_extract(p,'$.a  b')"),
+        ("VALUES ('x ,  y', 1)", "VALUES('x ,  y',1)"),
+        # The other three quoting styles are literal-safe too.
+        ('tokenize = "unicode61  tokenchars"', 'tokenize = "unicode61  tokenchars"'),
+        ("ON t (`a  ,b`)", "ON t(`a  ,b`)"),
+        ("ON t ([a  ,b])", "ON t([a  ,b])"),
+        # A doubled quote does not end the literal early.
+        ("WHERE x = 'it''s  ( here )'", "WHERE x = 'it''s  ( here )'"),
+        # An apostrophe inside a comment does not open a literal.
+        ("a -- it's\n, 'x  y'", "a -- it's,'x  y'"),
+    ],
+)
+def test_norm_sql_leaves_quoted_tokens_untouched(raw: str, expected: str) -> None:
+    """Normalisation tidies layout only; a quoted token comes through byte for byte."""
+    assert _norm_sql(raw) == expected
+
+
+async def _recreate_expression_index(db: aiosqlite.Connection, json_key: str) -> None:
+    """Replace ``idx_thought_prov_session`` with one over ``json_key``."""
+    await db.execute("DROP INDEX idx_thought_prov_session")
+    await db.execute(
+        f"CREATE INDEX idx_thought_prov_session ON thought(json_extract(provenance, '{json_key}'))"
+    )
+    await db.commit()
+
+
+async def _assert_parity_breaks(mutate: Callable[[aiosqlite.Connection], Awaitable[None]]) -> None:
+    """Parity between two fresh heads fails once ``mutate`` drifts the second one."""
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        assert (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+        await mutate(drifted)
+        assert not (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+@pytest.mark.parametrize("index", ["idx_thought_prov_session", "idx_thought_prov_actor"])
+async def test_parity_check_detects_a_wrong_json_key_in_a_migrated_expression_index(
+    index: str,
+    fresh_db: aiosqlite.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The v17 expression indexes are compared by definition, key included.
+
+    The v16 -> v17 step is replaced by a copy that creates one of its two
+    ``json_extract`` indexes over a key one character off; the database migrated
+    through it must stop matching a fresh head, and the difference must sit in
+    that index's SQL (not in a name or a column).
+    """
+    original = CoreSchemaMigrator._migrate_core_v16_to_v17
+
+    async def _wrong_key(self: CoreSchemaMigrator) -> None:
+        await original(self)
+        key = index.removeprefix("idx_thought_prov_")
+        await self._core._db.execute(f"DROP INDEX {index}")
+        await self._core._db.execute(
+            f"CREATE INDEX {index} ON thought(json_extract(provenance, '$.{key}x'))"
+        )
+
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v16_to_v17", _wrong_key)
+    await _bootstrap_core_at_version(fresh_db, 16)
+    await SqliteEngravaCore(fresh_db).ensure_schema()
+    migrated_shape = await _capture_schema_shape(fresh_db)
+
+    fresh = await _new_fresh_db()
+    try:
+        fresh_shape = await _capture_schema_shape(fresh)
+    finally:
+        await fresh.close()
+
+    assert not fresh_shape.semantic_equal(migrated_shape)
+    assert fresh_shape.index_names == migrated_shape.index_names
+    assert fresh_shape.index_sql[index] != migrated_shape.index_sql[index]
+    assert {
+        name
+        for name in fresh_shape.index_sql
+        if fresh_shape.index_sql[name] != migrated_shape.index_sql[name]
+    } == {index}
+
+
+async def test_parity_check_detects_a_json_key_that_differs_only_in_spacing() -> None:
+    """Spacing inside an index's string literal is part of its definition."""
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _recreate_expression_index(reference, "$.session id")
+        await _recreate_expression_index(drifted, "$.session  id")
+        reference_shape = await _capture_schema_shape(reference)
+        drifted_shape = await _capture_schema_shape(drifted)
+        assert not reference_shape.semantic_equal(drifted_shape)
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+async def test_parity_check_detects_a_trigger_literal_that_differs_only_in_spacing() -> None:
+    """A trigger body is compared with its string literals intact."""
+
+    async def _set_delete_literal(db: aiosqlite.Connection, literal: str) -> None:
+        await db.execute("DROP TRIGGER thought_fts_delete")
+        await db.execute(
+            "CREATE TRIGGER thought_fts_delete AFTER DELETE ON thought BEGIN "  # noqa: S608
+            "INSERT INTO thought_fts(thought_fts, rowid, essence, content) "
+            f"VALUES ('{literal}', old.rowid, old.essence, old.content); END"
+        )
+        await db.commit()
+
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _set_delete_literal(reference, "de lete")
+        await _set_delete_literal(drifted, "de  lete")
+        assert not (await _capture_schema_shape(reference)).semantic_equal(
+            await _capture_schema_shape(drifted)
+        )
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
+async def test_parity_check_detects_a_different_stamped_version() -> None:
+    """``user_version`` is part of the shape, so a stale stamp breaks parity."""
+
+    async def _stamp_previous_version(db: aiosqlite.Connection) -> None:
+        await db.execute(f"PRAGMA user_version = {_HEAD_VERSION - 1}")
+        await db.commit()
+
+    await _assert_parity_breaks(_stamp_previous_version)
+
+
+async def test_parity_check_detects_a_foreign_key_that_differs_only_in_its_update_action() -> None:
+    """A foreign key is compared whole: referenced columns, delete action and update action."""
+
+    async def _cascade_on_update(db: aiosqlite.Connection) -> None:
+        await db.execute("DROP TABLE embedding")
+        await db.execute(
+            "CREATE TABLE embedding ("
+            "  embedding_id TEXT PRIMARY KEY,"
+            "  owner_type   TEXT    NOT NULL,"
+            "  owner_id     TEXT    NOT NULL,"
+            "  model_name   TEXT    NOT NULL,"
+            "  dimension    INTEGER NOT NULL,"
+            "  vector_blob  BLOB    NOT NULL,"
+            "  created_at   TEXT    NOT NULL,"
+            "  FOREIGN KEY (owner_id) REFERENCES thought(thought_id)"
+            "    ON DELETE CASCADE ON UPDATE CASCADE"
+            ")"
+        )
+        await db.execute("CREATE INDEX idx_embedding_owner ON embedding(owner_id)")
+        await db.commit()
+
+    await _assert_parity_breaks(_cascade_on_update)
+
+
+async def test_parity_check_detects_a_unique_constraint_over_different_columns() -> None:
+    """A constraint-backed index has no SQL, so its columns are captured separately."""
+
+    async def _widen_unique_constraint(db: aiosqlite.Connection) -> None:
+        await db.execute("DROP TABLE journal_entry")
+        await db.execute(
+            "CREATE TABLE journal_entry ("
+            "  entry_id         TEXT    PRIMARY KEY,"
+            "  sequence_number  INTEGER NOT NULL,"
+            "  mutation_type    TEXT    NOT NULL,"
+            "  target_id        TEXT,"
+            "  delta            TEXT    NOT NULL,"
+            "  parent_hash      TEXT,"
+            "  entry_hash       TEXT    NOT NULL,"
+            "  created_at       TEXT    NOT NULL,"
+            "  UNIQUE (sequence_number, target_id)"
+            ")"
+        )
+        await db.execute(
+            "CREATE INDEX idx_journal_target ON journal_entry(target_id, sequence_number)"
+        )
+        await db.execute("CREATE INDEX idx_journal_type ON journal_entry(mutation_type)")
+        await db.execute("CREATE INDEX idx_journal_seq ON journal_entry(sequence_number)")
+        await db.commit()
+
+    reference = await _new_fresh_db()
+    drifted = await _new_fresh_db()
+    try:
+        await _widen_unique_constraint(drifted)
+        reference_shape = await _capture_schema_shape(reference)
+        drifted_shape = await _capture_schema_shape(drifted)
+        # Same index names, same column facet: only the constraint's columns differ.
+        assert reference_shape.index_names == drifted_shape.index_names
+        assert reference_shape.index_sql == drifted_shape.index_sql
+        assert not reference_shape.semantic_equal(drifted_shape)
+    finally:
+        await reference.close()
+        await drifted.close()
+
+
 # ---------------------------------------------------------------------------
 # 3. Registry-driven dispatch: ordering, postcondition gating, retryability
 # ---------------------------------------------------------------------------
@@ -913,15 +1281,15 @@ async def test_parity_check_detects_default_drift(
 async def test_migration_registry_is_contiguous_and_ordered(
     fresh_db: aiosqlite.Connection,
 ) -> None:
-    """The registry is the single source of upgrade order: contiguous 3..21.
+    """The registry is the single source of upgrade order: contiguous 3..22.
 
     Every entry's target version is strictly greater than the previous one and
     the sequence is gap-free from the first post-bootstrap step (``v2 -> v3``)
-    to head (``v20 -> v21``), so the loop applies exactly the right tail for any
+    to head (``v21 -> v22``), so the loop applies exactly the right tail for any
     starting version and a future migration is one appended entry.
     """
     store = SqliteEngravaCore(fresh_db)
-    targets = [target for target, _ in store._core_migration_steps()]
+    targets = [target for target, _ in store._migrator._core_migration_steps()]
 
     assert targets == list(range(3, _HEAD_VERSION + 1))
     assert targets == sorted(targets)
@@ -940,11 +1308,11 @@ async def test_loop_runs_only_pending_steps(
     every step whose target does not exceed the current version.
     """
 
-    async def _must_not_run(self: SqliteEngravaCore) -> None:
+    async def _must_not_run(self: CoreSchemaMigrator) -> None:
         message = "already-applied step re-run"
         raise AssertionError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v18_to_v19", _must_not_run)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v18_to_v19", _must_not_run)
 
     await _bootstrap_core_at_version(fresh_db, 19)
     await _seed_legacy_rows(fresh_db)
@@ -969,12 +1337,12 @@ async def test_double_run_after_head_is_a_noop(
     await store.ensure_schema()
     assert await _user_version(fresh_db) == _HEAD_VERSION
 
-    async def _must_not_run(self: SqliteEngravaCore) -> None:
+    async def _must_not_run(self: CoreSchemaMigrator) -> None:
         message = "no step may run at head"
         raise AssertionError(message)
 
-    for _target, step in store._core_migration_steps():
-        monkeypatch.setattr(SqliteEngravaCore, step.__name__, _must_not_run)
+    for _target, step in store._migrator._core_migration_steps():
+        monkeypatch.setattr(CoreSchemaMigrator, step.__name__, _must_not_run)
 
     await store.ensure_schema()
     assert await _user_version(fresh_db) == _HEAD_VERSION
@@ -1034,11 +1402,11 @@ async def test_failed_step_stops_at_last_successful_version(
     await _seed_legacy_rows(fresh_db)
     store = SqliteEngravaCore(fresh_db)
 
-    async def _boom(self: SqliteEngravaCore) -> None:
+    async def _boom(self: CoreSchemaMigrator) -> None:
         message = "injected v19->v20 failure"
         raise RuntimeError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_migrate_core_v19_to_v20", _boom)
+    monkeypatch.setattr(CoreSchemaMigrator, "_migrate_core_v19_to_v20", _boom)
     with pytest.raises(RuntimeError, match="injected"):
         await store.ensure_schema()
     assert await _user_version(fresh_db) == 19
@@ -1091,10 +1459,10 @@ async def test_postcondition_failure_raises_and_leaves_version_retryable(
         await _seed_legacy_rows(conn)
         store = SqliteEngravaCore(conn)
 
-        async def _index_never_present(self: SqliteEngravaCore, index: str) -> bool:
+        async def _index_never_present(self: CoreSchemaMigrator, index: str) -> bool:
             return False
 
-        monkeypatch.setattr(SqliteEngravaCore, "_index_exists", _index_never_present)
+        monkeypatch.setattr(CoreSchemaMigrator, "_index_exists", _index_never_present)
         with pytest.raises(CoreMigrationError, match="idx_edge_type_from"):
             await store.ensure_schema()
         assert await _user_version(conn) == 7
@@ -1112,12 +1480,12 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
     fresh_db: aiosqlite.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The new ``revision`` rung is atomic: a step that raises partway leaves nothing behind.
+    """The ``revision`` rung is atomic: a step that raises partway leaves nothing behind.
 
     ``_migrate_core_v20_to_v21`` adds ``revision`` to ``thought``, then
     ``edge``, then ``action``, each via ``_add_column_if_absent``, all inside
     the one explicit transaction that wraps every step except the FK-recreate
-    step (see :meth:`SqliteEngravaCore._run_pending_core_migrations`).
+    step (see :meth:`CoreSchemaMigrator._run_pending_core_migrations`).
     Injecting a failure right after the ``thought`` column lands (but before
     ``edge`` or ``action`` are touched) simulates a real interrupt mid-step.
     Because the whole step runs as a single transaction, the ``ALTER TABLE``
@@ -1132,11 +1500,11 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
     await _seed_legacy_rows(fresh_db)
     store = SqliteEngravaCore(fresh_db)
 
-    original_add_column = SqliteEngravaCore._add_column_if_absent
+    original_add_column = CoreSchemaMigrator._add_column_if_absent
     calls: list[str] = []
 
     async def _boom_after_thought(
-        self: SqliteEngravaCore, table: str, column: str, column_type: str
+        self: CoreSchemaMigrator, table: str, column: str, column_type: str
     ) -> None:
         await original_add_column(self, table, column, column_type)
         calls.append(table)
@@ -1144,7 +1512,7 @@ async def test_v20_to_v21_atomic_step_failure_leaves_no_columns_behind(
             message = "injected mid-migration failure after the thought column"
             raise RuntimeError(message)
 
-    monkeypatch.setattr(SqliteEngravaCore, "_add_column_if_absent", _boom_after_thought)
+    monkeypatch.setattr(CoreSchemaMigrator, "_add_column_if_absent", _boom_after_thought)
     with pytest.raises(RuntimeError, match="injected mid-migration failure"):
         await store.ensure_schema()
 
@@ -1223,10 +1591,10 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
         store = SqliteEngravaCore(conn)
 
         added: list[str] = []
-        real_add_column = SqliteEngravaCore._add_column_if_absent
+        real_add_column = CoreSchemaMigrator._add_column_if_absent
 
         async def _flaky_add_column(
-            self: SqliteEngravaCore, table: str, column: str, column_type: str
+            self: CoreSchemaMigrator, table: str, column: str, column_type: str
         ) -> None:
             if column == "updated_at":
                 message = f"injected failure adding {column}"
@@ -1234,7 +1602,7 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
             added.append(column)
             await real_add_column(self, table, column, column_type)
 
-        monkeypatch.setattr(SqliteEngravaCore, "_add_column_if_absent", _flaky_add_column)
+        monkeypatch.setattr(CoreSchemaMigrator, "_add_column_if_absent", _flaky_add_column)
 
         with pytest.raises(RuntimeError, match="injected failure adding updated_at"):
             await store.ensure_schema()
@@ -1253,7 +1621,7 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
         assert columns_after == columns_before
         assert rows_after == rows_before
         for column in ("access_count", "last_accessed_at", "created_at", "updated_at"):
-            assert not await store._column_exists("thought", column), (
+            assert not await store._migrator._column_exists("thought", column), (
                 f"{column} survived the rollback — the step was not atomic"
             )
 
@@ -1270,8 +1638,9 @@ async def test_atomic_step_failure_mid_step_leaves_database_unchanged(
 
 async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``COMMIT`` that itself fails under contention still leaves the step retryable.
+    """A ``COMMIT`` that stays busy past the budget leaves the step rolled back and retryable.
 
     Every other injected failure in this module raises from inside the step's
     own DDL/DML, before ``COMMIT`` is ever attempted. This one instead drives
@@ -1281,7 +1650,12 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     above cannot reach, since an in-memory connection has no second connection
     to contend with.
 
-    ``ensure_schema`` must still raise. The migrating connection must be left
+    The commit is retried on the same transaction under the open's contention
+    budget, shortened here so the reader outlasts it; once the budget is spent
+    ``ensure_schema`` raises ``WriteContentionError`` naming the step, not the
+    driver's ``OperationalError`` at the first busy commit
+    (a transient reader that goes away in time is covered by
+    ``test_migration_contention.py``). The migrating connection must be left
     with no open transaction (not stuck mid-commit) and its own
     ``PRAGMA user_version`` must read back the pre-step value, not the
     uncommitted new one — otherwise a retry on this same connection reads the
@@ -1301,6 +1675,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
     it.
     """
     db_path = tmp_path / "busy_commit.db"
+    monkeypatch.setattr(contention, "MIGRATION_CONTENTION_BUDGET_SECONDS", 1.0)
 
     # Half a second is generous for every wait this test needs and small
     # enough that a genuine hang shows up as a fast, readable failure instead
@@ -1330,8 +1705,9 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
         try:
             store = SqliteEngravaCore(conn)
 
-            with pytest.raises(aiosqlite.OperationalError, match="locked"):
+            with pytest.raises(WriteContentionError) as contention_error:
                 await store.ensure_schema()
+            assert contention_error.value.operation == "core migration to schema version 20"
 
             # No transaction left open on the migrating connection...
             assert conn.in_transaction is False
@@ -1340,7 +1716,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
             # would have left visible on this same connection.
             assert await _user_version(conn) == 19
             # Nothing from the failed step's DDL survived either.
-            assert not await store._column_exists("thought", "archived_at")
+            assert not await store._migrator._column_exists("thought", "archived_at")
 
             # No migration change became durable: whatever rollback-journal
             # I/O the failed COMMIT triggered underneath (a rollback journal
@@ -1365,7 +1741,7 @@ async def test_atomic_step_busy_commit_rolls_back_and_stays_retryable(
 
             await store.ensure_schema()
             assert await _user_version(conn) == _HEAD_VERSION
-            assert await store._column_exists("thought", "archived_at")
+            assert await store._migrator._column_exists("thought", "archived_at")
             await _assert_legacy_rows_survive(store)
             await _assert_api_roundtrip(store)
         finally:
@@ -1402,8 +1778,8 @@ async def test_atomic_step_ddl_only_failure_rolls_back_earlier_indexes() -> None
         assert await _user_version(conn) == 13
         # The two indexes created before the conflicting one must have been
         # rolled back along with it — not left behind as partial progress.
-        assert not await store._index_exists("idx_edge_to_thought")
-        assert not await store._index_exists("idx_embedding_owner")
+        assert not await store._migrator._index_exists("idx_edge_to_thought")
+        assert not await store._migrator._index_exists("idx_embedding_owner")
 
         await conn.execute("DROP TABLE idx_thought_updated_cycle")
         await conn.commit()
@@ -1416,30 +1792,26 @@ async def test_atomic_step_ddl_only_failure_rolls_back_earlier_indexes() -> None
         await conn.close()
 
 
-async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() -> None:
-    """``v11 -> v12`` is the one step excluded from the outer transaction.
+async def test_fk_recreate_step_is_one_atomic_unit_and_converges() -> None:
+    """``v11 -> v12`` rolls back as a whole when its trailing edge-index repair fails.
 
-    Its own table-swap (edge/embedding/action recreation) is atomic on its own
-    via an internal ``SAVEPOINT`` — a failure *inside* that swap rolls all
-    three back together (covered by the FK atomicity suite in
-    ``test_referential_integrity.py``). What this test demonstrates instead is
-    the residual, honestly-documented gap: the step as a **whole** is not one
-    transaction, because it must toggle ``PRAGMA foreign_keys`` — a documented
-    no-op inside any open transaction — around the swap.
+    The step toggles ``PRAGMA foreign_keys`` around its table swap, a
+    documented no-op inside any open transaction, so enforcement is switched
+    off before the write transaction begins and back on after it ends. The
+    swap, the edge-index repair, the postcondition checks and the version
+    stamp all run inside that one transaction, so a failure anywhere in it
+    undoes the swaps too.
 
     The scenario: a database that already carries the FK on ``edge`` (as if an
     earlier attempt already completed that part) but is missing
     ``idx_edge_type_from`` (dropped independently) with a conflicting
     placeholder object occupying that name, while ``embedding`` and ``action``
     still lack their FK entirely. ``_migrate_core_v11_to_v12`` recreates
-    ``embedding`` and ``action`` (the savepoint-guarded swap succeeds and
-    commits), and only *then* — outside that swap, back in the outer method —
-    tries to repair the missing edge index and fails. The result is exactly
-    the shape the upgrade guide describes for this step: some of the
-    step's work (embedding and action's foreign keys) is durably applied,
-    ``user_version`` never advances past 11, and the failure is retryable —
-    removing the conflict and re-running converges to head with the
-    pre-existing rows intact.
+    ``embedding`` and ``action``, and only *then* tries to repair the missing
+    edge index and fails. The result: ``user_version`` stays at 11, neither
+    ``embedding`` nor ``action`` carries a FK, no transaction is left open,
+    enforcement is back on, and removing the conflict and re-running converges
+    to head with the pre-existing rows intact.
     """
     conn = await aiosqlite.connect(":memory:")
     conn.row_factory = aiosqlite.Row
@@ -1449,7 +1821,7 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
 
         # Simulate "edge already has its FK from an earlier attempt": recreate
         # edge with the FK by hand, matching _recreate_edge_with_fk's shape,
-        # but deliberately do NOT recreate its index — then occupy that name
+        # but deliberately do NOT recreate its index -- then occupy that name
         # with a non-index object, as a legacy/partial state would leave it.
         await conn.execute(
             "CREATE TABLE edge_new ("
@@ -1478,31 +1850,36 @@ async def test_fk_recreate_step_cannot_be_one_atomic_unit_but_still_converges() 
         await conn.commit()
 
         store = SqliteEngravaCore(conn)
-        assert await store._fk_present("edge", "from_thought_id")
-        assert not await store._fk_present("embedding", "owner_id")
-        assert not await store._fk_present("action", "source_thought_id")
+        assert await store._migrator._fk_present("edge", "from_thought_id")
+        assert not await store._migrator._fk_present("embedding", "owner_id")
+        assert not await store._migrator._fk_present("action", "source_thought_id")
 
         with pytest.raises(aiosqlite.OperationalError, match="idx_edge_type_from"):
             await store.ensure_schema()
 
-        # The step failed as a whole: the version never advanced past 11.
+        # The step failed as a whole: the version never advanced past 11...
         assert await _user_version(conn) == 11
-        # But part of its work is durably applied — the honestly-documented
-        # residual: embedding and action already carry their FK even though
-        # the step that was supposed to add them never "completed".
-        assert await store._fk_present("embedding", "owner_id")
-        assert await store._fk_present("action", "source_thought_id")
-        # Foreign-key enforcement itself was correctly restored despite the
-        # failure — the connection is not left with enforcement silently off.
+        # ...and none of its work survived: the swaps that ran before the failing
+        # index repair were rolled back with it, so a retry starts clean.
+        assert not await store._migrator._fk_present("embedding", "owner_id")
+        assert not await store._migrator._fk_present("action", "source_thought_id")
+        assert not await store._migrator._table_exists("embedding_new")
+        assert not await store._migrator._table_exists("action_new")
+        # No transaction is left open on the connection.
+        assert conn.in_transaction is False
+        # Foreign-key enforcement was restored despite the failure -- the
+        # connection is not left with enforcement silently off.
         fk_pragma = await (await conn.execute("PRAGMA foreign_keys")).fetchone()
         assert fk_pragma[0] == 1
 
-        # Remove the conflict and retry: convergent despite the partial state.
+        # Remove the conflict and retry: it converges from the clean state.
         await conn.execute("DROP TABLE idx_edge_type_from")
         await conn.commit()
         await store.ensure_schema()
 
         assert await _user_version(conn) == _HEAD_VERSION
+        assert await store._migrator._fk_present("embedding", "owner_id")
+        assert await store._migrator._fk_present("action", "source_thought_id")
         await _assert_legacy_rows_survive(store)
         await _assert_api_roundtrip(store)
     finally:
@@ -2031,23 +2408,23 @@ async def test_has_any_core_table_distinguishes_empty_tables_from_real_rows(
 
     Directly exercises the private helper ``ensure_schema`` uses to draw that
     line, independent of what ``schema_core.sql`` happens to contain: an
-    empty table — the shape a bootstrap interrupted partway through can
-    leave behind, since the bootstrap script is pure DDL and writes no rows —
-    must not read as populated, or a legitimate retry would be refused
-    alongside a genuine legacy database.
+    empty table (the shape a bootstrap interrupted partway through can leave
+    behind, since an older build's bootstrap wrote no rows) must not read as
+    populated, or a legitimate retry would be refused alongside a genuine
+    legacy database.
     """
     store = SqliteEngravaCore(fresh_db)
-    assert await store._has_any_core_table() is False
+    assert await store._migrator._has_any_core_table() is False
 
     await fresh_db.execute("CREATE TABLE thought (thought_id TEXT PRIMARY KEY)")
     await fresh_db.commit()
-    assert await store._has_any_core_table() is False, (
+    assert await store._migrator._has_any_core_table() is False, (
         "an empty table (e.g. left by an interrupted bootstrap) must not count as populated"
     )
 
     await fresh_db.execute("INSERT INTO thought (thought_id) VALUES ('legacy-1')")
     await fresh_db.commit()
-    assert await store._has_any_core_table() is True
+    assert await store._migrator._has_any_core_table() is True
 
 
 async def test_populated_sub_floor_database_under_a_different_case_still_refuses(
@@ -2071,7 +2448,7 @@ async def test_populated_sub_floor_database_under_a_different_case_still_refuses
     assert await _user_version(fresh_db) == 0
 
     store = SqliteEngravaCore(fresh_db)
-    assert await store._has_any_core_table() is True
+    assert await store._migrator._has_any_core_table() is True
 
     with pytest.raises(SchemaVersionError) as exc_info:
         await store.ensure_schema()

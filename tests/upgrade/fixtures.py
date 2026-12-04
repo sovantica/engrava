@@ -109,9 +109,7 @@ def install_package(
             unreleased working tree carries the *same* version number as
             the last published release until that pipeline actually runs.
             Without ``--force-reinstall``, pip treats that version match as
-            "nothing to do" -- confirmed via ``pip install`` printing
-            "engrava is already installed with the same version as the
-            provided wheel" -- and silently keeps the previously installed
+            "nothing to do" and silently keeps the previously installed
             (real PyPI) build instead of installing this one, which would
             make the upgrade path a no-op upgrade to itself.
 
@@ -157,11 +155,11 @@ def _populate_fixture_script(
         PRE_JOURNAL_STATE_PATH = r"{pre_journal_state_path}"
 
         async def main() -> None:
-            # Closed in a finally: for the same reason as the verifier. aiosqlite
-            # runs the connection on a non-daemon thread that stops only on
-            # close(), so a failure anywhere in the schema creation or the writes
-            # below would leave this process unable to exit — a hang at shutdown
-            # instead of the error that caused it.
+            # Closed in a finally: for the same reason as the verifier. An unclosed
+            # aiosqlite connection leaves its worker thread running, and a
+            # non-daemon worker keeps the process from exiting, so a failure
+            # anywhere in the schema creation or the writes below would hang at
+            # shutdown instead of showing the error that caused it.
             conn = await aiosqlite.connect(DB_PATH)
             try:
                 conn.row_factory = aiosqlite.Row
@@ -552,12 +550,12 @@ def _verify_upgraded_db_script(
                         )
 
         async def verify_data() -> None:
-            # aiosqlite runs its connection on a NON-daemon thread that only
-            # stops once close() sends it the stop sentinel. Anything raising
-            # between connect() and close() therefore leaves the interpreter
-            # unable to exit: the process hangs at shutdown instead of
-            # reporting the failure. The finally: block is what turns a broken
-            # assertion in here back into a fast, readable error.
+            # An unclosed aiosqlite connection leaves its worker thread running,
+            # and a non-daemon worker keeps the interpreter from exiting.
+            # Anything raising between connect() and close() would then hang
+            # at shutdown instead of reporting the failure. The finally: block
+            # turns a broken assertion in here back into a fast, readable
+            # error.
             conn = await aiosqlite.connect(DB_PATH)
             try:
                 conn.row_factory = aiosqlite.Row
@@ -693,7 +691,7 @@ def verify_upgraded_db(
 ) -> None:
     """Verify upgraded DB behavior using the installed target package.
 
-    Checks the post-upgrade counts/FTS/CLI behaviour the same as before, and
+    Checks the post-upgrade counts, FTS and CLI behaviour, and
     also diffs the migration's own effect against ``pre_snapshot_path`` /
     ``pre_journal_state_path`` (captured by :func:`populate_fixture_db`
     while still on the FROM release): every pre-upgrade thought, edge,

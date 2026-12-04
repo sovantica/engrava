@@ -305,7 +305,7 @@ def _assert_document_has_no_html_comment_marker(lines: list[str]) -> None:
     comments at all. A plain substring check over the whole document leaves
     no placement gap, because it asks nothing about where or how a comment
     is written. The real
-    ``docs/api-reference.md`` has zero ``<!--`` today, so this costs it
+    ``docs/api-reference.md`` has zero ``<!--``, so this costs it
     nothing; if a comment is ever genuinely wanted, the resulting failure is
     the conversation to have, not a defect in this check.
     """
@@ -1056,10 +1056,10 @@ def test_gate_rejects_a_separator_line_with_a_colon_but_no_dash(
     colon anywhere other than an edge, must be rejected as a separator.
 
     ``| : | --:-- | - |`` is exactly the shape a looser character-class
-    check (``^[\s:-]+$`` per cell, tried and reverted) would have wrongly
-    accepted: every character in it is one of "-", ":", or whitespace, so
-    that check alone cannot tell it apart from a real separator. The current
-    per-cell rule (``^:?-+:?$``: one or more "-", optionally flanked by a
+    check (``^[\s:-]+$`` per cell) would wrongly accept: every character in it
+    is one of "-", ":", or whitespace, so that check alone cannot tell it apart
+    from a real separator. The current per-cell rule (``^:?-+:?$``: one or more
+    "-", optionally flanked by a
     single leading and/or trailing ":") rejects both ":" (no dash at all)
     and "--:--" (colon not at an edge), so this line must never be silently
     treated as the separator position.
@@ -1649,10 +1649,9 @@ def test_gate_ignores_a_header_line_outside_the_exceptions_section(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A header-shaped line existing only under the wrong heading is not
-    found at all — the search never looks outside the ``## Exceptions``
-    section — so this now shares the "no header in the section" failure
-    with a truly absent header, which is the correct, simpler outcome now
-    that the search is scoped rather than global.
+    found at all -- the search never looks outside the ``## Exceptions``
+    section -- so this shares the "no header in the section" failure
+    with a truly absent header: the search is scoped, not global.
     """
     decoy = _write_decoy(
         tmp_path,

@@ -98,22 +98,10 @@ _ClauseKey = tuple[str, str]
 # a live failure -- see ``test_every_unparseable_clause_is_on_a_reasoned_allowlist``.
 _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
     (
-        "docs/architecture.md",
-        (
-            "`search_hybrid()` `include_reflections` (default `True`) and `reflection_boost` "
-            "(default `None` → uses config)"
-        ),
-    ): (
-        "value tokens: `include_reflections`, `True`, `None` -- `include_reflections` is a "
-        "`search_hybrid()` keyword, not a tracked field, and `reflection_boost`'s own value "
-        "here is the per-call default `None`, not the field's shipped default -- "
-        "3 values against 1 field"
-    ),
-    (
         "docs/configuration.md",
         (
             "This is separate from > `graph_expansion_enabled` (default `true`), which "
-            "controls candidate-pool > widening over `CONSOLIDATED_FROM` edges — the "
+            "controls candidate-pool > widening over `CONSOLIDATED_FROM` edges: the "
             "*ranking* graph signal stays > off until you give `default_graph_weight` (or a "
             "per-call `graph_weight`) a > non-zero value."
         ),
@@ -140,8 +128,8 @@ _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
         "docs/data-lifecycle.md",
         (
             "- **A default for the whole store:** `ttl.default_ttl_seconds` in config applies "
-            "a default TTL to new thoughts that don't set their own (see [Configuration "
-            "→ ttl](configuration.md#ttl))."
+            "a default TTL to new thoughts that don't set their own (see [Configuration: "
+            "ttl](configuration.md#ttl))."
         ),
     ): (
         "names `ttl.default_ttl_seconds` while describing its effect in prose, with no "
@@ -151,7 +139,7 @@ _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
         "docs/dreaming.md",
         (
             "- `min_cluster_size` / `max_cluster_size` (defaults `3` / `200`) reject clusters "
-            "that are too small or too broad — but not symmetrically: `max_cluster_size` "
+            "that are too small or too broad, but not symmetrically: `max_cluster_size` "
             "is applied once, to the **raw** cluster, before eligibility filtering"
         ),
     ): (
@@ -222,8 +210,8 @@ _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
             "default `0.3` is), the fallback also widens its own row window by "
             "`search.collapse_pool_factor` beyond `top_k`, the same bounded headroom "
             "collapse and the cap already get from the FTS/vector arms' `fts_top_k` / "
-            "`vector_top_k` pools — each is a **minimum** per-arm pool, raised to `top_k` "
-            "when smaller, before that widening — so backfill has distinct candidates to "
+            "`vector_top_k` pools (each is a **minimum** per-arm pool, raised to `top_k` "
+            "when smaller, before that widening), so backfill has distinct candidates to "
             "draw from"
         ),
     ): (
@@ -276,7 +264,7 @@ _UNPARSEABLE_ALLOWLIST: dict[_ClauseKey, str] = {
         "docs/upgrade.md",
         (
             "**Your `cluster_quality_cohesion_threshold` was tuned against a different "
-            "function, on every provider — check which direction before assuming a "
+            "function, on every provider: check which direction before assuming a "
             "regression, even on `SentenceTransformerProvider`.** The default (`0.40`) was "
             "calibrated on `SentenceTransformerProvider` output"
         ),
@@ -354,7 +342,7 @@ def test_no_documented_default_names_a_nonexistent_field() -> None:
     ]
 
 
-def test_original_five_fields_remain_covered() -> None:
+def test_the_hand_picked_five_fields_are_covered() -> None:
     """The derived scan must resolve a default for each of the five ``_ORIGINAL_FIVE`` fields."""
     reached = {(r.claim.cls.__name__, r.claim.field) for r in _RESULT.resolved}
     missing = _ORIGINAL_FIVE - reached
@@ -458,7 +446,7 @@ def test_min_and_max_cluster_size_defaults_match_docs() -> None:
     )
 
 
-def test_scan_reach_is_wider_than_the_old_five_field_registry() -> None:
+def test_scan_reach_is_wider_than_the_five_hand_picked_fields() -> None:
     """Sanity floor: the derived scan checks far more than the five ``_ORIGINAL_FIVE`` entries.
 
     Not an exact count — the docs will keep changing wording — just a floor,
@@ -466,7 +454,7 @@ def test_scan_reach_is_wider_than_the_old_five_field_registry() -> None:
     """
     assert len(_RESULT.resolved) >= 40, (
         f"only {len(_RESULT.resolved)} documented defaults resolved; expected the derived "
-        f"scan to reach well beyond the old hand-kept registry of 5"
+        f"scan to reach well beyond the five ``_ORIGINAL_FIVE`` entries"
     )
 
 

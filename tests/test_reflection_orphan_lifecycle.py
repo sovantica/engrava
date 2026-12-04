@@ -34,7 +34,8 @@ from engrava.domain.enums import (
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.extensions.dreaming import DreamingExtension
-from engrava.infrastructure.sqlite import engrava_core
+from engrava.infrastructure.sqlite.core import lifecycle as lifecycle_module
+from tests._token_support import spy_on
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -255,19 +256,44 @@ class TestOrphanRetire:
     async def test_hard_deleted_sources_retires_dreaming_reflection(
         self, store: SqliteEngravaCore
     ) -> None:
-        """Hard-deleting every source cascades its edges away; the sweep retires it.
+        """The first hard delete of a source retires the REFLECTION; the sweep has nothing left.
 
-        Reproduces the defect directly: deleting a source thought removes its
-        ``CONSOLIDATED_FROM`` edge with it (cascade), so the sweep's old
-        ``if not source_statuses: continue`` guard left a REFLECTION like this
-        ``ACTIVE`` forever. The fix treats a dreaming-sourced REFLECTION with
-        no remaining edges as fully orphaned, the same as one whose sources
-        are all non-ACTIVE.
+        Deleting a source thought removes its ``CONSOLIDATED_FROM`` edge with it
+        (cascade), so a sweep that only looked at live sources would leave a
+        REFLECTION like this ``ACTIVE`` forever. A hard delete retires the
+        REFLECTIONs the thought fed in the same unit, so the REFLECTION is
+        ``ARCHIVED`` after the first delete, while the second source is still
+        live, and the sweep that follows retires nothing.
         """
         rid, sources = await _seed_reflection(store)
-        for sid in sources:
-            await store.delete_thought(sid)
+        await store.delete_thought(sources[0])
+        assert await _raw_lifecycle(store, rid) == "ARCHIVED"
+        await store.delete_thought(sources[1])
         # The cascade really did remove both edges -- not a vacuous orphan.
+        assert await store.consolidated_source_statuses(rid) == []
+
+        retired = await store.retire_orphan_reflections()
+
+        assert retired == 0
+        assert await _raw_lifecycle(store, rid) == "ARCHIVED"
+
+    async def test_legacy_hard_deleted_sources_are_retired_by_the_sweep(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        """A REFLECTION whose sources were hard-deleted before the delete retired it is swept.
+
+        Seeds the state an older release left behind: every source row and every
+        ``CONSOLIDATED_FROM`` edge removed with plain SQL, the dreaming-created
+        REFLECTION still ``ACTIVE``. A dreaming-sourced REFLECTION with no
+        remaining edges is fully orphaned, the same as one whose sources are all
+        non-ACTIVE, and the sweep retires it.
+        """
+        rid, sources = await _seed_reflection(store)
+        await store._db.execute("DELETE FROM edge WHERE from_thought_id = ?", (rid,))
+        for sid in sources:
+            await store._db.execute("DELETE FROM thought WHERE thought_id = ?", (sid,))
+        await store._db.commit()
+        assert await _raw_lifecycle(store, rid) == "ACTIVE"
         assert await store.consolidated_source_statuses(rid) == []
 
         retired = await store.retire_orphan_reflections()
@@ -332,8 +358,8 @@ class TestPartialArchivedKept:
         so ``source_type`` is not ``DREAMING``) with zero source edges. The
         deleted-sources rule only fires for a dreaming-created REFLECTION --
         see ``test_dreaming_sourced_zero_edges_is_retired`` above for that
-        case -- so this one is left alone, exactly as a zero-edge
-        all-non-ACTIVE rule firing over an empty set always has been.
+        case -- so this one is left alone: the all-non-ACTIVE rule does not
+        fire over an empty set.
         """
         reflection = ThoughtRecord(
             thought_id="orphan-noedge",
@@ -531,13 +557,13 @@ class TestSweepCoversAllActiveReflections:
           later page -> must transition ACTIVE -> ARCHIVED.
 
         With ``candidates_limit=1`` and a single-row sweep page, ``r-fresh``
-        alone would fill the first page; the sweep continues to the next page
+        alone would fill the first page; the sweep goes on to the next page
         and retires ``r-orphan``.
         """
         # Force single-row pagination so two REFLECTIONs span two pages. The
         # sweep is store-owned (retire_orphan_reflections), so the page-size
-        # constant lives on the core module.
-        monkeypatch.setattr(engrava_core, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
+        # constant lives in the lifecycle module.
+        monkeypatch.setattr(lifecycle_module, "_ORPHAN_SWEEP_PAGE_SIZE", 1)
 
         # Most-recently-updated REFLECTION with a live source (first DESC page).
         await store.create_thought(_reflection_record("r-fresh", updated_cycle=10))
@@ -562,9 +588,23 @@ class TestSweepCoversAllActiveReflections:
                 ),
             )
         )
+        list_calls = spy_on(store, "list_thoughts")
         result = await ext.run_consolidation(store, current_cycle=11)
 
         # Raw read-back: the orphan retired, the one with a live source stayed.
         assert result.orphans_retired == 1
         assert await _raw_lifecycle(store, "r-orphan") == "ARCHIVED"
         assert await _raw_lifecycle(store, "r-fresh") == "ACTIVE"
+
+        # The patch reached the sweep: its REFLECTION listing read one-row pages,
+        # and read past the first. With the real page size every read starts at
+        # offset 0 and asks for 500 rows, so a patch that missed its target
+        # turns this red.
+        sweep_reads = [
+            (kwargs["limit"], kwargs["offset"])
+            for _, kwargs in list_calls
+            if kwargs.get("thought_type") == ThoughtType.REFLECTION.value
+            and kwargs.get("lifecycle_status") == LifecycleStatus.ACTIVE.value
+        ]
+        assert {limit for limit, _ in sweep_reads} == {1}
+        assert any(offset > 0 for _, offset in sweep_reads)

@@ -44,7 +44,7 @@ python -m engrava.benchmarks.synthetic --with-reproducibility
 | `--avg-turns` | `70` | Target turns per generated conversation; used only with `--regenerate`. |
 | `--density` | `0.4` | Generated distraction density; used only with `--regenerate`. |
 | `--scenarios` | all | Comma-separated known scenario names included in the reproducibility snapshot. Does not alter binding measurements. |
-| `--top-k` | `5` | Retrieval K used by recall@K in the reproducibility snapshot and binding measurements that consume it. |
+| `--top-k` | `5` | Retrieval K used by recall@K in the reproducibility snapshot and binding measurements that consume it. A positive integer; `0` and negative values are a usage error. |
 | `--output-format` | `text` | `text` or structured `json`. |
 | `--output-path` | stdout | Used only with `--output-format json`; text output still goes to stdout. |
 
@@ -88,14 +88,14 @@ release heading. Both measurements used:
 The Engrava revision differs by column: the v0.5.0 column used v0.5.0
 revision `88b535b`, and the v0.6.0 column now reports the candidate at
 `2918e38`. The 2026-07-23 run had
-measured a **provisional** candidate at `1033a2e`, twenty `src/` commits earlier —
-including two in the dreaming path the binding measurements exercise — so those
+measured a **provisional** candidate at `1033a2e`, twenty `src/` commits earlier
+(including two in the dreaming path the binding measurements exercise), so those
 numbers were superseded before the tag rather than wrong when taken.
 
 **All four binding values are unchanged between the two candidate revisions.**
 That is the substantive result of the re-measurement: those twenty commits moved
-none of them. It is not a performance comparison — wall times across separate
-runs are not comparable — and the byte-identity claim recorded for the earlier
+none of them. It is not a performance comparison (wall times across separate
+runs are not comparable), and the byte-identity claim recorded for the earlier
 pair is not restated here, because the reports were not compared byte for byte
 this time.
 
@@ -110,6 +110,14 @@ this time.
 
 All binding measurements pass. These values come from the curated subsets, not
 from the frozen 50-question distribution below.
+
+The release smoke gate (`scripts/check_smoke_gate.py`) prints, for each binding
+measurement, the benchmark's own threshold and verdict next to the gate's
+committed floor and verdict, and the slack: how many more questions could go
+wrong before the gate's floor fails. A row with no slack left is marked `WARN`,
+and a warning never changes the exit code. Synthesis coverage carries it on
+every run: its 30 questions sit on the floor (24 of 30 is `0.800`), as in every
+release above.
 
 ### Frozen snapshot results
 
@@ -177,7 +185,7 @@ python -m engrava.benchmarks.longmemeval --eval-mode=cosine --dreaming
 | `--eval-mode` | `substring` | CLI evaluator: `substring` or `cosine`. `llm` is Python-only. |
 | `--subset` | all types | Exact `question_type` filter, for example `single-session-recall`. |
 | `--limit` | no cap | Evaluate only the first N questions after the subset filter. |
-| `--top-k` | `5` | Retrieval K passed to `search_hybrid()`. |
+| `--top-k` | `5` | Retrieval K passed to `search_hybrid()`. A positive integer; `0` and negative values are a usage error. |
 | `--dreaming` / `--no-dreaming` | off | Run, or explicitly suppress, one consolidation cycle per question. |
 | `--hygiene` / `--no-hygiene` | off | Run, or suppress, one conservative archive-only Memory Hygiene pass per question after ingest/Dreaming. |
 | `--hygiene-eviction-threshold` | `0.20` | Hygiene eviction-score cutoff; consulted only with `--hygiene`. Lower values forget less. |

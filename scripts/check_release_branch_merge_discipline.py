@@ -32,8 +32,7 @@ Usage::
     python scripts/check_release_branch_merge_discipline.py --branch release/v0.7.0
 
 ``--branch`` defaults to the current branch (``git rev-parse --abbrev-ref
-HEAD``) and ``--base`` defaults to ``origin/dev``, matching how this flow's
-release branches are always cut and always merged.
+HEAD``) and ``--base`` defaults to ``origin/dev``.
 
 Exit codes:
 * ``0`` -- no merge commit exists between ``base`` and ``branch``.
@@ -77,7 +76,7 @@ class MergeCommit:
 
     @property
     def short_sha(self) -> str:
-        """The first 12 characters of :attr:`sha`, git's own default abbreviation length."""
+        """The first 12 characters of :attr:`sha`."""
         return self.sha[:12]
 
 

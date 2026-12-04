@@ -67,7 +67,7 @@
     [
       "@semantic-release/exec",
       {
-        "prepareCmd": "bash scripts/verify_release_artifacts.sh ${nextRelease.version}"
+        "prepareCmd": "python scripts/check_publish_denylist.py --run -- bash scripts/verify_release_artifacts.sh ${nextRelease.version}"
       }
     ],
     [

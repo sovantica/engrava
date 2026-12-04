@@ -56,7 +56,7 @@ A PASS proves a tag exists, not that this version reached PyPI.
 
 Usage::
 
-    python scripts/check_release_target_was_published.py
+    python scripts/check_release_target_tag_is_reachable.py
 
 Exit codes:
 * ``0`` -- the declared target's tag resolves to a commit reachable from
@@ -96,7 +96,13 @@ RELEASE_TARGET_FILENAME = "release-target.json"
 # the call site uses 'match()' or 'fullmatch()'. The call site below uses
 # 'fullmatch()', which requires the pattern to consume the whole string;
 # 'match()' only requires a match starting at position 0.
-_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]*)"
+#
+# Each component is at most 18 digits, as in the other release scripts that
+# parse a version (tests/test_version_parsers_agree.py runs one table of inputs
+# through all four). This script never calls int() on a component, but a
+# release version with more digits than that does not exist, and the four
+# scripts accept and reject the same strings.
+_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]{0,17})"
 VERSION_RE = re.compile(
     rf"^({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\Z"
 )
@@ -481,7 +487,7 @@ def run_gate() -> tuple[bool, list[str]]:
 def main(argv: Sequence[str] | None = None) -> int:
     """Drive the F2 check."""
     parser = argparse.ArgumentParser(
-        prog="check_release_target_was_published.py",
+        prog="check_release_target_tag_is_reachable.py",
         description=(
             "Fails when release-target.json is missing, or declares a "
             "version whose tag does not resolve to a commit reachable from "

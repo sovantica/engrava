@@ -33,12 +33,24 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING
 
+import pytest
 from click.testing import CliRunner
 
 from engrava.cli.main import cli
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _no_configuration_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the caller's ``ENGRAVA_DB`` and ``ENGRAVA_CONFIG`` out of every command run here.
+
+    ``ENGRAVA_DB`` beats the ``database.path`` of a ``--config``, so a caller's value would send a
+    configured command to another file. The tests that need either variable set it themselves.
+    """
+    monkeypatch.delenv("ENGRAVA_DB", raising=False)
+    monkeypatch.delenv("ENGRAVA_CONFIG", raising=False)
 
 
 def _journal_entry_count(db_path: Path) -> int:
@@ -157,3 +169,102 @@ class TestConfiguredJournalingReachesTheStore:
         result = runner.invoke(cli, ["--db", str(db), "remember", "an unjournaled thought"])
         assert result.exit_code == 0, result.output
         assert _journal_entry_count(db) == 0
+
+
+def _thought_count(db_path: Path) -> int:
+    conn = sqlite3.connect(db_path)
+    try:
+        (count,) = conn.execute("SELECT COUNT(*) FROM thought").fetchone()
+    finally:
+        conn.close()
+    return int(count)
+
+
+def _write_config(path: Path, db: Path, *, journal: bool = False) -> Path:
+    path.write_text(
+        f"database:\n  path: {db}\n" + ("journal:\n  enabled: true\n" if journal else ""),
+        encoding="utf-8",
+    )
+    return path
+
+
+class TestTheEnvironmentChoosesTheDatabaseAndTheConfig:
+    """``ENGRAVA_DB`` and ``ENGRAVA_CONFIG`` decide what a command opens, below the flags."""
+
+    def _isolate(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Run in an empty directory with neither variable set, so nothing else can be picked up."""
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.delenv("ENGRAVA_DB", raising=False)
+        monkeypatch.delenv("ENGRAVA_CONFIG", raising=False)
+        return cwd
+
+    def test_engrava_db_names_the_database_when_no_flag_is_given(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cwd = self._isolate(tmp_path, monkeypatch)
+        db = tmp_path / "from-env.db"
+        monkeypatch.setenv("ENGRAVA_DB", str(db))
+
+        result = CliRunner().invoke(cli, ["remember", "a thought"])
+
+        assert result.exit_code == 0, result.output
+        assert _thought_count(db) == 1
+        assert not (cwd / "engrava.db").exists()
+
+    def test_the_db_flag_beats_engrava_db(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._isolate(tmp_path, monkeypatch)
+        flag_db, env_db = tmp_path / "flag.db", tmp_path / "env.db"
+        monkeypatch.setenv("ENGRAVA_DB", str(env_db))
+
+        result = CliRunner().invoke(cli, ["--db", str(flag_db), "remember", "a thought"])
+
+        assert result.exit_code == 0, result.output
+        assert _thought_count(flag_db) == 1
+        assert not env_db.exists()
+
+    def test_engrava_db_beats_the_database_path_of_the_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._isolate(tmp_path, monkeypatch)
+        env_db, config_db = tmp_path / "env.db", tmp_path / "config.db"
+        config = _write_config(tmp_path / "engrava.yaml", config_db)
+        monkeypatch.setenv("ENGRAVA_DB", str(env_db))
+
+        result = CliRunner().invoke(cli, ["--config", str(config), "remember", "a thought"])
+
+        assert result.exit_code == 0, result.output
+        assert _thought_count(env_db) == 1
+        assert not config_db.exists()
+
+    def test_engrava_config_is_loaded_when_no_config_flag_is_given(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._isolate(tmp_path, monkeypatch)
+        db = tmp_path / "configured.db"
+        monkeypatch.setenv(
+            "ENGRAVA_CONFIG", str(_write_config(tmp_path / "env.yaml", db, journal=True))
+        )
+
+        result = CliRunner().invoke(cli, ["remember", "a thought"])
+
+        assert result.exit_code == 0, result.output
+        assert _thought_count(db) == 1  # the file's database.path was used...
+        assert _journal_entry_count(db) > 0  # ...and the file's journal section applied
+
+    def test_the_config_flag_beats_engrava_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._isolate(tmp_path, monkeypatch)
+        flag_db, env_db = tmp_path / "flag.db", tmp_path / "env.db"
+        flag_config = _write_config(tmp_path / "flag.yaml", flag_db)
+        monkeypatch.setenv("ENGRAVA_CONFIG", str(_write_config(tmp_path / "env.yaml", env_db)))
+
+        result = CliRunner().invoke(cli, ["--config", str(flag_config), "remember", "a thought"])
+
+        assert result.exit_code == 0, result.output
+        assert _thought_count(flag_db) == 1
+        assert not env_db.exists()

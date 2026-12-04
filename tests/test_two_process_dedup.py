@@ -40,11 +40,11 @@ gives it two outcomes:
 
 **Why a timeout there is not, by itself, a pass/fail signal — and what is.**
 A ``BrokenBarrierError`` on *every* worker is the *expected*, correct signature
-of a serialised race: the write lock makes it structurally impossible for two
-workers to ever be inside the probe at once, so full attendance can never
-happen there, timeout or not. That means the probe barrier's own outcome
-cannot tell a correctly-serialised race apart from a race that never actually
-happened — which is the false green to guard against: if the OS scheduler
+of a serialised race: the write lock lets only one worker be inside the probe's
+transaction at a time, so full attendance is not expected there, timeout or
+not. That means the probe barrier's own outcome cannot tell a
+correctly-serialised race apart from a race that never actually
+happened -- which is the false green to guard against: if the OS scheduler
 fails to run the ten worker processes anywhere near simultaneously (a starved
 host), the workers that arrive late reach the probe after earlier ones have
 already broken the barrier and inserted, so the run can converge on one row
@@ -131,8 +131,7 @@ _PROBE_SYNC_TIMEOUT_SECONDS = 2.0
 #: ``_PROBE_SYNC_TIMEOUT_SECONDS`` so that satisfying it implies the probe
 #: barrier's window had a genuine chance to gather the workers, and generous
 #: relative to plain OS-scheduling jitter for waking ten already-forked,
-#: already-connected processes (which is sub-millisecond in practice on this
-#: host). A run whose spread exceeds this fails outright rather than silently
+#: already-connected processes. A run whose spread exceeds this fails outright rather than silently
 #: reporting a row count that a staggered, non-racing run happened to produce.
 _FAIR_RELEASE_SPREAD_MAX_SECONDS = 1.0
 
@@ -178,8 +177,10 @@ class _RacingStore(SqliteEngravaCore):
         super().__init__(connection)
         self._probe_barrier = probe_barrier
 
-    async def _get_thought_by_content_hash(self, content_hash: str) -> CoreThoughtRecord | None:
-        result = await super()._get_thought_by_content_hash(content_hash)
+    async def _get_thought_by_content_hash(
+        self, content_hash: str, *, scope: str | None
+    ) -> CoreThoughtRecord | None:
+        result = await super()._get_thought_by_content_hash(content_hash, scope=scope)
         loop = asyncio.get_running_loop()
         with contextlib.suppress(threading.BrokenBarrierError):
             await loop.run_in_executor(

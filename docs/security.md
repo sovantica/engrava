@@ -57,8 +57,8 @@ and permission details.
 ## Embedding providers and data egress
 
 Embedding generation sends the input text to the configured provider. That can
-include newly stored thought content, re-embedded content, and search queries.
-Vectors generated for stored or re-embedded content are persisted locally and
+include newly stored thought content, re-embedded content, and search queries,
+which are sent whatever `auto_embed` says. Vectors generated for stored or re-embedded content are persisted locally and
 are sensitive derived data; they should receive the same storage protection as
 the source text. A vector generated for a search query is used transiently for
 that query and is not inserted into the `embedding` table.
@@ -71,7 +71,7 @@ Provider boundaries are:
 | `openai-compatible` | Sends text to the configured HTTP API; the default endpoint is OpenAI. |
 | `huggingface` | Sends text to the Hugging Face Inference API. |
 | `ollama` | Sends text to the configured Ollama endpoint; the default is loopback, but `base_url` can point elsewhere. |
-| `callback` | Wraps a caller-supplied synchronous function, run on a worker thread. The data path is whatever that function does — local computation, a remote call, or anything else the callback contains — and is not something engrava constrains or can describe generically. |
+| `callback` | Wraps a caller-supplied synchronous function, run on a worker thread. The data path is whatever that function does (local computation, a remote call, or anything else the callback contains) and is not something engrava constrains or can describe generically. |
 
 Before enabling a remotely addressed provider:
 
@@ -141,6 +141,11 @@ Use the extension boundary deliberately:
 - review new hook behavior and every pending migration before deployment;
 - back up the database before applying core or extension migrations.
 
+Engrava's own releases are published from GitHub Actions by trusted publishing
+(OIDC, no stored token), after the release gates, and the files uploaded to PyPI
+are the ones the gates verified. Each file carries a PyPI attestation that names
+the repository, the release workflow and the `pypi` environment.
+
 Discovery boundaries differ between the library and CLI:
 
 - `SqliteEngravaCore` does not scan entry points by itself. Library discovery
@@ -182,16 +187,16 @@ longer being modified.
 A logical snapshot excludes the audit journal. A fresh restore target therefore
 starts with an empty journal, and `restore --clear` empties an existing target's
 journal along with the data it wipes. A restore without `--clear` merges into
-the target — and if that target's journal is non-empty, it refuses any record
+the target, and if that target's journal is non-empty, it refuses any record
 that collides with an existing row (primary key or `UNIQUE` constraint) and
 rolls the whole restore back, rather than silently replacing it. This gate
 never applies to an empty journal, the ordinary case, since journaling is
-opt-in. `--orphan-journal-entries` allows the merge anyway and restores the
-prior behaviour, where it can orphan journal entries even when no incoming ID
-collides with what the journal already describes: a duplicate
+opt-in. `--orphan-journal-entries` allows the merge anyway, and it can
+orphan journal entries even when no incoming ID collides with what the journal
+already describes: a duplicate
 `(from_thought_id, to_thought_id, edge_type)` triple replaces an existing
 edge, and replacing a thought cascades to that thought's own edges,
-embeddings, and actions — neither needs its own ID to collide. The journal
+embeddings, and actions: neither needs its own ID to collide. The journal
 entries describing the earlier row stay behind; `verify` still reports the
 chain as **valid** even though it no longer matches what is stored. A physical
 backup preserves the journal but is tied to the database file and must be
@@ -204,10 +209,10 @@ The optional journal is a keyless SHA-256 hash chain stored in the same SQLite
 file as the records it describes. It can detect accidental corruption and an
 edit to a retained entry, or to the linkage between retained entries, that
 does not recompute the chain from that point forward. It cannot detect the
-deletion of a self-consistent suffix — including every entry — since nothing
+deletion of a self-consistent suffix (including every entry) since nothing
 in the store proves how long the chain should be; that requires an externally
 captured high-water mark (see
-[Audit Trail → verifying integrity](audit-trail.md#verifying-integrity)). It is not a
+[Audit Trail: verifying integrity](audit-trail.md#verifying-integrity)). It is not a
 signature, an HMAC, or cryptographic non-repudiation.
 
 An actor who can rewrite the database can alter journal entries and recompute
@@ -216,33 +221,31 @@ the whole database: thought and edge mutations plus action status transitions;
 embeddings, action creation, and read-derived access telemetry are outside the
 chain.
 
-Within the entries it does cover, the chain binds **ordering and content**
-(`sequence_number`, `parent_hash`, `mutation_type`, `target_id`, `delta`) but
-**not timestamps**: neither `created_at` nor `entry_id` is in the hash preimage.
-Rewriting every `created_at` produces a fully backdated trail that still
-verifies. Moving a timestamp across a `get_entries(since=...)` lower bound also
-changes that window in either direction — downward removes an entry from an audit
-window, upward inserts one into it — so a time-bounded audit query cannot
-compensate: it reads the same unprotected column. Treat journal timestamps as
-informative and anchor any time-bounded claim on a `(sequence_number,
-entry_hash)` pair captured externally.
+Within the entries it does cover, the chain binds **ordering and content**. An entry written by 0.8.0 or later
+(hash format 2) is bound in every column but the hash itself: `sequence_number`, `parent_hash`, `mutation_type`, `target_id`,
+the stored `delta` text, and also `entry_id` and `created_at`. The preimage is a compact JSON array of a
+format tag, the version and those columns, so it encodes where each field ends: no text can move across a
+field boundary, an absent `target_id` differs from an empty one, and rewriting the stored `delta` to an
+equal JSON value (other whitespace, key order or escaping) fails verification. This holds for every entry,
+including one written through `JournalWriter.append()` directly.
 
-The preimage joins those five fields with `|` and no escaping, writing an absent
-field as the empty string. Their separation therefore rests on what the fields
-themselves can hold — a decimal `sequence_number`, one of seven fixed
-`mutation_type` literals, a SHA-256 hex `parent_hash`, and a `delta` that is
-always a JSON object dump whose quoting a caller-chosen `target_id` cannot
-imitate — rather than on the encoding. Those grammars hold **for the entries the
-store emits**; they are not enforced by `JournalWriter.append()`, which is
-exported, so a caller writing entries through it directly can produce two
-distinct entries with one preimage and one hash. That takes in-process code
-execution against your own store, which this threat model already treats as past
-the boundary — but read the binding as a property of the store's field grammars,
-not as one the format guarantees. Verification also re-serialises the stored `delta`
-before hashing it, so the chain binds that delta's decoded **value** and not its
-stored bytes: a rewrite of the blob's key order, whitespace, or escaping that
-preserves the value verifies clean. See
-[Audit Trail → security model](audit-trail.md#security-model--guarantees).
+An entry written before 0.8.0 (hash format 1) keeps the hash it was written with, and verification still
+accepts it and counts it in `legacy_entries`. Its limits are measured: its preimage joins five fields with
+`|` and no escaping, so a file edit can move text across a field boundary of an entry the store wrote (the
+store accepts a `thought_id` that contains `|`); neither `created_at` nor `entry_id` is in it, so rewriting
+every `created_at` of such a journal produces a fully backdated trail that still verifies; and it binds the
+**decoded value** of the `delta`, not its stored bytes, so a rewrite of the blob's key order, whitespace, or
+escaping that preserves the value verifies clean. A walk that reports `valid=True` with `legacy_entries`
+above `0` holds that prefix to these limits.
+
+`get_entries(since=...)` filters on the stored timestamps and checks no hash: moving a timestamp across the
+lower bound changes that window in either direction, downward removing an entry from an audit window, upward
+inserting one into it. A full verification detects the edit on a format-2 entry and not on a format-1 entry,
+so verify first, and anchor any time-bounded claim about a journal that holds format-1 entries on a
+`(sequence_number, entry_hash)` pair captured externally. A journal row that cannot be read (a damaged text
+column, a `delta` that is not JSON) fails the verification at that row, and `get_entries` raises
+`CorruptRecordError` for it. See
+[Audit Trail: security model](audit-trail.md#security-model--guarantees).
 
 For a stronger control:
 
@@ -275,7 +278,7 @@ replicas or exports, and the retention policy of any remote provider that
 received the text. Deleting a non-tail journal entry breaks the retained
 chain's linkage and requires an explicit re-baseline if journal verification
 is retained; deleting a self-consistent suffix, including every entry, does
-not make local verification fail on its own — see [Audit journal threat
+not make local verification fail on its own: see [Audit journal threat
 model](#audit-journal-threat-model) above.
 
 **`delete_thought` issues its own deletes for the thought's `edge`, `embedding`, and

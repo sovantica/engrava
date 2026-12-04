@@ -82,8 +82,52 @@ class DreamingSignalProtocol(Protocol):
 
 
 @dataclass(frozen=True)
+class PartitionOutcome:
+    """What one scope partition contributed to a dreaming consolidation run.
+
+    A run works one scope partition at a time, so the values that depend on
+    the candidate pool (the redistributed signal weights, the P1 budget) differ
+    from one partition to the next. ``ConsolidationResult.partitions`` holds one
+    outcome per partition that ran.
+
+    Attributes:
+        scope: The partition's scope name, or ``None`` for the default scope.
+        candidates_evaluated: Number of thoughts assessed in this partition.
+        promoted_ids: Thought IDs promoted in this partition.
+        promotion_capped: Whether promotion in this partition stopped at the
+            P1 promotion budget.
+        p1_fraction_after: Fraction at P1 after the run's promotions, over
+            the partition's unexpired thoughts counted before them
+            (REFLECTIONs the run creates are not counted).
+        active_signal_weights: Effective per-signal weights over this
+            partition's candidates, after inactive signal redistribution.
+        flat_signals: Sorted names of configured signals that were inactive
+            in this partition.
+
+    Examples:
+        >>> PartitionOutcome(scope="team", candidates_evaluated=3).scope
+        'team'
+
+    """
+
+    scope: str | None
+    candidates_evaluated: int
+    promoted_ids: list[str] = field(default_factory=list)
+    promotion_capped: bool = False
+    p1_fraction_after: float = 0.0
+    active_signal_weights: dict[str, float] = field(default_factory=dict)
+    flat_signals: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class ConsolidationResult:
     """Result of a dreaming consolidation run.
+
+    A run works one scope partition at a time (see ``partitions``). The counts
+    are sums over the partitions that ran, ``promoted_ids`` concatenates their
+    promotions in partition order (the default scope first, then the others by
+    name), and ``scores`` is the union of their scores. A store that uses only
+    the default scope is one partition, and its result is the partition's.
 
     Attributes:
         candidates_evaluated: Total number of thoughts assessed.
@@ -94,12 +138,21 @@ class ConsolidationResult:
         edges_created: Number of edges created during this run.
         reflections_created: Number of reflection thoughts created from
             clusters during this run.
-        promotion_capped: Whether promotion stopped at the P1 fraction cap.
-        p1_fraction_after: Fraction of the corpus at P1 after this run.
+        promotion_capped: Whether promotion stopped at the P1 promotion budget in
+            any partition.
+        p1_fraction_after: Fraction at P1 after this run's promotions, over
+            the store's unexpired thoughts counted when the run began
+            (REFLECTIONs the run creates are not counted).
         orphans_retired: Number of orphaned reflections retired this run.
         active_signal_weights: Effective per-signal weights after inactive
-            signal redistribution.
+            signal redistribution. The partition's own when exactly one
+            partition ran; empty when several ran, because each partition has
+            its own (see ``partitions``).
         flat_signals: Sorted names of configured signals that were inactive.
+            The partition's own when exactly one partition ran; empty when
+            several ran.
+        partitions: One outcome per scope partition that ran, in the order the
+            run took them. Empty for a run that found no candidate.
 
     Examples:
         >>> result = ConsolidationResult(
@@ -124,18 +177,31 @@ class ConsolidationResult:
     orphans_retired: int = 0
     active_signal_weights: dict[str, float] = field(default_factory=dict)
     flat_signals: list[str] = field(default_factory=list)
+    partitions: list[PartitionOutcome] = field(default_factory=list)
 
 
 #: Model identifier under which a reflection centroid embedding is stored.
 CENTROID_MODEL_NAME = "dreaming-centroid"
 
 
-def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
-    """Compute the L2-normalized mean of a cluster's member vectors.
+def _scaled_to_unit_length(vector: list[float]) -> list[float]:
+    """Return ``vector`` scaled to unit length, or unchanged when it is the zero vector."""
+    norm = math.sqrt(sum(x * x for x in vector))
+    if norm > 0.0:
+        return [x / norm for x in vector]
+    return vector
 
-    The centroid is the arithmetic mean of the member vectors, normalized to
-    unit length. When the mean is the zero vector, it is returned unchanged
-    rather than dividing by zero.
+
+def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
+    """Compute the L2-normalized mean of a cluster's unit-length member vectors.
+
+    Each member vector is first scaled to unit length (a zero member stays
+    zero), so a member contributes its direction and not its magnitude: an
+    embedding provider need not return unit-length vectors, and a long vector
+    would otherwise dominate the mean. The centroid is the arithmetic mean of
+    those unit vectors, normalized to unit length. When the mean is the zero
+    vector, it is returned unchanged rather than dividing by zero. Scaling a
+    member that already has unit length leaves it as it is.
 
     Args:
         member_vectors: Non-empty list of equal-length embedding vectors.
@@ -150,20 +216,19 @@ def compute_centroid(member_vectors: list[list[float]]) -> list[float]:
     Examples:
         >>> compute_centroid([[1.0, 0.0], [0.0, 1.0]])
         [0.7071067811865475, 0.7071067811865475]
+        >>> compute_centroid([[1.0, 0.0], [0.0, 10.0]])
+        [0.7071067811865475, 0.7071067811865475]
 
     """
     if not member_vectors:
         msg = "compute_centroid requires at least one member vector"
         raise ValueError(msg)
 
-    dim = len(member_vectors[0])
-    count = len(member_vectors)
-    centroid = [sum(v[i] for v in member_vectors) / count for i in range(dim)]
-
-    norm = math.sqrt(sum(x * x for x in centroid))
-    if norm > 0.0:
-        centroid = [x / norm for x in centroid]
-    return centroid
+    units = [_scaled_to_unit_length(v) for v in member_vectors]
+    dim = len(units[0])
+    count = len(units)
+    centroid = [sum(v[i] for v in units) / count for i in range(dim)]
+    return _scaled_to_unit_length(centroid)
 
 
 # ------------------------------------------------------------------

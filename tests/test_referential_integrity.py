@@ -27,6 +27,7 @@ masks them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import importlib.util
 import logging
@@ -63,11 +64,20 @@ from engrava.domain.exceptions import (
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core.schema_constants import CORE_SCHEMA_HEAD_VERSION
 from engrava.infrastructure.sqlite.engrava_core import (
     SqliteEngravaCore,
     _close_quietly,
 )
 from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
+from tests._cancel_unit_support import (
+    cancel_while_queued,
+    drain,
+    outcome_of,
+    parked,
+    run_in_task,
+    starts,
+)
 from tests.test_migration_upgrade_chains import _bootstrap_core_at_version
 
 if TYPE_CHECKING:
@@ -175,7 +185,7 @@ class TestForeignKeysActuallyEnforced:
         cursor = await store._db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         assert row is not None
-        assert row[0] == 21
+        assert row[0] == 22
 
 
 class TestCreateEdgeRejectsOrphans:
@@ -506,33 +516,27 @@ class TestDeleteThoughtChildrenAtomicity:
         assert row[0] == 1, "the rejected action row itself must still be there too"
         await db.rollback()
 
-    async def test_cancellation_after_release_with_a_caller_transaction_quarantines(
+    async def test_cancellation_after_release_with_a_caller_transaction_keeps_the_store(
         self,
     ) -> None:
-        """A cancellation racing a completed RELEASE quarantines instead of guessing.
+        """A cancellation racing a completed RELEASE leaves the store usable and the delete undone.
 
-        Simulates the exact race a real database was confirmed to hit: the
-        ``RELEASE`` genuinely executes (its SQL runs against the connection
-        below), but this coroutine observes ``CancelledError`` instead of
-        that success — aiosqlite does not cancel a statement already queued
-        on its worker thread. With a transaction already open *before*
-        ``delete_thought`` is ever called (``suspend_auto_commit`` gives one
-        exactly like TTL cleanup or hygiene GC batching several deletes
-        would), ``opened_transaction`` is ``False``, so this method cannot
-        fall back to a full ``rollback()`` of its own — the savepoint is
-        gone (``RELEASE`` already consumed it) but the transaction is not,
-        and a bare retried ``ROLLBACK TO`` fails. The only safe move left is
-        to quarantine: a later, unrelated write must be refused, never
-        allowed to commit the three already-applied child deletes as a
-        side effect.
+        The race: the ``RELEASE`` genuinely runs on the
+        worker, but the task awaiting it was cancelled while the statement was still queued.
+        The unit must not read that as a failed unwind. The unit
+        waits for the
+        statement and reconciles from what ran: the savepoint is gone, so no ``ROLLBACK TO``
+        is issued for it, and the enclosing units unwind their own savepoints, which undoes the
+        child deletes made inside it.
 
-        Builds its own connection rather than using the shared ``store``
-        fixture: quarantine detaches the real connection and schedules its
-        own close as an independent, un-awaited task (by design — see
-        ``_quarantine_connection``), and racing that against the fixture's
-        own ``async with aiosqlite.connect(...)`` teardown closing the same
-        connection a second time is a test-harness hazard, not something
-        this test is about.
+        With a transaction already open *before* ``delete_thought`` is ever called
+        (``suspend_auto_commit`` gives one exactly like TTL cleanup or hygiene GC batching
+        several deletes would), the caller's transaction is not ended. The window here catches
+        the cancellation, so it commits what it still holds: the earlier write, and none of the
+        cancelled delete.
+
+        Builds its own connection rather than using the shared ``store`` fixture: the
+        statement is held back through the connection's worker queue.
         """
         db = await aiosqlite.connect(":memory:")
         db.row_factory = aiosqlite.Row
@@ -544,18 +548,6 @@ class TestDeleteThoughtChildrenAtomicity:
             await store.create_thought(_make_thought("t2"))
             await store.create_edge(_make_edge("e1", "t1", "t2"))
 
-            real_execute = db.execute
-            released = {"count": 0}
-
-            async def _execute_and_cancel_after_release(
-                sql: str, *args: object, **kwargs: object
-            ) -> object:
-                cursor = await real_execute(sql, *args, **kwargs)
-                if sql == "RELEASE delete_thought_children" and released["count"] == 0:
-                    released["count"] += 1
-                    raise asyncio.CancelledError
-                return cursor
-
             async def _delete_inside_the_callers_transaction() -> None:
                 async with store.suspend_auto_commit():
                     # A transaction the caller already holds, open before
@@ -564,27 +556,23 @@ class TestDeleteThoughtChildrenAtomicity:
                     await store.create_thought(_make_thought("t3"))
                     assert db.in_transaction
 
-                    db.execute = _execute_and_cancel_after_release
-                    with pytest.raises(asyncio.CancelledError):
+                    with contextlib.suppress(asyncio.CancelledError):
                         await store.delete_thought("t1")
-                    # Falling through to let this ``async with`` block exit:
-                    # suspend_auto_commit's own exit touches the connection
-                    # (checking whether to commit), and the connection is
-                    # already quarantined by this point -- that exit is
-                    # expected to raise too, which is exactly the point: a later touch
-                    # of this connection through the store fails, not only a
-                    # fresh, unrelated write.
 
-            with pytest.raises(ConnectionQuarantinedError):
-                await _delete_inside_the_callers_transaction()
+            async with parked(db, starts("RELEASE delete_thought_children")) as watch:
+                task = run_in_task(_delete_inside_the_callers_transaction())
+                await cancel_while_queued(task, watch)
+                assert await outcome_of(task) is None
+                await drain(db)
 
-            assert store._connection_quarantined is True
-            with pytest.raises(ConnectionQuarantinedError):
-                await store.create_thought(_make_thought("unrelated-after-quarantine"))
+            assert store._connection_quarantined is False
+            assert not db.in_transaction
+            assert await store.get_thought("t1") is not None
+            assert len(await store.get_edges("t1")) == 1
+            assert await store.get_thought("t3") is not None
+            await store.create_thought(_make_thought("unrelated-after-cancellation"))
         finally:
-            # Quarantine detaches the connection and closes it in its own
-            # task: wait up to 10 s for that task when the store quarantined
-            # the connection, otherwise close the connection here.
+            # A store that quarantined itself closes the connection in its own task.
             close_task = store._quarantine_close_task
             if close_task is not None:
                 await asyncio.wait({close_task}, timeout=10)
@@ -607,7 +595,7 @@ class TestDeleteThoughtChildrenAtomicity:
         Builds its own connection rather than using the shared ``store``
         fixture — see the previous test's docstring for why. Foreign-key
         enforcement is turned off on it, deliberately: ``delete_thought``
-        now deletes the parent row first, so on an enforcement-on
+        deletes the parent row first, so on an enforcement-on
         connection the parent statement's own cascade — not the explicit
         child delete this test targets — is what reaches the ``action``
         trigger, and the veto is caught by ``_delete_thought_atomic``'s
@@ -1798,7 +1786,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, expected in (("edge", 1), ("embedding", 1), ("action", 1), ("thought", 2)):
                 row = await (
                     await db.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
@@ -1883,7 +1871,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()  # second pass — must converge without error
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             # FK declarations must still be exactly 2 on edge, not duplicated.
             rows = list(await (await db.execute("PRAGMA foreign_key_list(edge)")).fetchall())
             assert len(rows) == 2
@@ -2037,7 +2025,7 @@ class TestMigrationV11ToV12:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, expected in (("edge", 1), ("embedding", 1), ("action", 1), ("thought", 2)):
                 row = await (
                     await db.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
@@ -2124,28 +2112,28 @@ _BOOTSTRAP_INJECTION_IDS = [name for _statement, name in _BOOTSTRAP_INJECTION_PO
 
 
 class TestBootstrapAtomicity:
-    """Fresh bootstrap stamps ``user_version`` only after the full schema applies."""
+    """A fresh bootstrap applies the whole schema and stamps ``user_version`` last, or nothing."""
 
     @pytest.mark.parametrize(
         ("fail_at", "unreached_object"),
         _BOOTSTRAP_INJECTION_POINTS,
         ids=_BOOTSTRAP_INJECTION_IDS,
     )
-    async def test_bootstrap_failure_leaves_version_unstamped_and_retryable(
+    async def test_bootstrap_failure_rolls_back_completely_and_a_retry_bootstraps_cleanly(
         self,
         tmp_path: Path,
         fail_at: str,
         unreached_object: str,
     ) -> None:
-        """A mid-bootstrap DDL failure leaves version 0; a retry reaches v20.
+        """A mid-bootstrap DDL failure leaves an empty file at version 0; a retry reaches head.
 
-        The version stamp is the last statement of ``schema_core.sql``, so a DDL
-        failure before it leaves ``user_version = 0`` (never a partial 20). The
-        next ``ensure_schema`` then re-runs the idempotent bootstrap rather than
-        skipping every migration against an incomplete schema.
+        The bootstrap runs the statements of ``schema_core.sql`` one by one in a
+        single write transaction, with the version stamp as its last statement.
+        A failure before the stamp therefore rolls everything back: no core
+        table, index, trigger or virtual table survives, so the file is the
+        empty version-0 file it started as and a retry starts clean.
 
-        ``executescript`` is not atomic — whatever ran before the failure is
-        durable — so this is asserted at several offsets, right up to the last
+        The failure is injected at several offsets, right up to the last
         statement before the stamp. A stamp moved even one statement earlier
         would durably mark an incomplete schema as current, and ``ensure_schema``
         never revisits a database that already reads as head. The structural
@@ -2153,35 +2141,50 @@ class TestBootstrapAtomicity:
         once) lives in ``test_migration_upgrade_chains.py``.
         """
         db_path = tmp_path / "bootstrap.sqlite"
+        schema_sql = (
+            resources.files("engrava.infrastructure.sqlite")
+            .joinpath("schema_core.sql")
+            .read_text(encoding="utf-8")
+        )
+        # The count keeps the injection at the statement this case names: a second
+        # textual occurrence would silently move it and the test would stop
+        # probing what it claims to.
+        assert schema_sql.count(fail_at) == 1, f"expected one occurrence of {fail_at!r}"
         async with aiosqlite.connect(db_path) as db:
             db.row_factory = aiosqlite.Row
             core = SqliteEngravaCore(db=db, embedding_provider=None, auto_embed=False)
 
-            real_executescript = db.executescript
+            real_execute = db.execute
+            executed: list[str] = []
 
-            async def _failing_executescript(script: str) -> object:
-                # Run the script up to ``fail_at`` then fail — a genuine
-                # mid-bootstrap DDL error that leaves a *partial* schema before
-                # the final ``PRAGMA user_version`` stamp. The count assertion
-                # keeps the split at the statement this case names: a second
-                # textual occurrence would silently move the injection point and
-                # the test would stop probing what it claims to.
-                assert script.count(fail_at) == 1, f"expected one occurrence of {fail_at!r}"
-                head, _sep, _tail = script.partition(fail_at)
-                await real_executescript(head)
-                msg = "injected bootstrap DDL failure"
-                raise aiosqlite.OperationalError(msg)
+            async def _failing_execute(sql: str, *args: object, **kwargs: object) -> object:
+                # Run the script up to ``fail_at`` then fail -- a genuine
+                # mid-bootstrap DDL error after earlier statements of the script
+                # ran, before the final ``PRAGMA user_version`` stamp.
+                executed.append(sql)
+                if fail_at in sql:
+                    msg = "injected bootstrap DDL failure"
+                    raise aiosqlite.OperationalError(msg)
+                return await real_execute(sql, *args, **kwargs)
 
             with (
-                patch.object(db, "executescript", _failing_executescript),
+                patch.object(db, "execute", _failing_execute),
                 pytest.raises(aiosqlite.OperationalError) as bootstrap_error,
             ):
                 await core.ensure_schema()
 
-            # The failed bootstrap left a PARTIAL schema (everything before the
-            # injection point) and did NOT durably stamp the version. Asserted
-            # before the raised error is inspected, so a mismatched message
-            # cannot shadow what actually happened to the database.
+            # The injection landed after real work and before the stamp: the
+            # table the script declares first was created, then rolled back.
+            assert any("CREATE TABLE IF NOT EXISTS thought (" in sql for sql in executed)
+            assert not any("PRAGMA user_version = " in sql for sql in executed), (
+                "the stamp must not run once a statement before it has failed"
+            )
+
+            # The failed bootstrap left NOTHING: version 0, no transaction open
+            # and no schema object at all. Asserted before the raised error is
+            # inspected, so a mismatched message cannot shadow what actually
+            # happened to the database.
+            assert not db.in_transaction
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
             assert version_row[0] == 0
@@ -2189,17 +2192,15 @@ class TestBootstrapAtomicity:
                 str(row[0])
                 for row in await (await db.execute("SELECT name FROM sqlite_master")).fetchall()
             }
-            assert "thought" in present
-            assert unreached_object not in present, (
-                f"partial bootstrap should not have reached {unreached_object}"
-            )
+            assert present == set(), f"the failed bootstrap left behind: {sorted(present)}"
+            assert unreached_object not in present
             assert "injected bootstrap" in str(bootstrap_error.value)
 
             # A retry with the real bootstrap converges on a complete head schema.
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table in ("thought", "edge", "embedding", "action", "_metadata", "thought_fts"):
                 row = await (
                     await db.execute(
@@ -2220,21 +2221,21 @@ class TestBootstrapAtomicity:
         """A pre-existing older-shape core table must not end up stamped head.
 
         This is the *cross-version* counterpart to
-        ``test_bootstrap_failure_leaves_version_unstamped_and_retryable``
-        above: that test interrupts **this build's own** bootstrap and shows a
-        retry converges cleanly, because every table it half-created already
-        has this build's full column set. Here the database instead comes
-        from an **older build** whose own bootstrap died before its stamp —
-        a real v20 schema (reconstructed the same way
+        ``test_bootstrap_failure_rolls_back_completely_and_a_retry_bootstraps_cleanly``
+        above: that test interrupts **this build's own** bootstrap, which rolls
+        back as a whole and leaves the empty file a retry starts from. Here the
+        database instead comes from an **older build** whose own bootstrap
+        died before its stamp and kept what it had created: a real v20 schema
+        (reconstructed the same way
         ``test_migration_upgrade_chains.py`` reconstructs every historical
         shape) with zero rows and ``user_version = 0``.
 
-        ``schema_core.sql`` is pure ``CREATE ... IF NOT EXISTS``, so run
+        ``schema_core.sql`` is idempotent (``CREATE ... IF NOT EXISTS``), so run
         against that file it leaves the pre-existing v20-shape ``thought`` /
         ``edge`` / ``action`` tables — missing the ``revision`` column —
         completely untouched, while its own unconditional trailing
-        ``PRAGMA user_version = 21`` would otherwise stamp the database
-        current anyway. ``ensure_schema`` must instead refuse, and leave the
+        ``PRAGMA user_version`` stamp (the head version) would otherwise mark
+        the database current anyway. ``ensure_schema`` must instead refuse, and leave the
         version off head so a later open keeps refusing rather than reading
         the database as fully migrated.
         """
@@ -2260,7 +2261,7 @@ class TestBootstrapAtomicity:
 
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] != 21, (
+            assert version_row[0] != CORE_SCHEMA_HEAD_VERSION, (
                 "must not be left stamped head over a schema missing `revision`"
             )
             cols_after = {
@@ -2275,14 +2276,14 @@ class TestBootstrapAtomicity:
                 await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] != 21
+            assert version_row[0] != CORE_SCHEMA_HEAD_VERSION
 
 
 class TestBootstrapShapeCheckIsSelfUpdating:
     """The bootstrap postcondition is not pinned to one hard-coded column.
 
     A version of this check that looked only for the ``revision`` column
-    caught today's cross-version bootstrap hazard, but would silently stop
+    caught the cross-version bootstrap hazard, but would silently stop
     catching it the day a *next* core migration adds a column: an
     older-shape leftover table missing only that new column would still
     carry ``revision`` and pass. Deriving the check from a disposable
@@ -2323,11 +2324,15 @@ class TestBootstrapShapeCheckIsSelfUpdating:
             # check compares them instead of short-circuiting on "nothing
             # exists yet". Against the schema it was actually bootstrapped
             # from, the check passes.
-            assert await store._existing_core_tables_match_bootstrap_shape(real_schema_sql) is True
+            assert (
+                await store._migrator._existing_core_tables_match_bootstrap_shape(real_schema_sql)
+                is True
+            )
             # Against a schema one column further, it correctly reports the
             # gap -- no change to this method itself is needed to catch it.
             assert (
-                await store._existing_core_tables_match_bootstrap_shape(future_schema_sql) is False
+                await store._migrator._existing_core_tables_match_bootstrap_shape(future_schema_sql)
+                is False
             )
 
 
@@ -2370,7 +2375,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
                 await db.execute("DROP TABLE embedding")
 
             monkeypatch.setattr(
-                core,
+                core._migrator,
                 "_recreate_embedding_with_fk",
                 _drop_embedding_without_recreate,
             )
@@ -2426,7 +2431,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
 
             # First attempt: the recreate fails mid-swap.
             with (
-                patch.object(core, "_recreate_embedding_with_fk", _drop_then_fail),
+                patch.object(core._migrator, "_recreate_embedding_with_fk", _drop_then_fail),
                 pytest.raises(RuntimeError, match="injected mid-recreate"),
             ):
                 await core.ensure_schema()
@@ -2455,7 +2460,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
             await core.ensure_schema()
             version_row = await (await db.execute("PRAGMA user_version")).fetchone()
             assert version_row is not None
-            assert version_row[0] == 21
+            assert version_row[0] == 22
             for table, column in (
                 ("edge", "from_thought_id"),
                 ("edge", "to_thought_id"),
@@ -2536,7 +2541,7 @@ class TestV11ToV12PostconditionCatchesVanishedTable:
                     msg = "injected body failure"
                     raise RuntimeError(msg)
 
-                monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+                monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             if failing_statement is not None:
                 real_execute = db.execute
@@ -2637,7 +2642,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             async def _failing_rollback() -> None:
                 msg = "injected rollback failure"
@@ -2664,6 +2669,54 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
             assert fk_row is not None
             assert fk_row[0] == 1, "FK enforcement must still be restored after a failed rollback"
 
+    async def test_a_rollback_raising_its_own_cancellation_does_not_skip_the_pragma_restore(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A cleanup step that raises ``CancelledError`` itself is that step's failure.
+
+        The task was not cancelled from outside: the rollback's own body raises. That
+        must not escape ``_run_cleanup_step_quietly``; the step after it, the pragma
+        restore, still runs. It is logged like any other failure of the step, the pragma
+        is restored, and the migration failure that triggered the cleanup is what the
+        caller sees.
+        """
+        db_path = tmp_path / "rollback-own-cancellation.sqlite"
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await TestMigrationV11ToV12._bootstrap_v11_schema(db)
+            await db.commit()
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            core = SqliteEngravaCore(db=db, embedding_provider=None, auto_embed=False)
+
+            async def _fail_body() -> None:
+                msg = "injected mid-recreate failure"
+                raise RuntimeError(msg)
+
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
+
+            async def _cancelling_rollback() -> None:
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(db, "rollback", _cancelling_rollback)
+
+            with (
+                caplog.at_level(logging.WARNING),
+                pytest.raises(RuntimeError, match="injected mid-recreate failure"),
+            ):
+                await core.ensure_schema()
+
+            monkeypatch.undo()
+            fk_row = await (await db.execute("PRAGMA foreign_keys")).fetchone()
+            assert fk_row is not None
+            assert fk_row[0] == 1, (
+                "FK enforcement must be restored after the rollback's own cancellation"
+            )
+            assert "rolling back the migration transaction" in caplog.text
+
     async def test_pragma_restore_failure_during_cleanup_does_not_replace_the_original_error(
         self,
         tmp_path: Path,
@@ -2688,7 +2741,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_execute = db.execute
 
@@ -2798,11 +2851,11 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
         because the rollback call's own body raises it directly (a
         ``BaseException``, not an ``Exception``).
 
-        ``_run_cleanup_step_quietly``'s shield-then-redraw re-awaits an
-        already-finished task through an ``except Exception``, which does
-        not catch a second ``CancelledError`` -- so this exact case escapes
-        that helper. The pragma restore below it still runs, because
-        ``_restore_after_successful_recreate`` runs it in a ``finally``. The
+        ``_run_cleanup_step_quietly`` tells that ``CancelledError`` of the
+        step's own from a cancellation of the caller by where it came from: it
+        is logged as that step's failure and the helper returns, so the pragma
+        restore below it runs. ``_restore_after_successful_recreate`` captures
+        the logged failure and raises it once both steps have run. The
         ``CancelledError`` must still reach the caller (never swallowed), and
         the pragma restore must still have run first.
         """
@@ -2899,7 +2952,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_rollback = db.rollback
             started = asyncio.Event()
@@ -2962,7 +3015,7 @@ class TestRecreateFkCleanupDoesNotReplaceTheOriginalError:
                 msg = "injected mid-recreate failure"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(core, "_recreate_embedding_with_fk", _fail_body)
+            monkeypatch.setattr(core._migrator, "_recreate_embedding_with_fk", _fail_body)
 
             real_execute = db.execute
             started = asyncio.Event()
@@ -3010,11 +3063,11 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: mycol"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_same)
         # No raise: the exact duplicate signal for this column is the idempotent
         # re-run marker and is tolerated.
-        await store._add_column_if_absent("thought", "mycol", "TEXT")
+        await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_duplicate_message_for_other_column_propagates(
         self,
@@ -3030,10 +3083,10 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: othercol"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_other)
         with pytest.raises(aiosqlite.OperationalError, match="othercol"):
-            await store._add_column_if_absent("thought", "mycol", "TEXT")
+            await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_duplicate_message_for_prefix_column_propagates(
         self,
@@ -3054,10 +3107,10 @@ class TestAddColumnIfAbsentExactMatch:
             msg = "duplicate column name: mycol_extra"
             raise aiosqlite.OperationalError(msg)
 
-        monkeypatch.setattr(store, "_column_exists", _absent)
+        monkeypatch.setattr(store._migrator, "_column_exists", _absent)
         monkeypatch.setattr(store._db, "execute", _raise_dup_prefix)
         with pytest.raises(aiosqlite.OperationalError, match="mycol_extra"):
-            await store._add_column_if_absent("thought", "mycol", "TEXT")
+            await store._migrator._add_column_if_absent("thought", "mycol", "TEXT")
 
     async def test_unrelated_operational_error_propagates(
         self,
@@ -3065,7 +3118,7 @@ class TestAddColumnIfAbsentExactMatch:
     ) -> None:
         """A non-duplicate OperationalError (e.g. no such table) propagates."""
         with pytest.raises(aiosqlite.OperationalError):
-            await store._add_column_if_absent("no_such_table", "c", "TEXT")
+            await store._migrator._add_column_if_absent("no_such_table", "c", "TEXT")
 
 
 # ----------------------------------------------------------------------
@@ -3254,8 +3307,7 @@ class TestDeletionOnAPreCascadeSchema:
             # docstring: "No-op on the connection when it is caller-managed").
             # Without this, `db`'s connection -- and its non-daemon aiosqlite
             # worker thread -- is never actually closed here, only relies on
-            # `__del__` for cleanup; confirmed via a leaked-thread repro that
-            # this is exactly what happened. `_delete_then_reconcile` above
+            # `__del__` for cleanup. `_delete_then_reconcile` above
             # already sets this for the same reason.
             store._owns_connection = True
             await store._configure_vector_backend(

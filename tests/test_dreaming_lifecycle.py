@@ -7,7 +7,7 @@ Covers:
 - Run after threshold is met executes clustering and resets the counter
 - threshold=0 disables the guard (always cluster)
 - Configurable threshold is respected
-- _last_clustering_candidate_count tracks state correctly
+- _last_clustering_candidate_counts tracks state correctly
 - count_thoughts on SqliteEngravaCore returns correct totals
 """
 
@@ -27,6 +27,7 @@ from engrava.domain.enums import (
     ThoughtType,
 )
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.domain.scope import DEFAULT_SCOPE_KEY
 from engrava.extensions.dreaming import DreamingExtension
 
 if TYPE_CHECKING:
@@ -147,7 +148,7 @@ class TestEarlyStopGuard:
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
-        assert ext._last_clustering_candidate_count is None
+        assert ext._last_clustering_candidate_counts == {}
 
         build_clusters_called: list[bool] = []
         original = ext._build_clusters
@@ -160,7 +161,7 @@ class TestEarlyStopGuard:
         await ext.run_consolidation(store, current_cycle=1)
 
         assert build_clusters_called, "_build_clusters must be called on first run"
-        assert ext._last_clustering_candidate_count == 5
+        assert ext._last_clustering_candidate_counts == {DEFAULT_SCOPE_KEY: 5}
 
     async def test_second_run_no_new_candidates_skips_clustering(
         self, store: SqliteEngravaCore
@@ -171,7 +172,7 @@ class TestEarlyStopGuard:
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=1))
         # Simulate prior run having seen all 5 candidates.
-        ext._last_clustering_candidate_count = 5
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 5
 
         build_clusters_called: list[bool] = []
         original = ext._build_clusters
@@ -195,7 +196,7 @@ class TestEarlyStopGuard:
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
         # Simulate previous run having seen 50 of the 80 thoughts.
-        ext._last_clustering_candidate_count = 50
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 50
 
         build_clusters_called: list[bool] = []
         original = ext._build_clusters
@@ -217,7 +218,8 @@ class TestEarlyStopGuard:
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
-        ext._last_clustering_candidate_count = 50  # delta = 50 == min_new → should run
+        # delta = 50 == min_new -> should run
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 50
 
         build_clusters_called: list[bool] = []
         original = ext._build_clusters
@@ -230,7 +232,7 @@ class TestEarlyStopGuard:
         await ext.run_consolidation(store, current_cycle=4)
 
         assert build_clusters_called
-        assert ext._last_clustering_candidate_count == 100
+        assert ext._last_clustering_candidate_counts == {DEFAULT_SCOPE_KEY: 100}
 
     async def test_threshold_zero_disables_guard(self, store: SqliteEngravaCore) -> None:
         """clustering_min_new_candidates=0 disables early-stop entirely."""
@@ -238,7 +240,7 @@ class TestEarlyStopGuard:
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=0))
-        ext._last_clustering_candidate_count = 5  # no new candidates
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 5  # no new candidates
 
         build_clusters_called: list[bool] = []
         original = ext._build_clusters
@@ -253,17 +255,17 @@ class TestEarlyStopGuard:
         assert build_clusters_called, "Guard must be disabled when min_new=0"
 
     async def test_counter_not_updated_when_guard_fires(self, store: SqliteEngravaCore) -> None:
-        """When early-stop fires, _last_clustering_candidate_count stays unchanged."""
+        """When early-stop fires, _last_clustering_candidate_counts stays unchanged."""
         for i in range(5):
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
-        ext._last_clustering_candidate_count = 4  # delta = 1 < 50
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 4  # delta = 1 < 50
 
         await ext.run_consolidation(store, current_cycle=6)
 
         # Counter must NOT be updated — we want the next run to accumulate.
-        assert ext._last_clustering_candidate_count == 4
+        assert ext._last_clustering_candidate_counts == {DEFAULT_SCOPE_KEY: 4}
 
     async def test_counter_updates_after_clustering_runs(self, store: SqliteEngravaCore) -> None:
         """After clustering runs, counter is set to the current candidate count."""
@@ -271,11 +273,11 @@ class TestEarlyStopGuard:
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
-        assert ext._last_clustering_candidate_count is None
+        assert ext._last_clustering_candidate_counts == {}
 
         await ext.run_consolidation(store, current_cycle=1)
 
-        assert ext._last_clustering_candidate_count == 60
+        assert ext._last_clustering_candidate_counts == {DEFAULT_SCOPE_KEY: 60}
 
     async def test_reflections_counted_correctly_when_guard_fires(
         self, store: SqliteEngravaCore
@@ -285,7 +287,7 @@ class TestEarlyStopGuard:
             await store.create_thought(_make_obs(f"obs-{i}"))
 
         ext = DreamingExtension(config=_early_stop_cfg(min_new=50))
-        ext._last_clustering_candidate_count = 5  # no new candidates
+        ext._last_clustering_candidate_counts[DEFAULT_SCOPE_KEY] = 5  # no new candidates
 
         result = await ext.run_consolidation(store, current_cycle=2)
 

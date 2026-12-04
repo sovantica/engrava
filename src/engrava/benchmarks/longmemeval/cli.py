@@ -21,6 +21,7 @@ import argparse
 import sys
 from typing import TYPE_CHECKING
 
+from engrava.benchmarks._argparse_types import positive_int
 from engrava.benchmarks.longmemeval.dataset_loader import (
     DatasetDownloadError,
     LongMemEvalQuestion,
@@ -138,9 +139,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--top-k",
-        type=int,
+        type=positive_int,
         default=DEFAULT_TOP_K,
-        help="Retrieval top-K passed to search_hybrid (default: %(default)s).",
+        help="Retrieval top-K passed to search_hybrid, at least 1 (default: %(default)s).",
     )
     parser.add_argument(
         "--dreaming",

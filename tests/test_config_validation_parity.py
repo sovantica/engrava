@@ -66,7 +66,6 @@ if TYPE_CHECKING:
 #: argument missing from here fails loudly at construction rather than silently
 #: dropping out of any enumeration built on it.
 _REQUIRED_ARGS: dict[str, dict[str, object]] = {
-    "EngravaConfig": {"database_path": Path("./t.db")},
     "ServicesConfig": {"data_dir": Path("./data")},
     "EngravaCLIConfig": {"db_path": Path("./engrava.db")},
 }
@@ -370,7 +369,7 @@ class TestBooleanFieldParity:
 
 
 class TestConfigErrorIsValueError:
-    """``ConfigError`` is a ``ValueError`` so the historical catch still works."""
+    """``ConfigError`` is a ``ValueError``, so ``except ValueError`` catches it."""
 
     def test_subclass(self) -> None:
         assert issubclass(ConfigError, ValueError)
@@ -532,7 +531,7 @@ class TestNonConfigErrorEscapes:
             DreamingConfig(signals=123)  # type: ignore[arg-type]
 
 
-class TestNewlyValidatedDataclasses:
+class TestDirectConstructionValidation:
     """Dataclasses with direct-construction validation reject bad values.
 
     The nested-type and ``Path`` checks have no YAML analogue — the loader
@@ -560,7 +559,7 @@ class TestNewlyValidatedDataclasses:
             ServicesConfig(data_dir=Path("./d"), configs={"main": 123})  # type: ignore[dict-item]
 
     def test_engrava_non_path_database(self) -> None:
-        with pytest.raises(ConfigError, match="database_path"):
+        with pytest.raises(ConfigError, match="database_path must be a Path or None"):
             EngravaConfig(database_path="./t.db")  # type: ignore[arg-type]
 
     def test_engrava_bad_nested_type(self) -> None:
@@ -656,6 +655,38 @@ class TestDreamingNestedTypeParity:
     def test_bad_edges(self) -> None:
         with pytest.raises(ConfigError, match="edges"):
             DreamingConfig(edges=object())  # type: ignore[arg-type]
+
+
+class TestDreamingImplementationParity:
+    """``implementation`` accepts one dotted-path string and nothing else, on both paths."""
+
+    _BAD = (7, True, None, ["pkg.mod.Name"])
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_non_string_direct(self, bad: object) -> None:
+        with pytest.raises(ConfigError, match="implementation"):
+            DreamingConfig(implementation=bad)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_non_string_yaml(self, tmp_path: Path, bad: object) -> None:
+        doc = _build_doc(("extensions", "dreaming", "implementation"), bad)
+        with pytest.raises(ConfigError, match="implementation"):
+            _load(tmp_path, doc)
+
+    def test_a_dotted_path_is_kept_unchanged_on_both_paths(self, tmp_path: Path) -> None:
+        doc = _build_doc(("extensions", "dreaming", "implementation"), "pkg.mod.Name")
+        loaded = _load(tmp_path, doc).dreaming
+
+        assert loaded is not None
+        assert loaded.implementation == "pkg.mod.Name"
+        assert DreamingConfig(implementation="pkg.mod.Name").implementation == "pkg.mod.Name"
+
+    def test_the_default_is_the_same_on_both_paths(self, tmp_path: Path) -> None:
+        doc = _build_doc(("extensions", "dreaming", "enabled"), True)
+        loaded = _load(tmp_path, doc).dreaming
+
+        assert loaded is not None
+        assert loaded.implementation == DreamingConfig().implementation
 
 
 class TestYamlTypeErrorNormalized:
@@ -809,9 +840,8 @@ class TestDecodedValuesAreOwned:
     def test_string_collection_fields_hold_exact_strings(self, case: CollectionCase) -> None:
         """The container type each of these fields normalises to, entry by entry.
 
-        This shares the hand-written matrix used by the shape checks above, and
-        a hand-written matrix cannot be trusted to be complete — it omitted two
-        string-collection fields when it was written. Completeness is the job of
+        This uses the hand-written matrix of the shape checks above, and a
+        hand-written matrix can omit fields. Completeness is the job of
         ``TestEveryConfigFieldIsOwned`` below, which enumerates the dataclasses
         themselves; what this adds on top is the *declared container type*,
         which that test deliberately does not assert.
@@ -921,6 +951,7 @@ _NONE_DEFAULT_SAMPLES: dict[tuple[str, str], object] = {
     ("EmbeddingConfig", "api_key"): "a-key",
     ("EmbeddingConfig", "query_prefix"): "q: ",
     ("EmbeddingConfig", "document_prefix"): "d: ",
+    ("EngravaConfig", "database_path"): Path("./t.db"),
     ("EngravaConfig", "hooks_class"): "engrava.domain.protocols.hooks.DefaultEngravaHooks",
     ("TTLConfig", "default_ttl_seconds"): 60,
 }
@@ -1021,8 +1052,8 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
         "what one restore did -- records imported and journal entries discarded"
     ),
     "engrava.cli.main.StreamInsertResult": (
-        "one record-stream insert's outcome -- rows written and any embedding rowids it "
-        "replaced, not settings"
+        "one record-stream insert's outcome -- rows written, any embedding rowids it "
+        "replaced and the restore epoch its snapshot header carried, not settings"
     ),
     "engrava.cli.store_resolution.ResolvedStore": (
         "a resolution outcome -- which database an invocation picked and why, not settings"
@@ -1035,20 +1066,46 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
     "engrava.domain.protocols.derived_records.DerivedRecord": "a record a producer emits",
     "engrava.domain.protocols.hooks.MindQLExtension": "an extension registration",
     "engrava.domain.protocols.hooks.ScoringContext": "per-query scoring inputs",
+    "engrava.domain.scope.ScopeKey": "a stored scope's partition key, a value and not settings",
+    "engrava.extensions.dreaming._PartitionRun": (
+        "one scope partition's pass, summed into the run's result -- not settings"
+    ),
+    "engrava.infrastructure.sqlite.contention._BusyWait": (
+        "a connection's busy timeout as the migration budget found it, to put back -- not settings"
+    ),
+    "engrava.infrastructure.sqlite.core._cleanup._ProviderClose": (
+        "what one bounded provider close left for its caller -- a cancellation and a "
+        "damaged-record error to raise, not settings"
+    ),
+    "engrava.infrastructure.sqlite.core._cleanup._Settled": (
+        "one settled statement's outcome -- what it did and the caller's cancellation, not settings"
+    ),
+    "engrava.infrastructure.sqlite.core.lifecycle._HygieneGcOutcome": (
+        "one hygiene GC stage's outcome -- what it deleted, retired and wrote, not settings"
+    ),
     "engrava.infrastructure.sqlite.engrava_core._DeleteAtomicResult": (
         "one _delete_thought_atomic call's outcome -- what it deleted and whether it wrote "
         "anything, not settings"
     ),
     "engrava.infrastructure.sqlite.engrava_core._DerivationOutcome": "one derivation's outcome",
-    "engrava.infrastructure.sqlite.engrava_core._HygieneGcOutcome": (
-        "one hygiene GC stage's outcome -- what it deleted, retired and wrote, not settings"
-    ),
     "engrava.infrastructure.sqlite.extension_migrations._AppliedMigration": (
         "a migration ledger row"
     ),
     "engrava.infrastructure.sqlite.extension_migrations._PreparedMigration": "a migration to run",
     "engrava.infrastructure.sqlite.hygiene.EvictionReason": "why one thought was evicted",
     "engrava.infrastructure.sqlite.hygiene.HygieneResult": "the outcome of a hygiene run",
+    "engrava.infrastructure.sqlite.journal_writer._StoredRow": (
+        "one journal row, read and decoded for a verification or a query"
+    ),
+    "engrava.infrastructure.sqlite.journal_writer._UnreadableRow": (
+        "a journal row that cannot be read: its unreadable columns and failure types"
+    ),
+    "engrava.infrastructure.sqlite.journal_writer._Walk": (
+        "what one journal verification carries from entry to entry"
+    ),
+    "engrava.infrastructure.sqlite.vector_sqlite_vec._MirrorWindow": (
+        "the changes one write unit mirrored into the sqlite-vec index so far, not settings"
+    ),
 }
 
 #: The configuration classes: constructed from user-supplied settings and
@@ -1135,11 +1192,10 @@ class TestEveryConfigFieldIsOwned:
     """Every field of every config object holds a value the caller cannot redefine.
 
     Enumerated from ``dataclasses.fields()`` rather than from a hand-written
-    list, because a hand-written list is exactly what fails silently: the
-    string-collection matrix in this file omitted two fields for as long as it
-    existed, and nothing said so. A field added to any configuration in future
-    joins this test automatically and fails until it is either decoded or
-    recorded in ``_NON_BUILTIN_FIELDS`` with a reason.
+    list, because a hand-written list fails silently when a field is left off
+    it. A field added to any configuration joins this test automatically and
+    fails until it is either decoded or recorded in ``_NON_BUILTIN_FIELDS``
+    with a reason.
     """
 
     def test_every_dataclass_in_the_package_is_classified(self) -> None:
@@ -1166,7 +1222,7 @@ class TestEveryConfigFieldIsOwned:
         assert sorted(unclassified) == []
 
     def test_the_classification_has_no_stale_or_overlapping_entries(self) -> None:
-        """A class named on both sides, or on neither list any more, is a defect."""
+        """A class named on both sides, or on neither list, is a defect."""
         assert set(_DISCOVERED) >= _CONFIG_CLASS_NAMES
         assert set(_NON_CONFIG_CLASSES) <= set(_DISCOVERED)
         both = sorted(name for name in _CONFIG_CLASS_NAMES if _classified_non_config(name))
@@ -1433,8 +1489,8 @@ class TestHostileContainersAreRefusedNotObeyed:
         """``getattr`` would run a caller-defined ``__getattribute__``; the sweep does not.
 
         The sweep is exercised directly, on a dataclass that is not a
-        configuration class — configuration classes refuse to be subclassed at
-        all now, which is what removes this attack from the product rather than
+        configuration class -- configuration classes refuse to be subclassed at
+        all, which is what removes this attack from the product rather than
         merely surviving it. The behaviour of the sweep itself is still worth
         pinning, because it is what any future caller of it inherits.
         """
@@ -1490,7 +1546,7 @@ class TestConfigClassesRefuseSubclassing:
         with pytest.raises(TypeError, match="HygienePolicyConfig may not be subclassed"):
             type("_WhateverTheAttackerCalledIt", (HygienePolicyConfig,), {})
 
-    def test_a_stateful_descriptor_can_no_longer_be_installed(self) -> None:
+    def test_a_stateful_descriptor_cannot_be_installed(self) -> None:
         """The concrete attack, refused where it has to start."""
 
         class _Sneaky:
@@ -1523,7 +1579,7 @@ def _look_alike_of(config: object) -> object:
 class TestConfigObjectsAcceptedAtABoundaryMustBeExactlyTheirClass:
     """Being an instance is not being the thing, and neither is looking like it.
 
-    Subclassing is refused at the source now, so the object that reaches a
+    Subclassing is refused at the source, so the object that reaches a
     boundary pretending to be a configuration arrives another way: with its
     ``__class__`` reassigned to a look-alike, or as something that was never a
     configuration at all. Only a check on the exact type at the point of

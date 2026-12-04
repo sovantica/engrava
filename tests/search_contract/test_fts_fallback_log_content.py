@@ -5,9 +5,8 @@ When the primary FTS5 ``MATCH`` fails and the sanitizing bare-mode fallback runs
 ``exc_info`` -- SQLite's own FTS5 syntax-error message can itself quote a
 fragment of the offending expression. Under a wrapping MCP server, stderr lands
 in the host's log files verbatim, so anything logged from the query would reach
-an operator's logs. In 0.6.0 the same log call carried the normalized query text
-(via ``%r``) with ``exc_info=True``. The log now carries only the query length,
-the exception's type, and SQLite's own error name; it carries no digest of the
+an operator's logs. The log carries only the query length, the exception's type,
+and SQLite's own error name; it carries no digest of the
 query either, because a search query is often one or two words, and an unsalted
 hash of low-entropy plaintext is a dictionary lookup away from the original.
 
@@ -154,7 +153,7 @@ _STANDARD_LOG_RECORD_ATTRS: frozenset[str] = frozenset(
 # - "message": set by ``logging.Formatter.format()`` as a side effect
 #   (``record.message = record.getMessage()``); pytest's ``caplog`` handler
 #   formats every record it captures (to build ``caplog.text``), so this is
-#   present on every record reaching this assertion -- verified empirically.
+#   present on every record reaching this assertion.
 # - "asctime": also set by ``Formatter.format()``, only when the active
 #   format string references ``%(asctime)s``. This repo's caplog format does
 #   not, so it never appears in practice, but it is allowed here too since it
@@ -220,7 +219,7 @@ def _assert_records_match_allowed_content_free_shape(
     """
     for record in records:
         assert record.msg in _ALLOWED_MESSAGE_FORMATS, (
-            f"record format string is not one of the two the fix emits: {record.msg!r}"
+            f"record format string is not one of the two allowed ones: {record.msg!r}"
         )
 
         args = record.args
@@ -413,7 +412,7 @@ class TestSecondaryFallbackNeverLogsQueryContent:
     """The bare-fallback-also-fails branch logs only the two known-safe, content-free shapes.
 
     This branch is marked unreachable for real input by ``search_fts``'s own
-    source comment -- the bare path always sanitizes to a valid ``MATCH``. It
+    source comment -- the bare path sanitizes to a valid ``MATCH``. It
     is forced here as defense-in-depth verification only (not a reachability
     claim), with a synthetic SQLite error constructed directly so its message
     quotes the marker -- the test does not depend on what a real SQLite

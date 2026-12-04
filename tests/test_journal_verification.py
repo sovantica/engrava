@@ -211,27 +211,22 @@ class TestVerifyJournal:
         finally:
             await store._db.close()
 
-    async def test_full_backdating_is_not_detected(self, tmp_path: Path) -> None:
-        """Rewriting every ``created_at`` verifies clean — a documented limit.
+    async def test_full_backdating_is_detected_but_the_window_trusts_the_stamps(
+        self, tmp_path: Path
+    ) -> None:
+        """Rewriting every ``created_at`` fails verification; ``since`` still reads the stamps.
 
-        The hash preimage is
-        ``{seq}|{mutation_type}|{target_id}|{json(delta)}|{parent_hash}``; it
-        excludes ``created_at`` (and ``entry_id``), so no timestamp rewrite
-        changes any hash and a fully backdated chain verifies exactly like an
-        untouched one. It compounds: ``get_entries(since=...)`` compares
-        ``created_at >= since`` on that same uncovered column, so a rewrite across
-        a window's lower bound also changes that window — downward (asserted here)
-        hides an entry a time-bounded query previously returned; the upward,
-        false-inclusion direction is pinned by
-        :meth:`test_forward_dating_plants_an_entry_in_a_since_window`. The two
-        effects reinforce each other instead of one catching the other. Pin both
-        halves so a time-bounded journal claim is never mistaken for a chain-backed
-        one.
-
-        Bringing ``created_at`` into the preimage would change the expected hash
-        of every entry ever written, so covering it is a chain-format migration
-        or verifier-versioning decision; this test asserts the current,
-        documented behaviour rather than the wish.
+        A store-written entry is in the second hash format, whose preimage binds
+        ``created_at`` and ``entry_id``, so a backdated chain no longer verifies:
+        the first rewritten entry is reported. ``get_entries(since=...)`` still
+        compares ``created_at >= since`` on the stored column without checking a
+        hash, so a rewrite across a window's lower bound changes that window --
+        downward (asserted here) hides an entry a time-bounded query previously
+        returned; the upward direction is pinned by
+        :meth:`test_forward_dating_plants_an_entry_in_a_since_window`. A window
+        query is therefore never a chain-backed claim on its own: verify first.
+        A chain written before the second format keeps the old limit (see
+        ``test_journal_hash_formats.py``).
         """
         db_path = tmp_path / "backdated.db"
         await _seed_chain(db_path)
@@ -253,11 +248,11 @@ class TestVerifyJournal:
 
         store = await _open(db_path, journal_enabled=True)
         try:
-            # Half one: verification is blind to the rewrite.
+            # Half one: verification sees the rewrite, at the first entry.
             result = await store.verify_journal()
-            assert result.valid is True  # chain still verifies — backdating undetected
-            assert result.entries_checked == 4
-            assert result.first_invalid_sequence is None
+            assert result.valid is False
+            assert result.first_invalid_sequence == 1
+            assert result.legacy_entries == 0
 
             # Half two: the same entries are now outside the window above.
             assert store.journal is not None
@@ -269,20 +264,21 @@ class TestVerifyJournal:
             await store._db.close()
 
     async def test_forward_dating_plants_an_entry_in_a_since_window(self, tmp_path: Path) -> None:
-        """Forward-dating one entry adds it to a window it was outside — undetected.
+        """Forward-dating one entry adds it to a window it was outside; verification reports it.
 
         The converse of backdating, and a distinct shape: because
-        ``get_entries(since=...)`` compares ``created_at >= since`` on a column the
-        hash preimage does not cover, rewriting one entry's timestamp *upward*
+        ``get_entries(since=...)`` compares ``created_at >= since`` on the stored
+        column without checking a hash, rewriting one entry's timestamp *upward*
         across a window's lower bound makes a time-bounded query report an entry
-        that never belonged to that period — false inclusion rather than hiding —
-        while ``verify_journal()`` still reports ``valid=True``.
+        that never belonged to that period -- false inclusion rather than hiding.
+        Verification now fails at that entry, because the entry is in the second
+        hash format and its hash binds ``created_at``.
 
         What makes this an assertion rather than a restatement is the window
         boundary: the entry is asserted **absent** from the window first and
         **present** only after the rewrite, with nothing else changed. Assert the
         presence alone and the test would pass vacuously against a window whose
-        bound never excluded the entry — or against a ``since=`` filter that
+        bound never excluded the entry -- or against a ``since=`` filter that
         ignores its argument and returns everything, which is why the
         un-rewritten siblings are asserted to stay outside the window.
 
@@ -315,11 +311,11 @@ class TestVerifyJournal:
 
         store = await _open(db_path, journal_enabled=True)
         try:
-            # Half one: verification is blind to the rewrite.
+            # Half one: verification sees the rewrite, at the planted entry.
             result = await store.verify_journal()
-            assert result.valid is True  # chain still verifies — planting undetected
-            assert result.entries_checked == 4
-            assert result.first_invalid_sequence is None
+            assert result.valid is False
+            assert result.first_invalid_sequence == 2
+            assert result.entries_checked == 2
 
             # Half two: entry 2 is now inside a window that excluded it, and the
             # control — the three un-rewritten siblings stay outside, so this is

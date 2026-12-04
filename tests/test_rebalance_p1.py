@@ -1,27 +1,24 @@
 """Tests for ``scripts.rebalance_p1``.
 
-Covers the cleanup-close ordering fixed alongside the rest of this sweep:
-``rebalance`` used a bare ``async with aiosqlite.connect(...) as db:``, and
-its body has *three* distinct semantic branches (no demotion needed,
-dry-run preview, real write) that each set ``demoted`` differently before
-falling through to the single ``return`` after the try/except/else. A naive
-conversion to an explicit ``try`` could instead give one of those branches
-its own early ``return`` sitting *inside* the ``try``, which would skip the
-``else`` clause that closes the connection on the success path -- these
-tests pin all three branches so that regression cannot land unnoticed.
+Covers the cleanup-close ordering of ``rebalance``: it opens its connection with
+``aiosqlite.connect(...)`` and closes it in the ``else`` clause of a
+``try``/``except``/``else``. Its body has *three* distinct semantic branches (no
+demotion needed, dry-run preview, real write) that each set ``demoted`` differently
+before falling through to the single ``return`` after the try/except/else. A naive
+conversion could instead give one of those branches its own early ``return`` sitting
+*inside* the ``try``, which would skip the ``else`` clause that closes the connection
+on the success path -- these tests pin all three branches so that regression cannot
+land unnoticed.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import aiosqlite
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 
 async def _seed_db(db_path: Path, *, p1_count: int, p2_count: int = 0) -> None:
@@ -164,7 +161,7 @@ class TestRebalanceCleanupClose:
                 "assertion below would then be trivially true, so this "
                 "pins the precondition instead"
             )
-            assert conn._thread.is_alive(), (
+            assert worker_is_alive(conn), (
                 "the worker thread has already stopped even though the "
                 "close spy raised before doing any cleanup -- the point "
                 "of this test is that a close failing this way is *not* "
@@ -179,12 +176,7 @@ class TestRebalanceCleanupClose:
             # join it directly rather than through the (deliberately
             # broken) patched ``close``.
             for conn in opened:
-                if conn._thread.is_alive():
-                    stopped = conn.stop()
-                    if stopped is not None:
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stopped, timeout=5)
-                    conn._thread.join(timeout=5)
+                await stop_worker(conn)
 
     async def test_close_happens_on_every_success_return_branch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -240,3 +232,20 @@ class TestRebalanceCleanupClose:
         result = await rebalance_module.rebalance(write_db, max_p1_fraction=0.05)
         assert result > 0
         assert close_calls["n"] == 1, "write branch leaked the connection"
+
+
+class TestRebalanceDatabaseName:
+    """``rebalance`` opens a ``file:``-prefixed path as that file, never as a URI."""
+
+    async def test_a_file_prefixed_path_is_a_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import scripts.rebalance_p1 as rebalance_module
+
+        await _seed_db(tmp_path / "file:rebalance.db", p1_count=10)
+        monkeypatch.chdir(tmp_path)
+
+        demoted = await rebalance_module.rebalance(Path("file:rebalance.db"))
+
+        assert demoted == 9
+        assert not (tmp_path / "rebalance.db").exists()

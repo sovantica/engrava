@@ -587,8 +587,8 @@ def _seed_db(db_path: Path) -> None:
                 json.dumps({"latency_ms": 12}),
             ),
         )
-        # Exercise non-default values in late-added columns so the round-trip
-        # identity check covers them explicitly.
+        # Exercise non-default values in the ``pinned``, ``metadata_json`` and ``provenance``
+        # columns so the round-trip identity check covers them explicitly.
         await conn.execute(
             "UPDATE thought SET pinned = 1, metadata_json = ?, provenance = ? "
             "WHERE thought_id = 'thought-000'",
@@ -1108,9 +1108,9 @@ class TestEmbeddingIdentityInvariant:
     def test_restore_fails_when_incoming_rows_disagree_with_each_other(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
-        """Reachable today, and never checked until now: two embedding rows in
-        the same snapshot declaring different identities, restored into a
-        target with no lock of its own to arbitrate between them.
+        """Two embedding rows in the same snapshot declare different identities
+        and are restored into a target with no lock of its own to arbitrate
+        between them.
         """
         target = tmp_path / "target.db"
         vector_c = struct.pack("3f", 0.1, 0.2, 0.3)
@@ -1317,7 +1317,7 @@ class TestEmbeddingIdentityInvariant:
         assert asyncio.run(_dump_table(target, "thought")) == []
 
     def test_restore_refuses_an_empty_owner_type(self, runner: CliRunner, tmp_path: Path) -> None:
-        """Restore now constructs the whole ``EmbeddingRecord``, not only its
+        """Restore constructs the whole ``EmbeddingRecord``, not only its
         dimension-vs-blob relationship -- an empty ``owner_type`` passes
         ``TableSpec.validate`` (a well-typed, non-null string) but must still
         be rejected by ``EmbeddingRecord``'s own content constraint.
@@ -1346,9 +1346,9 @@ class TestEmbeddingIdentityInvariant:
         assert asyncio.run(_dump_table(target, "thought")) == []
 
     def test_restore_refuses_an_empty_owner_id(self, runner: CliRunner, tmp_path: Path) -> None:
-        """Same widening as the empty-``owner_type`` case, for ``owner_id``:
+        """The empty-``owner_type`` case, for ``owner_id``:
         well-typed and non-null, but empty -- rejected only because restore
-        now builds the real ``EmbeddingRecord`` rather than trusting the
+        builds the real ``EmbeddingRecord`` rather than trusting the
         snapshot's declared columns as-is.
         """
         target = tmp_path / "target.db"
@@ -1433,9 +1433,9 @@ class TestEmbeddingIdentityInvariant:
     def test_service_mode_restore_also_enforces_the_identity_invariant(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
-        """The defect lived in a helper both restore entry points share; a
+        """A helper both restore entry points share holds the check; a
         test exercising only single-database mode does not prove the
-        service-mode entry point reaches the same check.
+        service-mode entry point reaches it.
         """
         data_dir = tmp_path / "services"
         data_dir.mkdir()
@@ -1472,7 +1472,7 @@ class TestEmbeddingIdentityInvariant:
     def test_restore_with_no_embedding_rows_ignores_a_mismatched_header(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
-        """A snapshot carrying no `embedding` rows restores as it does today,
+        """A snapshot carrying no `embedding` rows restores normally,
         whatever its header says: a missing or mismatched header model does
         not mean the source never embedded -- it can equally mean the source
         was an unlocked store.

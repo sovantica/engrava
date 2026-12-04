@@ -8,10 +8,9 @@ at any supported source version converges on the head ``user_version`` with
 the ``edge.metadata_json`` column populated by the schema-level
 ``DEFAULT '{}'``.
 
-The **seed-at-exactly-v18** case is the load-bearing one: it is the actual
-prior shipped version, and it matches no *lower* ladder arm — only the new
-``< 19`` arm rescues it. An "every arm reaches v19" test (the parametrized
-cascade below) passes even while a real v18 base is stranded, so the exact-v18
+The **seed-at-exactly-v18** case is the load-bearing one: it matches no
+*lower* ladder arm -- only the ``< 19`` arm rescues it. An "every arm reaches v19" test
+(the parametrized cascade below) passes even while a real v18 base is stranded, so the exact-v18
 seed is asserted explicitly.
 """
 
@@ -29,7 +28,7 @@ from engrava import SqliteEngravaCore
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-_HEAD_VERSION = 21
+_HEAD_VERSION = 22
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +217,8 @@ async def _bootstrap_core_at_v11_no_fk(db: aiosqlite.Connection) -> None:
     v11 predates the FK-recreation migration (v11 -> v12,
     ``_recreate_edge_with_fk``). Seeding here forces the cascade to actually
     run the frozen 8-column FK recreation, then re-add valid-time (v13) and,
-    finally, ``metadata_json`` (v19) — proving the frozen DDL and the new
-    column co-exist through the ordered upgrade.
+    finally, ``metadata_json`` (v19) -- proving the frozen DDL and the
+    ``metadata_json`` column co-exist through the ordered upgrade.
     """
     await db.executescript(
         """
@@ -289,16 +288,16 @@ async def test_migrate_v18_to_v19_adds_column(fresh_db: aiosqlite.Connection) ->
     assert "metadata_json" not in await _table_columns(fresh_db, "edge")
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     assert "metadata_json" in await _table_columns(fresh_db, "edge")
 
 
 async def test_migrate_v18_to_v19_appends_column_last(fresh_db: aiosqlite.Connection) -> None:
-    """The new column is appended last (ALTER can only append)."""
+    """The ``metadata_json`` column is appended last (ALTER can only append)."""
     await _bootstrap_core_at_v18(fresh_db)
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     names = [name for name, _ in await _table_info(fresh_db, "edge")]
     assert names[-1] == "metadata_json"
@@ -310,7 +309,7 @@ async def test_migrate_v18_to_v19_idempotent(fresh_db: aiosqlite.Connection) -> 
     store = SqliteEngravaCore(fresh_db)
 
     for _ in range(3):
-        await store._migrate_core_v18_to_v19()
+        await store._migrator._migrate_core_v18_to_v19()
 
     names = [name for name, _ in await _table_info(fresh_db, "edge")]
     assert names.count("metadata_json") == 1
@@ -332,7 +331,7 @@ async def test_migrate_v18_to_v19_preserves_existing_rows_with_default(
     await fresh_db.commit()
 
     store = SqliteEngravaCore(fresh_db)
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
 
     cursor = await fresh_db.execute(
         "SELECT metadata_json FROM edge WHERE edge_id = 'e-old'",
@@ -362,7 +361,7 @@ async def test_ensure_schema_from_exactly_v18_reaches_v19_with_column(
 ) -> None:
     """SHIP-BLOCKER: a DB at *exactly* v18 reaches v19 WITH the column.
 
-    A base at exactly 18 matches no *lower* ladder arm; only the new ``< 19``
+    A base at exactly 18 matches no *lower* ladder arm; only the ``< 19``
     arm rescues it. Without that arm this database would be stranded — the
     column would never be added and the first edge write would raise
     ``OperationalError: no column named metadata_json``.
@@ -447,7 +446,7 @@ async def test_ensure_schema_before_fk_recreation_v11_reaches_v19(
     assert row["metadata_json"] == "{}"
 
     # The frozen FK-recreation (v11 -> v12) must still have installed the edge
-    # foreign keys under the new migration ladder, and the later v18 -> v19 add-
+    # foreign keys under the migration ladder, and the later v18 -> v19 add-
     # column must not have disturbed them. Assert they are present and identical
     # to a fresh-bootstrap edge — proving the frozen FK path ran correctly.
     migrated_fks = await _foreign_keys(fresh_db, "edge")
@@ -475,7 +474,7 @@ async def test_ensure_schema_interrupt_reentry_converges(
     store = SqliteEngravaCore(fresh_db)
 
     # Column added, but user_version deliberately left at 18 (the interrupt).
-    await store._migrate_core_v18_to_v19()
+    await store._migrator._migrate_core_v18_to_v19()
     assert "metadata_json" in await _table_columns(fresh_db, "edge")
     assert await _user_version(fresh_db) == 18
 

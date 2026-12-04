@@ -1,10 +1,9 @@
 """The v20 -> v21 upgrade rewrites stored timestamps into the canonical UTC form.
 
-Before 0.7.0 the shared timestamp validator stored a naive value exactly as the
-caller wrote it, so a v20 database can hold ``2026-01-02 03:04:05``,
-``20260102T030405`` or ``2026-W01-5`` in a column the store compares as TEXT.
-The upgrade step rewrites every such value, once, into the form the validator
-now produces (``T`` separator, extended format, ``+00:00`` offset) and leaves
+A v20 database can hold a naive timestamp exactly as the caller wrote it, such as
+``2026-01-02 03:04:05``, ``20260102T030405`` or ``2026-W01-5``, in a column the store
+compares as TEXT. The upgrade step rewrites every such value, once, into the form the
+validator produces (``T`` separator, extended format, ``+00:00`` offset) and leaves
 the instant unchanged.
 
 What these tests pin, on a real-shape v20 database with values planted directly
@@ -42,6 +41,7 @@ from engrava import SqliteEngravaCore
 from engrava.domain.exceptions import CoreMigrationError
 from engrava.domain.models import EdgeRecord, ThoughtRecord
 from engrava.infrastructure.sqlite import engrava_core as _core
+from engrava.infrastructure.sqlite.core import migrator as _migrator_module
 from tests.test_migration_upgrade_chains import (
     _bootstrap_core_at_version,
     _capture_schema_shape,
@@ -50,7 +50,10 @@ from tests.test_migration_upgrade_chains import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-_HEAD_VERSION = 21
+_HEAD_VERSION = 22
+
+# The version the timestamp rewrite is stamped at: the step these tests break.
+_REWRITE_VERSION = 21
 
 _THOUGHT_COLUMNS = (
     "created_at",
@@ -164,6 +167,20 @@ _UNPARSEABLE = [
     for value in row.values()
     if value is not None
 ]
+
+
+#: The rows the 21 -> 22 step inserts into ``_metadata``: the counters of embedding changes and
+#: the revision floor.
+_STEP_22_METADATA_SEEDS = {
+    "embedding_generation": "0",
+    "vector_index_generation": "-1",
+    "revision_floor": "-1",
+}
+
+
+async def _metadata_rows(db: aiosqlite.Connection) -> dict[str, str]:
+    cursor = await db.execute("SELECT key, value FROM _metadata")
+    return {str(row[0]): str(row[1]) for row in await cursor.fetchall()}
 
 
 @pytest.fixture
@@ -379,7 +396,7 @@ async def test_the_rewrite_rolls_back_with_its_step(
     async def _fail_the_v21_stamp(
         sql: str, parameters: tuple[object, ...] | None = None
     ) -> aiosqlite.Cursor:
-        if sql.strip() == f"PRAGMA user_version = {_HEAD_VERSION}":
+        if sql.strip() == f"PRAGMA user_version = {_REWRITE_VERSION}":
             message = "injected failure at the v21 stamp"
             raise sqlite3.OperationalError(message)
         return await real_execute(sql, parameters)
@@ -390,7 +407,7 @@ async def test_the_rewrite_rolls_back_with_its_step(
         await store.ensure_schema()
     monkeypatch.undo()
 
-    assert await _user_version(v20_db) == _HEAD_VERSION - 1
+    assert await _user_version(v20_db) == _REWRITE_VERSION - 1
     assert await _read_rows(v20_db, "thought", "thought_id", _THOUGHT_COLUMNS) == before
     assert await _read_rows(v20_db, "edge", "edge_id", _EDGE_COLUMNS) == edges_before
 
@@ -497,9 +514,11 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
 ) -> None:
     """Oracle sweep: canonical in, untouched; any other spelling in, canonical out.
 
-    ``total_changes`` counts the rows the step actually rewrote, so a GLOB
+    ``total_changes`` counts the rows the migration actually changed, so a GLOB
     that failed to recognise a canonical value (and rewrote the whole store)
-    is caught as surely as one that let a non-canonical value through.
+    is caught as surely as one that let a non-canonical value through. Besides the
+    rewrites, the ladder inserts the three keys of the 21 -> 22 step into ``_metadata``
+    (the two embedding counters and the revision floor), and nothing else.
     """
     expected: dict[str, str] = {}
     rewrites_needed = 0
@@ -514,19 +533,27 @@ async def test_every_spelling_of_a_sampled_instant_is_rewritten_and_nothing_else
             rewrites_needed += spelling != canonical
     await v20_db.commit()
     changes_before = v20_db.total_changes
+    metadata_before = await _metadata_rows(v20_db)
 
     await SqliteEngravaCore(v20_db).ensure_schema()
 
     cursor = await v20_db.execute("SELECT thought_id, expires_at FROM thought")
     assert {str(row[0]): row[1] for row in await cursor.fetchall()} == expected
-    assert v20_db.total_changes - changes_before == rewrites_needed
+    # Exactly the three keys of the step were added to ``_metadata``, with their seed values.
+    metadata_after = await _metadata_rows(v20_db)
+    assert {
+        key: value for key, value in metadata_after.items() if metadata_before.get(key) != value
+    } == _STEP_22_METADATA_SEEDS
+    assert metadata_before.items() <= metadata_after.items()
+    # Every other change is a rewrite the oracle expected, and no more.
+    assert v20_db.total_changes - changes_before == rewrites_needed + len(_STEP_22_METADATA_SEEDS)
 
 
 async def test_paging_continues_past_a_page_of_values_it_cannot_rewrite(
     v20_db: aiosqlite.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A full page of untouched values must not end the scan early."""
-    monkeypatch.setattr(_core, "_TIMESTAMP_NORMALISATION_BATCH_SIZE", 3)
+    monkeypatch.setattr(_migrator_module, "_TIMESTAMP_NORMALISATION_BATCH_SIZE", 3)
     planted = [
         "bad-1", "bad-2", "bad-3", "2026-01-02 03:04:05", "bad-4",
         "20260102T030405", "2026-01-02T03:04:05+00:00", "2026-01-02", "bad-5",
@@ -555,11 +582,11 @@ async def test_a_rewrite_that_leaves_a_value_non_canonical_fails_the_step(
     def _broken_formatter(value: object) -> str | None:
         return value if isinstance(value, str) else None
 
-    monkeypatch.setattr(_core, "canonical_timestamp_or_none", _broken_formatter)
+    monkeypatch.setattr(_migrator_module, "canonical_timestamp_or_none", _broken_formatter)
     with pytest.raises(CoreMigrationError, match=r"thought\.created_at still holds"):
         await SqliteEngravaCore(v20_db).ensure_schema()
 
-    assert await _user_version(v20_db) == _HEAD_VERSION - 1
+    assert await _user_version(v20_db) == _REWRITE_VERSION - 1
     assert await _read_rows(v20_db, "thought", "thought_id", _THOUGHT_COLUMNS) == before
 
 

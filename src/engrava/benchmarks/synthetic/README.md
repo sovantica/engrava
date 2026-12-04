@@ -20,11 +20,11 @@ python -m engrava.benchmarks.synthetic --with-reproducibility
 
 Three properties of engrava's dreaming extension:
 
-1. **Synthesis coverage** — does dreaming produce REFLECTIONs that
+1. **Synthesis coverage**: does dreaming produce REFLECTIONs that
    consolidate related facts? (Data-layer mechanism check.)
-2. **Direct retrieval neutrality** — does dreaming preserve baseline
+2. **Direct retrieval neutrality**: does dreaming preserve baseline
    FTS/vector retrieval for questions with direct lexical answers?
-3. **Sanity tolerance** — does dreaming avoid pathological influence
+3. **Sanity tolerance**: does dreaming avoid pathological influence
    on neutral queries?
 
 Full interpretation guide + roadmap:

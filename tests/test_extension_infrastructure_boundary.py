@@ -8,7 +8,10 @@ does not see:
 * dynamic imports -- ``importlib.import_module`` and friends, or any import
   whose target is assembled at runtime;
 * string-based plugin or entry-point discovery, where the dependency is a
-  configuration value rather than an import statement;
+  configuration value rather than an import statement.  The walk is blind to
+  it, so a second scan reads the string constants of the modules reachable
+  from infrastructure and ``engrava.config`` for dotted paths into
+  ``engrava.extensions`` and holds them to an exact list;
 * module-level ``__getattr__`` hooks that resolve attributes lazily;
 * dependencies that are not ``.py`` sources, such as native extension modules
   and stub-only ``.pyi`` files;
@@ -30,6 +33,7 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
+import re
 import sys
 from collections import deque
 from pathlib import Path
@@ -43,6 +47,7 @@ import engrava._composition as composition_root
 import engrava.domain.dreaming as inward_dreaming
 import engrava.domain.protocols.dreaming as dreaming_protocols
 import engrava.extensions.dreaming as dreaming_extension
+import engrava.infrastructure.sqlite.core.lifecycle as sqlite_lifecycle
 import engrava.infrastructure.sqlite.engrava_core as sqlite_core
 import engrava.infrastructure.sqlite.hygiene as sqlite_hygiene
 from engrava.config import DreamingConfig
@@ -66,6 +71,7 @@ from engrava.extensions import dreaming_signals as legacy_signals
 from engrava.infrastructure.sqlite import centroid as legacy_centroid
 
 if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
     from types import ModuleType
 
 
@@ -80,6 +86,7 @@ _DREAMING_STORE_CAPABILITIES = {
     "list_edges",
     "list_thoughts",
     "retire_orphan_reflections",
+    "scope_partitions",
     "search_similar",
     "store_embedding",
     "suspend_auto_commit",
@@ -122,7 +129,7 @@ def test_dreaming_extension_has_no_sqlite_dependency() -> None:
 
 
 def test_sqlite_modules_do_not_import_dreaming_implementation() -> None:
-    for module in (sqlite_core, sqlite_hygiene):
+    for module in (sqlite_core, sqlite_lifecycle, sqlite_hygiene):
         imports = _import_targets(module)
         assert not any(target.startswith("engrava.extensions.dreaming") for target in imports)
     core_source = _module_path(sqlite_core).read_text(encoding="utf-8")
@@ -130,9 +137,9 @@ def test_sqlite_modules_do_not_import_dreaming_implementation() -> None:
     assert "DreamingConsolidatorProtocol" in core_source
 
 
-def test_composition_root_owns_optional_dreaming_construction() -> None:
+def test_composition_root_builds_dreaming_without_importing_it() -> None:
     imports = _import_targets(composition_root)
-    assert "engrava.extensions.dreaming" in imports
+    assert not any(target.startswith("engrava.extensions") for target in imports)
 
     consolidator = composition_root.compose_dreaming_consolidator(DreamingConfig(enabled=True))
     assert isinstance(consolidator, dreaming_extension.DreamingExtension)
@@ -153,7 +160,11 @@ def test_legacy_and_top_level_imports_reexport_inward_objects() -> None:
     assert legacy_signals.DEFAULT_SIGNALS is inward_dreaming.DEFAULT_SIGNALS
     assert legacy_centroid.compute_centroid is inward_dreaming.compute_centroid
     assert legacy_centroid.CENTROID_MODEL_NAME == inward_dreaming.CENTROID_MODEL_NAME
-    assert dreaming_extension.ConsolidationResult is inward_dreaming.ConsolidationResult
+    # ``engrava.extensions.dreaming`` defines no ``__all__``, so a type checker does not
+    # see ``ConsolidationResult`` as one of its attributes; the runtime lookup is the
+    # identity the legacy path promises.
+    consolidation_result = "ConsolidationResult"
+    assert getattr(dreaming_extension, consolidation_result) is inward_dreaming.ConsolidationResult
     top_level_exports = (
         "ActionOutcomeSignal",
         "ConfidenceSignal",
@@ -192,49 +203,35 @@ async def test_from_config_preserves_subclass_construction(tmp_path: Path) -> No
 # ------------------------------------------------------------------
 
 _PACKAGE_ROOT = Path(engrava.__file__).parent
-_SRC_ROOT = _PACKAGE_ROOT.parent
 
-#: The one deliberate route by which infrastructure reaches an extension
-#: implementation, spelled out hop by hop.  ``SqliteEngravaCore.from_config()``
-#: is documented public API and must keep wiring the configured Dreaming
-#: extension, so the SQLite facade defers construction to the composition root
-#: instead of importing Dreaming itself.  Moving that factory to a
-#: package-level composition root would change public API, so the hop is
-#: deferred beyond this release and pinned here rather than hidden.
-_SANCTIONED_DREAMING_PATH = (
-    "engrava.infrastructure.sqlite.engrava_core",
-    "engrava._composition",
-    "engrava.extensions.dreaming",
-)
+#: The module that builds optional components from configuration.  The SQLite
+#: facade reaches it through a deferred import; it resolves a declared dotted
+#: path and imports no extension itself.
+_COMPOSITION_ROOT = "engrava._composition"
+_COMPOSITION_ENTRY = "engrava.infrastructure.sqlite.engrava_core"
 
-#: Crossings that predate the Dreaming inversion and are unrelated to it:
-#: configuration's optional extension manifest discovery helper.  It is
-#: enumerated so the walk below can be an exact allow-list instead of a
-#: "known-bad prefix" filter -- extending this tuple is an architecture
-#: decision, not a test fix.
+#: Crossings from an extension into infrastructure that the walk below allows.  None
+#: exist.  They are enumerated so the walk below can be an exact allow-list
+#: instead of a "known-bad prefix" filter -- extending this tuple is an
+#: architecture decision, not a test fix.
 #:
 #: The sqlite-vec vector backend is not an entry here: it is a SQLite adapter,
 #: not an extension, and lives in ``engrava.infrastructure.sqlite``. Importing
 #: it as ``engrava.extensions.vector_sqlite_vec`` resolves through a
 #: ``sys.modules`` alias to that module -- see that module and
-#: ``test_vector_sqlite_vec_alias_is_the_same_module_object`` below.
-_PRE_EXISTING_EXTENSION_CROSSINGS = (("engrava.config", "engrava.extensions.discovery"),)
-
-#: Every edge from a module reachable out of ``engrava.infrastructure`` into
-#: ``engrava.extensions``.  Any other such edge -- direct or transitive, new or
-#: widened -- fails the walk below.
-_ALLOWED_EXTENSION_CROSSINGS = frozenset(
-    {
-        (_SANCTIONED_DREAMING_PATH[1], _SANCTIONED_DREAMING_PATH[2]),
-        *_PRE_EXISTING_EXTENSION_CROSSINGS,
-    }
-)
+#: ``test_vector_sqlite_vec_alias_is_the_same_module_object`` below.  The
+#: manifest discovery helper is not an entry either: it lives in
+#: ``engrava.infrastructure.extension_discovery`` and the old
+#: ``engrava.extensions.discovery`` path is an alias to it.  Dreaming is not an
+#: entry: the composition root resolves ``DreamingConfig.implementation`` by
+#: dotted path instead of importing the extension.
+_ALLOWED_EXTENSION_CROSSINGS: frozenset[tuple[str, str]] = frozenset()
 
 
-def _package_modules() -> dict[str, Path]:
+def _package_modules(package_root: Path = _PACKAGE_ROOT) -> dict[str, Path]:
     modules: dict[str, Path] = {}
-    for path in sorted(_PACKAGE_ROOT.rglob("*.py")):
-        parts = list(path.relative_to(_SRC_ROOT).with_suffix("").parts)
+    for path in sorted(package_root.rglob("*.py")):
+        parts = list(path.relative_to(package_root.parent).with_suffix("").parts)
         if parts[-1] == "__init__":
             parts.pop()
         modules[".".join(parts)] = path
@@ -273,8 +270,8 @@ def _module_edges(module: str, path: Path, known: set[str]) -> set[str]:
     return edges
 
 
-def _import_graph() -> dict[str, set[str]]:
-    modules = _package_modules()
+def _import_graph(package_root: Path = _PACKAGE_ROOT) -> dict[str, set[str]]:
+    modules = _package_modules(package_root)
     known = set(modules)
     return {name: _module_edges(name, path, known) for name, path in modules.items()}
 
@@ -346,8 +343,8 @@ def _extension_crossings(graph: dict[str, set[str]]) -> set[tuple[str, str]]:
 
 def _describe_boundary_drift(
     graph: dict[str, set[str]],
-    unexpected: set[tuple[str, str]],
-    stale: set[tuple[str, str]],
+    unexpected: AbstractSet[tuple[str, str]],
+    stale: AbstractSet[tuple[str, str]],
 ) -> str:
     lines = [
         f"new infrastructure -> extension edge: {source} -> {target}"
@@ -361,47 +358,234 @@ def _describe_boundary_drift(
     return "\n".join(lines)
 
 
-def test_infrastructure_reaches_extensions_only_through_allowed_edges() -> None:
-    graph = _import_graph()
+def _import_drift(graph: dict[str, set[str]], allowed: frozenset[tuple[str, str]]) -> str:
     crossings = _extension_crossings(graph)
-    drift = _describe_boundary_drift(
-        graph,
-        crossings - _ALLOWED_EXTENSION_CROSSINGS,
-        _ALLOWED_EXTENSION_CROSSINGS - crossings,
-    )
+    return _describe_boundary_drift(graph, crossings - allowed, allowed - crossings)
+
+
+def test_the_import_allow_list_is_empty() -> None:
+    assert not _ALLOWED_EXTENSION_CROSSINGS
+
+
+def test_infrastructure_reaches_extensions_only_through_allowed_edges() -> None:
+    drift = _import_drift(_import_graph(), _ALLOWED_EXTENSION_CROSSINGS)
     assert not drift, f"the infrastructure -> extension boundary moved:\n{drift}"
 
 
-def test_sanctioned_dreaming_path_is_the_only_bridge_to_the_extension() -> None:
+def test_the_composition_root_is_reached_only_from_the_sqlite_facade_and_imports_no_extension() -> (
+    None
+):
     graph = _import_graph()
-    entry, bridge, extension = _SANCTIONED_DREAMING_PATH
-    assert bridge in graph[entry]
-    assert extension in graph[bridge]
+    assert _COMPOSITION_ROOT in graph[_COMPOSITION_ENTRY]
 
-    bridge_importers = sorted(name for name, targets in graph.items() if bridge in targets)
-    assert bridge_importers == [entry]
+    importers = sorted(name for name, targets in graph.items() if _COMPOSITION_ROOT in targets)
+    assert importers == [_COMPOSITION_ENTRY]
 
-    bridged_extensions = sorted(target for target in graph[bridge] if _is_extension(target))
-    assert bridged_extensions == [extension]
+    assert sorted(target for target in graph[_COMPOSITION_ROOT] if _is_extension(target)) == []
 
     dreaming_importers = sorted(
         name
         for name in _reachable_from_infrastructure(graph)
         if not _is_extension(name)
-        and name != bridge
         and any(target.startswith("engrava.extensions.dreaming") for target in graph[name])
     )
     assert dreaming_importers == []
 
 
 # ------------------------------------------------------------------
-# Alias identity: the relocated SQLite vector-search backend
+# Declared dotted paths: the string scan
+# ------------------------------------------------------------------
+
+#: A dotted path (or ``module:attribute`` entry point) into an extension
+#: implementation, or the ``engrava.extensions.`` prefix of one built at run
+#: time.  The bare entry-point group name ``engrava.extensions`` is not a path
+#: into an implementation and does not match.
+_EXTENSION_PATH = re.compile(r"engrava\.extensions\.([A-Za-z_][\w.]*)?(:[A-Za-z_]\w*)?")
+
+#: Every dotted path into ``engrava.extensions`` that ``engrava.config`` or
+#: infrastructure may carry as data, as ``(module, string)``: a declared
+#: default is a declaration, not a dependency, and listing it here is what
+#: makes it visible.  Extending this set is an architecture decision, not a
+#: test fix.
+_DECLARED_EXTENSION_PATHS: frozenset[tuple[str, str]] = frozenset(
+    {("engrava.config", "engrava.extensions.dreaming.DreamingExtension")}
+)
+
+
+def _scanned_modules(graph: dict[str, set[str]]) -> list[str]:
+    """Return the modules whose string constants the scan reads.
+
+    Everything reachable from infrastructure, plus ``engrava.config`` by name
+    so it stays covered if infrastructure ever stops importing it.  Extension
+    modules are the target of the boundary, not part of it.
+    """
+    names = _reachable_from_infrastructure(graph) | ({"engrava.config"} & graph.keys())
+    return sorted(name for name in names if not _is_extension(name))
+
+
+def _extension_path_strings(
+    graph: dict[str, set[str]], modules: dict[str, Path]
+) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for name in _scanned_modules(graph):
+        tree = ast.parse(modules[name].read_text(encoding="utf-8"))
+        found.update(
+            (name, node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _EXTENSION_PATH.fullmatch(node.value)
+        )
+    return found
+
+
+def _path_drift(found: set[tuple[str, str]], declared: frozenset[tuple[str, str]]) -> str:
+    lines = [
+        f"undeclared dotted path into engrava.extensions: {module}: {text!r}"
+        for module, text in sorted(found - declared)
+    ]
+    lines += [
+        f"declared dotted path no longer exists, delete it from the list: {module}: {text!r}"
+        for module, text in sorted(declared - found)
+    ]
+    return "\n".join(lines)
+
+
+def test_config_and_infrastructure_carry_only_the_declared_extension_paths() -> None:
+    found = _extension_path_strings(_import_graph(), _package_modules())
+
+    drift = _path_drift(found, _DECLARED_EXTENSION_PATHS)
+
+    assert not drift, f"the dotted paths into engrava.extensions moved:\n{drift}"
+
+
+def test_the_declared_path_is_the_dreaming_default_and_resolves_to_the_extension() -> None:
+    ((module, path),) = _DECLARED_EXTENSION_PATHS
+
+    assert module == "engrava.config"
+    assert DreamingConfig().implementation == path
+    module_path, _, name = path.rpartition(".")
+    assert (
+        getattr(importlib.import_module(module_path), name) is dreaming_extension.DreamingExtension
+    )
+
+
+# A synthetic ``engrava`` package, so the checks above can be shown to fail:
+# the real tree is clean, and a check that is never seen failing proves nothing.
+
+_CLEAN_TREE = {
+    "__init__.py": "",
+    "config.py": 'DEFAULT = "engrava.extensions.thing.Thing"\nGROUP = "engrava.extensions"\n',
+    "extensions/__init__.py": "",
+    "extensions/thing.py": "class Thing: ...\n",
+    "infrastructure/__init__.py": "",
+    "infrastructure/store.py": "from engrava import config\n",
+    "cli.py": 'ELSEWHERE = "engrava.extensions.thing.Thing"\n',
+}
+_CLEAN_DECLARED = frozenset({("engrava.config", "engrava.extensions.thing.Thing")})
+
+
+def _synthetic_report(
+    tmp_path: Path,
+    changes: dict[str, str],
+    *,
+    allowed: frozenset[tuple[str, str]] = frozenset(),
+    declared: frozenset[tuple[str, str]] = _CLEAN_DECLARED,
+) -> str:
+    package = tmp_path / "engrava"
+    for relative, source in {**_CLEAN_TREE, **changes}.items():
+        target = package / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    graph = _import_graph(package)
+    found = _extension_path_strings(graph, _package_modules(package))
+    return "\n".join(
+        part for part in (_import_drift(graph, allowed), _path_drift(found, declared)) if part
+    )
+
+
+def test_the_checks_accept_a_clean_tree(tmp_path: Path) -> None:
+    assert _synthetic_report(tmp_path, {}) == ""
+
+
+_STORE = "engrava.infrastructure.store"
+_THING = "engrava.extensions.thing"
+_NEW_EDGE = "new infrastructure -> extension edge: "
+_UNDECLARED = "undeclared dotted path into engrava.extensions: "
+_STALE_PATH = "declared dotted path no longer exists, delete it from the list: "
+_THING_DEFAULT = 'DEFAULT = "engrava.extensions.thing.Thing"\n'
+_CASES = {
+    "a new import in infrastructure": (
+        {"infrastructure/store.py": "from engrava.extensions import thing\n"},
+        f"{_NEW_EDGE}{_STORE} -> {_THING}",
+    ),
+    "a new deferred import": (
+        {"infrastructure/store.py": "def f():\n    import engrava.extensions.thing\n"},
+        f"{_NEW_EDGE}{_STORE} -> {_THING}",
+    ),
+    "a new import in config": (
+        {"config.py": f"import engrava.extensions.thing\n{_THING_DEFAULT}"},
+        f"{_NEW_EDGE}engrava.config -> {_THING}",
+    ),
+    "a new dotted-path string in infrastructure": (
+        {"infrastructure/store.py": 'PATH = "engrava.extensions.other.Other"\n'},
+        f"{_UNDECLARED}{_STORE}: 'engrava.extensions.other.Other'",
+    ),
+    "a new entry-point string in config": (
+        {"config.py": f'{_THING_DEFAULT}B = "engrava.extensions.x:Y"\n'},
+        f"{_UNDECLARED}engrava.config: 'engrava.extensions.x:Y'",
+    ),
+    "a path built at run time": (
+        {"infrastructure/store.py": 'def f(n):\n    return f"engrava.extensions.{n}"\n'},
+        f"{_UNDECLARED}{_STORE}: 'engrava.extensions.'",
+    ),
+    "a second copy of the declared string elsewhere": (
+        {"infrastructure/store.py": _THING_DEFAULT},
+        f"{_UNDECLARED}{_STORE}: 'engrava.extensions.thing.Thing'",
+    ),
+    "the declared default deleted but still listed": (
+        {"config.py": 'GROUP = "engrava.extensions"\n'},
+        f"{_STALE_PATH}engrava.config: 'engrava.extensions.thing.Thing'",
+    ),
+}
+
+
+@pytest.mark.parametrize(("changes", "expected"), list(_CASES.values()), ids=list(_CASES))
+def test_the_checks_fail_on_what_they_exist_to_catch(
+    tmp_path: Path, changes: dict[str, str], expected: str
+) -> None:
+    assert expected in _synthetic_report(tmp_path, changes)
+
+
+def test_an_allow_listed_edge_that_no_longer_exists_fails(tmp_path: Path) -> None:
+    stale = frozenset({(_STORE, _THING)})
+
+    report = _synthetic_report(tmp_path, {}, allowed=stale)
+
+    assert f"allow-listed edge no longer exists, delete it from the allow-list: {_STORE}" in report
+
+
+def test_an_allow_listed_edge_that_still_exists_is_accepted(tmp_path: Path) -> None:
+    edge = frozenset({(_STORE, _THING)})
+
+    report = _synthetic_report(
+        tmp_path,
+        {"infrastructure/store.py": "import engrava.extensions.thing\n"},
+        allowed=edge,
+    )
+
+    assert report == ""
+
+
+# ------------------------------------------------------------------
+# Alias identity: the SQLite vector-search backend under its deprecated path
 # ------------------------------------------------------------------
 
 _OLD_VECTOR_MODULE_NAME = "engrava.extensions.vector_sqlite_vec"
 _NEW_VECTOR_MODULE_NAME = "engrava.infrastructure.sqlite.vector_sqlite_vec"
 
 
+@pytest.mark.filterwarnings("ignore:engrava.extensions.vector_sqlite_vec is deprecated")
 def test_vector_sqlite_vec_alias_is_the_same_module_object() -> None:
     """The old import path must resolve to the *same* module object as the new one.
 
@@ -414,16 +598,18 @@ def test_vector_sqlite_vec_alias_is_the_same_module_object() -> None:
     assert old is new
     assert sys.modules[_OLD_VECTOR_MODULE_NAME] is sys.modules[_NEW_VECTOR_MODULE_NAME]
 
-    # The "from <old path> import <symbol>" form resolves to the same object
-    # a caller gets from the new path.
-    from engrava.extensions.vector_sqlite_vec import SqliteVecSearchBackend as OldBackend
+    # What a "from <old path> import <symbol>" statement reads resolves to the same
+    # object a caller gets from the new path. The old path is a runtime ``sys.modules``
+    # alias a type checker cannot see, so it is read by attribute.
     from engrava.infrastructure.sqlite.vector_sqlite_vec import (
         SqliteVecSearchBackend as NewBackend,
     )
 
-    assert OldBackend is NewBackend
+    symbol = "SqliteVecSearchBackend"
+    assert getattr(old, symbol) is NewBackend
 
 
+@pytest.mark.filterwarnings("ignore:engrava.extensions.vector_sqlite_vec is deprecated")
 def test_vector_sqlite_vec_monkeypatch_via_old_path_is_observed_through_new_path() -> None:
     """A patch applied through the old path must be visible through the new one.
 
@@ -600,7 +786,7 @@ def test_dreaming_store_protocol_signatures_match_the_sqlite_implementation() ->
 
 
 # ------------------------------------------------------------------
-# Behavioural parity of the relocated logic
+# Behaviour of the dreaming signals and helpers
 # ------------------------------------------------------------------
 
 _PARITY_CTX = DreamingContext(current_cycle=100, total_thoughts=50)
@@ -762,8 +948,10 @@ def test_centroid_edge_cases() -> None:
     # A zero mean is returned unchanged instead of dividing by zero.
     assert compute_centroid([[0.0, 0.0, 0.0]]) == [0.0, 0.0, 0.0]
     assert compute_centroid([[1.0, 0.0], [-1.0, 0.0]]) == [0.0, 0.0]
+    # Each member counts by direction: [1, 1] is scaled to unit length first, so the
+    # centroid bisects the two directions (22.5 degrees), not the raw mean's 26.6.
     assert compute_centroid([[1.0, 0.0], [1.0, 1.0]]) == pytest.approx(
-        [0.8944271909999159, 0.4472135954999579]
+        [0.9238795325112867, 0.3826834323650898]
     )
     assert CENTROID_MODEL_NAME == "dreaming-centroid"
 

@@ -6,7 +6,7 @@ machines, Python versions and OS line-ending settings.  This is the
 foundation of the public reproducibility commitment — the
 committed ``synthetic-v1.json`` MUST equal what
 ``generate_dataset(seed=20260508, ...)`` produces at any later point
-in time, and the ``test_frozen_synthetic_v1_unchanged`` guard
+in time, and the ``test_frozen_synthetic_v1_matches_the_regenerated_dataset`` guard
 enforces that invariant on every CI run.
 
 Determinism strategy
@@ -25,10 +25,10 @@ Scenario weighting
 
 When ``scenario_mix`` is ``None`` (the default) the generator picks
 scenarios uniformly at random, then truncates to ``n_conversations``.
-For the v0.3.x line we rely on that uniform draw to give roughly
-proportional representation; the empirical mix is recorded in
-``EvaluationResult.per_scenario`` so we can monitor any drift across
-release rebuilds.  Passing an explicit ``scenario_mix`` dict turns
+The generator relies on that uniform draw to give roughly
+proportional representation; the resulting mix is recorded in
+``EvaluationResult.per_scenario`` so any drift across
+release rebuilds can be monitored.  Passing an explicit ``scenario_mix`` dict turns
 the picker into a weighted choice — used in tests to build
 anti-cherry-pick subsets.
 """
@@ -577,9 +577,7 @@ def _render(template: str, slot_values: Mapping[str, str]) -> str:
 
     Uses :meth:`str.format_map` rather than ``str.format`` so the
     full ``Mapping`` protocol is exercised; an unknown placeholder
-    surfaces as :class:`KeyError` and bubbles to the caller, which
-    is what we want — the scenario-shape tests guarantee every
-    placeholder has a vocabulary entry.
+    surfaces as :class:`KeyError` and bubbles to the caller.
     """
     return template.format_map(slot_values)
 

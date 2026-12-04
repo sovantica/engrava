@@ -1,27 +1,26 @@
 """Build structural REFLECTION content (schema v2) from a clustered thought set.
 
-Public surface is :func:`build_reflection_content_v2`, a pure
-deterministic function the dreaming extension calls once per cluster
+Public surface is :func:`build_reflection_content_v2`, a structural
+function the dreaming extension calls once per cluster
 on its way to creating the corresponding REFLECTION thought.
 
-The v2 schema is additive over the legacy v1 layout (3 fields:
+The v2 schema is additive over the v1 layout (3 fields:
 ``member_ids``, ``keywords``, ``cluster_hash``):
 
-* Legacy v1 fields are preserved verbatim so v1-aware readers keep
+* The v1 fields are preserved verbatim so v1-aware readers keep
   working without changes.
 * All seven mandated fields from the cognitive-boundary REFLECTION
   schema (``type``, ``version``, ``member_ids``, ``keywords``,
   ``member_count``, ``cluster_algorithm``, ``created_at``) are
-  produced — closing a long-standing gap where the legacy emitter
-  populated only three of the seven.
-* Four new structural enrichments are added (``top_keyphrases``,
+  produced; a v1 content carries only three of the seven.
+* Four structural enrichments are also produced (``top_keyphrases``,
   ``member_excerpts``, ``temporal_span``, ``named_entities``) that
   give downstream readers (LLM judges, semantic search, agent
   retrieval) substantive surface area without crossing the
   cognitive boundary into LLM territory.
 
-Backward-compat dispatch lives in :func:`parse_reflection_content`,
-which handles both legacy v1 (no ``version`` field) and v2 via
+Dispatch between the two layouts lives in :func:`parse_reflection_content`,
+which handles both v1 (no ``version`` field) and v2 via
 ``"version" not in content_dict`` detection.
 
 All functions in this module are LLM-free (validated by the
@@ -47,6 +46,7 @@ from engrava.extensions.dreaming_keyphrases import (
 if TYPE_CHECKING:
     from engrava.config import DreamingConfig
     from engrava.domain.models.thought import ThoughtRecord
+    from engrava.extensions.dreaming_keyphrases import KeyphraseCorpusIndex
 
 __all__ = (
     "MemberExcerpt",
@@ -93,7 +93,7 @@ class ReflectionContentV2(TypedDict):
     """Structural REFLECTION content payload (schema v2).
 
     The stable, documented schema produced by
-    :func:`build_reflection_content_v2`. Additive over legacy v1 (which
+    :func:`build_reflection_content_v2`. Additive over v1 (which
     carried only ``member_ids``, ``keywords`` and ``cluster_hash``): all
     seven mandated cognitive-boundary fields plus four structural
     enrichments are present. See the module docstring for the field-by-field
@@ -104,7 +104,7 @@ class ReflectionContentV2(TypedDict):
         version: Schema version, always ``2``.
         member_ids: Sorted member thought identifiers.
         keywords: Simple frequency keywords (<=10) across member content.
-        cluster_hash: Legacy 16-char SHA-256 prefix over ``member_ids``.
+        cluster_hash: 16-char SHA-256 prefix over ``member_ids`` (the v1 field).
         member_count: Number of members in the cluster.
         cluster_algorithm: Clustering algorithm name.
         created_at: ISO-8601 build timestamp.
@@ -184,8 +184,7 @@ def _build_member_excerpts(
         top_n: Maximum number of members to include.
         max_length: Hard upper bound on every excerpt length
             (including the trailing ellipsis).  Defaults to
-            ``_EXCERPT_LENGTH`` so existing callers keep their old
-            behaviour; the v2 builder now threads
+            ``_EXCERPT_LENGTH``; the v2 builder threads
             ``DreamingConfig.member_excerpt_max_chars`` through to
             give operators a single config knob over excerpt size.
 
@@ -207,7 +206,7 @@ def _build_member_excerpts(
 
 
 def _negative_iso(value: str | None) -> str:
-    """Return a sort key that orders None last, then ISO timestamps descending.
+    """Return a sort key that orders None first, then ISO timestamps descending.
 
     The trick: ISO-8601 strings sort lexicographically the same way they
     sort temporally.  We invert each character to flip ascending into
@@ -218,11 +217,13 @@ def _negative_iso(value: str | None) -> str:
 
     Returns:
         A surrogate string that, when sorted ascending, yields the
-        equivalent of "newest first" with ``None`` pushed to the end.
+        equivalent of "newest first" with ``None`` ahead of every dated
+        value: an undated member is treated as the newest, as a record
+        not yet stored would be.
 
     """
     if value is None:
-        return "\xff" * 32  # comes after every printable ISO
+        return "\xff" * 32  # sorts before every inverted ISO timestamp
     return "".join(chr(0xFFFF - ord(c)) for c in value)
 
 
@@ -322,11 +323,11 @@ def _extract_named_entities(cluster: list[ThoughtRecord]) -> list[str]:
 
 
 def _legacy_cluster_hash(member_ids: list[str]) -> str:
-    """Reproduce the legacy ``cluster_hash`` derivation for v2 emit.
+    """Reproduce the v1 ``cluster_hash`` derivation for v2 emit.
 
     The dreaming extension uses ``sha256(json.dumps(member_ids))[:16]``
     when stamping its ``source`` field; the v2 builder mirrors the same
-    derivation so the legacy ``cluster_hash`` field stays meaningful for
+    derivation so the ``cluster_hash`` field stays meaningful for
     downstream consumers that key on it.
 
     Args:
@@ -351,9 +352,8 @@ def _apply_boilerplate_filter(
 
     The filter engages only when *both* ``cluster_phrase_df`` and
     ``total_clusters`` are supplied — passing either side alone is
-    treated as "filter disabled" so the helper stays trivially
-    backward-compatible with callers that have not adopted the
-    two-pass orchestration yet.  Filtering is delegated to
+    treated as "filter disabled", so a caller that does not run the
+    two-pass orchestration gets the raw list.  Filtering is delegated to
     :func:`is_boilerplate_phrase` from
     ``engrava.extensions.dreaming_keyphrases`` with the configured
     threshold and minimum-corpus knobs.
@@ -408,13 +408,12 @@ def build_reflection_content_v2(
     cluster_phrase_df: dict[str, int] | None = None,
     total_clusters: int | None = None,
     now: datetime.datetime | None = None,
+    corpus_index: KeyphraseCorpusIndex | None = None,
 ) -> ReflectionContentV2:
     """Build a v2 REFLECTION content dict from a cluster.
 
-    Pure function: identical inputs produce byte-identical output (the
-    *now* parameter must be supplied for deterministic tests; in
-    production the dreaming extension passes the current cycle's UTC
-    timestamp).
+    For deterministic output, supply *now*. Production omits it, so
+    ``created_at`` is the host clock's time.
 
     Args:
         cluster: Member ThoughtRecords (post-clustering).  Real class
@@ -431,7 +430,7 @@ def build_reflection_content_v2(
             / ``boilerplate_min_keyphrases_per_refl`` knobs.
         corpus: Flat list of all content strings in the parent thought
             corpus, used as the IDF document set for keyphrase scoring.
-            Defaults to ``[]`` (degenerates to TF-only ranking).
+            Defaults to ``[]`` (every IDF is 0, so every score is 0 and the order is lexicographic).
         cluster_phrase_df: Optional cross-cluster phrase document
             frequency, as produced by
             :func:`compute_cluster_phrase_frequency` over every
@@ -440,10 +439,9 @@ def build_reflection_content_v2(
             keyphrase list is filtered via
             :func:`is_boilerplate_phrase` against the configured
             threshold.  ``None`` (default) disables the filter — the
-            raw TF-IDF keyphrase list is returned unchanged, matching
-            the pre-extension behaviour.  Supplying one side of the
-            pair without the other is treated as "filter disabled" for
-            the same backward-compat reason.
+            raw TF-IDF keyphrase list is returned unchanged.  Supplying
+            one side of the pair without the other is also treated as
+            "filter disabled".
         total_clusters: Total number of clusters scanned in the
             dreaming run that produced ``cluster_phrase_df``.  Must be
             supplied together with ``cluster_phrase_df`` for the
@@ -451,6 +449,10 @@ def build_reflection_content_v2(
         now: UTC timestamp stamped into ``created_at``.  Defaults to
             ``datetime.now(UTC)``; tests should always pass a fixed
             value to keep assertions stable.
+        corpus_index: Optional run-local
+            :class:`~engrava.extensions.dreaming_keyphrases.KeyphraseCorpusIndex`
+            the dreaming run shares across its clusters so each text is
+            tokenised once.  The content is the same with or without it.
 
     Returns:
         A :class:`ReflectionContentV2` payload ready to ``json.dumps`` and
@@ -464,11 +466,12 @@ def build_reflection_content_v2(
     member_ids = sorted(member.thought_id for member in cluster)
     member_contents = [member.content for member in cluster]
 
-    keywords = extract_simple_keywords(member_contents, top_n=10)
+    keywords = extract_simple_keywords(member_contents, top_n=10, corpus_index=corpus_index)
     raw_keyphrases = top_keyphrases_tfidf(
         cluster,
         corpus=effective_corpus,
         top_n=config.top_keyphrases_count,
+        corpus_index=corpus_index,
     )
     keyphrases = _apply_boilerplate_filter(
         raw_keyphrases,

@@ -84,13 +84,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-      # Install the package NON-editable so pip-audit can resolve and audit the
-      # engrava distribution itself. An editable install (`-e`) builds an
-      # `*.editable` wheel that pip-audit reports as a SkippedDependency, and
-      # `--strict` hard-fails on ANY skip ("distribution marked as editable").
-      # A plain `pip install .` produces a normal, auditable distribution, so
-      # --strict still fails on a real CVE or collection failure — without
-      # tripping on the self-package.
+      # Install the package NON-editable so the audited environment holds the
+      # declared dependency set and the installed engrava distribution, not a
+      # development checkout.
       - name: Install package
         run: |
           # Upgrade pip first: pip-audit --strict audits the whole environment,
@@ -99,10 +95,25 @@ jobs:
           # to the latest pip clears it for real rather than ignoring the finding.
           python -m pip install --upgrade pip
           pip install .
-      - name: Run pip-audit
+      # pip-audit is installed into a venv of its own and pointed at the audited
+      # environment's site-packages. Installing it into the audited environment
+      # would let its own dependencies (requests, certifi, urllib3, ...) upgrade a
+      # pinned, vulnerable distribution before the audit looks at it. The venv
+      # lives under runner.temp, outside the audited environment; each step that
+      # uses it names it, because the runner context is available in a step's
+      # env and not in a job's.
+      - name: Install pip-audit in its own environment
+        env:
+          AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
         run: |
-          pip install pip-audit
-          pip-audit --strict
+          python -m venv "${AUDIT_VENV}"
+          "${AUDIT_VENV}/bin/pip" install pip-audit
+      - name: Run pip-audit
+        env:
+          AUDIT_VENV: ${{ runner.temp }}/pip-audit-venv
+        run: |
+          audited_purelib="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          "${AUDIT_VENV}/bin/pip-audit" --strict --path "${audited_purelib}"
 
   # Warm the HuggingFace model cache exactly once before the test matrix.
   # The benchmark tests load a real sentence-transformers model
@@ -111,11 +122,10 @@ jobs:
   # default model (all-MiniLM-L12-v2) for the same reason — a mock would only
   # prove the CLI can call a mock. If the matrix legs each populated the cache
   # themselves, a cold cache means all matrix legs miss and download models
-  # concurrently — tripping HF rate limiting (HTTP 429), and if every leg fails
-  # the cache is never saved. This single upstream job does at most one
-  # download per model per cold workflow run, saves the shared cache, and the
-  # matrix (which `needs` it) then restores a warm cache and runs fully
-  # offline.
+  # concurrently, which can trip HF rate limiting (HTTP 429), and if every leg
+  # fails the cache is never saved. This single upstream job populates and
+  # saves the shared cache, and the matrix (which `needs` it) then restores
+  # it.
   warm-hf-cache:
     runs-on: ubuntu-latest
     steps:
@@ -147,7 +157,7 @@ jobs:
 
   # End-to-end pip-install upgrade validation: install the last released
   # engrava from PyPI, populate a database with it, then upgrade in place to
-  # a wheel built from HEAD and assert data + core CLI commands still work.
+  # a wheel built from HEAD and assert data + core CLI commands work.
   # That wheel still carries HEAD's own pyproject.toml version — the release
   # pipeline bumps the version later, in its own separate build — so it is
   # not the exact wheel that gets published, only the same source tree.
@@ -157,9 +167,9 @@ jobs:
   # for local runs.
   #
   # ENGRAVA_UPGRADE_FROM_SPEC pins the previous release; bump it on every
-  # release so the job always exercises the real previous-release -> HEAD path
-  # (e.g. 0.6.0 ships schema 20, HEAD ships schema 21, so this run drives the
-  # v20 -> v21 migration through a genuine reinstall). The upgrade target is
+  # release so the job always exercises the real previous-release -> HEAD path,
+  # which drives the migration from the previous release's schema version to
+  # HEAD's through a genuine reinstall. The upgrade target is
   # the wheel built below, not an editable checkout -- an editable install
   # imports straight from the source tree, so a packaging-only defect (a
   # missing data file, a broken entry point) would be invisible to it.
@@ -169,16 +179,8 @@ jobs:
     # This job's regression mode is a hang rather than a red run: it drives
     # aiosqlite connections, whose worker runs on a non-daemon thread, so a
     # failure escaping before close() blocks the interpreter at shutdown and an
-    # uncapped job would burn the six-hour default.
-    #
-    # The fixture's own connections close in finally: blocks, but that does not
-    # cover everything this job runs. It also invokes the engrava CLI, which
-    # opens connections on paths that are not equally guarded: a corrupt or
-    # unreadable database can still hang the `snapshot`, `gc` and `migrate`
-    # commands this job runs. Repairing that is a source change, tracked
-    # separately and deliberately not made here. Until it lands, this cap is the
-    # backstop, and it is what turns such a hang into a failure instead of a
-    # stalled run.
+    # uncapped job would burn the six-hour default. This cap turns such a hang
+    # into a failure instead of a stalled run.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -246,6 +248,79 @@ jobs:
           # first, so legs hit). A defensive '0' on a miss lets a leg self-heal
           # by downloading rather than hard-failing — but the warm job makes a
           # miss here unexpected.
+          HF_HUB_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          TRANSFORMERS_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: pytest --cov --cov-fail-under=90 -q
+
+  # The tracked tree against the maintainer-held denylist, so a private name
+  # is caught on the branch and not first at release time. The terms come from
+  # the PUBLISH_DENYLIST repository secret. Pull requests from forks get no
+  # secrets: the step then says so and succeeds. The release workflow does not
+  # skip; it fails closed when the secret is missing.
+  private-name-scan:
+    name: Private-name scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan the tracked tree for private names
+        env:
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: |
+          if [ -z "$PUBLISH_DENYLIST" ]; then
+            echo "::notice::PUBLISH_DENYLIST is not available to this run; the private-name scan is skipped."
+            exit 0
+          fi
+          python3 scripts/check_publish_denylist.py --tree
+
+  # Runs the suite with every runtime dependency at the lowest version
+  # pyproject.toml declares, on the lowest supported Python, so a floor that
+  # the code no longer works with fails here and not in a user's environment.
+  # The floors are not written a second time: scripts/floor_constraints.py reads
+  # them from [project] dependencies. Each install step below takes the
+  # constraints file, and the check right before pytest compares the installed
+  # versions with the floors, because a step that missed the file (or a test
+  # dependency that wants a newer runtime dependency) would otherwise let the
+  # suite run above the floors while this job claims it ran at them. Same cache
+  # warm-up and offline rules as the `test` job. The constraints file lives under
+  # runner.temp; each step that uses it names it, because the runner context is
+  # available in a step's env and not in a job's.
+  min-versions:
+    name: Minimum dependency versions
+    needs: warm-hf-cache
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Restore HuggingFace models
+        id: hf-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-sentence-transformers-minilm-l6-l12-v1
+      - name: Write the floor constraints
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
+        run: python scripts/floor_constraints.py > "${CONSTRAINTS_FILE}"
+      - name: Install CPU-only torch
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
+        run: python -m pip install -c "${CONSTRAINTS_FILE}" --no-deps torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install dependencies
+        env:
+          CONSTRAINTS_FILE: ${{ runner.temp }}/runtime-floors.txt
+        run: pip install -c "${CONSTRAINTS_FILE}" -e ".[dev]"
+      - name: Check CPU-only torch
+        run: python scripts/check_cpu_only_torch.py
+      - name: Check the runtime dependencies are at their floors
+        run: python scripts/floor_constraints.py --check
+      - name: Run tests
+        env:
           HF_HUB_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           TRANSFORMERS_OFFLINE: ${{ steps.hf-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           HF_HUB_DISABLE_TELEMETRY: "1"

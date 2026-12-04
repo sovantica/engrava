@@ -26,21 +26,28 @@ import secrets
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 import click
 
 from engrava.cli.config import EngravaCLIConfig
-from engrava.cli.exception_reporting import _describe_exception, _frame_only_stack
+from engrava.cli.exception_reporting import (
+    _describe_exception,
+    _describe_for_log,
+    _exception_text,
+    _frame_only_stack,
+    _terminal_exception_text,
+)
 from engrava.cli.snapshot_records import (
     CoreTable,
     MetadataRecord,
     TableRecord,
     parse_snapshot_record,
 )
+from engrava.cli.store_resolution import resolve_store_target
 from engrava.config import (
     EmbeddingConfig,
     EngravaConfig,
@@ -49,11 +56,34 @@ from engrava.config import (
 )
 from engrava.config_validation import ConfigError
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.domain.protocols.hooks import MindQLExtension
+from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
+from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_provider_quietly,
+)
+from engrava.infrastructure.sqlite.core._cleanup import (
+    _close_quietly as _close_connection_quietly,
+)
+from engrava.infrastructure.sqlite.core.payload_indexes import refuse_unparseable_provenance
+from engrava.infrastructure.sqlite.core.restore_epoch import (
+    RESTORE_EPOCH_METADATA_KEY,
+    MalformedRestoreEpochError,
+    read_restore_epoch,
+)
 from engrava.infrastructure.sqlite.engrava_core import (
+    _CLOSE_TIMEOUT_SECONDS,
+    _EDGE_METADATA_ADAPTER,
+    _THOUGHT_METADATA_ADAPTER,
     CORE_SCHEMA_HEAD_VERSION,
     SqliteEngravaCore,
+    _payload_safe_columns,
+    _read_payload_codec,
+    _read_stored_payloads,
+    _refuse_damaged_stored_thoughts,
+    _refuse_if_damaged,
     _run_cleanup_step_quietly,
+    _stored_text,
 )
 
 if TYPE_CHECKING:
@@ -62,7 +92,9 @@ if TYPE_CHECKING:
 
     import aiosqlite
 
+    from engrava.cli.store_resolution import ResolvedStore
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
+    from engrava.mindql.parser import MindQLQuery
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +134,22 @@ _CORE_TABLES_DELETE_ORDER: tuple[CoreTable, ...] = (
     CoreTable.THOUGHT,
 )
 
+# The tables whose rows carry a ``revision``, each with its primary-key column.
+# ``embedding`` is absent on purpose: an embedding carries no revision. Both the
+# table and the column identifier written into SQL come from this mapping, never
+# from snapshot data.
+_REVISION_KEY_COLUMN: dict[CoreTable, str] = {
+    CoreTable.THOUGHT: "thought_id",
+    CoreTable.EDGE: "edge_id",
+    CoreTable.ACTION: "action_id",
+}
+
+# The transaction-local table that holds the per-id revision floor a restore writes
+# above (see `_capture_revision_floor`); it is not the database-wide ``revision_floor``
+# value in ``_metadata`` that the triggers keep. It lives in the TEMP schema, so it is
+# private to the restore's connection and a rollback removes it.
+_REVISION_FLOOR_TABLE = "temp._restore_revision_floor"
+
 # The journal is deliberately not a CoreTable member: that enum is the
 # allow-list of tables a *snapshot* may contain (see
 # ``engrava.cli.snapshot_records.CoreTable``), and a snapshot never carries
@@ -119,107 +167,83 @@ _CORE_TABLES_DELETE_ORDER: tuple[CoreTable, ...] = (
 # ------------------------------------------------------------------
 
 
+def _log_close_failure(close_exc: Exception) -> None:
+    """Log a failed cleanup close as a description and a frame-only stack, under the CLI logger."""
+    logger.warning(
+        "Error closing connection during cleanup: %s; stack (file:line "
+        "in function, not a full exception-chain rendering):\n%s",
+        _describe_for_log(close_exc),
+        _frame_only_stack(close_exc),
+    )
+
+
 async def _close_quietly(conn: Any) -> None:  # noqa: ANN401
     """Close *conn*, logging rather than raising if the close itself fails.
 
     Cleanup code that closes a connection while another exception -- or a
     cancellation -- is already propagating must not let a failure in the
-    close itself replace what the caller actually needs to see: a bare
-    ``raise`` after an unconditional ``await conn.close()`` only re-raises
-    the original error when that close *succeeds*. If the close itself
-    raises, its exception becomes the one that propagates and the original
-    -- a ``sqlite3.DatabaseError``, a ``ClickException``, an
-    ``asyncio.CancelledError`` -- is lost. A close failure is real
-    information, but it belongs logged underneath the original error, not
-    raised in front of it. Every place in this module that closes a
-    connection during cleanup (as opposed to on the ordinary success path,
-    where a close failure is the only thing to report) goes through this
-    rather than re-deriving the same try/except. The infrastructure layer
-    has the same rule under the same name in
-    :mod:`engrava.infrastructure.sqlite.engrava_core` -- not shared as one
-    function across the CLI/infrastructure boundary, but copied rather
-    than re-derived.
+    close itself replace what the caller actually needs to see: a close
+    failure is real information, but it belongs logged underneath the
+    original error, not raised in front of it. Every place in this module
+    that closes a connection during cleanup (as opposed to on the ordinary
+    success path, where a close failure is the only thing to report) goes
+    through this.
 
-    ``await conn.close()`` is itself a suspension point, so a bare
-    ``try/except Exception`` around it has the identical gap this whole
-    helper exists to close: a cancellation arriving while the close is
-    in flight is a ``BaseException``, skips that handler, and can leave
-    the close abandoned mid-way with aiosqlite's non-daemon worker thread
-    still alive. The close is run as its own task and shielded so that
-    cancelling *this* coroutine does not also cancel the close itself;
-    the shield alone would not be enough, though, since it only stops the
-    cancellation from reaching the close, not from being re-thrown into
-    this coroutine before the close finishes running. So on cancellation
-    this explicitly awaits the same task again -- now cancellation-proof,
-    since a second throw only happens on an explicit second
-    ``cancel()`` -- to hold this coroutine (and so whatever awaits it,
-    keeping the event loop alive) open until the real close has actually
-    completed, before letting the cancellation propagate.
-
-    **The warning below does not pass ``exc_info=True``.** This function is
-    reached by the memory verbs' own bare/default store tier
-    (``remember`` / ``recall`` / ``link`` with no ``--config``, via
-    ``_opened_db`` above), not just the other built-ins this module owns.
-    ``exc_info=True`` would ask the standard library's traceback formatter
-    to render the close exception through its own overridable ``__str__``,
-    and that formatter wraps its own rendering in a bare ``except``, which
-    absorbs a ``KeyboardInterrupt`` or ``SystemExit`` raised during that
-    render instead of propagating it. ``_frame_only_stack`` and
-    ``_describe_exception``, shared with :mod:`engrava.cli.memory_commands`
-    through :mod:`engrava.cli.exception_reporting` (see that module's own
-    docstring for why they live there), are used instead: the
-    frame-only stack gives "where" without touching the close exception's
-    own formatting at all, and the description gives "why" -- an ordinary
-    ``PermissionError``, a full disk, a locked file -- through the same
-    single, guarded, non-absorbing read
-    :func:`~engrava.cli.exception_reporting._describe_exception` performs,
-    once, never a second render of anything.
+    This is a delegate: the shield-and-redraw close, the cancellation
+    handling and the post-failure suspension point all live in
+    :func:`~engrava.infrastructure.sqlite.core._cleanup._close_quietly`,
+    the one implementation the store and the service manager use too. Only
+    the log record is the CLI's own, passed in as ``log_failure``, so the
+    warning keeps this module's logger. It carries the close exception's
+    description and a frame-only stack, never ``exc_info=True`` (see
+    :mod:`engrava.infrastructure.exception_text` for why).
 
     Args:
         conn: The aiosqlite connection to close.
 
     """
-    try:
-        close_task = asyncio.ensure_future(conn.close())
-        await asyncio.shield(close_task)
-    except asyncio.CancelledError:
-        try:
-            await close_task
-        except Exception as close_exc:  # noqa: BLE001
-            logger.warning(
-                "Error closing connection during cleanup: %s; stack (file:line "
-                "in function, not a full exception-chain rendering):\n%s",
-                _describe_exception(close_exc),
-                _frame_only_stack(close_exc),
-            )
-        raise
-    except Exception as close_exc:  # noqa: BLE001
-        logger.warning(
-            "Error closing connection during cleanup: %s; stack (file:line "
-            "in function, not a full exception-chain rendering):\n%s",
-            _describe_exception(close_exc),
-            _frame_only_stack(close_exc),
-        )
-        # A real OS SIGINT delivered here -- after the warning above was
-        # already logged -- would otherwise be absorbed instead of
-        # aborting. `asyncio.run()`'s own SIGINT handler (see `asyncio.runners.Runner`)
-        # does not raise anything into this coroutine: on the first Ctrl-C it
-        # only calls the main task's `cancel()`, which *requests* a
-        # `CancelledError` but only actually throws one in at this
-        # coroutine's *next* suspension point. Nothing above this line
-        # suspends -- `_describe_exception`, `_frame_only_stack`, and
-        # `logger.warning` are all synchronous -- so a synchronous function
-        # simply cannot observe a pending cancellation at all; without an
-        # `await` here, this function would return normally, the caller's
-        # `raise` would re-raise the original error object, and the request
-        # to cancel would be silently dropped once this task finishes. This
-        # `await asyncio.sleep(0)` is a real suspension point purely to give
-        # that pending cancellation somewhere to be delivered -- it does not
-        # sleep in the timer sense, it just returns control to the event
-        # loop for one iteration, which is exactly when `Task.__step` checks
-        # for and throws in a cancellation that was requested while this
-        # coroutine was running synchronously.
-        await asyncio.sleep(0)
+    await _close_connection_quietly(conn, log_failure=_log_close_failure)
+
+
+def _log_provider_close_failure(close_exc: BaseException) -> None:
+    """Log a failed provider close as a description and a frame-only stack, under the CLI logger."""
+    logger.warning(
+        "Error closing the embedding provider during cleanup: %s; stack (file:line "
+        "in function, not a full exception-chain rendering):\n%s",
+        _describe_for_log(close_exc),
+        _frame_only_stack(close_exc),
+    )
+
+
+async def _close_provider_for_restore(provider: EmbeddingProviderProtocol | None) -> None:
+    """Close the embedding provider a ``restore`` resolved for itself, whatever became of it.
+
+    The CLI has no store to close it, so it applies the same bounded, shielded rule the store
+    does (:func:`~engrava.infrastructure.sqlite.core._cleanup._close_provider`), with the store's
+    default bound, and logs under this module's logger. An ordinary failure of the close is
+    logged, not raised, and does not replace the restore's own outcome; so is a damaged-record
+    error. A ``KeyboardInterrupt`` or ``SystemExit`` that the close raises before the bound
+    propagates and does replace that outcome. A cancellation that arrived while it was awaited
+    is raised once the close has run.
+
+    The command is one-shot, so a close still running at the bound is not kept alive: when the
+    command returns, ``asyncio.run()`` ends the event loop and cancels it. The cancellation can
+    leave its client open, and the exit of the process then releases the connection; a close
+    that ends with the cancellation, or with another ordinary failure, is logged, while a
+    ``KeyboardInterrupt`` or ``SystemExit`` it raises then propagates unlogged. A provider
+    whose ``aclose()`` does not respond to cancellation delays that exit.
+
+    Args:
+        provider: The provider the command resolved, or ``None`` when it resolved none.
+
+    """
+    cancelled = await _close_provider_quietly(
+        provider,
+        timeout_seconds=_CLOSE_TIMEOUT_SECONDS,
+        log_failure=_log_provider_close_failure,
+    )
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
@@ -229,20 +253,19 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
     rolls it back on any validation or insert failure. That rollback runs
     while the failure that triggered it is already propagating, so it must
     follow the same rule :func:`_close_quietly`'s docstring states for a
-    connection close: a cleanup failure is real information, but it belongs
-    logged underneath the original error, not raised in front of it. A bare
+    connection close: an ordinary cleanup failure, or a ``CancelledError`` the
+    rollback raises itself, is real information, but it belongs logged
+    underneath the original error, not raised in front of it. A
+    ``KeyboardInterrupt``, ``SystemExit`` or other ``BaseException`` the
+    rollback raises still propagates, in place of the original error. A bare
     ``await conn.rollback()`` in that cleanup would let a rollback failure
     silently replace the record/insert error the caller actually needs to
     see.
 
     Delegates the actual shield-then-redraw mechanics to the infrastructure
-    layer's :func:`~engrava.infrastructure.sqlite.engrava_core._run_cleanup_step_quietly`
-    rather than re-deriving them here: unlike :func:`_close_quietly` -- which
-    is copied, not shared, between this module and the infrastructure layer --
-    there is no import cycle blocking a shared helper here, so this uses it
-    directly instead of adding a third copy of the same technique. Only the
-    logging shape is CLI-specific (``_describe_exception``/
-    ``_frame_only_stack`` instead of a bare ``exc_info=True``), so that is the
+    layer's :func:`~engrava.infrastructure.sqlite.core._cleanup._run_cleanup_step_quietly`
+    rather than re-deriving them here, as :func:`_close_quietly` does with its
+    close counterpart. Only the logger is CLI-specific, so the log call is the
     one thing passed in.
 
     Args:
@@ -250,11 +273,11 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
 
     """
 
-    def _log_rollback_failure(rollback_exc: Exception) -> None:
+    def _log_rollback_failure(rollback_exc: BaseException) -> None:
         logger.warning(
             "Error rolling back transaction during cleanup: %s; stack (file:line "
             "in function, not a full exception-chain rendering):\n%s",
-            _describe_exception(rollback_exc),
+            _describe_for_log(rollback_exc),
             _frame_only_stack(rollback_exc),
         )
 
@@ -267,39 +290,52 @@ async def _rollback_quietly(conn: Any) -> None:  # noqa: ANN401
         raise cancelled
 
 
-async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
+async def _open_db(cfg: EngravaCLIConfig, budget: ContentionBudget | None = None) -> Any:  # noqa: ANN401
     """Open an aiosqlite connection with WAL + row_factory.
 
     ``aiosqlite.connect()`` succeeding only means the background worker
     thread started — a corrupt or truncated file is not discovered until
     the first ``PRAGMA`` actually runs against it, below. If that fails,
-    the connection is closed before the error propagates: aiosqlite's
-    connection worker thread is not a daemon and only stops when
-    ``close()`` sends it the shutdown sentinel, so an open-but-never-closed
-    connection left behind by a raised exception here would hang interpreter
-    shutdown indefinitely instead of exiting on the error. Every command
+    a close of the connection is attempted before the error propagates (the
+    close can itself fail): an open connection that is never closed leaves
+    aiosqlite's worker thread running. Every command
     reaches this through :func:`_opened_db` rather than calling it directly,
     so this is the one place that has to get the connect-time failure right.
 
     Args:
         cfg: Resolved CLI config with db_path.
+        budget: The contention budget of a command that migrates the database
+            (``migrate``). The WAL switch, which reads the file, is retried
+            under it while a peer holds the file in rollback-journal mode;
+            ``None`` runs it once.
 
     Returns:
         An open aiosqlite Connection.
 
     Raises:
         sqlite3.DatabaseError: If the file is not a valid SQLite database
-            (connection is closed first).
+            (connection cleanup is attempted first).
+        WriteContentionError: If *budget* runs out waiting for a peer.
 
     """
     import aiosqlite  # noqa: PLC0415
 
-    from engrava.infrastructure.sqlite.aiosqlite_connect import connect  # noqa: PLC0415
+    from engrava.infrastructure.sqlite.aiosqlite_connect import (  # noqa: PLC0415
+        connect,
+        read_write_target,
+    )
 
-    conn = await connect(str(cfg.db_path))
+    conn = await connect(read_write_target(cfg.db_path))
     try:
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode = WAL")
+        if budget is None:
+            await conn.execute("PRAGMA journal_mode = WAL")
+        else:
+            await budget.run(
+                CONNECTION_SETUP_STEP,
+                lambda: conn.execute("PRAGMA journal_mode = WAL"),
+                db=conn,
+            )
         await conn.execute("PRAGMA foreign_keys = ON")
     except BaseException:
         await _close_quietly(conn)
@@ -308,7 +344,9 @@ async def _open_db(cfg: EngravaCLIConfig) -> Any:  # noqa: ANN401
 
 
 @asynccontextmanager
-async def _opened_db(cfg: EngravaCLIConfig) -> AsyncIterator[Any]:
+async def _opened_db(
+    cfg: EngravaCLIConfig, budget: ContentionBudget | None = None
+) -> AsyncIterator[Any]:
     """Open a connection and attempt to close it however the block exits.
 
     Acquiring the connection and entering the protected block are one
@@ -334,11 +372,15 @@ async def _opened_db(cfg: EngravaCLIConfig) -> AsyncIterator[Any]:
     error, and ``_close_quietly`` would swallow a close failure on the
     success path, so the command would print success and exit ``0``.
 
+    Args:
+        cfg: Resolved CLI config with db_path.
+        budget: Forwarded to :func:`_open_db`.
+
     Yields:
         The open aiosqlite connection from :func:`_open_db`.
 
     """
-    conn = await _open_db(cfg)
+    conn = await _open_db(cfg, budget)
     try:
         yield conn
     except BaseException:
@@ -495,13 +537,41 @@ def _run(coro: Any) -> Any:  # noqa: ANN401
     return asyncio.run(coro)
 
 
+#: The error kind a command reports for a stored record it cannot read (exit ``1``).
+_CORRUPT_RECORD_KIND = "corrupt_record"
+
+
+def _report_corrupt_record(
+    exc: CorruptRecordError, *, command: str, db_path: Path | None
+) -> NoReturn:
+    """Report a stored record a command could not read under its own error kind, and exit.
+
+    The text is the error's fixed message (kind, id, columns), never a description built
+    from the exception. An error whose own text raises is reported with a fixed placeholder
+    (:func:`~engrava.cli.exception_reporting._terminal_exception_text`): nothing is left
+    above this function to catch it.
+
+    Args:
+        exc: The error.
+        command: The command's name.
+        db_path: The database the command acted on, if any.
+
+    """
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
+    prefix = command if db_path is None else f"{command}: {db_path}"
+    click.echo(f"{prefix}: {_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}", err=True)
+    sys.exit(1)
+
+
 def _run_command(coro: Any, *, command: str, db_path: Path | None) -> Any:  # noqa: ANN401
     """Run one of this module's eight built-in commands, naming its database on failure.
 
     Every one of them (``info``, ``verify``, ``query``, ``snapshot``,
     ``restore``, ``gc``, ``migrate``, ``export``) ends by calling this once
     with its own async body -- the single choke point their failures funnel
-    through. A failure none of them checks for
+    through. ``query`` also resolves its database through it first, with no
+    database to name yet. A failure none of them checks for
     specifically -- a corrupt or truncated ``--db`` file surfacing as
     ``sqlite3.DatabaseError`` from :func:`_open_db`'s first ``PRAGMA``, a
     directory given as ``--db`` surfacing as ``OSError``, a close failure on
@@ -548,8 +618,14 @@ def _run_command(coro: Any, *, command: str, db_path: Path | None) -> Any:  # no
         return asyncio.run(coro)
     except (click.ClickException, click.Abort):
         raise
+    except CorruptRecordError as exc:
+        _report_corrupt_record(exc, command=command, db_path=db_path)
     except Exception as exc:  # noqa: BLE001 -- deliberate: this module's one catch-all boundary
-        description = _describe_exception(exc)
+        try:
+            description = _describe_exception(exc)
+        except CorruptRecordError as corrupt:
+            # The exception's own text read a damaged record: that record is what failed.
+            _report_corrupt_record(corrupt, command=command, db_path=db_path)
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Unexpected %s in %r; caught exception's stack (file:line in "
@@ -637,8 +713,18 @@ def _load_mindql_extensions() -> dict[str, MindQLExtension]:
                 manifest = manifest()
             for ext in getattr(manifest, "mindql_extensions", []):
                 registry[ext.command_name] = ext
-        except Exception:
-            logger.warning("Failed to load extension %s", ep.name, exc_info=True)
+        except CorruptRecordError:
+            # Loading an entry point runs extension code; a damaged stored record it meets
+            # is not a failure to load. The command's own boundary reports it.
+            raise
+        except Exception as exc:  # noqa: BLE001 -- an extension may fail in any way; skip it
+            logger.warning(
+                "Failed to load extension %s: %s; stack (file:line in function, not a full "
+                "exception-chain rendering):\n%s",
+                ep.name,
+                _describe_for_log(exc),
+                _frame_only_stack(exc),
+            )
 
     return registry
 
@@ -667,8 +753,17 @@ def _discover_extension_commands() -> list[click.Command]:
                     commands.extend(item for item in result if isinstance(item, click.Command))
                 elif isinstance(result, click.Command):
                     commands.append(result)
-        except Exception:
-            logger.warning("Failed to load CLI extension %s", ep.name, exc_info=True)
+        except CorruptRecordError:
+            # As for the MindQL extensions above.
+            raise
+        except Exception as exc:  # noqa: BLE001 -- an extension may fail in any way; skip it
+            logger.warning(
+                "Failed to load CLI extension %s: %s; stack (file:line in function, not a full "
+                "exception-chain rendering):\n%s",
+                ep.name,
+                _describe_for_log(exc),
+                _frame_only_stack(exc),
+            )
 
     return commands
 
@@ -709,7 +804,15 @@ class _ExtensionAwareGroup(click.Group):
 
         self._extension_commands_loaded = True
         loaded_names: set[str] = set()
-        for command in _discover_extension_commands():
+        try:
+            discovered = _discover_extension_commands()
+        except CorruptRecordError as exc:
+            # Discovery runs before any command, so no command boundary is there to report
+            # a record an extension's entry point could not read: report it here, under
+            # the same kind and exit code.
+            msg = f"{_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}"
+            raise click.ClickException(msg) from None
+        for command in discovered:
             command_name = command.name
             if command_name is None:
                 logger.warning("Ignoring unnamed CLI extension command")
@@ -793,23 +896,18 @@ def _reject_option_shaped_value(
     ``--db`` and ``--config`` are plain string options: like ``argparse``,
     Click's parser treats whatever token immediately follows one as its
     value -- even when that token itself starts with ``-`` and spells out
-    another known flag. ``engrava --db --json remember "x"`` therefore
-    parsed as ``--db`` bound to the literal string ``"--json"``: it created
-    a database called ``--json``, stored the thought, and exited ``0``
-    without the caller's requested ``--json`` output ever taking effect --
+    another known flag. Without this check ``engrava --db --json remember "x"``
+    would bind ``--db`` to the literal string ``"--json"``, create a
+    database called ``--json`` and store the thought there, with the caller's
+    requested ``--json`` output not taking effect --
     a silent write to the wrong place that defeats the very flag meant to
     make the outcome machine-readable.
 
-    A previous revision of the documentation called this "ordinary
-    argparse behaviour" and left it alone. That claim was false: running
-    the equivalent ``argparse`` program on the same value rejects it with
-    "expected one argument" rather than accepting it. This closes the gap
-    by rejecting any ``--db`` / ``--config`` value starting with ``-`` --
-    the whole shape of the ambiguity, not just the ``--json`` instance of
-    it -- as a Click-level usage error, before either option's value ever
-    reaches a memory-verb's own resolution logic. A caller who genuinely
-    needs such a path can disambiguate it the usual shell way, by
-    prefixing it (``./--json``).
+    This rejects any ``--db`` / ``--config`` value starting with ``-`` -- the
+    whole shape of the ambiguity, not just the ``--json`` instance of it -- as a
+    Click-level usage error, before either option's value ever reaches a
+    memory-verb's own resolution logic. A caller who genuinely needs such a path
+    can disambiguate it the usual shell way, by prefixing it (``./--json``).
 
     Args:
         ctx: The option's Click context, forwarded to ``BadParameter`` for
@@ -905,13 +1003,29 @@ def cli(
     services_cfg = None
     default_embeddings = None
     full_config = None
-    if ctx.invoked_subcommand in _SERVICES_CONFIG_COMMANDS and cfg.config_path is not None:
+    subcommand = ctx.invoked_subcommand
+    if subcommand in _SERVICES_CONFIG_COMMANDS and cfg.config_path is not None:
         from engrava.config import load_config  # noqa: PLC0415
 
         try:
             ms_config = load_config(cfg.config_path)
         except ConfigError as exc:
-            click.echo(f"Error: {exc}", err=True)
+            click.echo(f"Error: {_terminal_exception_text(exc)}", err=True)
+            sys.exit(1)
+        except CorruptRecordError as exc:
+            # No command boundary is above this callback: report a damaged record under
+            # its own kind and exit code, as every other boundary does.
+            _report_corrupt_record(exc, command=subcommand, db_path=cfg.config_path)
+        except Exception as exc:  # noqa: BLE001 -- deliberate: this load's one catch-all boundary
+            # A directory or a file that is not UTF-8 raises ``OSError`` or
+            # ``UnicodeDecodeError`` here, before any command body runs, so no
+            # command's own boundary is there to report it: say which command and
+            # which path, as ``_run_command`` does for the others.
+            try:
+                description = _describe_exception(exc)
+            except CorruptRecordError as corrupt:
+                _report_corrupt_record(corrupt, command=subcommand, db_path=cfg.config_path)
+            click.echo(f"{subcommand}: {cfg.config_path}: unexpected {description}", err=True)
             sys.exit(1)
         services_cfg = ms_config.services
         default_embeddings = ms_config.embeddings
@@ -977,6 +1091,18 @@ def info(ctx: click.Context) -> None:
                 )
                 click.echo(f"Edges: {stats['edges']['total']} ({stats['edges']['by_type']})")
                 click.echo(f"Storage: {stats['storage']['total_bytes']} bytes")
+                embeddings = stats["embeddings"]
+                if embeddings is not None:
+                    identity = (
+                        f" (model: {embeddings['model_name']}, "
+                        f"dimension: {embeddings['dimension']})"
+                        if embeddings["model_name"] is not None
+                        else ""
+                    )
+                    click.echo(
+                        f"Embeddings: {embeddings['embedded']} of {embeddings['eligible']} "
+                        f"embedded, {embeddings['missing']} missing{identity}"
+                    )
                 click.echo(
                     "Search latency: "
                     f"n={stats['search_latency']['sample_count']} "
@@ -1003,6 +1129,13 @@ def verify(ctx: click.Context) -> None:
     verified regardless of whether journaling is currently enabled, so a
     journal recorded in an earlier session is still auditable.
 
+    Entries written before 0.8.0 use the first hash format and verify as
+    before, but their field boundaries, ``entry_id`` and ``created_at`` are
+    not bound by the hash. When there are any, the output names how many
+    (``legacy_entries`` in the JSON output). A row that cannot be read
+    (invalid text, a BLOB, a ``delta`` that is not JSON) is a failed
+    verification, not an error.
+
     Exit code is ``0`` when the chain verifies and ``1`` when it does not
     (or when the database is missing).
     """
@@ -1020,13 +1153,24 @@ def verify(ctx: click.Context) -> None:
 
             if cfg.output_format == "json":
                 click.echo(json.dumps(asdict(result), indent=2))
-            elif result.valid:
+            elif result.valid and not result.legacy_entries:
                 click.echo(f"Journal integrity OK — {result.entries_checked} entries verified.")
+            elif result.valid:
+                click.echo(
+                    f"Journal integrity OK - {result.entries_checked} entries verified, "
+                    f"{result.legacy_entries} of them in the earlier hash format "
+                    "(field boundaries, entry_id and created_at not bound)."
+                )
             else:
+                earlier = (
+                    f", {result.legacy_entries} in the earlier hash format"
+                    if result.legacy_entries
+                    else ""
+                )
                 click.echo(
                     f"Journal integrity FAILED at sequence {result.first_invalid_sequence}: "
                     f"{result.error_message} "
-                    f"({result.entries_checked} entries checked)."
+                    f"({result.entries_checked} entries checked{earlier})."
                 )
 
             if not result.valid:
@@ -1040,34 +1184,99 @@ def verify(ctx: click.Context) -> None:
 # ------------------------------------------------------------------
 
 
+def _resolve_query_target(cfg: EngravaCLIConfig, *, db_explicit: bool) -> ResolvedStore:
+    """Resolve the one database a ``query`` invocation means, as the memory verbs do.
+
+    Args:
+        cfg: The resolved CLI config.
+        db_explicit: Whether ``--db`` (or ``ENGRAVA_DB``) was supplied.
+
+    Returns:
+        The target. For the config tier it carries the configuration parsed while
+        resolving, so a configured open never loads the file a second time.
+
+    """
+    try:
+        return resolve_store_target(cfg, db_explicit=db_explicit)
+    except ConfigError as exc:
+        click.echo(f"Error: {_terminal_exception_text(exc)}", err=True)
+        sys.exit(1)
+
+
+async def _execute_and_print(
+    store: SqliteEngravaCore,
+    parsed: MindQLQuery,
+    extensions: dict[str, MindQLExtension],
+    output_format: str,
+) -> None:
+    """Run a parsed query on *store* and print its rows.
+
+    Args:
+        store: The store to execute on.
+        parsed: The parsed query.
+        extensions: The registered MindQL extension commands.
+        output_format: ``json``, ``table`` or ``csv``.
+
+    """
+    from engrava.mindql.parser import MindQLParseError  # noqa: PLC0415
+
+    try:
+        result = await store.execute_mindql(parsed, extensions=extensions)
+    except MindQLParseError as exc:
+        click.echo(f"Query error: {_exception_text(exc)}", err=True)
+        sys.exit(1)
+    click.echo(_format_rows(result.rows, output_format, columns=result.columns))
+
+
 @cli.command()
 @click.argument("mql")
 @click.pass_context
 def query(ctx: click.Context, mql: str) -> None:
     """Execute a MindQL query and display results.
 
-    Accepts FIND, COUNT, SELECT, or registered extension commands.
+    Accepts FIND, COUNT, SELECT, registered extension commands, and the four
+    mutations CREATE, UPDATE, DELETE and INVALIDATE, each of which names one
+    thought, edge or action by id and prints one outcome row. The database is
+    resolved as ``remember`` and ``recall`` resolve theirs: a non-empty ``--db``
+    or ``ENGRAVA_DB`` first, then the ``database.path`` of ``--config``, then
+    ``./engrava.db``. A mutation needs a database at the current schema version
+    and, under ``--config``, runs through the store that file configures.
 
     Examples::
 
         engrava query "FIND thoughts WHERE lifecycle_status = 'ACTIVE'"
         engrava query "COUNT thoughts WHERE priority = 'P1'"
         engrava query "SELECT thought_id, essence FROM thought LIMIT 5"
+        engrava query "UPDATE THOUGHT 't1' SET priority = P1 EXPECT REVISION 'rv1.abc'"
     """
     cfg: EngravaCLIConfig = ctx.obj["config"]
+    db_explicit: bool = bool(ctx.obj.get("db_explicit", False))
+
+    async def _resolve() -> ResolvedStore:
+        return _resolve_query_target(cfg, db_explicit=db_explicit)
+
+    # Resolved first, so that a failure opening the database names the one this
+    # invocation means. A failure reading --config names no database.
+    resolved: ResolvedStore = _run_command(_resolve(), command="query", db_path=None)
 
     async def _query() -> None:
-        if not cfg.db_path.exists():
-            click.echo(f"Database not found: {cfg.db_path}")
+        target = resolved.db_path
+        if not target.exists():
+            click.echo(f"Database not found: {target}")
             sys.exit(1)
 
         from engrava.mindql.parser import (  # noqa: PLC0415
+            MUTATION_COMMANDS,
             MindQLCommand,
             MindQLParseError,
             parse,
         )
 
-        async with _opened_db(cfg) as conn:
+        target_cfg = cfg if target == cfg.db_path else replace(cfg, db_path=target)
+        # A mutation under --config opens the configured store, but only after the
+        # write gate has passed on the bare connection below.
+        configured: tuple[MindQLQuery, dict[str, MindQLExtension]] | None = None
+        async with _opened_db(target_cfg) as conn:
             try:
                 # Gather extension commands from loaded extensions
                 extensions = _load_mindql_extensions() if cfg.extensions_enabled else {}
@@ -1076,32 +1285,45 @@ def query(ctx: click.Context, mql: str) -> None:
                 try:
                     parsed = parse(mql, known_extensions=known_names)
                 except MindQLParseError as exc:
-                    click.echo(f"Parse error: {exc}", err=True)
+                    click.echo(f"Parse error: {_exception_text(exc)}", err=True)
                     sys.exit(1)
 
                 # The schema-version gate classifies the *parsed* command, not
                 # the CLI command name — FIND/COUNT/SELECT are reads (warn and
-                # attempt on a behind schema); EXTENSION is still gated as
-                # destructive even though a handler now runs under a
-                # read-only accessor rather than the live connection (see
+                # attempt on a behind schema); EXTENSION is gated as destructive
+                # even though a handler runs under a read-only accessor rather
+                # than the live connection (see
                 # ReadOnlyAccessor in engrava.mindql.executor): a stale schema
                 # can still be one a handler's assumptions about column shape
-                # do not hold against. Every classification also refuses a
+                # do not hold against. A mutation writes, so it takes the
+                # destructive gate too. Every classification also refuses a
                 # newer-than-head schema outright.
                 schema_version = await _read_schema_version(conn)
-                if parsed.command is MindQLCommand.EXTENSION:
+                is_mutation = parsed.command in MUTATION_COMMANDS
+                if parsed.command is MindQLCommand.EXTENSION or is_mutation:
                     _apply_destructive_schema_gate_for_version(schema_version, command="query")
                 else:
                     _apply_read_schema_gate_for_version(schema_version, command="query")
 
-                store = SqliteEngravaCore(conn)
-                result = await store.execute_mindql(parsed, extensions=extensions)
-                click.echo(_format_rows(result.rows, cfg.output_format, columns=result.columns))
+                if is_mutation and resolved.config is not None:
+                    configured = (parsed, extensions)
+                else:
+                    await _execute_and_print(
+                        SqliteEngravaCore(conn), parsed, extensions, cfg.output_format
+                    )
             except MindQLParseError as exc:
-                click.echo(f"Query error: {exc}", err=True)
+                click.echo(f"Query error: {_exception_text(exc)}", err=True)
                 sys.exit(1)
 
-    _run_command(_query(), command="query", db_path=cfg.db_path)
+        if configured is not None:
+            from engrava.infrastructure.opener import open_store  # noqa: PLC0415
+
+            # The configuration parsed at resolution, pinned to the path that was gated:
+            # the file is not read again, so it cannot name another database.
+            async with open_store(target, config=resolved.config) as store:
+                await _execute_and_print(store, *configured, cfg.output_format)
+
+    _run_command(_query(), command="query", db_path=resolved.db_path)
 
 
 # ------------------------------------------------------------------
@@ -1116,12 +1338,12 @@ def query(ctx: click.Context, mql: str) -> None:
 # exists, so a write that fails part-way -- a full disk, a cancelled task, a
 # `KeyboardInterrupt` -- would leave the previous good file destroyed and
 # replaced by a truncated one.
-# `os.replace` is only guaranteed atomic across a *rename*, not a copy, and
-# only when both paths share a filesystem -- a system-wide temp directory
-# cannot promise that, which is why the temporary file is created next to
-# its target instead. Everything up to a successful `os.replace` can fail
-# without disturbing an existing target and always removes the temporary
-# file; nothing after a successful replace runs except reporting the result.
+# `os.replace` is atomic on POSIX when it succeeds, and can fail when the two
+# paths are on different filesystems -- a system-wide temp directory cannot
+# promise they share one, which is why the temporary file is created next to
+# its target instead. A failure before a successful `os.replace` leaves an
+# existing target as it was and removes the temporary file (best effort);
+# nothing after a successful replace runs except reporting the result.
 
 
 def _resolve_real_output_path(out: Path) -> Path:
@@ -1275,8 +1497,8 @@ def _discard_atomic_temp(tmp_path: Path) -> None:
 def _publish_atomic_replacement(tmp_path: Path, out: Path) -> None:
     """Publish *tmp_path* onto *out* -- the guarantee's boundary.
 
-    Before a successful call, any failure here leaves an existing *out*
-    byte-identical and removes *tmp_path*. After it, *out* holds the
+    A failure before the replace succeeds leaves an existing *out* as it was
+    and removes *tmp_path* (best effort). After it, *out* holds the
     complete new output, and nothing that follows may undo that -- this must
     be the last operation that can fail before the caller reports success.
 
@@ -1306,10 +1528,11 @@ def _publish_atomic_replacement(tmp_path: Path, out: Path) -> None:
 async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN401
     """Build the ``{"_type": "metadata", ...}`` header record for a snapshot.
 
-    Reads the stamped schema version and, if present, the embedding-model
-    lock (name + dimension). Called from inside the same read transaction
-    :func:`_export_db_to_jsonl` opens for its table scans, so this header
-    describes the same database state the four table streams do.
+    Reads the stamped schema version, the embedding-model lock (name +
+    dimension) when present, and the restore epoch (always written; ``0`` for
+    a database no restore has touched). Called from inside the same read
+    transaction :func:`_export_db_to_jsonl` opens for its table scans, so this
+    header describes the same database state the four table streams do.
 
     Args:
         conn: Open aiosqlite connection, inside an open read transaction.
@@ -1335,7 +1558,7 @@ async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN40
         drow = await cursor.fetchone()
         if drow:
             dimension = int(drow[0])
-    except Exception:  # noqa: BLE001
+    except (sqlite3.Error, ValueError, TypeError):
         logger.debug("_metadata table not available for snapshot headers")
 
     meta_record: dict[str, Any] = {
@@ -1346,7 +1569,53 @@ async def _snapshot_metadata_record(conn: Any) -> dict[str, Any]:  # noqa: ANN40
         meta_record["embedding_model_name"] = model_name
     if dimension is not None:
         meta_record["embedding_dimension"] = dimension
+    meta_record["restore_epoch"] = await _snapshot_restore_epoch(conn)
     return meta_record
+
+
+async def _snapshot_restore_epoch(conn: Any) -> int:  # noqa: ANN401
+    """Read the restore epoch a snapshot header records.
+
+    Read outside the broad ``except`` in :func:`_snapshot_metadata_record`, so a
+    malformed stored value fails the snapshot instead of being dropped from the
+    header. A database with no ``_metadata`` table at all has never been
+    restored into and reads ``0``.
+
+    Args:
+        conn: Open aiosqlite connection, inside an open read transaction.
+
+    Returns:
+        The stored restore epoch, or ``0`` when there is none.
+
+    Raises:
+        click.ClickException: If the stored epoch is not a non-negative integer.
+
+    """
+    cursor = await conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_metadata'"
+    )
+    if await cursor.fetchone() is None:
+        return 0
+    return await _read_restore_epoch(conn)
+
+
+async def _read_restore_epoch(conn: Any) -> int:  # noqa: ANN401
+    """Read the restore epoch, reporting a malformed stored value as a command error.
+
+    Args:
+        conn: Open aiosqlite connection.
+
+    Returns:
+        The stored restore epoch, or ``0`` when the key is absent.
+
+    Raises:
+        click.ClickException: If the stored epoch is not a non-negative integer.
+
+    """
+    try:
+        return await read_restore_epoch(conn)
+    except MalformedRestoreEpochError as exc:
+        raise click.ClickException(_exception_text(exc)) from exc
 
 
 _SELECT_ALL_CORE_TABLE_SQL: dict[CoreTable, str] = {
@@ -1355,6 +1624,64 @@ _SELECT_ALL_CORE_TABLE_SQL: dict[CoreTable, str] = {
     CoreTable.EMBEDDING: "SELECT * FROM embedding",
     CoreTable.ACTION: "SELECT * FROM action",
 }
+
+
+async def _checked_payload_rows(
+    conn: Any,  # noqa: ANN401
+    table: CoreTable,
+    *,
+    where: str = "",
+    params: Sequence[object] = (),
+) -> AsyncIterator[dict[str, Any]]:
+    """Scan ``thought`` or ``edge`` and yield each row, refusing the first damaged one.
+
+    The two payload columns (``metadata_json``, and ``provenance`` on a thought) are
+    read as bytes in a UTF-8 database, so a value the sqlite3 driver could not decode
+    reaches the payload check instead of failing the fetch with an error that quotes
+    it. Each row is judged as hydration judges it (see
+    :func:`~engrava.infrastructure.sqlite.engrava_core._read_stored_payloads`); a
+    damaged one raises :class:`~engrava.domain.exceptions.CorruptRecordError` naming
+    it, before any later row is yielded. A decodable payload is yielded as text,
+    whatever its storage class, so a snapshot or export of a store never holds raw
+    bytes for these columns.
+
+    Args:
+        conn: Open aiosqlite connection, inside the caller's read transaction.
+        table: ``CoreTable.THOUGHT`` or ``CoreTable.EDGE``.
+        where: An optional `` WHERE ...`` clause (with its leading space) built only
+            from ``?`` placeholders.
+        params: The values bound to the clause.
+
+    Yields:
+        One column-name-to-value dict per row, in storage order.
+
+    Raises:
+        CorruptRecordError: Naming the first damaged row.
+
+    """
+    kind: Literal["thought", "edge"] = "thought" if table is CoreTable.THOUGHT else "edge"
+    codec = await _read_payload_codec(conn)
+    columns = await _payload_safe_columns(conn, kind, codec)
+    cursor = await conn.execute(
+        f"SELECT {columns} FROM {kind}{where}",  # noqa: S608 -- the table is an enum member; the clause holds only ``?`` placeholders
+        params,
+    )
+    names = [desc[0] for desc in cursor.description] if cursor.description else []
+    async for row in cursor:
+        record = dict(zip(names, row, strict=True))
+        payloads = _read_stored_payloads(
+            record.get("metadata_json"),
+            record.get("provenance"),
+            codec=codec,
+            adapter=_THOUGHT_METADATA_ADAPTER if kind == "thought" else _EDGE_METADATA_ADAPTER,
+            has_provenance=kind == "thought",
+        )
+        _refuse_if_damaged(kind, record[f"{kind}_id"], payloads)
+        for column in ("metadata_json", "provenance"):
+            value = record.get(column)
+            if value is not None:
+                record[column] = _stored_text(value, codec=codec)
+        yield record
 
 
 async def _stream_table_records(conn: Any, f: TextIO, table: CoreTable) -> int:  # noqa: ANN401
@@ -1374,6 +1701,16 @@ async def _stream_table_records(conn: Any, f: TextIO, table: CoreTable) -> int: 
 
     """
     written = 0
+    if table in (CoreTable.THOUGHT, CoreTable.EDGE):
+        # A damaged payload stops the whole snapshot, naming the record: nothing is
+        # published (the caller discards the temporary file).
+        async for checked in _checked_payload_rows(conn, table):
+            line = json.dumps(
+                {"_type": table.value, "data": checked}, default=str, ensure_ascii=False
+            )
+            f.write(line + "\n")
+            written += 1
+        return written
     cursor = await conn.execute(_SELECT_ALL_CORE_TABLE_SQL[table])
     keys = [desc[0] for desc in cursor.description] if cursor.description else []
     async for row in cursor:
@@ -1417,7 +1754,7 @@ async def _export_db_to_jsonl(
 
     **Precondition:** the caller has exclusive use of *conn* for the
     duration of this call -- no other task issues statements on it while
-    this call is in flight. Every caller satisfies this today: the
+    this call is in flight. Every caller satisfies this: the
     single-database ``snapshot`` path's own ``_opened_db`` connection, the
     ``--service`` path's store connection (opened fresh for that one
     command), and the upgrade-path verification script's own connection are
@@ -1814,6 +2151,56 @@ def _format_embedding_identity(identity: tuple[str, int]) -> str:
     return f"{model_name!r} at dimension {dimension}"
 
 
+_TARGET_ROWS_SUBJECT = "one of the target's existing embedding rows"
+_SNAPSHOT_ROW_SUBJECT = "a row in the snapshot"
+
+
+def _embedding_mismatch_message(
+    identity: tuple[str, int],
+    reference: tuple[str, int],
+    reference_label: str,
+    subject_label: str,
+) -> str:
+    """Build the restore error for an embedding identity or width mismatch.
+
+    The two identities come first. The remedy that follows depends on where the
+    disagreeing identity came from, because only some flag sets repair each
+    state. Every command the remedy offers is in double quotes and is a complete
+    set of flags that works for the state the message reports.
+
+    Args:
+        identity: The ``(model_name, dimension)`` pair that disagrees.
+        reference: The identity it was compared against.
+        reference_label: A phrase describing where ``reference`` came from.
+        subject_label: A phrase describing where ``identity`` came from. The
+            target's own rows (:data:`_TARGET_ROWS_SUBJECT`) get the remedy for a
+            target that is inconsistent on its own; any other subject is a
+            snapshot row.
+
+    Returns:
+        The full error message.
+
+    """
+    head = (
+        f"Embedding model mismatch: {reference_label} declares "
+        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
+        f"{_format_embedding_identity(identity)}. "
+    )
+    if subject_label == _TARGET_ROWS_SUBJECT:
+        return head + (
+            "The target's own embedding state is inconsistent, so --re-embed and "
+            "--skip-embeddings alone do not repair it. Restore with "
+            '"--clear --clear-identity", "--clear --skip-embeddings" or '
+            '"--clear --re-embed" (an embedding provider must be configured); '
+            "each removes the target's existing data first."
+        )
+    return head + (
+        'Restore with "--skip-embeddings" to skip importing vectors, or with '
+        '"--clear --re-embed" to replace the target\'s data and regenerate embeddings '
+        "(an embedding provider must be configured)."
+    )
+
+
 def _track_embedding_identity(
     identity: tuple[str, int],
     reference: tuple[str, int] | None,
@@ -1852,14 +2239,9 @@ def _track_embedding_identity(
         return identity
     if identity == reference:
         return reference
-    msg = (
-        f"Embedding model mismatch: {reference_label} declares "
-        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
-        f"{_format_embedding_identity(identity)}. Use --re-embed to regenerate "
-        "embeddings, or --skip-embeddings to skip "
-        "importing vectors."
+    raise click.ClickException(
+        _embedding_mismatch_message(identity, reference, reference_label, subject_label)
     )
-    raise click.ClickException(msg)
 
 
 def _track_embedding_width(
@@ -1903,14 +2285,9 @@ def _track_embedding_width(
         return identity
     if identity[1] == reference[1]:
         return reference
-    msg = (
-        f"Embedding model mismatch: {reference_label} declares "
-        f"{_format_embedding_identity(reference)}, but {subject_label} declares "
-        f"{_format_embedding_identity(identity)}. Use --re-embed to regenerate "
-        "embeddings, or --skip-embeddings to skip "
-        "importing vectors."
+    raise click.ClickException(
+        _embedding_mismatch_message(identity, reference, reference_label, subject_label)
     )
-    raise click.ClickException(msg)
 
 
 async def _read_embedding_lock(conn: aiosqlite.Connection) -> tuple[str, int] | None:
@@ -2081,8 +2458,8 @@ async def _initial_embedding_state(
     ``embedding`` rows, and asserts the two agree before any snapshot row is
     even parsed -- a
     merge restore into an already-inconsistent target must not report success
-    (criterion: the check covers rows already in the target, not only
-    incoming ones), whether or not ``--skip-embeddings`` is given.
+    (the check covers rows already in the target, not only incoming ones),
+    whether or not ``--skip-embeddings`` is given.
 
     The corpus carries two separate invariants, tracked separately:
 
@@ -2161,7 +2538,7 @@ async def _initial_embedding_state(
             existing_identity,
             identity_reference,
             identity_reference_label,
-            subject_label="one of the target's existing embedding rows",
+            subject_label=_TARGET_ROWS_SUBJECT,
         )
 
     width_reference = stored_lock
@@ -2170,7 +2547,7 @@ async def _initial_embedding_state(
             existing_row,
             width_reference,
             width_reference_label,
-            subject_label="one of the target's existing embedding rows",
+            subject_label=_TARGET_ROWS_SUBJECT,
         )
 
     may_adopt = stored_lock is None and not existing_identities
@@ -2236,7 +2613,7 @@ async def _check_embedding_row_before_insert(
         row_identity,
         width_reference,
         width_reference_label,
-        subject_label="a row in the snapshot",
+        subject_label=_SNAPSHOT_ROW_SUBJECT,
     )
     if row_identity[0] == CENTROID_MODEL_NAME:
         return identity_reference, width_reference
@@ -2244,7 +2621,7 @@ async def _check_embedding_row_before_insert(
         row_identity,
         identity_reference,
         identity_reference_label,
-        subject_label="a row in the snapshot",
+        subject_label=_SNAPSHOT_ROW_SUBJECT,
     )
     return identity_reference, width_reference
 
@@ -2253,9 +2630,9 @@ async def _assert_embedding_row_structurally_valid(record: TableRecord) -> tuple
     """Validate one embedding row's declared identity against its own bytes.
 
     ``EmbeddingRecord`` already validates that ``dimension`` matches the
-    decoded ``vector_blob`` length; restore had never imported it, so a row
-    claiming, say, dimension 384 backed by 16 bytes was accepted as-is. This
-    reuses that same validator rather than re-implementing it.
+    decoded ``vector_blob`` length. Restore reuses that validator rather than
+    re-implementing it, so a row claiming, say, dimension 384 backed by 16 bytes
+    is refused.
 
     Args:
         record: A validated ``embedding``-table record about to be inserted.
@@ -2309,7 +2686,10 @@ async def _assert_embedding_row_structurally_valid(record: TableRecord) -> tuple
             created_at=created_at,
         )
     except ValidationError as exc:
-        msg = f"Snapshot line {record.line_number} has an invalid embedding record: {exc}"
+        msg = (
+            f"Snapshot line {record.line_number} has an invalid embedding record: "
+            f"{_exception_text(exc)}"
+        )
         raise click.ClickException(msg) from exc
     return embedding.model_name, embedding.dimension
 
@@ -2614,6 +2994,7 @@ async def _refresh_sqlite_vec_for_replaced_rows(
     if not await _has_persisted_vector_index(conn):
         return
 
+    from engrava.infrastructure.sqlite.core.retrieval import _id_chunks  # noqa: PLC0415
     from engrava.infrastructure.sqlite.vector_sqlite_vec import load_sqlite_vec  # noqa: PLC0415
 
     if not await load_sqlite_vec(conn):
@@ -2623,21 +3004,24 @@ async def _refresh_sqlite_vec_for_replaced_rows(
             "'engrava[vec]' and retry."
         )
         raise click.ClickException(msg)
-    placeholders = ",".join("?" * len(rowids))
-    await conn.execute(
-        f"DELETE FROM embedding_vec WHERE rowid IN ({placeholders})",  # noqa: S608
-        tuple(rowids),
-    )
+    for chunk in _id_chunks(rowids):
+        placeholders = ",".join("?" * len(chunk))
+        await conn.execute(
+            f"DELETE FROM embedding_vec WHERE rowid IN ({placeholders})",  # noqa: S608
+            tuple(chunk),
+        )
 
 
 async def _has_fts_index(conn: aiosqlite.Connection) -> bool:
     """Report whether the target carries the ``thought_fts`` virtual table.
 
-    Mirrors :func:`_has_persisted_vector_index`: a build without the FTS5
-    extension compiled in tolerates its absence (``ensure_schema``'s
-    ``_probe_fts`` simply leaves ``thought_fts`` unset rather than failing
-    bootstrap), so a restore against such a target must skip the rebuild
-    below instead of failing on ``no such table: thought_fts``.
+    Mirrors :func:`_has_persisted_vector_index`. The schema bootstrap and the
+    core migrations create ``thought_fts``, and on a build without the FTS5
+    extension they fail instead, so ``ensure_schema`` raises and the store does
+    not open. The table is absent only when something removed it from a
+    database that did open, and then there is nothing for the restore to
+    rebuild: the rebuild below skips instead of failing on
+    ``no such table: thought_fts``.
 
     Args:
         conn: An open connection to the database.
@@ -2669,7 +3053,7 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
     later reuse -- at which point the index would resolve a search hit for
     the old content to a completely different, unrelated thought.
 
-    Rebuilding unconditionally after every restore closes this regardless of
+    Rebuilding after every restore closes this regardless of
     which of the collisions above produced it, including a stale entry the
     target already carried before the restore began (a merge or ``--clear``
     restore into an already-damaged database comes out consistent too). The
@@ -2678,7 +3062,7 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
     (``thought_fts_config``, the hyphen-aware ``unicode61`` config
     schema_core.sql sets up) -- it neither touches that configuration nor
     needs to restate it, so this does not duplicate what
-    :meth:`SqliteEngravaCore._rebuild_fts_index` (the core-schema-v3
+    :meth:`CoreSchemaMigrator._rebuild_fts_index` (the core-schema-v3
     migration step) does to *create* that configuration in the first place.
 
     Args:
@@ -2807,6 +3191,117 @@ async def _insert_record_tracking_replacement(
     await _insert_record_under_gate(conn, record, plain_insert=plain_insert)
 
 
+async def _capture_revision_floor(conn: aiosqlite.Connection) -> None:
+    """Record the revision of every thought, edge and action the target holds.
+
+    The floor is the revision a restored row has to go above. It is captured
+    once, right after the restore's ``BEGIN`` and before any write (``--clear``
+    included), because a lookup just before each insert would be too late: a
+    thought replaced earlier in the same snapshot cascades away its edges and
+    actions, so their revisions are gone by the time their own records arrive.
+
+    The floor is an indexed TEMP table filled in SQL, since its size follows the
+    whole target rather than the snapshot. Created inside the restore's
+    transaction, it is removed by a rollback, and
+    :func:`_drop_revision_floor` removes it before a commit.
+
+    Args:
+        conn: Restore connection with an active transaction.
+
+    """
+    await conn.execute(
+        f"CREATE TABLE {_REVISION_FLOOR_TABLE} ("
+        "table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision INTEGER NOT NULL, "
+        "PRIMARY KEY (table_name, row_key)) WITHOUT ROWID"
+    )
+    for table, key_column in _REVISION_KEY_COLUMN.items():
+        await conn.execute(
+            f"INSERT INTO {_REVISION_FLOOR_TABLE} (table_name, row_key, revision) "  # noqa: S608
+            f"SELECT '{table.value}', {key_column}, revision FROM {table.value}"
+        )
+
+
+async def _drop_revision_floor(conn: aiosqlite.Connection) -> None:
+    """Drop the revision floor so a long-lived connection keeps no residue.
+
+    Args:
+        conn: Restore connection with an active transaction.
+
+    """
+    await conn.execute(f"DROP TABLE {_REVISION_FLOOR_TABLE}")
+
+
+async def _insert_record_above_revision_floor(
+    conn: aiosqlite.Connection,
+    record: TableRecord,
+    *,
+    plain_insert: bool,
+    replaced_rowids: set[int],
+) -> None:
+    """Insert one record, with a revision above the floor when the target held its id.
+
+    For a thought, edge or action the floor holds, the inserted revision is
+    ``max(snapshot revision or 0, floor + 1)``. Any other record keeps the
+    snapshot's revision, or the column default when the snapshot has none.
+    After the insert the floor for that id becomes the revision just stored, so
+    a later copy of the same id in the same snapshot goes above this one.
+
+    The stored revision can be higher still. The ``AFTER INSERT`` trigger of each
+    of the three tables moves a row whose revision is at or below the database-wide
+    ``revision_floor`` in ``_metadata`` (raised by every delete, the deletes of
+    ``--clear`` included) to one above that value. So the revision a restored row
+    ends with is the highest of three values: the snapshot's, one above the
+    revision the target held for that id, and one above the target's
+    ``revision_floor`` when the snapshot's is at or below it. The row is read back
+    after the insert, so the per-id floor records the value that was stored.
+
+    Args:
+        conn: Open aiosqlite connection (inside the caller's transaction).
+        record: A validated core-table record about to be inserted.
+        plain_insert: See :func:`_insert_record`.
+        replaced_rowids: See :func:`_insert_record_tracking_replacement`.
+
+    Raises:
+        click.ClickException: If ``plain_insert`` is set and the record
+            collides on a primary key or ``UNIQUE`` constraint.
+
+    """
+    table = record.spec.table
+    key_column = _REVISION_KEY_COLUMN.get(table)
+    if key_column is None:  # an embedding: it carries no revision
+        await _insert_record_tracking_replacement(
+            conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
+        )
+        return
+    key = record.data[key_column]  # required, non-null, validated at parse
+    cursor = await conn.execute(
+        f"SELECT revision FROM {_REVISION_FLOOR_TABLE} WHERE table_name = ? AND row_key = ?",  # noqa: S608
+        (table.value, key),
+    )
+    floor_row = await cursor.fetchone()
+    if floor_row is not None and table is CoreTable.THOUGHT and not plain_insert:
+        # The target holds this thought and the insert replaces it; a provenance
+        # SQLite cannot parse would fail that replace inside SQLite, so it is
+        # named before the write.
+        await refuse_unparseable_provenance(conn, [str(key)])
+    if floor_row is not None:
+        snapshot_revision = record.data.get("revision")
+        revision = max(
+            snapshot_revision if isinstance(snapshot_revision, int) else 0, floor_row[0] + 1
+        )
+        record = replace(record, data={**record.data, "revision": revision})
+    await _insert_record_tracking_replacement(
+        conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
+    )
+    # Read back from the table rather than computed: a record with no revision
+    # takes the column default, which is the table's to name.
+    await conn.execute(
+        f"INSERT OR REPLACE INTO {_REVISION_FLOOR_TABLE} (table_name, row_key, revision) "  # noqa: S608
+        f"SELECT ?, {key_column}, revision FROM {table.value} WHERE {key_column} = ?",
+        (table.value, key),
+    )
+
+
 def _journal_gate_collision_error(line_number: int) -> click.ClickException:
     """Describe a refused collision under the journalled-merge collision gate.
 
@@ -2840,11 +3335,15 @@ class StreamInsertResult:
             ``thought`` that owned them -- collected so the caller can refresh
             any persisted vec0 entry still keyed to one of them. Empty for
             the overwhelmingly common restore that replaces nothing.
+        snapshot_restore_epoch: The restore epoch the snapshot's header
+            records, ``0`` when the snapshot has no header or its header
+            lacks the key.
 
     """
 
     total_records: int
     replaced_embedding_rowids: frozenset[int]
+    snapshot_restore_epoch: int
 
 
 async def _stream_insert(
@@ -2898,8 +3397,9 @@ async def _stream_insert(
             than silently replacing (or cascade-deleting) the existing row.
 
     Returns:
-        The total records written and the ``embedding`` rowids this pass
-        replaced (see :class:`StreamInsertResult`).
+        The total records written, the ``embedding`` rowids this pass
+        replaced and the snapshot header's restore epoch (see
+        :class:`StreamInsertResult`).
 
     Raises:
         click.ClickException: On a malformed record, an invalid value, an
@@ -2914,6 +3414,7 @@ async def _stream_insert(
     reembedded = 0
     reembed_batch: list[str] = []
     replaced_rowids: set[int] = set()
+    snapshot_restore_epoch = 0
 
     (
         identity_reference,
@@ -2926,6 +3427,7 @@ async def _stream_insert(
     for line_number, line in _iter_snapshot_lines(input_path):
         record = parse_snapshot_record(line, line_number=line_number)
         if isinstance(record, MetadataRecord):
+            snapshot_restore_epoch = max(snapshot_restore_epoch, record.restore_epoch or 0)
             continue
         if not isinstance(record, TableRecord):
             continue
@@ -2940,7 +3442,7 @@ async def _stream_insert(
                 width_reference_label,
             )
 
-        await _insert_record_tracking_replacement(
+        await _insert_record_above_revision_floor(
             conn, record, plain_insert=plain_insert, replaced_rowids=replaced_rowids
         )
         total += 1
@@ -2967,7 +3469,9 @@ async def _stream_insert(
         conn, may_adopt_identity=may_adopt_identity, identity_reference=identity_reference
     )
     return StreamInsertResult(
-        total_records=total, replaced_embedding_rowids=frozenset(replaced_rowids)
+        total_records=total,
+        replaced_embedding_rowids=frozenset(replaced_rowids),
+        snapshot_restore_epoch=snapshot_restore_epoch,
     )
 
 
@@ -2976,8 +3480,7 @@ class RestoreImportResult:
     """Outcome of importing snapshot records into one database connection.
 
     Attributes:
-        total_records: Total records inserted from the snapshot (the whole
-            historical return value of :func:`_import_records_to_db`).
+        total_records: Total records inserted from the snapshot.
         journal_entries_cleared: Rows removed from ``journal_entry`` by
             ``--clear``. Always ``0`` when ``clear`` is not set, since a
             restore without ``--clear`` never touches the journal.
@@ -2994,8 +3497,8 @@ async def _journal_entry_has_rows(conn: aiosqlite.Connection) -> bool:
     Scopes the journalled-merge collision gate in :func:`_import_records_to_db`:
     journalling is opt-in and the CLI never enables it itself, so the
     overwhelmingly common restore target has an empty ``journal_entry`` and
-    this returns ``False``, leaving the merge behaviour exactly as it always
-    was.
+    this returns ``False``, so no collision is refused and a colliding row is
+    replaced, as in an ordinary merge.
 
     Args:
         conn: Restore connection with an active transaction.
@@ -3031,7 +3534,8 @@ async def _import_records_to_db(
 
     Every path through this function -- an ordinary merge, a journalled merge,
     and ``--clear`` alike -- rebuilds ``thought_fts`` from ``thought`` before
-    committing (see :func:`_rebuild_fts_index_for_restore`), so a restore never
+    committing (see :func:`_rebuild_fts_index_for_restore`; a database without
+    a ``thought_fts`` table has nothing to rebuild), so a restore never
     leaves a stale full-text index entry an ``INSERT OR REPLACE`` collision
     created, even one the target already carried before the restore.
 
@@ -3070,11 +3574,27 @@ async def _import_records_to_db(
     precise: it refuses *any* such collision once a journal exists, including
     one on a row the journal never described, and ``orphan_journal_entries``
     exists for a caller who has weighed that and wants the merge anyway --
-    which restores exactly the unconditional ``INSERT OR REPLACE`` behaviour
+    which restores the unconditional ``INSERT OR REPLACE`` collision policy
     described above. The gate never applies when ``journal_entry`` is empty,
     which is the overwhelmingly common case since journalling is opt-in and
-    the CLI never enables it itself -- that restore's merge behaviour is
-    unchanged.
+    the CLI never enables it itself -- that restore refuses no collision. The
+    gate decides the collision policy only; the revision rule below applies on
+    every path.
+
+    Every restore also advances the **restore epoch** (``_metadata`` key
+    ``restore_epoch``) inside this same transaction, to one above both the
+    target's epoch (read right after ``BEGIN``) and the epoch the snapshot
+    header records, so it never moves backwards. The epoch write is not
+    journalled, and a restore that fails anywhere -- a malformed stored epoch
+    included -- writes none.
+
+    A thought, edge or action the target held when the restore began comes back
+    with a revision above the one it had, whatever path the restore takes (see
+    :func:`_capture_revision_floor` and :func:`_insert_record_above_revision_floor`).
+    Any restored row whose revision is at or below the target's ``revision_floor``
+    (the highest revision any deleted row held, ``--clear`` included) is given one
+    above it, so a row the target never held can come back above the snapshot's
+    revision too.
 
     Args:
         conn: Open aiosqlite connection with schema applied.
@@ -3101,8 +3621,9 @@ async def _import_records_to_db(
 
     Raises:
         click.ClickException: On a malformed snapshot record, an invalid value,
-            an embedding-model mismatch without an override flag, or a
-            collision refused by the journalled-merge collision gate. The
+            an embedding-model mismatch without an override flag, a
+            collision refused by the journalled-merge collision gate, or a
+            stored restore epoch that is not a non-negative integer. The
             transaction is rolled back before the error propagates; a
             failure in that rollback itself is logged and does not replace
             the error above -- see :func:`_rollback_quietly`.
@@ -3115,6 +3636,14 @@ async def _import_records_to_db(
     # implicit-transaction default).
     await conn.execute("BEGIN")
     try:
+        # Both read before any write: the epoch the restore will advance, and
+        # the revisions it will have to write above.
+        target_epoch = await _read_restore_epoch(conn)
+        if clear:
+            # ``--clear`` deletes every thought; a row whose provenance SQLite cannot
+            # parse would fail that delete inside SQLite, so it is named first.
+            await refuse_unparseable_provenance(conn, None)
+        await _capture_revision_floor(conn)
         if re_embed:
             await _assert_reembed_target_is_safe(conn, clear=clear)
         if clear or re_embed:
@@ -3152,11 +3681,24 @@ async def _import_records_to_db(
         # have replaced embedding rows whose freed rowid a later insert in
         # this same pass reused -- refresh exactly those before committing.
         await _refresh_sqlite_vec_for_replaced_rows(conn, stream_result.replaced_embedding_rowids)
-        # Unconditional on every restore path -- merge or --clear -- so a
-        # stale thought_fts entry (see _rebuild_fts_index_for_restore) can
-        # never survive a restore, including one that inherits damage already
-        # present in the target.
+        # On every restore path -- merge or --clear -- so a stale thought_fts
+        # entry (see _rebuild_fts_index_for_restore) can never survive a
+        # restore, including one that inherits damage already present in the
+        # target. A database without a thought_fts table has nothing to rebuild.
         await _rebuild_fts_index_for_restore(conn)
+        # Not journalled: the journal records entity mutations. Written in this
+        # transaction, so the rows and the epoch land together or not at all. The
+        # transaction is deferred; another writer that changes the epoch after the
+        # read above makes this write fail (SQLite refuses to upgrade a stale read
+        # snapshot) and the whole restore rolls back, so no increment is lost.
+        await conn.execute(
+            "INSERT OR REPLACE INTO _metadata (key, value) VALUES (?, ?)",
+            (
+                RESTORE_EPOCH_METADATA_KEY,
+                str(max(target_epoch, stream_result.snapshot_restore_epoch) + 1),
+            ),
+        )
+        await _drop_revision_floor(conn)
         await conn.commit()
     except BaseException:
         # Any validation or insert failure -- or a failure in the commit
@@ -3199,7 +3741,7 @@ def _require_valid_cli_service_name(service_name: str) -> None:
     try:
         _validate_service_name(service_name)
     except ConfigError as exc:
-        msg = f"Invalid --service value: {exc}"
+        msg = f"Invalid --service value: {_exception_text(exc)}"
         raise click.ClickException(msg) from exc
 
 
@@ -3246,7 +3788,7 @@ async def _restore_service_snapshot(
         # always rewritten), and no CLI command migrates a database
         # implicitly. An existing service target must already be at head; a
         # target that does not exist yet is a fresh service, which
-        # get_store() below still bootstraps to head as it always has.
+        # get_store() below bootstraps to head.
         existing_version = await manager.peek_schema_version(effective_service)
         if existing_version is not None:
             _apply_destructive_schema_gate_for_version(existing_version, command="restore")
@@ -3255,7 +3797,7 @@ async def _restore_service_snapshot(
         except ConfigError as exc:
             msg = (
                 f"Cannot initialize service {effective_service!r} from the configured "
-                f"embedding provider: {exc}"
+                f"embedding provider: {_exception_text(exc)}"
             )
             raise click.ClickException(msg) from exc
         emb_provider = None
@@ -3314,7 +3856,7 @@ async def _restore_single_db(
         try:
             emb_provider = resolve_embedding_provider(default_embeddings)
         except ConfigError as exc:
-            msg = f"Cannot initialize the configured embedding provider: {exc}"
+            msg = f"Cannot initialize the configured embedding provider: {_exception_text(exc)}"
             raise click.ClickException(msg) from exc
         if emb_provider is None:
             msg = (
@@ -3324,41 +3866,46 @@ async def _restore_single_db(
             )
             raise click.ClickException(msg)
 
-    # restore is destructive, and no CLI command migrates a database
-    # implicitly. Checked *before* connecting opens (and therefore creates)
-    # the file, so a target that does not exist yet is unambiguously a fresh
-    # restore rather than "behind" — there is nothing to be behind.
-    pre_existing = cfg.db_path.exists()
+    # The provider above is the CLI's own: no store holds it, so this call closes it, on
+    # success, on failure and on interrupt, after the connection.
+    try:
+        # restore is destructive, and no CLI command migrates a database
+        # implicitly. Checked *before* connecting opens (and therefore creates)
+        # the file, so a target that does not exist yet is unambiguously a fresh
+        # restore rather than "behind" -- there is nothing to be behind.
+        pre_existing = cfg.db_path.exists()
 
-    # _opened_db closes the connection on any exit from this block — a
-    # corrupt existing target, a schema-gate refusal, or a failure inside
-    # ensure_schema() while bootstrapping a fresh one — because opening the
-    # connection and entering the protected block are the same step. Neither
-    # the constructor below nor ensure_schema() can leak by sitting in front
-    # of a try that starts later.
-    async with _opened_db(cfg) as conn:
-        store = SqliteEngravaCore(conn)
-        if pre_existing:
-            await _apply_destructive_schema_gate(conn, command="restore")
-            # Schema confirmed at head above; ensure_schema() here would be a
-            # no-op, so it is skipped entirely rather than called for its side
-            # effect of none — no command migrates implicitly.
-        else:
-            await store.ensure_schema()
+        # _opened_db closes the connection on any exit from this block -- a
+        # corrupt existing target, a schema-gate refusal, or a failure inside
+        # ensure_schema() while bootstrapping a fresh one -- because opening the
+        # connection and entering the protected block are the same step. Neither
+        # the constructor below nor ensure_schema() can leak by sitting in front
+        # of a try that starts later.
+        async with _opened_db(cfg) as conn:
+            store = SqliteEngravaCore(conn)
+            if pre_existing:
+                await _apply_destructive_schema_gate(conn, command="restore")
+                # Schema confirmed at head above; ensure_schema() here would be a
+                # no-op, so it is skipped entirely rather than called for its side
+                # effect of none -- no command migrates implicitly.
+            else:
+                await store.ensure_schema()
 
-        result = await _import_records_to_db(
-            conn,
-            Path(input_path),
-            clear=clear,
-            clear_identity=clear_identity,
-            skip_embeddings=skip_embeddings,
-            re_embed=re_embed,
-            embedding_provider=emb_provider,
-            orphan_journal_entries=orphan_journal_entries,
-        )
-        click.echo(f"Restored {result.total_records} records from {input_path}")
-        if clear:
-            click.echo(f"Discarded {result.journal_entries_cleared} journal entries")
+            result = await _import_records_to_db(
+                conn,
+                Path(input_path),
+                clear=clear,
+                clear_identity=clear_identity,
+                skip_embeddings=skip_embeddings,
+                re_embed=re_embed,
+                embedding_provider=emb_provider,
+                orphan_journal_entries=orphan_journal_entries,
+            )
+            click.echo(f"Restored {result.total_records} records from {input_path}")
+            if clear:
+                click.echo(f"Discarded {result.journal_entries_cleared} journal entries")
+    finally:
+        await _close_provider_for_restore(emb_provider)
 
 
 @cli.command()
@@ -3501,10 +4048,13 @@ async def _prepare_vector_index_purge(conn: aiosqlite.Connection) -> bool:
     it does, because the failure has to be refused while the store is still
     whole: continuing would strand the vectors of rows that are already gone,
     which is the state the purge exists to prevent. A pass that deletes nothing
-    — a dry run, an archiving expiry sweep, a collection with nothing to
-    collect — cannot strand a vector and is never refused for want of the
-    module. Loading twice on one connection is harmless, so the two passes ask
-    independently rather than sharing a resolution neither of them owns.
+    cannot strand a vector, and a dry run, an archiving expiry sweep and an
+    archived pass with no eligible row are not refused for want of the module.
+    A delete-strategy expiry pass whose expired rows are all pinned also
+    deletes nothing, but it still checks for the index first, so it is
+    refused when an index exists and the module cannot load. Loading twice on one
+    connection is harmless, so the two passes ask independently rather than
+    sharing a resolution neither of them owns.
 
     Args:
         conn: The command's open connection.
@@ -3577,29 +4127,45 @@ async def _gc_expired(
     after which the stale vector is indistinguishable from a live one.
 
     Returns True when the caller should skip the subsequent archived-GC
-    (i.e. archive strategy was used and thoughts were moved).
+    (i.e. archive strategy was used and thoughts were moved). A dry run
+    assumes the archive succeeds: it answers from the count it reports, so
+    its preview does not print a "Would delete" line for archived thoughts
+    the real run leaves alone, and it differs from the real run when a
+    trigger vetoes every archive.
 
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
     (see its docstring). When the loaded config enables the journal, the
-    store built below journals this pass's archive/delete the way it already
-    journals every other mutation.
+    store built below journals this pass's archive/delete the way
+    ``cleanup_expired()`` journals its own.
     """
-    from engrava.config import TTLConfig, load_config  # noqa: PLC0415
+    from engrava.config import (  # noqa: PLC0415
+        HygienePolicyConfig,
+        JournalConfig,
+        TTLConfig,
+        load_config,
+    )
     from engrava.domain.models.ttl import CleanupStrategy  # noqa: PLC0415
     from engrava.infrastructure.sqlite.engrava_core import (  # noqa: PLC0415
         SqliteEngravaCore,
     )
 
     ttl_cfg = TTLConfig()
-    journal_enabled = False
+    journal_enabled = JournalConfig.enabled
+    # The configured protected priorities decide which ACTIVE REFLECTIONs a delete
+    # retires, so the store reads them from the same place the archived pass does.
+    hygiene_policy: HygienePolicyConfig | None = None
     if cfg.config_path and cfg.config_path.exists():
         ms_cfg = load_config(cfg.config_path)
         ttl_cfg = ms_cfg.ttl
         journal_enabled = ms_cfg.journal.enabled
+        hygiene_policy = ms_cfg.hygiene_policy
 
     store = SqliteEngravaCore(
-        db=conn, ttl_strategy=ttl_cfg.strategy, journal_enabled=journal_enabled
+        db=conn,
+        ttl_strategy=ttl_cfg.strategy,
+        journal_enabled=journal_enabled,
+        hygiene_policy=hygiene_policy,
     )
 
     now_iso = datetime.datetime.now(datetime.UTC).isoformat()
@@ -3622,7 +4188,10 @@ async def _gc_expired(
         click.echo(f"Would {ttl_cfg.strategy} {exp_count} expired thoughts.")
         if pinned_count:
             click.echo(f"Would keep {pinned_count} pinned thoughts with an expired TTL.")
-        return False
+        # The preview assumes the counted rows will be archived: under ``archive``
+        # with rows to move, the archived GC is skipped, so its preview must not
+        # promise a delete.
+        return ttl_cfg.strategy == CleanupStrategy.ARCHIVE and exp_count > 0
 
     purge_vectors = False
     if ttl_cfg.strategy == CleanupStrategy.DELETE:
@@ -3633,38 +4202,50 @@ async def _gc_expired(
         if purge_vectors and result.expired_count > 0:
             await _reconcile_vector_index(conn)
     click.echo(
-        f"Cleaned up {result.expired_count} expired thoughts (strategy: {result.strategy_applied})."
+        f"Cleaned up {result.applied_count} expired thoughts (strategy: {result.strategy_applied})."
     )
+    if result.vetoed_count:
+        click.echo(
+            f"Kept {result.vetoed_count} expired thoughts because a trigger refused "
+            f"the {ttl_cfg.strategy}."
+        )
     if result.pinned_kept_count:
         click.echo(f"Kept {result.pinned_kept_count} pinned thoughts with an expired TTL.")
-    return result.strategy_applied == CleanupStrategy.ARCHIVE and result.expired_count > 0
+    return result.strategy_applied == CleanupStrategy.ARCHIVE and result.applied_count > 0
 
 
 async def _resolve_gc_protection(
     cfg: EngravaCLIConfig, *, include_pinned: bool
-) -> tuple[str, list[object], bool]:
+) -> tuple[str, list[object], bool, tuple[str, ...]]:
     """Resolve the ``gc`` protection filter and journal setting from ``--config``.
 
     Args:
         cfg: The CLI's resolved configuration (for ``config_path``).
-        include_pinned: When ``True``, no protection is applied at all — the
-            returned filter and params select every ``ARCHIVED`` row, matching
-            ``gc``'s pre-protection, unconditional-delete behaviour.
+        include_pinned: When ``True``, no protection is applied to the archived
+            rows -- the returned filter and params select every ``ARCHIVED`` row,
+            so ``gc`` deletes them without any protection.
 
     Returns:
-        ``(archived_filter, protect_params, journal_enabled)``: ``archived_filter``
-        is a SQL predicate (``lifecycle_status = 'ARCHIVED'``, plus the
-        protection clause unless ``include_pinned``) built only from ``?``
+        ``(archived_filter, protect_params, journal_enabled, protected_priorities)``:
+        ``archived_filter`` is a SQL predicate (``lifecycle_status = 'ARCHIVED'``,
+        plus the protection clause unless ``include_pinned``) built only from ``?``
         placeholders; ``protect_params`` are its bind values; ``journal_enabled``
         is ``ms_cfg.journal.enabled`` when ``--config`` names a file, else
-        ``False``.
+        ``False``; ``protected_priorities`` is the configured set or the default,
+        resolved whether or not ``include_pinned`` lifts the protection of the
+        archived rows, because it also protects the ACTIVE REFLECTIONs a delete
+        retires.
 
     """
-    protected_priorities: tuple[str, ...] = ("P1",)
-    journal_enabled = False
-    if cfg.config_path and cfg.config_path.exists():
-        from engrava.config import load_config  # noqa: PLC0415
+    from engrava.config import (  # noqa: PLC0415
+        HygienePolicyConfig,
+        JournalConfig,
+        load_config,
+    )
 
+    protected_priorities = HygienePolicyConfig.protected_priorities
+    journal_enabled = JournalConfig.enabled
+    if cfg.config_path and cfg.config_path.exists():
         ms_cfg = load_config(cfg.config_path)
         if ms_cfg.hygiene_policy is not None:
             protected_priorities = ms_cfg.hygiene_policy.protected_priorities
@@ -3675,10 +4256,15 @@ async def _resolve_gc_protection(
     if not include_pinned:
         protect_clause = " AND pinned = 0"
         if protected_priorities:
-            placeholders = ", ".join("?" for _ in protected_priorities)
-            protect_clause += f" AND priority NOT IN ({placeholders})"
-            protect_params.extend(protected_priorities)
-    return f"lifecycle_status = 'ARCHIVED'{protect_clause}", protect_params, journal_enabled
+            # One bound value whatever the list's length: the whole list as a JSON array.
+            protect_clause += " AND priority NOT IN (SELECT value FROM json_each(?))"
+            protect_params.append(json.dumps(list(protected_priorities)))
+    return (
+        f"lifecycle_status = 'ARCHIVED'{protect_clause}",
+        protect_params,
+        journal_enabled,
+        protected_priorities,
+    )
 
 
 async def _gc_archived_before_snapshots(
@@ -3723,6 +4309,31 @@ async def _gc_archived_before_snapshots(
     return before_snapshots
 
 
+async def _gc_refuse_damaged(
+    conn: aiosqlite.Connection, archived_filter: str, protect_params: list[object]
+) -> None:
+    """Raise ``CorruptRecordError`` if a row ``gc`` would delete is damaged.
+
+    Reads only the two payloads of each eligible row (a pure read) and names the first
+    damaged one in id order.
+
+    Args:
+        conn: The CLI's own connection, inside the write transaction ``gc`` holds.
+        archived_filter: The filter built by :func:`_resolve_gc_protection`.
+        protect_params: Its bind values.
+
+    Raises:
+        CorruptRecordError: Naming the first damaged eligible thought.
+
+    """
+    id_cursor = await conn.execute(
+        f"SELECT thought_id FROM thought WHERE {archived_filter} ORDER BY thought_id",  # noqa: S608 - only ``?`` placeholders
+        protect_params,
+    )
+    eligible_ids = [r["thought_id"] for r in await id_cursor.fetchall()]
+    await _refuse_damaged_stored_thoughts(conn, eligible_ids)
+
+
 async def _journal_gc_deletes(
     conn: aiosqlite.Connection, before_snapshots: dict[str, dict[str, object]]
 ) -> None:
@@ -3747,6 +4358,42 @@ async def _journal_gc_deletes(
         )
 
 
+async def _gc_retire_fed_reflections(
+    store: SqliteEngravaCore,
+    fed_reflections: dict[str, tuple[str, ...]],
+    protected_priorities: tuple[str, ...],
+) -> None:
+    """Retire the ACTIVE REFLECTIONs the rows ``_gc_archived`` just deleted fed.
+
+    The store's own implementation, shared with every other hard delete (see
+    :meth:`~engrava.infrastructure.sqlite.engrava_core.SqliteEngravaCore._retire_fed_reflections`),
+    run on the one transaction ``_gc_archived`` holds: only a REFLECTION fed by a
+    row that is gone is retired, so a row a trigger kept retires nothing, and a
+    pinned or protected-priority REFLECTION stays.
+
+    Args:
+        store: A store over the CLI's own connection, journaling when the loaded
+            config enables the journal.
+        fed_reflections: The REFLECTIONs collected before the deletes.
+        protected_priorities: The priorities that protect a REFLECTION: the
+            configured ``hygiene_policy.protected_priorities`` or the default.
+
+    Raises:
+        click.ClickException: If a trigger refused to retire a REFLECTION. The
+            caller rolls its whole transaction back, so nothing was deleted.
+
+    """
+    refused = await store._retire_fed_reflections(  # noqa: SLF001 -- same package, one implementation for every hard delete
+        fed_reflections, protected_priorities=protected_priorities
+    )
+    if refused is not None:
+        msg = (
+            f"gc: a trigger refused to retire REFLECTION {refused}, which summarises "
+            "a thought this pass deletes. Nothing was deleted."
+        )
+        raise click.ClickException(msg)
+
+
 def _echo_gc_archived_preview(eligible_count: int, protected_count: int) -> None:
     """Report ``--dry-run``'s would-delete and would-keep counts.
 
@@ -3769,11 +4416,71 @@ def _echo_gc_archived_nothing_eligible(protected_count: int, *, quiet: bool) -> 
         click.echo(f"Kept {protected_count} archived thoughts because they are protected.")
 
 
-def _echo_gc_archived_collected(collected: int, protected_count: int) -> None:
-    """Report what a real (non-``--dry-run``) pass actually collected and kept."""
+def _echo_gc_archived_collected(collected: int, protected_count: int, refused_count: int) -> None:
+    """Report what a real (non-``--dry-run``) pass actually collected and kept.
+
+    The refused line names the eligible thoughts a ``BEFORE DELETE`` trigger kept
+    and prints only when there is one: ``--dry-run`` cannot know it.
+    """
     click.echo(f"Collected {collected} archived thoughts.")
     if protected_count:
         click.echo(f"Kept {protected_count} archived thoughts because they are protected.")
+    if refused_count:
+        click.echo(f"Kept {refused_count} archived thoughts because a trigger refused the delete.")
+
+
+_GC_ID_CHUNK = 400
+"""Ids bound per statement by the archived pass's per-thought child deletes."""
+
+
+async def _gc_eligible_ids(
+    conn: aiosqlite.Connection, archived_filter: str, protect_params: list[object]
+) -> list[str]:
+    """Return the ids the archived pass will try to delete, in id order."""
+    cursor = await conn.execute(
+        f"SELECT thought_id FROM thought WHERE {archived_filter} ORDER BY thought_id",  # noqa: S608 - only ``?`` placeholders
+        protect_params,
+    )
+    return [r["thought_id"] for r in await cursor.fetchall()]
+
+
+async def _gc_surviving_ids(conn: aiosqlite.Connection, thought_ids: list[str]) -> set[str]:
+    """Return which of ``thought_ids`` still exist as thought rows."""
+    survivors: set[str] = set()
+    for start in range(0, len(thought_ids), _GC_ID_CHUNK):
+        chunk = thought_ids[start : start + _GC_ID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        cursor = await conn.execute(
+            f"SELECT thought_id FROM thought WHERE thought_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
+        survivors.update(r["thought_id"] for r in await cursor.fetchall())
+    return survivors
+
+
+async def _gc_delete_children_of(conn: aiosqlite.Connection, thought_ids: list[str]) -> None:
+    """Delete the edges, embeddings and actions owned by thoughts the pass deleted.
+
+    An edge goes when either endpoint is one of ``thought_ids``; an edge between
+    two surviving thoughts is not touched. The deletes are explicit, not left to
+    ``ON DELETE CASCADE``, for a connection that does not enforce foreign keys.
+    """
+    for start in range(0, len(thought_ids), _GC_ID_CHUNK):
+        chunk = thought_ids[start : start + _GC_ID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        await conn.execute(
+            f"DELETE FROM edge WHERE from_thought_id IN ({marks}) "  # noqa: S608 - only ``?`` placeholders
+            f"OR to_thought_id IN ({marks})",
+            [*chunk, *chunk],
+        )
+        await conn.execute(
+            f"DELETE FROM embedding WHERE owner_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
+        await conn.execute(
+            f"DELETE FROM action WHERE source_thought_id IN ({marks})",  # noqa: S608 - only ``?`` placeholders
+            chunk,
+        )
 
 
 async def _gc_archived(
@@ -3785,6 +4492,13 @@ async def _gc_archived(
     include_pinned: bool,
 ) -> None:
     """Physically delete ARCHIVED thoughts, their edges, embeddings, actions and vectors.
+
+    A thought a ``BEFORE DELETE`` trigger refuses to delete (``RAISE(IGNORE)``) is
+    kept whole: the thought rows are deleted first, and only the edges (either
+    endpoint deleted), embeddings, actions and vectors of the thoughts that are
+    actually gone are removed, so an edge between two surviving thoughts stays.
+    The report counts the rows collected, kept as protected, and kept because a
+    trigger refused; the journal records only the rows deleted.
 
     Pinned and protected-priority ARCHIVED rows are kept by default — the
     protected-priority set is the configured ``hygiene_policy.protected_priorities``
@@ -3820,6 +4534,22 @@ async def _gc_archived(
     already gone. A failure or cancellation anywhere in that block is rolled
     back before it propagates (see :func:`_rollback_quietly`): no path leaves
     the connection inside a transaction.
+
+    **The unprotected ACTIVE REFLECTIONs the collected thoughts fed are retired in
+    the same transaction.** Before any delete, the REFLECTIONs with a
+    ``CONSOLIDATED_FROM`` edge to a thought the pass will delete are collected,
+    because the child deletes remove those edges. After the thought rows are
+    deleted, each of them fed by a row that is actually gone is archived and, when
+    the config enables the journal, journaled with an ``UPDATE_THOUGHT`` entry:
+    the store's own implementation, shared with every other hard delete. A
+    REFLECTION that is pinned or at a priority in the protected set (the
+    configured ``hygiene_policy.protected_priorities``, else ``P1``, whether or not
+    ``include_pinned`` lifts that protection from the archived rows) stays
+    ``ACTIVE``, and so does one fed only by a row a trigger kept. A retirement a
+    trigger refuses makes the command exit ``1`` naming the REFLECTION, with this
+    pass's whole transaction rolled back (a ``--expired`` TTL pass that ran first
+    has already committed). A REFLECTION retired here is not collected in
+    the same pass; the next ``gc`` collects it, like any archived row.
     """
     cursor = await conn.execute("SELECT COUNT(*) FROM thought WHERE lifecycle_status = 'ARCHIVED'")
     row = await cursor.fetchone()
@@ -3832,9 +4562,12 @@ async def _gc_archived(
             click.echo("No archived thoughts to collect.")
         return
 
-    archived_filter, protect_params, journal_enabled = await _resolve_gc_protection(
-        cfg, include_pinned=include_pinned
-    )
+    (
+        archived_filter,
+        protect_params,
+        journal_enabled,
+        protected_priorities,
+    ) = await _resolve_gc_protection(cfg, include_pinned=include_pinned)
 
     eligible_cursor = await conn.execute(
         f"SELECT COUNT(*) FROM thought WHERE {archived_filter}",  # noqa: S608 - only ``?`` placeholders
@@ -3859,6 +4592,10 @@ async def _gc_archived(
         # ``BEGIN`` that fails outright leaves no transaction, and the
         # rollback is a no-op.
         await conn.execute("BEGIN IMMEDIATE")
+        # A damaged eligible thought refuses the whole pass before anything is deleted,
+        # with or without journaling, so the rows removed and the journal entries
+        # written stay aligned.
+        await _gc_refuse_damaged(conn, archived_filter, protect_params)
         purge_vectors = await _prepare_vector_index_purge(conn)
 
         before_snapshots: dict[str, dict[str, object]] = {}
@@ -3866,6 +4603,14 @@ async def _gc_archived(
             before_snapshots = await _gc_archived_before_snapshots(
                 conn, archived_filter, protect_params
             )
+
+        # The ACTIVE REFLECTIONs the rows about to be deleted feed, collected now
+        # because the deletes below remove the edges that name them.
+        store = SqliteEngravaCore(db=conn, journal_enabled=journal_enabled)
+        fed_reflections = await store._collect_fed_reflections(  # noqa: SLF001 -- same package, one implementation shared with the store's own deletes
+            f"SELECT thought_id FROM thought WHERE {archived_filter}",  # noqa: S608 - only ``?`` placeholders
+            protect_params,
+        )
 
         # Recomputed under the lock the report below must match what this
         # pass actually did, not the preview above — a concurrent writer
@@ -3877,38 +4622,37 @@ async def _gc_archived(
         archived_total_row = await archived_total_cursor.fetchone()
         archived_total = archived_total_row[0] if archived_total_row else 0
 
+        # The eligible set, read under the lock and fixed for the rest of the pass.
+        eligible_ids = await _gc_eligible_ids(conn, archived_filter, protect_params)
+
+        # The thoughts first, so a ``BEFORE DELETE`` trigger runs before anything
+        # else is removed and a thought it keeps stays whole. Then only what the
+        # deleted thoughts owned: a kept thought keeps its edges to a surviving
+        # thought, its embeddings, actions and vectors.
         await conn.execute(
-            "DELETE FROM edge WHERE from_thought_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter}) "
-            "OR to_thought_id IN "
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            [*protect_params, *protect_params],
-        )
-        await conn.execute(
-            "DELETE FROM embedding WHERE owner_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            protect_params,
-        )
-        await conn.execute(
-            "DELETE FROM action WHERE source_thought_id IN "  # noqa: S608 - only ``?`` placeholders
-            f"(SELECT thought_id FROM thought WHERE {archived_filter})",
-            protect_params,
-        )
-        cursor = await conn.execute(
             f"DELETE FROM thought WHERE {archived_filter}",  # noqa: S608
             protect_params,
         )
-        collected = cursor.rowcount
+        survivors = await _gc_surviving_ids(conn, eligible_ids)
+        deleted_ids = [thought_id for thought_id in eligible_ids if thought_id not in survivors]
+        await _gc_delete_children_of(conn, deleted_ids)
+        collected = len(deleted_ids)
+        refused_count = len(eligible_ids) - collected
+        await _gc_retire_fed_reflections(store, fed_reflections, protected_priorities)
         if journal_enabled and before_snapshots:
-            await _journal_gc_deletes(conn, before_snapshots)
+            deleted_set = set(deleted_ids)
+            await _journal_gc_deletes(
+                conn,
+                {tid: row for tid, row in before_snapshots.items() if tid in deleted_set},
+            )
         if purge_vectors:
             await _reconcile_vector_index(conn)
         await conn.commit()
     except BaseException:
         await _rollback_quietly(conn)
         raise
-    protected_count = archived_total - collected
-    _echo_gc_archived_collected(collected, protected_count)
+    protected_count = archived_total - len(eligible_ids)
+    _echo_gc_archived_collected(collected, protected_count, refused_count)
 
 
 @cli.command()
@@ -3948,7 +4692,7 @@ def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool
         async with _opened_db(cfg) as conn:
             # gc is destructive and never migrates the schema itself (see
             # _gc_archived's own docstring below on the explicit child
-            # deletes that limit today's damage) — so it refuses outright on
+            # deletes that limit the damage) -- so it refuses outright on
             # anything but a head schema rather than deleting rows through an
             # engine that does not understand the schema it is deleting from.
             # A database maintained only through gc never migrates, so it
@@ -3985,10 +4729,16 @@ def migrate(ctx: click.Context) -> None:
         # failure inside ensure_schema() alike — because opening the
         # connection and entering the protected block are the same step.
         # migrate's target may not exist yet — aiosqlite.connect() creates
-        # the file, matching today's behaviour of bootstrapping a fresh
-        # database.
-        async with _opened_db(cfg) as conn:
+        # the file, which bootstraps a fresh database.
+        # One contention budget covers the connection's WAL switch and the
+        # whole of ensure_schema(), as it does for a store opened through the
+        # factory: a peer that holds the database past it fails the command
+        # with a typed error instead of a raw "database is locked".
+        budget = ContentionBudget()
+        async with _opened_db(cfg, budget) as conn:
             store = SqliteEngravaCore(conn)
+            # The store takes over the budget the connection setup began.
+            store._open_budget = budget  # noqa: SLF001 -- same package, handed to the store it opens
             try:
                 # migrate calls ensure_schema() unconditionally rather than
                 # through the schema-version gate — that is its entire job.
@@ -4000,7 +4750,7 @@ def migrate(ctx: click.Context) -> None:
                 await store.ensure_schema()
                 await conn.commit()
             except SchemaVersionError as exc:
-                click.echo(str(exc), err=True)
+                click.echo(_exception_text(exc), err=True)
                 sys.exit(1)
         click.echo(f"Schema up to date: {cfg.db_path}")
 
@@ -4033,7 +4783,7 @@ async def _read_thoughts_and_edges_in_one_transaction(
     reference a thought the filter excluded -- that is a property of the
     filter, not a defect of the transaction this function opens.
 
-    **Precondition:** every caller of this function today is ``export_cmd``'s
+    **Precondition:** every caller of this function is ``export_cmd``'s
     own ``_opened_db`` connection, freshly opened for that command alone and
     used by nothing else, so it can never already be inside a transaction
     this call did not itself start -- the unconditional rollback on any
@@ -4053,17 +4803,18 @@ async def _read_thoughts_and_edges_in_one_transaction(
     try:
         await conn.execute("BEGIN")
         if status_filter:
-            cursor = await conn.execute(
-                "SELECT * FROM thought WHERE lifecycle_status = ?", (status_filter,)
-            )
+            thoughts = [
+                record
+                async for record in _checked_payload_rows(
+                    conn,
+                    CoreTable.THOUGHT,
+                    where=" WHERE lifecycle_status = ?",
+                    params=(status_filter,),
+                )
+            ]
         else:
-            cursor = await conn.execute("SELECT * FROM thought")
-        keys = [desc[0] for desc in cursor.description] if cursor.description else []
-        thoughts = [dict(zip(keys, row, strict=True)) for row in await cursor.fetchall()]
-
-        cursor = await conn.execute("SELECT * FROM edge")
-        edge_keys = [desc[0] for desc in cursor.description] if cursor.description else []
-        edges = [dict(zip(edge_keys, row, strict=True)) for row in await cursor.fetchall()]
+            thoughts = [record async for record in _checked_payload_rows(conn, CoreTable.THOUGHT)]
+        edges = [record async for record in _checked_payload_rows(conn, CoreTable.EDGE)]
 
         # Closed here, before the caller writes any output, so the read
         # lock is not held during the file write -- matches
@@ -4145,9 +4896,8 @@ def export_cmd(ctx: click.Context, output_path: str | None, status_filter: str |
 # is declared there with `@cli.command()` against the very `cli` group
 # object this module defines above, so the import's only observable effect
 # is that import-time decoration running. Kept as a separate module so the
-# three new verbs, their shared store-resolution helper, and this file's own
-# long-standing commands stay in different files -- this module already
-# carries unrelated in-flight changes on sibling branches.
+# three verbs and their shared store-resolution helper live apart from this
+# file's own commands.
 from engrava.cli import memory_commands as _memory_commands  # noqa: E402, F401
 
 # ------------------------------------------------------------------
@@ -4172,7 +4922,7 @@ if __name__ == "__main__":
     # file's code. ``engrava.cli.memory_commands`` (imported above via the
     # dotted path) decorates the ``cli`` Group belonging to *that* import,
     # registering remember / recall / link on it — not on this run's
-    # ``__main__.cli``, which therefore never gains the three new commands.
+    # ``__main__.cli``, which therefore never gains the three commands.
     # Re-entering through the dotted import's own ``main()`` runs the
     # canonical, fully-decorated module instead of this half-decorated one.
     from engrava.cli.main import main as _canonical_main

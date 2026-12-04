@@ -5,7 +5,11 @@ cannot catch an example that calls an API which does not exist or behaves
 differently from what the prose claims (e.g. reading ``result.is_valid`` when
 the real attribute is ``result.valid``). This module closes that gap for the
 highest-value examples by actually *running* them against the installed
-``engrava`` and asserting a clean exit. It offers four execution shapes:
+``engrava`` and asserting a clean exit. It offers four execution shapes, and a fifth
+lives beside it: ``test_docs_examples_promoted.py`` runs each block of
+``PROMOTED_BLOCKS`` in its own subprocess, in a fresh working directory, under an
+outer deadline, with its own prelude, files, environment and invocations, and pins
+the row to the block's content digest (see ``_promoted_blocks.py``).
 
 **Self-contained blocks.** Some documentation code blocks are complete, runnable
 scripts (they import what they use and drive themselves via ``asyncio.run``).
@@ -51,17 +55,18 @@ literal arguments **registered per entry** in ``FIXTURE_EXECUTED_BLOCKS`` below
 — never guessed from a parameter's name at run time.
 
 Fragment blocks that are neither self-contained, part of an opted-in
-concatenated run, nor registered in ``FIXTURE_EXECUTED_BLOCKS`` (they need a
-specially-configured store, an on-disk artifact, a live external service, or an
-undefined domain value) are out of scope here; they are covered by the compile
-+ phantom-API guards in ``test_docs_examples_compile.py`` and by the behaviour
-tests in ``test_docs_examples_behavior.py``.
+concatenated run, registered in ``FIXTURE_EXECUTED_BLOCKS``, nor promoted to a row of
+``PROMOTED_BLOCKS`` (they need a specially-configured store, a live external service,
+an optional dependency, or an undefined domain value) are out of scope here; they are
+covered by the compile + phantom-API guards in ``test_docs_examples_compile.py`` and by
+the behaviour tests in ``test_docs_examples_behavior.py``.
 
 Opting a page in
 -----------------
 All four execution shapes are **allowlist-driven**: a block runs only when it
 has an explicit entry in ``EXECUTABLE_BLOCKS``, ``SYNC_EXECUTABLE_BLOCKS``,
-``CONCATENATED_PAGES``, or ``FIXTURE_EXECUTED_BLOCKS`` below. The opt-in
+``CONCATENATED_PAGES``, or ``FIXTURE_EXECUTED_BLOCKS`` below (and a promoted block
+only when it has a row in ``PROMOTED_BLOCKS``). The opt-in
 lives entirely in this test module — there is no special fence syntax or
 marker in the Markdown — so the public docs (and the engrava.ai mirror) need
 no magic annotations to be executed: published Markdown stays clean of any
@@ -111,6 +116,8 @@ import aiosqlite
 import pytest
 
 from engrava import (
+    EdgeRecord,
+    EdgeType,
     LifecycleStatus,
     Priority,
     SqliteEngravaCore,
@@ -180,10 +187,11 @@ EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
     ("README.md", "async def main() -> None:"),
     ("docs/quickstart.md", 'print("Store ready!")'),
     ("docs/guides/migrating-from-other-memory.md", "Imported {total} thoughts."),
-    # docs/bitemporal.md — three self-contained valid-time examples.
+    # docs/bitemporal.md: four self-contained valid-time examples.
     ("docs/bitemporal.md", "# valid_until omitted -> open upper bound -> still valid"),
     ("docs/bitemporal.md", "assert len(march.rows) == 1  # inside the valid window"),
     ("docs/bitemporal.md", "await store.invalidate_thought("),
+    ("docs/bitemporal.md", "await store.supersede_thought("),
     # docs/evidence-and-conflicts.md — the end-to-end single-value-slot conflict
     # workflow: create evidence + claims, detect the conflict with a caller-owned
     # rule, record a CONTESTED_BY edge, and open a clarification task.
@@ -192,10 +200,9 @@ EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
 
 # Self-contained blocks with no async entrypoint at all -- a plain script that
 # imports what it uses and runs top-level, with no store/conn collaborator, no
-# disk, and no network. Formerly filed as COMPILE_ONLY with reason
-# NO_ASSERTABLE_CLAIM or HARNESS_SHAPE_MISMATCH in test_docs_examples_coverage.py:
-# each one runs cleanly, the harness's own asyncio-only requirement was the only
-# thing stopping it. Identified by (markdown path, an anchor substring that must
+# disk, and no network. Each one runs cleanly; the harness's own asyncio-only
+# requirement is the only thing that keeps it out of EXECUTABLE_BLOCKS. Identified
+# by (markdown path, an anchor substring that must
 # appear in the block body); unlike EXECUTABLE_BLOCKS, the anchor alone is
 # sufficient -- no ``asyncio.run(main())`` marker is required or expected.
 SYNC_EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
@@ -209,6 +216,8 @@ SYNC_EXECUTABLE_BLOCKS: tuple[tuple[str, str], ...] = (
     ("docs/known-limitations.md", "FTS5 is available"),
     # docs/observability.md -- illustrative logging configuration.
     ("docs/observability.md", 'getLogger("engrava").setLevel'),
+    # docs/api-reference.md -- a hand-built MindQL mutation plan (construction only).
+    ("docs/api-reference.md", 'assignments=(MindQLAssignment(path=("metadata", "team")'),
 )
 
 # docs/tutorial.md builds one notes-memory example across five consecutive
@@ -541,7 +550,7 @@ def test_tutorial_page_produces_the_output_it_publishes(tmp_path: Path) -> None:
     The tutorial states which notes rank for its coffee query and reasons about
     the order in prose. Running the page proves only that it exits 0, so a page
     promising a ranking its own toy embedding cannot produce stays green in that
-    tier — which is how a plural "the coffee notes rank" survived here.
+    tier.
 
     The expectation is therefore not written in this file: it is read out of the
     ``text`` block the page publishes as its own output. A page that documents a
@@ -680,6 +689,54 @@ async def _invoke_recall_with_degradation_flags(
     await fn(store, "what does the user prefer?")
 
 
+async def _invoke_damaged_records(ns: dict[str, object], store: SqliteEngravaCore) -> None:
+    """docs/error-handling.md: damage records by hand, list them with the helper, repair them."""
+    fn = cast(
+        "Callable[[SqliteEngravaCore], Awaitable[list[tuple[str, str, tuple[str, ...]]]]]",
+        ns["damaged_records"],
+    )
+    for thought_id in ("healthy", "broken", "unreadable"):
+        await store.create_thought(
+            ThoughtRecord(
+                thought_id=thought_id,
+                thought_type=ThoughtType.OBSERVATION,
+                essence=f"A note called {thought_id}.",
+                content=f"A note called {thought_id}.",
+                priority=Priority.P2,
+                lifecycle_status=LifecycleStatus.ACTIVE,
+                source="docs",
+            )
+        )
+    await store.create_edge(
+        EdgeRecord(
+            edge_id="e-broken",
+            from_thought_id="healthy",
+            to_thought_id="broken",
+            edge_type=EdgeType.ASSOCIATED,
+            weight=0.5,
+            created_cycle=0,
+        )
+    )
+    assert await fn(store) == []
+    await store._db.execute("UPDATE thought SET metadata_json = '[]' WHERE thought_id = 'broken'")
+    # Valid JSON holding a byte that is not valid UTF-8, which the provenance indexes accept.
+    await store._db.execute(
+        "UPDATE thought SET provenance = CAST(X'7b226163746f725f6964223a22ff227d' AS TEXT) "
+        "WHERE thought_id = 'unreadable'"
+    )
+    await store._db.execute("UPDATE edge SET metadata_json = '[1]' WHERE edge_id = 'e-broken'")
+    await store._db.commit()
+    assert sorted(await fn(store)) == [
+        ("edge", "e-broken", ("metadata_json",)),
+        ("thought", "broken", ("metadata_json",)),
+        ("thought", "unreadable", ("provenance",)),
+    ]
+    await store.update_thought("broken", metadata={})
+    await store.update_thought("unreadable", provenance=None)
+    await store.update_edge("e-broken", metadata={})
+    assert await fn(store) == []
+
+
 async def _invoke_journal_ok(ns: dict[str, object], store: SqliteEngravaCore) -> None:
     """docs/observability.md — call with only the store."""
     fn = cast("Callable[[SqliteEngravaCore], Awaitable[object]]", ns["journal_ok"])
@@ -690,6 +747,19 @@ async def _invoke_healthcheck(ns: dict[str, object], store: SqliteEngravaCore) -
     """docs/observability.md — call with only the store."""
     fn = cast("Callable[[SqliteEngravaCore], Awaitable[object]]", ns["healthcheck"])
     await fn(store)
+
+
+async def _invoke_mark_reviewed(ns: dict[str, object], store: SqliteEngravaCore) -> None:
+    """docs/concurrency.md: store one thought, call the helper on it, check the write landed."""
+    fn = cast(
+        "Callable[[SqliteEngravaCore, str], Awaitable[ThoughtRecord | None]]",
+        ns["mark_reviewed"],
+    )
+    stored = await store.remember("A note that a person reviews later.")
+    reviewed = await fn(store, stored.thought_id)
+    assert reviewed is not None
+    assert reviewed.essence == stored.essence + " (reviewed)"
+    assert await fn(store, "no-such-thought") is None
 
 
 async def _invoke_store_percept(ns: dict[str, object], store: SqliteEngravaCore) -> None:
@@ -769,7 +839,7 @@ async def _invoke_assemble_unit(ns: dict[str, object], store: SqliteEngravaCore)
 # (markdown path, anchor substring, invoke). ``invoke`` is ``None`` when the block
 # already does everything it claims once a store exists; otherwise it is a
 # registered callback (above) that calls the block's own helper with literal
-# arguments. This is the source of truth these 35 promoted blocks live in;
+# arguments. This is the source of truth these promoted blocks live in;
 # ``test_docs_examples_coverage.py`` folds their locations into the executed side.
 FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     (
@@ -777,6 +847,13 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
         'FieldPredicate("$.subtype", FieldOp.EQ, "supports")',
         None,
     ),
+    (
+        "docs/api-reference.md",
+        "endpoint_filters=MetadataFilter",
+        None,
+    ),
+    ("docs/api-reference.md", "on_the_day = ValidTime.at(", None),
+    ("docs/bitemporal.md", "march = ValidTime.at(", None),
     (
         "docs/error-handling.md",
         "async def verify_journal_with_lock_retry",
@@ -787,9 +864,15 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
         "async def recall_with_degradation_flags",
         _invoke_recall_with_degradation_flags,
     ),
+    (
+        "docs/error-handling.md",
+        "async def damaged_records",
+        _invoke_damaged_records,
+    ),
     ("docs/cli.md", "print(result.valid)", None),
     ("docs/concepts.md", "cycle_provider=StaticCycleProvider(0)", None),
     ("docs/concepts.md", "resume_from = await store.max_cycle()", None),
+    ("docs/concurrency.md", "async def mark_reviewed", _invoke_mark_reviewed),
     ("docs/dreaming.md", "graph_edge_decay=0.3", None),
     ("docs/extensions.md", "discover_manifests()", None),
     (
@@ -825,13 +908,16 @@ FIXTURE_EXECUTED_BLOCKS: tuple[tuple[str, str, _FixtureInvoke | None], ...] = (
     ("docs/observability.md", "async def healthcheck", _invoke_healthcheck),
     ("docs/quickstart.md", 'recall("what does the user prefer?")', None),
     ("docs/quickstart.md", "Python's async ecosystem and rich ML libraries", None),
-    ("docs/quickstart.md", "returns (thought_id, bm25_score) tuples", None),
+    ("docs/quickstart.md", "search_fts returns (thought_id, score) tuples", None),
     ("docs/quickstart.md", "Found {len(result.rows)} thoughts", None),
     ("docs/recipes/index.md", "async def store_turn", _invoke_store_turn),
     ("docs/recipes/index.md", "async def context_for", _invoke_context_for),
     ("docs/recipes/index.md", "async def search_in_session", _invoke_search_in_session),
     ("docs/recipes/index.md", "resume from the stored high-water mark", None),
     ("docs/search.md", "print(store.fts_match_failure_count)", None),
+    ("docs/search.md", 'thought_type="REFLECTION"', None),
+    ("docs/search.md", "What was true on 15 March 2026", None),
+    ("docs/search.md", 'Only thoughts whose visibility column is "public"', None),
     ("docs/search.md", "the caller owns", None),
     ("docs/search.md", "OR-matched", None),
     ("docs/search.md", "python async", None),
@@ -918,7 +1004,7 @@ async def test_fixture_executed_doc_block_runs(
 ) -> None:
     """A fragment that only assumes a store/connection runs against a fresh fixture.
 
-    Promotes the 35 ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks out of
+    Promotes the ``ASSUMES_STORE_OR_CONNECTION`` compile-only blocks listed above out of
     the compile-only tier: each executes against exactly the
     plain store ``docs/quickstart.md``'s "Create a Store" section builds, and each
     helper it defines is invoked with literal arguments registered in

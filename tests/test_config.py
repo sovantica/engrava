@@ -41,7 +41,7 @@ class TestDreamingGates:
 
     def test_cold_start_clustering_defaults_off(self) -> None:
         # The cold-start fallback is strictly opt-in; the shipped default
-        # keeps the LPA path byte-identical to today.
+        # keeps the LPA path.
         gates = DreamingGates()
         assert gates.cold_start_clustering is False
 
@@ -845,9 +845,9 @@ _HOOKS_ATTACKER_MODULE = "_engrava_attacker_hooks_mod"
 class TestHooksClassIsOwnedBeforeImport:
     """The hooks path that passed validation is the class that gets instantiated.
 
-    This is the manifest defect with a worse ending. A manifest that names the
-    wrong module still has to survive an ``ExtensionManifest`` type check; a
-    hooks path does not. Whatever class the path resolves to is constructed and
+    A manifest that names the wrong module still has to survive an
+    ``ExtensionManifest`` type check; a hooks path does not. Whatever class the
+    path resolves to is constructed and
     handed to the store, which then calls it back on every mutation — so a value
     that reads as one thing to every check and names another to ``rsplit`` is
     arbitrary code execution out of a configuration string.

@@ -1295,7 +1295,7 @@ class TestGcArchivedBlastRadius:
         runner: CliRunner,
         mixed_lifecycle_db: Path,
     ) -> None:
-        """A store that never carried a vec0 index collects exactly as before.
+        """A store that never carried a vec0 index collects, and the purge is a no-op.
 
         Most stores have no ``embedding_vec`` table, and on those the purge has
         nothing to address: it must be a no-op rather than an error, and must

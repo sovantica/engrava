@@ -1,11 +1,11 @@
 """Hybrid-search defaults have exactly one source: ``SearchConfig``.
 
-A store built with the direct constructor and no ``search_config`` used to
-carry its own set of literal fallbacks in ``_resolve_hybrid_defaults`` and
-``search_reflections_only`` — a second, separately maintained copy of
-``SearchConfig``'s own field defaults that could (and did, for recency) drift
-from it. ``config._parse_search`` carried a third copy, for the YAML loader's
-own fallback when a key is omitted.
+A store built with the direct constructor and no ``search_config`` must not carry its
+own set of literal fallbacks in ``_resolve_hybrid_defaults`` and
+``search_reflections_only`` -- a second, separately maintained copy of
+``SearchConfig``'s own field defaults that could drift from it. Nor may
+``config._parse_search`` carry a third copy, for the YAML loader's own fallback when
+a key is omitted.
 
 Covers:
 - A direct-constructor store's resolved hybrid defaults equal
@@ -40,7 +40,7 @@ from engrava import SearchConfig, SqliteEngravaCore
 from engrava.config import _parse_search
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
-from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore as _CoreClass
+from engrava.infrastructure.sqlite.core.retrieval import RetrievalEngine
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -84,10 +84,10 @@ class TestResolveHybridDefaultsSingleSource:
     async def test_matches_search_config_field_by_field(
         self, direct_store: SqliteEngravaCore
     ) -> None:
-        """Red at the base: recency resolved 0.0 there, SearchConfig() is 0.1."""
+        """Every resolved default equals ``SearchConfig()``'s, recency included."""
         assert direct_store._search_config is None
         expected = SearchConfig()
-        resolved = direct_store._resolve_hybrid_defaults(
+        resolved = direct_store._retrieval._resolve_hybrid_defaults(
             fts_weight=None,
             vector_weight=None,
             recency_weight=None,
@@ -105,7 +105,7 @@ class TestResolveHybridDefaultsSingleSource:
         )
 
     def test_recency_default_is_active_not_zero(self) -> None:
-        """The specific defect this module guards: recency defaults to 0.1."""
+        """Recency defaults to 0.1, active rather than zero."""
         assert SearchConfig().default_recency_weight == pytest.approx(0.1)
 
 
@@ -186,10 +186,9 @@ class TestParseSearchSingleSource:
 class TestNoDuplicatedLiteralFallbackRemains:
     """Every default-weight fallback reads SearchConfig; none repeats a value.
 
-    The check is structural, not a search for the old text: any numeric
+    The check is structural, not a search for one text: any numeric
     literal used as a fallback, of whatever value, means that field's default
-    has drifted back to a second, independently maintained copy instead of
-    SearchConfig's own.
+    has a second, independently maintained copy instead of SearchConfig's own.
     """
 
     @staticmethod
@@ -205,13 +204,13 @@ class TestNoDuplicatedLiteralFallbackRemains:
         ]
 
     def test_resolve_hybrid_defaults_has_no_literal_fallback(self) -> None:
-        offenders = self._numeric_else_branches(_CoreClass._resolve_hybrid_defaults)
+        offenders = self._numeric_else_branches(RetrievalEngine._resolve_hybrid_defaults)
         assert offenders == [], (
             f"_resolve_hybrid_defaults falls back to a numeric literal: {offenders}"
         )
 
     def test_search_reflections_only_has_no_literal_fallback(self) -> None:
-        offenders = self._numeric_else_branches(_CoreClass.search_reflections_only)
+        offenders = self._numeric_else_branches(RetrievalEngine.search_reflections_only)
         assert offenders == [], (
             f"search_reflections_only falls back to a numeric literal: {offenders}"
         )

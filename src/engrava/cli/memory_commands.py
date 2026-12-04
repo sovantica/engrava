@@ -10,10 +10,9 @@ into ``python -c ...`` to reach ``create_thought`` / ``recall`` /
 They are deliberately thin wrappers over the public library surface:
 
 * ``remember`` builds a :class:`~engrava.domain.models.thought.ThoughtRecord`
-  explicitly and calls ``create_thought()`` — **not** the library's own
-  ``remember()`` helper, which takes only text, metadata, and a dedup flag and
-  always produces a ``NOTE`` / ``P3`` thought. ``--type`` / ``--priority``
-  cannot ride that helper.
+  explicitly and calls ``create_thought()``, with its own source label and
+  the library ``remember()`` helper's defaults for ``--type`` and
+  ``--priority`` (``OBSERVATION`` / ``P2``).
 * ``recall`` calls the library ``recall()`` directly and prints its ranked
   results.
 * ``link`` builds an :class:`~engrava.domain.models.edge.EdgeRecord` and
@@ -40,6 +39,7 @@ from typing import TYPE_CHECKING, NoReturn
 import click
 
 from engrava import (
+    CorruptRecordError,
     EdgeRecord,
     EdgeType,
     FieldOp,
@@ -54,7 +54,13 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
-from engrava.cli.exception_reporting import _describe_exception, _frame_only_stack
+from engrava.cli.exception_reporting import (
+    _describe_exception,
+    _describe_for_log,
+    _exception_text,
+    _frame_only_stack,
+    _terminal_exception_text,
+)
 from engrava.cli.main import (
     _apply_destructive_schema_gate_for_version,
     _apply_read_schema_gate_for_version,
@@ -66,7 +72,8 @@ from engrava.cli.main import (
 )
 from engrava.cli.store_resolution import ResolvedStore, resolve_store_target
 from engrava.config_validation import ConfigError
-from engrava.infrastructure.sqlite.aiosqlite_connect import connect
+from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
+from engrava.infrastructure.sqlite.engrava_core import _validate_metadata, _validate_thought_scope
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -75,6 +82,7 @@ if TYPE_CHECKING:
     import aiosqlite
 
     from engrava.cli.config import EngravaCLIConfig
+    from engrava.domain.models.thought import MetadataValue
 
 logger = logging.getLogger(__name__)
 
@@ -86,12 +94,15 @@ _RECALL_SCHEMA = "engrava.cli.recall.v1"
 _LINK_SCHEMA = "engrava.cli.link.v1"
 _ERROR_SCHEMA = "engrava.cli.error.v1"
 
-# The one kind (and exit code) a previously-unclassified exception maps to.
+# The one kind (and exit code) an unclassified exception maps to.
 # See ``_error_boundary`` for why this is deliberately not one of the
 # specific kinds (``invalid_config``, ``database_not_found``, ...) or their
 # exit codes (2/3/4).
 _UNEXPECTED_ERROR_KIND = "unexpected_error"
 _UNEXPECTED_ERROR_EXIT_CODE = 1
+
+# The kind of a failure to read a stored record whose payload cannot be decoded.
+_CORRUPT_RECORD_KIND = "corrupt_record"
 
 # Shared, single-source fallback text for the two known-error adapters below
 # (an exact `ConfigError` / `ReferentialIntegrityError` whose fields fail
@@ -207,6 +218,73 @@ def _fail(*, as_json: bool, kind: str, message: str, code: int) -> NoReturn:
     raise _CliError(as_json=as_json, kind=kind, message=message, code=code)
 
 
+def _refuse_equal_link_endpoints(from_id: str, to_id: str, *, as_json: bool) -> None:
+    """Classify a ``link`` whose two ids are the same thought as a usage error.
+
+    Args:
+        from_id: The ``FROM`` argument.
+        to_id: The ``TO`` argument.
+        as_json: Whether the invoking command was given ``--json``.
+
+    Raises:
+        _CliError: Kind ``invalid_endpoints``, exit code ``2``, when the ids are
+            equal -- via :func:`_fail`, for :func:`_error_boundary` to act on.
+
+    """
+    if from_id == to_id:
+        _fail(
+            as_json=as_json,
+            kind="invalid_endpoints",
+            message=(
+                f"link: FROM ({from_id!r}) and TO ({to_id!r}) must be different "
+                "thoughts; an edge cannot connect a thought to itself."
+            ),
+            code=2,
+        )
+
+
+def _refuse_invalid_metadata(metadata: dict[str, str], *, command: str, as_json: bool) -> None:
+    """Classify ``--meta`` metadata the store would refuse as a usage error.
+
+    Runs the store's own metadata checks (the shape and size rules, then the
+    scope grammar of ``scope``) on the parsed ``--meta`` pairs *before* the
+    database is resolved or opened, so a refusal writes nothing and creates no
+    database file. Without it the store's ``ValueError`` reaches
+    :func:`_error_boundary` and is reported as ``unexpected_error``.
+
+    Args:
+        metadata: The parsed ``--meta`` pairs.
+        command: The command name, named in the message.
+        as_json: Whether the invoking command was given ``--json``.
+
+    Raises:
+        _CliError: Kind ``invalid_metadata``, exit code ``2``, when the store
+            would refuse the metadata -- via :func:`_fail`, for
+            :func:`_error_boundary` to act on. The message names the offending
+            part (``scope``).
+
+    """
+    candidate: dict[str, MetadataValue] = {**metadata}
+    try:
+        _validate_metadata(candidate)
+    except ValueError as exc:
+        _fail(
+            as_json=as_json,
+            kind="invalid_metadata",
+            message=f"{command}: --meta is invalid: {_exception_text(exc)}",
+            code=2,
+        )
+    try:
+        _validate_thought_scope(candidate)
+    except ValueError as exc:
+        _fail(
+            as_json=as_json,
+            kind="invalid_metadata",
+            message=f"{command}: --meta scope is invalid: {_exception_text(exc)}",
+            code=2,
+        )
+
+
 class _ResolvedDatabasePath:
     """Single-slot mutable box for the database path a command body resolves.
 
@@ -219,7 +297,7 @@ class _ResolvedDatabasePath:
     one. A command body sets ``.path`` immediately after resolution succeeds;
     a failure raised before that point leaves it at the default ``None``, and
     the generic branch falls back to a path-free message rather than naming a
-    database nothing has resolved yet. This happens today, not just
+    database nothing has resolved yet. This happens, not just
     hypothetically: :func:`_resolve_for_command` only gives ``--config``
     itself the specific ``invalid_config`` treatment for an exact
     :class:`~engrava.config_validation.ConfigError`; a directory or
@@ -242,6 +320,39 @@ class _ResolvedDatabasePath:
 
     def __init__(self) -> None:
         self.path: Path | None = None
+
+
+def _exit_on_corrupt_record(
+    exc: CorruptRecordError, *, command: str, database: _ResolvedDatabasePath, as_json: bool
+) -> NoReturn:
+    """Report a stored record a command could not read under its own error kind, and exit.
+
+    The message is the error's fixed text (kind, id, columns): never a description
+    built from the exception, never the stored text. An error whose own text raises is
+    reported with a fixed placeholder
+    (:func:`~engrava.cli.exception_reporting._terminal_exception_text`): nothing is left
+    above this function to catch it.
+
+    Args:
+        exc: The error.
+        command: The command's name.
+        database: The box that holds the database path once the command resolved it.
+        as_json: Whether the command was asked for a JSON error envelope.
+
+    """
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("%r hit a corrupt record; stack:\n%s", command, _frame_only_stack(exc))
+    text = _terminal_exception_text(exc)
+    _emit_and_exit(
+        as_json=as_json,
+        kind=_CORRUPT_RECORD_KIND,
+        message=(
+            f"{command}: {database.path}: {text}"
+            if database.path is not None
+            else f"{command}: {text}"
+        ),
+        code=_UNEXPECTED_ERROR_EXIT_CODE,
+    )
 
 
 @contextmanager
@@ -284,7 +395,7 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
     ``ConfigError`` instance in :func:`_resolve_for_command`, an *exact*
     ``ReferentialIntegrityError`` instance in ``link``'s body, and every
     validation check that calls :func:`_fail` directly (``empty_text``,
-    ``malformed_meta``, ``invalid_top_k``, ...) all raise ``_CliError``
+    ``malformed_meta``, ``invalid_metadata``, ``invalid_top_k``, ...) all raise ``_CliError``
     with their own specific kind and exit code already decided; the
     ``except _CliError`` clause below emits exactly that, unchanged. Both
     ``ConfigError`` and ``ReferentialIntegrityError`` are public library
@@ -411,6 +522,8 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
         yield database
     except _CliError as exc:
         _emit_and_exit(as_json=exc.as_json, kind=exc.kind, message=exc.message, code=exc.code)
+    except CorruptRecordError as exc:
+        _exit_on_corrupt_record(exc, command=command, database=database, as_json=as_json)
     except Exception as exc:  # noqa: BLE001 -- deliberate: the CLI's one catch-all boundary
         # A plain `type(exc).__name__` argument here (as opposed to `exc`
         # itself, passed positionally so its formatting is deferred to
@@ -422,7 +535,11 @@ def _error_boundary(*, as_json: bool, command: str) -> Iterator[_ResolvedDatabas
         # keeps that read behind the same guard the message below uses,
         # rather than reading `exc` a second time, unprotected, through the
         # logging arguments themselves.
-        description = _describe_exception(exc)
+        try:
+            description = _describe_exception(exc)
+        except CorruptRecordError as corrupt:
+            # The exception's own text read a damaged record: that record is what failed.
+            _exit_on_corrupt_record(corrupt, command=command, database=database, as_json=as_json)
         if logger.isEnabledFor(logging.DEBUG):
             # Deliberately not `logger.debug(..., exc_info=True)`: that makes
             # Python's own traceback formatter render `exc` a second time to
@@ -500,11 +617,6 @@ def _parse_kv_pairs(pairs: tuple[str, ...], *, option_name: str, as_json: bool) 
     return result
 
 
-def _read_only_uri(db_path: Path) -> str:
-    """Build the SQLite URI that opens *db_path* read-only, without creating it."""
-    return f"{db_path.absolute().as_uri()}?mode=ro"
-
-
 @asynccontextmanager
 async def _read_only_connection(db_path: Path) -> AsyncIterator[aiosqlite.Connection]:
     """Open *db_path* read-only on its own short-lived connection.
@@ -520,7 +632,7 @@ async def _read_only_connection(db_path: Path) -> AsyncIterator[aiosqlite.Connec
     Closes on every exit. A close failure is only reported when the block
     succeeded; if the block already raised, that error is the one to see.
     """
-    conn = await connect(_read_only_uri(db_path), uri=True)
+    conn = await connect(read_only_uri(db_path), uri=True)
     try:
         yield conn
     except BaseException:
@@ -689,7 +801,7 @@ async def _opened_full_store(
                 logger.warning(
                     "Error closing store during cleanup: %s; stack (file:line "
                     "in function, not a full exception-chain rendering):\n%s",
-                    _describe_exception(close_exc),
+                    _describe_for_log(close_exc),
                     _frame_only_stack(close_exc),
                 )
                 # A real OS SIGINT delivered here -- after the warning above
@@ -848,13 +960,13 @@ def _report_resolution(cfg: EngravaCLIConfig, resolved: ResolvedStore) -> None:
     "--type",
     "thought_type",
     type=click.Choice(_VALID_THOUGHT_TYPES),
-    default=ThoughtType.NOTE.value,
+    default=ThoughtType.OBSERVATION.value,
     help="Thought type.",
 )
 @click.option(
     "--priority",
     type=click.Choice(_VALID_PRIORITIES),
-    default=Priority.P3.value,
+    default=Priority.P2.value,
     help="Thought priority.",
 )
 @click.option(
@@ -885,9 +997,8 @@ def remember(
 
     TEXT may be ``-`` to read the content from stdin instead of the command
     line. Built over ``create_thought()`` with an explicitly constructed
-    ``ThoughtRecord`` — not the library's ``remember()`` shorthand, which
-    always produces a ``NOTE`` / ``P3`` thought and so cannot honour
-    ``--type`` / ``--priority``.
+    ``ThoughtRecord``. Without ``--type`` and ``--priority`` the thought is
+    an ``OBSERVATION`` at ``P2``, as the library's ``remember()`` stores it.
 
     Creates the resolved database if it does not already exist, printing the
     path to stderr when it does. An existing database's core schema is not
@@ -895,6 +1006,11 @@ def remember(
     ``engrava migrate``, and one stamped above it is refused as newer than
     this build understands. Both exit ``1`` with a plain message on stderr,
     under ``--json`` too, and leave the file untouched.
+
+    ``--meta`` values are stored as strings. A ``--meta`` that the store would
+    refuse (a ``scope`` outside ``^[a-z0-9][a-z0-9_.:-]{0,63}$``, or metadata
+    over the size cap) is a usage error: kind ``invalid_metadata``, exit ``2``,
+    with nothing written and no database created.
 
     The whole body below runs under :func:`_error_boundary`: a validation
     failure this function checks for itself keeps its own specific ``error``
@@ -914,6 +1030,7 @@ def remember(
             )
 
         metadata = _parse_kv_pairs(meta_pairs, option_name="--meta", as_json=as_json)
+        _refuse_invalid_metadata(metadata, command="remember", as_json=as_json)
         cfg, resolved = _resolve_for_command(ctx, as_json=as_json)
         boundary_database.path = resolved.db_path
 
@@ -1149,10 +1266,8 @@ def link(
         # but only once construction actually runs, deep inside `_link()` below
         # and after `_opened_full_store` has already created the database (and
         # its parent directories) for a `link` that was never going to succeed.
-        # An unhandled ValidationError there would, before this boundary
-        # existed, also have been a raw traceback rather than the documented
-        # exit ``2`` -- it is now checked explicitly anyway, so it keeps its
-        # own specific kind rather than falling through to the generic one.
+        # It is checked explicitly so it keeps its own specific kind rather
+        # than falling through to the generic one.
         if not 0.0 <= weight <= 1.0:
             _fail(
                 as_json=as_json,
@@ -1160,6 +1275,12 @@ def link(
                 message=f"link: --weight must be between 0.0 and 1.0, got {weight}.",
                 code=2,
             )
+
+        # Also checked before the database is resolved or opened: ``create_edge()``
+        # refuses an edge from a thought to itself, but that refusal would
+        # surface only after the database had been created, and as the generic
+        # ``unexpected_error``. Equal ids are a usage error whatever the store holds.
+        _refuse_equal_link_endpoints(from_id, to_id, as_json=as_json)
 
         cfg, resolved = _resolve_for_command(ctx, as_json=as_json)
         boundary_database.path = resolved.db_path

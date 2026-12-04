@@ -1,8 +1,8 @@
-"""End-to-end acceptance tests for the synthetic benchmark v1.3.
+"""End-to-end acceptance tests for the synthetic benchmark.
 
 Two binding gates land here:
 
-* ``test_synthesis_coverage_rate`` — AC-9a v1.3 data-layer coverage.
+* ``test_synthesis_coverage_rate`` -- AC-9a data-layer coverage.
   After dreaming runs over a synthesis-only dataset, the store MUST
   contain REFLECTIONs that consolidate the planted facts for at
   least 80 % of the synthesis questions.  Measured via
@@ -83,7 +83,7 @@ def embedding_provider() -> EmbeddingProviderProtocol:
 
 
 class TestSynthesisCoverage:
-    """Binding AC-9a v1.3 — data-layer coverage rate >= 0.80 on synthesis subset."""
+    """Binding AC-9a -- data-layer coverage rate >= 0.80 on synthesis subset."""
 
     @pytest.mark.asyncio
     async def test_synthesis_coverage_rate(
@@ -110,7 +110,7 @@ class TestSynthesisCoverage:
 
         assert coverage >= _COVERAGE_FLOOR, (
             f"Synthesis coverage rate must be >= {_COVERAGE_FLOOR:.0%} "
-            f"(data-layer mechanism check, AC-9a v1.3).  Got "
+            f"(data-layer mechanism check, AC-9a).  Got "
             f"{coverage:.3f}.  This means dreaming is not producing "
             f"REFLECTIONs that consolidate the expected synthesis "
             f"facts.  Investigate: (1) cluster_quality gate rejection "

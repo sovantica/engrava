@@ -2,16 +2,18 @@
 
 from engrava.domain.models.action import ActionRecord
 from engrava.domain.models.edge import EdgeRecord
-from engrava.domain.models.embedding import EmbeddingRecord
+from engrava.domain.models.embedding import EmbeddingBackfillResult, EmbeddingRecord
 from engrava.domain.models.filters import (
     FieldOp,
     FieldPredicate,
     FilterScalar,
     MetadataFilter,
+    ValidTime,
     VisibilityQueryFilter,
 )
 from engrava.domain.models.metrics import (
     EdgeCounts,
+    EmbeddingCoverage,
     EngravaMetrics,
     LatencyHistogram,
     StorageFootprint,
@@ -19,6 +21,7 @@ from engrava.domain.models.metrics import (
 )
 from engrava.domain.models.provenance import ProvenanceContext
 from engrava.domain.models.search import HybridSearchResult
+from engrava.domain.models.supersession import SupersessionResult
 from engrava.domain.models.thought import MetadataValue, ThoughtRecord
 from engrava.domain.models.ttl import CleanupResult, CleanupStrategy
 
@@ -28,6 +31,8 @@ __all__ = [
     "CleanupStrategy",
     "EdgeCounts",
     "EdgeRecord",
+    "EmbeddingBackfillResult",
+    "EmbeddingCoverage",
     "EmbeddingRecord",
     "EngravaMetrics",
     "FieldOp",
@@ -39,7 +44,9 @@ __all__ = [
     "MetadataValue",
     "ProvenanceContext",
     "StorageFootprint",
+    "SupersessionResult",
     "ThoughtCounts",
     "ThoughtRecord",
+    "ValidTime",
     "VisibilityQueryFilter",
 ]

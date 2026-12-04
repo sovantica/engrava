@@ -12,8 +12,7 @@ The package exposes four public sub-modules:
 * :mod:`engrava.benchmarks.synthetic.runner` — CLI entry point
   reachable as ``python -m engrava.benchmarks.synthetic``.
 
-The frozen ``synthetic-v1.json`` dataset under
-``datasets/synthetic-v1.json`` lands in a later commit on the same
-feature branch, together with the ``[tool.setuptools.package-data]``
-addition that ships it via the wheel.
+The frozen ``synthetic-v1.json`` dataset lives at
+``datasets/synthetic-v1.json`` and ships in the wheel through
+``[tool.setuptools.package-data]``.
 """

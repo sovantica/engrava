@@ -1,4 +1,4 @@
-# Positioning — what Engrava is (and isn't)
+# Positioning: what Engrava is (and isn't)
 
 Engrava is a **standalone, in-process database for AI-agent memory**. It is built on
 SQLite and needs no external services. It gives an agent a durable thought-graph with hybrid retrieval
@@ -22,7 +22,7 @@ relates to the other memory options you might be choosing between.
 - **You want it in-process.** No network hop, no service to operate, no separate
   process. It runs anywhere Python and SQLite run.
 - **You want embeddings to be optional and pluggable.** Bring a local model, an
-  OpenAI-compatible endpoint, Ollama, HuggingFace, or your own callback — or run
+  OpenAI-compatible endpoint, Ollama, HuggingFace, or your own callback, or run
   with FTS-only and no embeddings at all. See the
   [Embeddings guide](guides/embeddings.md).
 - **You want memory that maintains itself.** Engrava models both halves of memory
@@ -49,15 +49,15 @@ relates to the other memory options you might be choosing between.
 - **You need more than one process writing the same store.** Only one store may
   write a database file; any number may read it. WAL lets readers and that one
   writer coexist, and one process can share a store across the async tasks of
-  one event loop — but two writers on one file is unsupported, not merely
+  one event loop, but two writers on one file is unsupported, not merely
   contended. See
   [Concurrency](concurrency.md#multiple-stores-one-database-file).
 - **You want the library to call an LLM for you.** Engrava does no LLM-side fact
   extraction, summarisation, or entity resolution (see [Non-goals](#non-goals)).
   It stores and retrieves what you give it; your agent decides what to write.
 - **You need real per-tenant retrieval *isolation* out of the box.**
-  `search_hybrid`/`recall` now take optional `filters=`/`visibility=` to *scope* a
-  ranked query (project, session, visibility class) — but that is a query filter,
+  `search_hybrid`/`recall` take optional `filters=`/`visibility=` to *scope* a
+  ranked query (project, session, visibility class), but that is a query filter,
   **not** a security boundary. True cross-tenant isolation is a store per tenant
   (`EngravaManager`), not this filter; see the
   [migration guide's scoping section](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy).
@@ -72,14 +72,14 @@ These are deliberate boundaries, not missing features:
   contradiction detection, no truth arbitration, and no automatic "memory
   writing" from raw text. Those belong in your agent (or a downstream
   extension), above the storage layer. The one consolidation feature that
-  *does* synthesise — [dreaming](dreaming.md) — is purely structural
+  *does* synthesise, [dreaming](dreaming.md), is purely structural
   (clustering + centroids + keyword counts), with **no LLM involved**. See
   [Evidence and conflicts](evidence-and-conflicts.md) for the explicit graph
   pattern available in core.
 - **Retrieval is unscoped by default.** Queries rank across the whole store unless
   you scope them: `search_hybrid`/`recall` accept optional `filters=`/`visibility=`
   (a query filter, not access control); `search_similar`/`search_fts` take no filter
-  argument. Real per-tenant isolation is a store per tenant (`EngravaManager`) —
+  argument. Real per-tenant isolation is a store per tenant (`EngravaManager`):
   see the [scoping section](guides/migrating-from-other-memory.md#filtering-scoping--multi-tenancy).
 - **Not a distributed system.** No clustering, replication, or cross-machine
   consistency. One file, one writer.
@@ -96,7 +96,7 @@ your own workload.
 | **Deployment** | In-process library, one SQLite file | Typically a hosted/managed service or self-hosted server | In-process, tied to the framework | Separate database/service (some have embedded modes) |
 | **Retrieval model** | Hybrid: FTS + vector + recency + priority + graph, fused | Varies; often vector + recency with managed pipelines | Usually buffer/window or a vector-store wrapper | Primarily vector similarity (some add keyword/hybrid) |
 | **Graph** | First-class typed/weighted edges that feed ranking | Some offer entity/graph memory | Generally no | Generally no |
-| **LLM-side extraction** | None — you decide what to store | Often built in (auto fact-extraction/summarisation) | Sometimes, via chains | None |
+| **LLM-side extraction** | None: you decide what to store | Often built in (auto fact-extraction/summarisation) | Sometimes, via chains | None |
 | **External services** | None required | Usually yes | Depends on the chosen store | Usually a running service |
 | **Audit trail** | Optional tamper-evident hash-chain journal | Varies | No | Generally no |
 | **Best for** | Owning a local, inspectable, hybrid memory graph for an agent | Offloading memory ops to a managed pipeline | Quick memory inside an existing framework app | Large-scale pure vector retrieval |
@@ -107,7 +107,7 @@ snippets, see
 
 ## See also
 
-- [Core Concepts](concepts.md) — the mental model behind thoughts, edges, and cycles
-- [Search](search.md) — how the hybrid ranking actually works
-- [Known Limitations](known-limitations.md) — the hard constraints in one place
+- [Core Concepts](concepts.md): the mental model behind thoughts, edges, and cycles
+- [Search](search.md): how the hybrid ranking actually works
+- [Known Limitations](known-limitations.md): the hard constraints in one place
 - [Migrating from another memory system](guides/migrating-from-other-memory.md)

@@ -21,6 +21,8 @@ from unittest import mock
 import click
 import pytest
 
+from tests._async_support import gather_structured
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from typing import TextIO
@@ -49,6 +51,10 @@ _CORE_ID_QUERIES: tuple[tuple[str, str], ...] = (
     ("edge", "SELECT edge_id FROM edge"),
     ("embedding", "SELECT embedding_id FROM embedding"),
 )
+
+# The documented repair for a stale full-text index, kept literal here so that a test can
+# compare it with the statement the troubleshooting page publishes.
+_FTS_REBUILD_STATEMENT = "INSERT INTO thought_fts(thought_fts) VALUES('rebuild');"
 
 
 def _missing_snapshot(tmp_path: Path) -> Path:
@@ -742,9 +748,8 @@ def colliding_snapshot_for_populated_db(runner: CliRunner, tmp_path: Path) -> Pa
     """A one-thought snapshot whose ID collides with ``thought-000`` in ``populated_db``.
 
     Backs the negative control for the journalled-merge collision gate:
-    ``populated_db`` never enables journaling, so this collision must still
-    succeed and still replace, exactly as restore always behaved -- the gate
-    exists only once a journal has rows.
+    ``populated_db`` never enables journaling, so this collision succeeds and
+    replaces the row -- the gate applies only once a journal has rows.
     """
     source_db = tmp_path / "collide-source-populated.db"
     result = runner.invoke(cli, ["--db", str(source_db), "migrate"])
@@ -1353,11 +1358,11 @@ class TestInfo:
         result = runner.invoke(cli, ["--db", str(populated_db), "info"])
         assert result.exit_code == 0
         expected_line = (
-            f"Metrics schema version: 2 (database schema version: {CORE_SCHEMA_HEAD_VERSION})"
+            f"Metrics schema version: 3 (database schema version: {CORE_SCHEMA_HEAD_VERSION})"
         )
         assert expected_line in result.output
         assert "Schema version:" not in result.output
-        assert CORE_SCHEMA_HEAD_VERSION != 2
+        assert CORE_SCHEMA_HEAD_VERSION != 3
 
     def test_info_json_format(self, runner: CliRunner, populated_db: Path) -> None:
         result = runner.invoke(cli, ["--db", str(populated_db), "--format", "json", "info"])
@@ -1365,7 +1370,7 @@ class TestInfo:
         data = json.loads(result.output)
         assert data["thoughts"]["total"] == 3
         assert data["edges"]["total"] == 1
-        assert data["metrics_schema_version"] == 2
+        assert data["metrics_schema_version"] == 3
         assert data["database_schema_version"] == CORE_SCHEMA_HEAD_VERSION
         assert "schema_version" not in data
         assert data["search_latency"]["sample_count"] == 0
@@ -1411,7 +1416,7 @@ class TestInfo:
         data = json.loads(result.stdout)
         assert data["database_schema_version"] == stamped_version
         assert data["database_schema_version"] != CORE_SCHEMA_HEAD_VERSION
-        assert data["metrics_schema_version"] == 2
+        assert data["metrics_schema_version"] == 3
 
     def test_info_missing_db(self, runner: CliRunner, tmp_path: Path) -> None:
         missing = tmp_path / "nonexistent.db"
@@ -1571,6 +1576,16 @@ class TestQuery:
 # left on disk.
 
 
+def _is_edge_scan(sql: str) -> bool:
+    """Report whether ``sql`` is the export's scan of the ``edge`` table.
+
+    The scan names its columns (the payload one is read as bytes, so that a value the
+    driver cannot decode is named instead of failing the fetch), so it is recognised by
+    the table it ends on, not by a literal ``SELECT *``.
+    """
+    return sql.startswith("SELECT ") and sql.endswith(" FROM edge")
+
+
 def _atomic_temp_debris_in(directory: Path) -> list[Path]:
     """List any leftover atomic-write temporary file in *directory*.
 
@@ -1663,8 +1678,7 @@ def _fail_atomic_write_after(
 
     Wraps the real ``_open_same_directory_tempfile`` rather than replacing
     it, so the temporary file it creates -- the one these tests check for
-    afterward -- is the genuine article the production code itself made,
-    not a stand-in this patch invents.
+    afterward -- is the one the production code made.
     """
     real_open = cli_main._open_same_directory_tempfile
 
@@ -1878,7 +1892,7 @@ async def _concurrent_writer_commit_after(
 async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, out: Path) -> None:
     """Run ``_export_db_to_jsonl`` while a concurrent writer commits mid-scan.
 
-    Pauses the export connection right before its ``SELECT * FROM edge`` --
+    Pauses the export connection right before its scan of the ``edge`` table --
     after the thought-table scan, before the edge-table one -- starts the
     concurrent writer (:func:`_concurrent_writer_commit_after`), and resumes
     once it has committed. Uses the same technique
@@ -1910,7 +1924,7 @@ async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, o
 
     async def _tracking_execute(sql: str, *args: object, **kwargs: object) -> object:
         nonlocal edge_scan_seen
-        if sql == "SELECT * FROM edge" and not edge_scan_seen:
+        if _is_edge_scan(sql) and not edge_scan_seen:
             edge_scan_seen = True
             paused.set()
             await resume.wait()
@@ -1919,7 +1933,7 @@ async def _export_with_commit_interleaved_before_edge_scan(populated_db: Path, o
     setattr(export_conn, "execute", _tracking_execute)  # noqa: B010 -- see store patch above for why setattr, not a subclass
 
     try:
-        _, (_total, tmp_path, real_out) = await asyncio.gather(
+        _, (_total, tmp_path, real_out) = await gather_structured(
             _concurrent_writer_commit_after(populated_db, paused, resume),
             _export_db_to_jsonl(export_conn, out, db_path=populated_db),
         )
@@ -2116,11 +2130,11 @@ class TestSnapshotAtomicReplace:
         refuse with "cannot start a transaction within a transaction".
         Rolling back unconditionally on any failure here would discard
         writes this function never made and has no business undoing;
-        called directly (not through the CLI, which always closes its own
-        connection and so cannot tell a real rollback apart from the
-        implicit one that closing gives for free) on a connection kept open
-        across the call, so only an explicit, unconditional rollback could
-        account for the loss.
+        called directly (not through the CLI, whose successful connection
+        cleanup gives an implicit rollback, so a CLI run cannot tell a real
+        rollback apart from that one) on a connection kept open across the
+        call, so only an explicit, unconditional rollback could account for
+        the loss.
         """
         import aiosqlite
 
@@ -2363,7 +2377,7 @@ class TestSnapshotAtomicReplace:
         the rest -- see its own docstring in `service_manager.py`. A
         cancellation is the one failure it does not swallow: it finishes the
         real close first (same contract `SqliteEngravaCore.close` documents,
-        and the same technique the pre-existing
+        and the same technique
         `test_cli_memory_verbs_error_boundary.py` uses for a store's own
         close), then re-raises once every store has had its close attempt.
         That is the reachable "close_all() itself fails" case this tests.
@@ -2858,7 +2872,7 @@ class TestRestore:
         finally:
             conn.close()
         assert live_content == "Replacement content for t-old-0"
-        # The journal is left exactly as before: the override does not touch
+        # The journal is unchanged by the override: it does not touch
         # journal_entry, it only changes which INSERT form is used.
         assert _journal_entry_count(service_db) == 3
 
@@ -3086,7 +3100,7 @@ class TestRestoreRefusesCollisionAgainstAJournalledStore:
 
         ``colliding_snapshot`` carries a thought whose ID (``t-old-0``) matches
         one already in ``journalled_db``, with different essence/content --
-        exactly the mismatch that was once silently accepted.
+        a mismatch the restore must refuse rather than overwrite.
         """
         assert _journal_entry_count(journalled_db) == 3
         before_deltas = _journal_entry_deltas(journalled_db, "t-old-0")
@@ -3198,7 +3212,7 @@ class TestRestoreRefusesCollisionAgainstAJournalledStore:
         # colliding ``t-old-0`` in the snapshot below. The exporter's
         # ``SELECT * FROM thought`` (cli/main.py) carries no ``ORDER BY``, so
         # SQL does not guarantee that order -- it only happens to match
-        # creation order today. Pin the precondition here: if export order
+        # creation order. Pin the precondition here: if export order
         # ever changes, this fails loudly instead of leaving the assertions
         # below passing for the wrong reason (``t-brand-new`` absent because
         # it was never attempted, not because the rollback discarded it).
@@ -3402,13 +3416,13 @@ class TestJournalledMergeCollisionGate:
         populated_db: Path,
         colliding_snapshot_for_populated_db: Path,
     ) -> None:
-        """The negative control: an empty ``journal_entry`` keeps the original merge behavior.
+        """The negative control: an empty ``journal_entry`` leaves the merge ordinary.
 
         ``populated_db`` is never journalled, which is also the overwhelmingly
         common case in practice -- the CLI has no flag that enables
-        journaling. This restore must still succeed and still replace,
-        proving the gate is scoped to a non-empty journal rather than having
-        quietly changed the default merge behavior for everyone.
+        journaling. This restore succeeds and replaces the row,
+        proving the gate is scoped to a non-empty journal rather than applying
+        to every merge.
         """
         assert _journal_entry_count(populated_db) == 0
 
@@ -3461,7 +3475,7 @@ class TestJournalledMergeCollisionGate:
         finally:
             conn.close()
         assert live_content == "Replacement content for t-old-0"
-        # The journal is left exactly as before: the override does not touch
+        # The journal is unchanged by the override: it does not touch
         # journal_entry, it only changes which INSERT form is used.
         assert _journal_entry_count(journalled_db) == 3
 
@@ -3475,7 +3489,7 @@ class TestJournalledMergeCollisionGate:
         runner: CliRunner,
         journalled_db: Path,
     ) -> None:
-        """A foreign-key violation is a different, pre-existing error and keeps its own kind.
+        """A foreign-key violation is a different error and keeps its own kind.
 
         An incoming edge whose endpoints do not exist in the target violates
         ``edge``'s foreign keys to ``thought`` -- a ``sqlite3.IntegrityError``
@@ -3963,7 +3977,7 @@ class TestRestoreRebuildsFtsIndex:
 
         conn = sqlite3.connect(journalled_db)
         try:
-            conn.execute("INSERT INTO thought_fts(thought_fts) VALUES('rebuild');")
+            conn.execute(_FTS_REBUILD_STATEMENT)
             conn.commit()
         finally:
             conn.close()
@@ -4133,7 +4147,7 @@ class TestCliRollbackQuietlyCancellation:
     async def test_an_ordinary_exception_from_rollback_is_still_swallowed_and_logged(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Control: the documented, uncancelled behaviour must be unchanged."""
+        """Control: without a cancellation the documented behaviour holds."""
         conn = _FailingRollbackConnection()
         with caplog.at_level(logging.WARNING):
             await _rollback_quietly(conn)
@@ -4280,7 +4294,7 @@ class TestGc:
     def test_gc_without_config_journals_nothing(
         self, runner: CliRunner, protected_archived_db: Path
     ) -> None:
-        """Without --config, gc's deletes are not journaled, exactly as before."""
+        """Without --config, gc's deletes are not journaled."""
         result = runner.invoke(cli, ["--db", str(protected_archived_db), "gc"])
         assert result.exit_code == 0
         assert _journal_entry_count(protected_archived_db) == 0
@@ -4288,10 +4302,10 @@ class TestGc:
     def test_gc_archived_journal_matches_deleted_rows_under_concurrent_write(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
-        """A concurrent write landing in the old read/delete window used to
-        produce a journal entry for a row that survived gc's pass.
+        """A concurrent write landing between gc's read and its delete leaves no
+        journal entry for a row that survived gc's pass.
 
-        The write lock gc now takes before reading which rows are eligible
+        The write lock gc takes before reading which rows are eligible
         closes that window: the race either lands before the lock is taken
         (and so is seen by the eligible-row read, fully deleted and
         journaled), or is refused while gc's pass holds the lock. Either way,
@@ -4338,9 +4352,8 @@ class TestGc:
             conn: object, archived_filter: str, protect_params: list[object]
         ) -> dict[str, dict[str, object]]:
             # The snapshot read runs first, unaffected -- then the race is
-            # injected in the window right after it, the same window the
-            # defect exploited: a second connection trying to change the row
-            # before the deletes below act on it.
+            # injected in the window right after it: a second connection
+            # trying to change the row before the deletes below act on it.
             snapshots = await original_before_snapshots(conn, archived_filter, protect_params)
             race_conn = sqlite3.connect(str(db_path), timeout=0.2)
             try:
@@ -4581,7 +4594,7 @@ class TestGc:
     ) -> None:
         """Pin a REFLECTION, archive its sources, sweep, then run engrava gc.
 
-        The full chain the WS exists to close off: a pinned synthesis must
+        The full chain: a pinned synthesis must
         still be there at the end, through both the deterministic sweep (run
         here via the store directly -- it is store-owned, not CLI-exposed) and
         the CLI's own ``engrava gc``.
@@ -4774,8 +4787,7 @@ async def _insert_t3_and_delete_e0_after(
     The insert and the delete land as **one** transaction via
     ``suspend_auto_commit`` -- a plain ``create_thought`` / ``create_edge`` /
     ``delete_edge`` sequence would each commit on its own, which would not
-    exercise "a second connection commits one transaction" the way the spec
-    for this test calls for.
+    exercise "a second connection commits one transaction".
 
     Args:
         db_path: Path to the database both connections share.
@@ -4836,7 +4848,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Call ``_read_thoughts_and_edges_in_one_transaction`` while a writer commits mid-scan.
 
-    Pauses the reading connection right before its ``SELECT * FROM edge`` --
+    Pauses the reading connection right before its scan of the ``edge`` table --
     after the thought-table scan, before the edge-table one -- starts the
     concurrent writer (:func:`_insert_t3_and_delete_e0_after`), and resumes
     once it has committed. Same technique as
@@ -4872,7 +4884,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
 
     async def _tracking_execute(sql: str, *args: object, **kwargs: object) -> object:
         nonlocal edge_scan_seen
-        if sql == "SELECT * FROM edge" and not edge_scan_seen:
+        if _is_edge_scan(sql) and not edge_scan_seen:
             edge_scan_seen = True
             paused.set()
             await resume.wait()
@@ -4881,7 +4893,7 @@ async def _read_with_commit_interleaved_before_edge_scan(
     setattr(conn, "execute", _tracking_execute)  # noqa: B010 -- see snapshot's own patch above for why setattr, not a subclass
 
     try:
-        _, (thoughts, edges) = await asyncio.gather(
+        _, (thoughts, edges) = await gather_structured(
             _insert_t3_and_delete_e0_after(db_path, paused, resume),
             _read_thoughts_and_edges_in_one_transaction(conn, status_filter=None),
         )
@@ -4920,9 +4932,9 @@ class TestExportObservesOneConsistentState:
         writer's commit lands -- so it must see neither the new T3/E3 pair
         nor the deletion of E0.
 
-        This assertion is chosen so that a wrong fix which filters exported
+        This assertion is chosen so that an implementation which filters exported
         edges down to those whose endpoints are both exported still fails
-        it: that fix would drop E3 (correctly, but for the wrong reason —
+        it: it would drop E3 (correctly, but for the wrong reason --
         the transaction never lets it become visible in the first place),
         and would also miss E0, which was deleted before the edge scan but
         must still appear because the deletion was never part of the
@@ -5005,9 +5017,9 @@ class TestExportCLIObservesOneConsistentState:
     ``TestExportObservesOneConsistentState`` above proves
     ``_read_thoughts_and_edges_in_one_transaction`` itself is correct, but it
     calls that helper directly -- it cannot tell whether ``export_cmd``
-    actually uses it. A wrong fix that defines the helper but never wires it
-    into ``export_cmd``, or a later refactor that quietly inlines the reads
-    again, passes that test (and every other test in this file) unchanged.
+    actually uses it. An implementation that defines the helper but never wires
+    it into ``export_cmd``, or that inlines the reads, passes that test (and
+    every other test in this file).
 
     This test drives the real CLI command instead
     (``CliRunner().invoke(cli, [..., "export", ...])``) and forces the same
@@ -5043,7 +5055,7 @@ class TestExportCLIObservesOneConsistentState:
             self: aiosqlite.Connection, sql: str, *args: object, **kwargs: object
         ) -> object:
             nonlocal edge_scan_seen
-            if sql == "SELECT * FROM edge" and not edge_scan_seen:
+            if _is_edge_scan(sql) and not edge_scan_seen:
                 edge_scan_seen = True
                 _sync_writer_insert_t3_and_delete_e0(str(two_thought_one_edge_db))
             return await real_execute(self, sql, *args, **kwargs)
@@ -5392,11 +5404,11 @@ class TestExportAtomicReplace:
 #
 # ``sqlite3.DatabaseError: file is not a database`` raised from the first
 # ``PRAGMA`` against a corrupt/truncated file must not leave the aiosqlite
-# connection open. aiosqlite's connection worker thread is not a daemon and
-# stops only when ``Connection.close()`` sends it the shutdown sentinel, so a
-# leaked connection blocks ``threading._shutdown`` and the process never
-# exits — it prints a traceback (or nothing, depending on buffering) and then
-# hangs forever rather than returning any exit code.
+# connection open. aiosqlite's connection worker thread is not a daemon, so a
+# connection that stays open with its worker still waiting when the interpreter
+# shuts down blocks ``threading._shutdown`` and the process does not exit on
+# its own -- it prints a traceback (or nothing, depending on buffering) and
+# then hangs, returning no exit code, until it is killed.
 #
 # The hang happens at interpreter shutdown, which an in-process
 # ``CliRunner`` invocation never reaches, so these run the real CLI as a
@@ -5507,7 +5519,7 @@ def _assert_fails_fast_and_names_the_problem(args: list[str], *, db_path: Path) 
 
 
 def _assert_succeeds(args: list[str]) -> None:
-    """Known-good control: the same command against a valid database still works."""
+    """Known-good control: the same command against a valid database works."""
     completed, _elapsed = _run_engrava_subprocess(args)
     assert completed.returncode == 0, (
         f"expected exit 0, got {completed.returncode}\n"
@@ -5737,9 +5749,8 @@ class _FakeConnection:
     cancellation -- no wall-clock sleep needed to land the race. ``may_finish``
     then holds the close from completing until the test says so, which is
     what makes the outcome deterministic rather than sleep-tuned: the
-    cancellation is guaranteed to land strictly before the close resolves,
-    and the close is guaranteed not to resolve on its own before the test
-    permits it.
+    cancellation lands before the close resolves, and the close does not
+    resolve on its own before the test permits it.
     """
 
     def __init__(self) -> None:
@@ -5824,7 +5835,7 @@ class TestCliCloseQuietlyCancellation:
     async def test_an_ordinary_exception_from_close_is_still_swallowed_and_logged(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Control: the documented, uncancelled behaviour must be unchanged."""
+        """Control: without a cancellation the documented behaviour holds."""
         conn = _FailingConnection()
         with caplog.at_level(logging.WARNING):
             await _close_quietly(conn)
@@ -5900,7 +5911,7 @@ class TestCliCloseQuietlyDisclosesWhyNotJustWhere:
     alongside the frame-only stack.
     """
 
-    async def test_an_ordinary_close_failure_now_logs_why_not_just_where(
+    async def test_an_ordinary_close_failure_logs_why_not_just_where(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         conn = _PermissionDeniedConnection()
@@ -5910,13 +5921,12 @@ class TestCliCloseQuietlyDisclosesWhyNotJustWhere:
         assert "Error closing connection during cleanup" in caplog.text
         assert "PermissionError: [Errno 13] Permission denied" in caplog.text
         assert "in _close_quietly" in caplog.text, (
-            "the frame-only stack must still be present alongside the new "
+            "the frame-only stack must still be present alongside the exception "
             "description, not replaced by it"
         )
         for record in caplog.records:
             assert record.exc_info is None, (
-                "must not pass exc_info=True any more -- that is the second, "
-                "unguarded render this fix removes"
+                "must not pass exc_info=True -- that would be a second, unguarded render"
             )
 
     async def test_a_keyboard_interrupt_from_the_close_exceptions_str_is_not_absorbed(
@@ -6056,7 +6066,7 @@ class TestCliConfigChoosesTheSourceItWasGiven:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Genuine emptiness keeps its old meaning; only the lie is closed."""
+        """An empty explicit path falls through to environment resolution."""
         monkeypatch.setenv("ENGRAVA_DB", str(tmp_path / "from-env.db"))
         assert str(EngravaCLIConfig.resolve(db_path="").db_path) == str(tmp_path / "from-env.db")
 
@@ -6068,7 +6078,7 @@ class TestModuleEntryPointExposesTheMemoryVerbs:
     distinct from ``engrava.cli.main`` even though it is the same file.
     ``engrava.cli.memory_commands`` decorates the ``cli`` Group belonging to
     the dotted-path import, not the ``__main__`` one, so without the
-    ``__main__`` guard re-entering through that dotted import, the three new
+    ``__main__`` guard re-entering through that dotted import, the three
     commands would silently resolve as "No such command" under ``-m`` even
     though the installed ``engrava`` console-script entry point (which never
     runs this file as ``__main__``) works.

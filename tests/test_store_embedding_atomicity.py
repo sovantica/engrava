@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import aiosqlite
 import pytest
 
+from engrava import VectorDimensionMismatchError
 from engrava.domain.enums import LifecycleStatus, Priority, ThoughtType
 from engrava.domain.models.thought import ThoughtRecord
 from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
@@ -142,17 +143,16 @@ class TestStoreEmbeddingSqliteVecAtomicity:
         finally:
             await store.close()
 
-    async def test_wrong_dimension_second_call_now_caught_before_vec0(self, tmp_path: Path) -> None:
+    async def test_wrong_dimension_second_call_is_caught_before_vec0(self, tmp_path: Path) -> None:
         """A wrong-dimension second call is refused before it can leave an orphan.
 
         A genuinely wrong-dimension vector on a second call is refused by
-        the model-identity re-check before it ever reaches the base row
-        write or the vec0 upsert — belt and suspenders with the savepoint
-        above, and pinned here so a future change to either guard cannot
-        silently allow a ``[3] -> [3, 4]`` orphan.
+        the width check against the store's declared dimension before it
+        ever reaches the identity lock, the base row write or the vec0
+        upsert -- belt and suspenders with the savepoint above, and pinned
+        here so a future change to either guard cannot silently allow a
+        ``[3] -> [3, 4]`` orphan.
         """
-        from engrava import EmbeddingModelMismatchError
-
         store = await _build_store(tmp_path, backend="sqlite-vec", dimension=3)
         db = store._db
         try:
@@ -162,7 +162,7 @@ class TestStoreEmbeddingSqliteVecAtomicity:
             await store.store_embedding(thought_id="t-x", vector=[1.0, 0.0, 0.0], model_name="m")
             assert await _committed_dimensions(db) == [3]
 
-            with pytest.raises(EmbeddingModelMismatchError):
+            with pytest.raises(VectorDimensionMismatchError):
                 await store.store_embedding(
                     thought_id="t-z", vector=[1.0, 0.0, 0.0, 0.0], model_name="m"
                 )
@@ -187,8 +187,8 @@ class TestStoreEmbeddingNumpyBackendFailure:
         ``self._vector_backend`` as ``None``), so it cannot fail there — the
         only way ``store_embedding`` fails for numpy is inside the base-row
         INSERT/UPDATE itself, e.g. a foreign-key violation from an
-        ``owner_id`` that names no thought. A single failing statement never
-        leaves a *partial* write of its own pending, but this pins that the
+        ``owner_id`` that names no thought. A single failing statement
+        leaves no *partial* write of its own pending, but this pins that the
         savepoint wrapper does not change that, and that the connection is
         not left in a dangling open-transaction state afterward.
         """
@@ -234,11 +234,10 @@ class TestFirstEmbeddingIdentityAtomicity:
     ) -> None:
         """vec0's width is fixed at store-configuration time, not derived from the first vector.
 
-        A first vector whose length disagrees with that configured width
-        fails the vec0 upsert. The identity lock is written inside the same
-        savepoint, so the rejected dimension is not left committed and a
-        corrected retry using the store's actual configured dimension
-        succeeds.
+        A first vector whose length disagrees with that configured width is
+        refused by the width check, before the identity lock is written, so
+        the rejected dimension is never stored and a corrected retry using
+        the store's actual configured dimension succeeds.
         """
         store = await _build_store(tmp_path, backend="sqlite-vec", dimension=3)
         db = store._db
@@ -246,7 +245,7 @@ class TestFirstEmbeddingIdentityAtomicity:
             await _make_thought(store, "t-first")
             await _make_thought(store, "t-second")
 
-            with pytest.raises(Exception, match="Dimension mismatch"):
+            with pytest.raises(VectorDimensionMismatchError):
                 await store.store_embedding(
                     thought_id="t-first", vector=[1.0, 0.0, 0.0, 0.0], model_name="m"
                 )

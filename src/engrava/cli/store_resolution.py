@@ -5,19 +5,18 @@ each need the *same* answer to "which database, opened how?" before they can
 do anything else. The existing built-ins answer a narrower version of that
 question three different ways in three different places:
 
-* ``info`` / ``verify`` / ``query`` / ``gc`` open a bare ``aiosqlite``
+* ``info`` / ``verify`` / ``gc`` open a bare ``aiosqlite``
   connection at ``cfg.db_path`` and wrap it in ``SqliteEngravaCore(conn)``
   directly — no embedding provider, no journal/search configuration, because
   none of those commands need one.
+* ``query`` resolves its target here too. A read opens the resolved target bare;
+  a mutation under a ``--config`` target opens the store that file configures.
 * ``snapshot`` / ``restore`` additionally resolve a ``--service`` name
   through :class:`~engrava.infrastructure.service_manager.EngravaManager`.
-* ``remember`` / ``recall`` / ``link`` are the first CLI commands to open a
-  store via
+* ``remember`` / ``recall`` / ``link`` open a store via
   :meth:`~engrava.infrastructure.sqlite.engrava_core.SqliteEngravaCore.from_config`
-  — see ``_opened_full_store`` in :mod:`engrava.cli.memory_commands`, which
+  -- see ``_opened_full_store`` in :mod:`engrava.cli.memory_commands`, which
   dispatches to it whenever this module resolves the ``config`` tier below.
-  Before that, a ``--config`` file's ``database.path`` and its ``embeddings``
-  section were never consulted by any built-in command.
 
 Copying the first (bare) pattern for ``recall`` would silently ignore
 embedding, search, and journal configuration — a configured library
@@ -69,13 +68,14 @@ not.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from engrava.cli.config import EngravaCLIConfig
+    from engrava.config import EngravaConfig
 
 #: Which of the precedence tiers produced a :class:`ResolvedStore`.
 StoreSource = Literal["db_flag", "config", "default"]
@@ -92,12 +92,19 @@ class ResolvedStore:
             ``source == "config"``. ``None`` for every other source, since a
             bare (``db_flag`` / ``default``) store is not built from an
             ``engrava.yaml``.
+        config: The configuration parsed from ``config_path`` while resolving
+            ``db_path``, when ``source == "config"``; ``None`` otherwise. A
+            caller that must open the store ``db_path`` names, wired by this
+            configuration, builds it from this object and never reloads the
+            file, so a file replaced after resolution cannot name another
+            database. Not part of equality.
 
     """
 
     db_path: Path
     source: StoreSource
     config_path: Path | None = None
+    config: EngravaConfig | None = field(default=None, compare=False, repr=False)
 
     def describe(self) -> str:
         """Render the one-line ``--verbose`` resolution message.
@@ -150,12 +157,19 @@ def resolve_store_target(
 
     if cfg.config_path is not None:
         from engrava.config import load_config  # noqa: PLC0415
+        from engrava.config_validation import ConfigError  # noqa: PLC0415
 
         parsed = load_config(cfg.config_path)
+        # A loaded configuration always names its database, so this only guards
+        # the type: the field is optional for callers that build one by hand.
+        if parsed.database_path is None:
+            msg = "'database.path' is required"
+            raise ConfigError(msg)
         return ResolvedStore(
             db_path=parsed.database_path,
             source="config",
             config_path=cfg.config_path,
+            config=parsed,
         )
 
     return ResolvedStore(db_path=cfg.db_path, source="default")

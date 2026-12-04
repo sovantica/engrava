@@ -6,7 +6,7 @@ Covers:
 - Idempotence (re-run dream ≠ duplicate edges)
 - Graph growth per dream cycle
 - Graph-aware hybrid search signal (1-hop-weighted boost)
-- Graph signal disabled → backward-compat ordering
+- Graph signal disabled -> ordering ignores edges
 - EdgeCreationConfig validation
 """
 
@@ -484,11 +484,11 @@ class TestGraphAwareSearch:
         assert ids.index("t-conn") < ids.index("t-iso")
         assert "graph" in result.backends_used
 
-    async def test_graph_signal_disabled_matches_pre_p1_ordering(
+    async def test_graph_signal_disabled_ignores_a_boosting_edge(
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """graph_weight=0.0 → identical ordering to pre-graph-signal baseline."""
+        """graph_weight=0.0 leaves the ordering to the other signals, ignoring a boosting edge."""
         t1 = await store.create_thought(
             _make("t-gd-1", essence="first", content="content first"),
         )
@@ -604,7 +604,7 @@ class TestGraphRankingChunkedFetch:
         graph_edge_decay = 0.5
         max_neighbors = 5  # >= 2, so a duplicate isn't hidden by [:max_neighbors] slicing
 
-        boosts = await store._load_graph_signal(
+        boosts = await store._retrieval._load_graph_signal(
             candidate_scores=candidate_scores,
             graph_edge_decay=graph_edge_decay,
             max_neighbors=max_neighbors,
@@ -620,7 +620,7 @@ class TestGraphRankingChunkedFetch:
         self,
         store: SqliteEngravaCore,
     ) -> None:
-        """Both endpoints in the same (small) chunk — ordinary, unchanged case."""
+        """Both endpoints in the same (small) chunk -- ordinary case."""
         t_a = await store.create_thought(_make("t-a-same-chunk"))
         t_b = await store.create_thought(_make("t-b-same-chunk"))
         edge = EdgeRecord(
@@ -641,7 +641,7 @@ class TestGraphRankingChunkedFetch:
         }
         graph_edge_decay = 0.5
 
-        boosts = await store._load_graph_signal(
+        boosts = await store._retrieval._load_graph_signal(
             candidate_scores=candidate_scores,
             graph_edge_decay=graph_edge_decay,
             max_neighbors=5,
@@ -729,7 +729,7 @@ class TestGraphRankingChunkQueryBounded:
             t_hub.thought_id: 0.5,
             t_other.thought_id: 0.5,
         }
-        adjacency = await store._fetch_candidate_adjacency(
+        adjacency = await store._retrieval._fetch_candidate_adjacency(
             list(candidate_scores.keys()),
             max_neighbors=max_neighbors,
         )

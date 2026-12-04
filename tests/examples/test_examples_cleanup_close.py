@@ -1,29 +1,26 @@
 """In-process tests for the examples' cleanup-close ordering.
 
 Each of ``agent_loop.py``, ``notes_memory.py`` and ``quickstart.py`` opens its
-connection with ``await aiosqlite.connect(":memory:")`` and closes it itself
-rather than through ``async with``:
-``aiosqlite.Connection.__aexit__`` is an unconditional ``await close()`` and
-cannot distinguish a cleanup close (something in the body already raised)
-from a success-path one, so a failure in that close would replace whatever
-the body actually raised. These tests import each example as a module (the
-subprocess-driven tests in ``test_quickstart_runs.py`` cannot observe this --
-a monkeypatched ``aiosqlite.connect`` only reaches code running in the same
-process) and force both a body failure and a close failure to prove the
-body's own exception is what actually propagates.
+store with ``engrava.open_store`` in one ``async with``. The store's own exit
+decides what a close failure does: when the body already raised, a failure of
+the close is logged and the body's error is what propagates; the opener adds no
+rule of its own (``tests/test_public_opener.py`` pins that for the opener). These
+tests import each example as a module (the subprocess-driven tests in
+``test_quickstart_runs.py`` cannot patch code running in another process) and
+force both a body failure and a close failure to prove the body's own exception
+is what actually propagates out of each example.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
+import dataclasses
 import importlib.util
-from typing import TYPE_CHECKING
 
+import aiosqlite
 import pytest
 
-if TYPE_CHECKING:
-    import aiosqlite
+from engrava import SqliteEngravaCore
+from tests._aiosqlite_worker import stop_worker, worker_is_alive
 
 requires_local_embeddings = pytest.mark.skipif(
     importlib.util.find_spec("sentence_transformers") is None,
@@ -31,122 +28,99 @@ requires_local_embeddings = pytest.mark.skipif(
 )
 
 
-def _install_failing_close_spy(module: object, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    """Patch *module*'s ``aiosqlite.connect`` so every returned close fails.
+def _install_failing_close_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Patch ``SqliteEngravaCore.close`` so every close releases the connection, then fails.
 
     Returns a mutable counter dict so the caller can assert the close was
     actually attempted (a regression that drops the cleanup close entirely
     would also let the original exception escape untouched, so that alone
-    would not be enough to trust). Goes through ``monkeypatch`` so the
-    patch cannot leak into another test via the shared ``aiosqlite``
-    module.
+    would not be enough to trust). Goes through ``monkeypatch``, which undoes
+    the patch when the test ends.
     """
     close_calls = {"n": 0}
-    real_connect = module.aiosqlite.connect  # type: ignore[attr-defined]
+    real_close = SqliteEngravaCore.close
 
-    def _spy_connect(*args: object, **kwargs: object) -> object:
-        # ``aiosqlite.connect()`` itself is synchronous -- it returns a
-        # ``Connection`` proxy immediately without opening anything, so this
-        # spy must be a plain sync function too: an ``async def`` spy would
-        # support only one of ``await``/``async with`` and fail for the
-        # wrong reason.
-        conn = real_connect(*args, **kwargs)
-        real_close = conn.close
+    async def _close_blows_up(self: SqliteEngravaCore) -> None:
+        close_calls["n"] += 1
+        await real_close(self)
+        msg = "close blew up during cleanup"
+        raise RuntimeError(msg)
 
-        async def _close_blows_up() -> None:
-            close_calls["n"] += 1
-            await real_close()
-            msg = "close blew up during cleanup"
-            raise RuntimeError(msg)
-
-        conn.close = _close_blows_up
-        return conn
-
-    monkeypatch.setattr(module.aiosqlite, "connect", _spy_connect)  # type: ignore[attr-defined]
+    monkeypatch.setattr(SqliteEngravaCore, "close", _close_blows_up)
     return close_calls
 
 
-def _install_close_that_never_releases_spy(
-    module: object, monkeypatch: pytest.MonkeyPatch
-) -> list[aiosqlite.Connection]:
-    """Patch *module*'s ``aiosqlite.connect`` so the returned close never runs the real one.
+@dataclasses.dataclass
+class _ConnectionLog:
+    """What the never-releasing close spy saw.
 
-    ``_install_failing_close_spy`` above always calls the real ``close()``
-    first and only raises on top of it, so the connection is already
-    released before the simulated failure -- that spy cannot tell a
-    helper that reports-and-swallows an ordinary close failure apart from
-    one that would also paper over a close that raises *before* doing any
-    of its own cleanup, which is the failure mode that actually leaks: the
-    connection and its non-daemon worker thread stay alive. This spy never
-    touches the real close at all. Returns the opened connections so the
-    caller can inspect that leaked state directly.
+    Attributes:
+        opened: Every connection created while the spy was installed, recorded when it is
+            created, so a test that fails before any close is attempted can still stop
+            the worker of each one.
+        close_attempts: The connections whose ``close`` was called.
     """
-    opened: list[aiosqlite.Connection] = []
-    real_connect = module.aiosqlite.connect  # type: ignore[attr-defined]
 
-    def _spy_connect(*args: object, **kwargs: object) -> object:
-        conn = real_connect(*args, **kwargs)
-        opened.append(conn)
-
-        async def _close_raises_before_releasing_anything() -> None:
-            msg = "close blew up before releasing anything"
-            raise RuntimeError(msg)
-
-        conn.close = _close_raises_before_releasing_anything
-        return conn
-
-    monkeypatch.setattr(module.aiosqlite, "connect", _spy_connect)  # type: ignore[attr-defined]
-    return opened
+    opened: list[aiosqlite.Connection] = dataclasses.field(default_factory=list)
+    close_attempts: list[aiosqlite.Connection] = dataclasses.field(default_factory=list)
 
 
-def _assert_leaked(opened: list[aiosqlite.Connection]) -> None:
-    """Assert the observable leak a close that never releases anything causes.
+def _install_never_releasing_close_spy(monkeypatch: pytest.MonkeyPatch) -> _ConnectionLog:
+    """Record every connection as it is created, and make every close raise before releasing.
 
-    ``_close_quietly`` can only report a close failure and let the body's
-    error propagate -- it cannot force a release that a broken ``close()``
-    never performed. So the honest assertion here is that the connection
-    and its worker thread are *still alive*, not that they were somehow
-    cleaned up anyway.
+    The store's physical close reaches the connection through ``close``, so after the
+    failure the connection and its worker thread stay alive. Returns the log
+    the caller checks, and uses in a ``finally`` to stop every worker. Goes through
+    ``monkeypatch``, which undoes the patches when the test ends.
     """
-    assert opened, "the connect() spy never observed a connection being opened"
-    conn = opened[0]
-    assert conn._connection is not None, (
-        "the connection was released even though the close spy never "
-        "touched the real close -- the thread-alive assertion below "
-        "would then be trivially true, so this pins the precondition "
-        "instead"
+    log = _ConnectionLog()
+    real_init = aiosqlite.Connection.__init__
+
+    def _recording_init(self: aiosqlite.Connection, *args: object, **kwargs: object) -> None:
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+        log.opened.append(self)
+
+    async def _close_raises_before_releasing_anything(self: aiosqlite.Connection) -> None:
+        log.close_attempts.append(self)
+        msg = "close blew up before releasing anything"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(aiosqlite.Connection, "__init__", _recording_init)
+    monkeypatch.setattr(aiosqlite.Connection, "close", _close_raises_before_releasing_anything)
+    return log
+
+
+def _assert_close_attempts_released_nothing(log: _ConnectionLog) -> None:
+    """Require a close attempt that released nothing: connection open, worker running."""
+    assert log.close_attempts, (
+        "the close spy never saw a close -- the cleanup close was not attempted"
     )
-    assert conn._thread.is_alive(), (
-        "the worker thread has already stopped even though the close spy "
-        "raised before doing any cleanup -- the point of this test is "
-        "that a close failing this way is *not* silently turned into a "
-        "released connection; if this ever goes false, something started "
-        "forcing a release on a close that raised before performing one, "
-        "and this test's assumptions need re-checking"
-    )
-
-
-async def _finalize_leaked(opened: list[aiosqlite.Connection]) -> None:
-    """Stop the worker thread(s) the spy above left running, and check it worked.
-
-    Bypasses the deliberately broken patched ``close`` and stops each
-    thread directly. Neither ``wait_for(..., timeout=5)`` nor
-    ``join(timeout=5)`` on their own prove the thread actually stopped --
-    both simply return once the timeout elapses either way -- so this
-    asserts it did rather than silently leaving a wedged thread to
-    outlive the test.
-    """
-    for leaked in opened:
-        if leaked._thread.is_alive():
-            stopped = leaked.stop()
-            if stopped is not None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stopped, timeout=5)
-            leaked._thread.join(timeout=5)
-        assert not leaked._thread.is_alive(), (
-            "the worker thread did not stop within the 5s join timeout -- "
-            "it would otherwise outlive this test"
+    for conn in log.close_attempts:
+        assert conn._connection is not None, (
+            "the connection was released although the close spy never touched "
+            "the real close -- a failed close was papered over"
         )
+        assert worker_is_alive(conn), (
+            "the worker thread stopped although the close spy raised before releasing anything"
+        )
+
+
+async def _stop_every_opened_worker(log: _ConnectionLog) -> None:
+    """Stop the worker of every connection the spy saw created, attempted close or not."""
+    for conn in log.opened:
+        await stop_worker(conn)
+
+
+def _install_failing_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the first write each example's body issues raise the failure under test."""
+
+    async def _create_thought_blows_up(
+        self: SqliteEngravaCore, *args: object, **kwargs: object
+    ) -> None:
+        msg = "original body failure"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(SqliteEngravaCore, "create_thought", _create_thought_blows_up)
 
 
 async def test_agent_loop_body_failure_survives_a_failing_cleanup_close(
@@ -154,15 +128,9 @@ async def test_agent_loop_body_failure_survives_a_failing_cleanup_close(
 ) -> None:
     """``agent_loop.main()`` must not let a close failure replace the body's."""
     import examples.agent_loop as agent_loop_module
-    from engrava import SqliteEngravaCore
 
-    close_calls = _install_failing_close_spy(agent_loop_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+    close_calls = _install_failing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
 
     with pytest.raises(ValueError, match="original body failure"):
         await agent_loop_module.main()
@@ -170,71 +138,19 @@ async def test_agent_loop_body_failure_survives_a_failing_cleanup_close(
     assert close_calls["n"] == 1
 
 
-async def test_agent_loop_body_failure_survives_a_close_that_never_releases_anything(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``agent_loop.main()`` must not let a close that never releases anything win either."""
-    import examples.agent_loop as agent_loop_module
-    from engrava import SqliteEngravaCore
-
-    opened = _install_close_that_never_releases_spy(agent_loop_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
-
-    try:
-        with pytest.raises(ValueError, match="original body failure"):
-            await agent_loop_module.main()
-        _assert_leaked(opened)
-    finally:
-        await _finalize_leaked(opened)
-
-
 async def test_notes_memory_body_failure_survives_a_failing_cleanup_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``notes_memory.main()`` must not let a close failure replace the body's."""
     import examples.notes_memory as notes_memory_module
-    from engrava import SqliteEngravaCore
 
-    close_calls = _install_failing_close_spy(notes_memory_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+    close_calls = _install_failing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
 
     with pytest.raises(ValueError, match="original body failure"):
         await notes_memory_module.main()
 
     assert close_calls["n"] == 1
-
-
-async def test_notes_memory_body_failure_survives_a_close_that_never_releases_anything(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``notes_memory.main()`` must not let a close that never releases anything win either."""
-    import examples.notes_memory as notes_memory_module
-    from engrava import SqliteEngravaCore
-
-    opened = _install_close_that_never_releases_spy(notes_memory_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
-
-    try:
-        with pytest.raises(ValueError, match="original body failure"):
-            await notes_memory_module.main()
-        _assert_leaked(opened)
-    finally:
-        await _finalize_leaked(opened)
 
 
 @requires_local_embeddings
@@ -250,7 +166,6 @@ async def test_quickstart_body_failure_survives_a_failing_cleanup_close(
     """
     import engrava.embeddings.sentence_transformer as st_module
     import examples.quickstart as quickstart_module
-    from engrava import SqliteEngravaCore
 
     class _FakeProvider:
         def __init__(self, *args: object, **kwargs: object) -> None:
@@ -258,13 +173,8 @@ async def test_quickstart_body_failure_survives_a_failing_cleanup_close(
 
     monkeypatch.setattr(st_module, "SentenceTransformerProvider", _FakeProvider)
 
-    close_calls = _install_failing_close_spy(quickstart_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+    close_calls = _install_failing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
 
     with pytest.raises(ValueError, match="original body failure"):
         await quickstart_module.main()
@@ -272,19 +182,59 @@ async def test_quickstart_body_failure_survives_a_failing_cleanup_close(
     assert close_calls["n"] == 1
 
 
+async def test_agent_loop_body_failure_survives_a_close_that_never_releases_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``agent_loop.main()`` must not let a close that releases nothing replace the body's failure.
+
+    The test above releases the connection before its close raises. Here the
+    close raises first: the body's error still propagates and the connection
+    and its worker are still alive, so a forced release on a failed close is
+    caught.
+    """
+    import examples.agent_loop as agent_loop_module
+
+    log = _install_never_releasing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
+
+    try:
+        with pytest.raises(ValueError, match="original body failure"):
+            await agent_loop_module.main()
+
+        _assert_close_attempts_released_nothing(log)
+    finally:
+        await _stop_every_opened_worker(log)
+
+
+async def test_notes_memory_body_failure_survives_a_close_that_never_releases_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``notes_memory.main()`` must not let a close that releases nothing win over the body's."""
+    import examples.notes_memory as notes_memory_module
+
+    log = _install_never_releasing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
+
+    try:
+        with pytest.raises(ValueError, match="original body failure"):
+            await notes_memory_module.main()
+
+        _assert_close_attempts_released_nothing(log)
+    finally:
+        await _stop_every_opened_worker(log)
+
+
 @requires_local_embeddings
 async def test_quickstart_body_failure_survives_a_close_that_never_releases_anything(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``quickstart.main()`` must not let a close that never releases anything win either.
+    """``quickstart.main()`` must not let a close that releases nothing replace the body's failure.
 
-    See ``test_quickstart_body_failure_survives_a_failing_cleanup_close``
-    above for why the deferred ``SentenceTransformerProvider`` import is
-    patched to a lightweight stand-in first.
+    The embedding provider is replaced by a lightweight stand-in first, as in
+    the sibling above: the failure is forced before any embedding happens.
     """
     import engrava.embeddings.sentence_transformer as st_module
     import examples.quickstart as quickstart_module
-    from engrava import SqliteEngravaCore
 
     class _FakeProvider:
         def __init__(self, *args: object, **kwargs: object) -> None:
@@ -292,17 +242,13 @@ async def test_quickstart_body_failure_survives_a_close_that_never_releases_anyt
 
     monkeypatch.setattr(st_module, "SentenceTransformerProvider", _FakeProvider)
 
-    opened = _install_close_that_never_releases_spy(quickstart_module, monkeypatch)
-
-    async def _ensure_schema_blows_up(self: SqliteEngravaCore) -> None:
-        msg = "original body failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(SqliteEngravaCore, "ensure_schema", _ensure_schema_blows_up)
+    log = _install_never_releasing_close_spy(monkeypatch)
+    _install_failing_body(monkeypatch)
 
     try:
         with pytest.raises(ValueError, match="original body failure"):
             await quickstart_module.main()
-        _assert_leaked(opened)
+
+        _assert_close_attempts_released_nothing(log)
     finally:
-        await _finalize_leaked(opened)
+        await _stop_every_opened_worker(log)

@@ -8,7 +8,8 @@ Two independent stamps carry the schema version, and this gate reads both
 rather than trusting either alone:
 
 * ``CORE_SCHEMA_HEAD_VERSION`` — the module constant the rest of the
-  codebase reasons about (``src/engrava/infrastructure/sqlite/engrava_core.py``).
+  codebase reasons about, defined in
+  ``src/engrava/infrastructure/sqlite/core/schema_constants.py``.
 * the ``PRAGMA user_version = N`` line at the end of
   ``src/engrava/infrastructure/sqlite/schema_core.sql`` — the value a fresh
   bootstrap actually stamps into a database.
@@ -21,13 +22,17 @@ ever drifted apart — so either stamp moving between the last released
 tag and the candidate release counts as the schema having moved, and the two
 stamps disagreeing at the candidate release is itself a hard failure.
 
-The module constant did not exist for this project's earliest releases (it
-was introduced well after several tags were already published), so it is
-read as best-effort on *either* ref: its absence is expected history, not
-an error, and the SQL stamp -- present since the first published release --
-is the fallback whenever it is missing. Where the constant is present at
-the candidate release, though, it must agree with the SQL stamp there, or
-the gate refuses to judge the release at all.
+The module constant is absent from this project's earliest releases, and a release
+from before ``schema_constants.py`` that defines it does so in ``engrava_core.py``.
+So on the *old tag* it is read as best-effort, looking in both places: its
+absence there is expected, and the SQL stamp -- present since the first
+published release -- carries the comparison.
+On the *candidate release* it is required. A gate that quietly fell back to
+the SQL stamp there would go on passing after a refactor moved the constant,
+having stopped reading one of its two stamps, so a candidate where the
+constant cannot be found fails with a message instead. Where it is found, it
+must agree with the SQL stamp there, or the gate refuses to judge the
+release at all.
 
 Usage::
 
@@ -47,8 +52,8 @@ Exit codes:
 * ``0`` — the release does not violate the rule (schema unchanged, or the
   bump is minor/major).
 * ``1`` — the release violates the rule, or the inputs could not be
-  resolved (bad ref, malformed version, disagreeing stamps at the candidate
-  release).
+  resolved (bad ref, malformed version, the constant missing at the
+  candidate release, disagreeing stamps at the candidate release).
 """
 
 from __future__ import annotations
@@ -64,12 +69,28 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_CONSTANTS_PATH = "src/engrava/infrastructure/sqlite/core/schema_constants.py"
+#: Where releases from before ``schema_constants.py`` define the constant.
 ENGRAVA_CORE_PATH = "src/engrava/infrastructure/sqlite/engrava_core.py"
+#: The files that can define the constant, the current one first.
+CONSTANT_PATHS = (SCHEMA_CONSTANTS_PATH, ENGRAVA_CORE_PATH)
 SCHEMA_SQL_PATH = "src/engrava/infrastructure/sqlite/schema_core.sql"
 
 CONSTANT_RE = re.compile(r"(?m)^CORE_SCHEMA_HEAD_VERSION\s*=\s*(\d+)\s*$")
 PRAGMA_RE = re.compile(r"(?m)^\s*PRAGMA\s+user_version\s*=\s*(\d+)\s*;")
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# The version rule is spelled the same way in the four release scripts that
+# parse a version string (each keeps its own copy, and
+# tests/test_version_parsers_agree.py runs one table of inputs through all
+# four): the digits are spelled out, because '\d' also matches the digits of
+# other writing systems and int() accepts them; no leading zero; at most 18
+# digits per component, so int() never meets a number past Python's
+# string-conversion limit; '\Z' and fullmatch(), because '$' also matches
+# before a trailing newline; and no stripping, so a value that differs from a
+# version by whitespace is not one.
+_NUMERIC_COMPONENT = r"(?:0|[1-9][0-9]{0,17})"
+VERSION_RE = re.compile(
+    rf"^({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\.({_NUMERIC_COMPONENT})\Z"
+)
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -94,15 +115,68 @@ def _git_show(ref: str, path: str) -> str:
     return completed.stdout
 
 
-def read_core_constant(ref: str) -> int | None:
-    """Return ``CORE_SCHEMA_HEAD_VERSION`` as committed at ``ref``.
+def _git_show_if_present(ref: str, path: str) -> str | None:
+    """Return ``path`` as committed at ``ref``, or ``None`` if ``ref`` has no such file.
 
-    Returns ``None`` if the file exists at ``ref`` but does not define the
-    constant — true of every tag from before it was introduced.
+    Only a missing file is ``None``: ``git show`` on a ref git cannot resolve
+    still raises :class:`GateInputError`, as :func:`_git_show` does.
     """
-    text = _git_show(ref, ENGRAVA_CORE_PATH)
-    match = CONSTANT_RE.search(text)
-    return int(match.group(1)) if match else None
+    present = subprocess.run(  # noqa: S603 -- trusted internal git invocation
+        ["git", "cat-file", "-e", f"{ref}:{path}"],  # noqa: S607 -- git resolved via PATH
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if present.returncode != 0:
+        resolved = subprocess.run(  # noqa: S603 -- trusted internal git invocation
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],  # noqa: S607
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if resolved.returncode != 0:
+            msg = f"git cannot resolve {ref!r} to a commit"
+            raise GateInputError(msg)
+        return None
+    return _git_show(ref, path)
+
+
+def read_core_constant(ref: str) -> int | None:
+    """Return ``CORE_SCHEMA_HEAD_VERSION`` as committed at ``ref``, if it defines one.
+
+    Looks in :data:`CONSTANT_PATHS` in order and returns the first
+    ``CORE_SCHEMA_HEAD_VERSION = N`` assignment it finds. Returns ``None`` if
+    none of the files defines it -- true of the earliest tags, which predate
+    the constant. An import of the name, as ``engrava_core.py`` has, is
+    not a definition.
+    """
+    for path in CONSTANT_PATHS:
+        text = _git_show_if_present(ref, path)
+        match = CONSTANT_RE.search(text) if text is not None else None
+        if match is not None:
+            return int(match.group(1))
+    return None
+
+
+def require_core_constant(ref: str) -> int:
+    """Return ``CORE_SCHEMA_HEAD_VERSION`` at ``ref``, or fail closed when it is not there.
+
+    For the candidate release, where the gate cannot judge without both
+    stamps. Raises :class:`GateInputError`, which ends the gate with a failing
+    exit code and the message below.
+    """
+    constant = read_core_constant(ref)
+    if constant is None:
+        msg = (
+            f"CORE_SCHEMA_HEAD_VERSION is not defined as 'CORE_SCHEMA_HEAD_VERSION = <int>' in "
+            f"{' or '.join(CONSTANT_PATHS)} at {ref!r}. The gate compares it with the "
+            f"PRAGMA user_version stamp in {SCHEMA_SQL_PATH} and will not judge a release "
+            "without it. If the constant moved, update CONSTANT_PATHS in this script."
+        )
+        raise GateInputError(msg)
+    return constant
 
 
 def read_sql_stamp(ref: str) -> int:
@@ -122,8 +196,8 @@ def read_sql_stamp(ref: str) -> int:
 
 
 def parse_version(version: str) -> tuple[int, int, int]:
-    """Parse a bare ``MAJOR.MINOR.PATCH`` string (no leading ``v``)."""
-    match = VERSION_RE.match(version.strip())
+    """Parse a bare ``MAJOR.MINOR.PATCH`` string (no leading ``v``, no surrounding whitespace)."""
+    match = VERSION_RE.fullmatch(version)
     if match is None:
         msg = f"{version!r} is not a MAJOR.MINOR.PATCH version"
         raise GateInputError(msg)
@@ -148,9 +222,10 @@ def schema_moved(
 
     The constant is compared only when both refs define it. Older release
     tags predate the constant entirely (see the module docstring), so its
-    absence on one or both sides is expected history, not evidence either
-    way -- the SQL stamp, present since the first published release, is
-    always the fallback.
+    absence on the old side is expected history, not evidence either way --
+    the SQL stamp, present since the first published release, carries the
+    comparison there. (:func:`run_gate` never passes ``None`` for the
+    candidate; it fails closed first.)
     """
     if old_constant is not None and new_constant is not None and old_constant != new_constant:
         return True
@@ -169,7 +244,7 @@ def run_gate(*, old_tag: str, new_version: str, new_ref: str) -> tuple[bool, lis
     old_sql = read_sql_stamp(old_tag)
     new_sql = read_sql_stamp(new_ref)
     old_constant = read_core_constant(old_tag)
-    new_constant = read_core_constant(new_ref)
+    new_constant = require_core_constant(new_ref)
 
     messages = [
         f"last released tag:  {old_tag}  (version {old_version})",
@@ -178,7 +253,7 @@ def run_gate(*, old_tag: str, new_version: str, new_ref: str) -> tuple[bool, lis
         f"  schema_core.sql PRAGMA user_version = {new_sql}, {_constant_text(new_constant)}",
     ]
 
-    if new_constant is not None and new_constant != new_sql:
+    if new_constant != new_sql:
         messages.append(
             "FAIL: the two schema stamps disagree at the candidate release -- "
             f"CORE_SCHEMA_HEAD_VERSION = {new_constant} but "
