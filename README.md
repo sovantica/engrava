@@ -2,7 +2,7 @@
 
 **Memory your agent can query, in one SQLite file inside your process.**
 
-<!-- RECORDING PLACEHOLDER: the 30-second terminal recording of the two commands below goes here. -->
+![Terminal recording: engrava remember stores "The user prefers tabs over spaces and a dark theme" in demo.db, then engrava recall "dark theme" prints it as a ranked result.](https://raw.githubusercontent.com/sovantica/engrava/v0.8.1/docs/assets/engrava-demo.gif)
 
 Who it is for:
 
