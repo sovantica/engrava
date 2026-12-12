@@ -4050,11 +4050,10 @@ async def _prepare_vector_index_purge(conn: aiosqlite.Connection) -> bool:
     which is the state the purge exists to prevent. A pass that deletes nothing
     cannot strand a vector, and a dry run, an archiving expiry sweep and an
     archived pass with no eligible row are not refused for want of the module.
-    A delete-strategy expiry pass whose expired rows are all pinned also
-    deletes nothing, but it still checks for the index first, so it is
-    refused when an index exists and the module cannot load. Loading twice on one
-    connection is harmless, so the two passes ask independently rather than
-    sharing a resolution neither of them owns.
+    A delete-strategy expiry pass whose expired rows are all pinned deletes
+    nothing either, and is not refused. Loading twice on one connection is
+    harmless, so the two passes ask independently rather than sharing a
+    resolution neither of them owns.
 
     Args:
         conn: The command's open connection.
@@ -4135,8 +4134,11 @@ async def _gc_expired(
 
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
-    (see its docstring). When the loaded config enables the journal, the
-    store built below journals this pass's archive/delete the way
+    (see its docstring).  Under the ``delete`` strategy a pass that counted only
+    pinned expired rows reports that and returns before it prepares the vector
+    purge or sweeps, so it does not need sqlite-vec; the archived pass that
+    follows still runs.  When the loaded config enables the journal, the store
+    built below journals this pass's archive/delete the way
     ``cleanup_expired()`` journals its own.
     """
     from engrava.config import (  # noqa: PLC0415
@@ -4195,6 +4197,13 @@ async def _gc_expired(
 
     purge_vectors = False
     if ttl_cfg.strategy == CleanupStrategy.DELETE:
+        if exp_count == 0:
+            # Every expired row is pinned, so the sweep would delete nothing: it
+            # strands no vector and needs no access to the index. A row that
+            # crosses its expiry after the count is collected by the next run.
+            click.echo(f"Cleaned up 0 expired thoughts (strategy: {ttl_cfg.strategy}).")
+            click.echo(f"Kept {pinned_count} pinned thoughts with an expired TTL.")
+            return False
         purge_vectors = await _prepare_vector_index_purge(conn)
 
     async with store.suspend_auto_commit():

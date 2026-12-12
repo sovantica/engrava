@@ -384,9 +384,10 @@ behaviour.
   deleting anything and exits `1` (`Install 'engrava[vec]' and retry`), because
   removing the rows without removing their vectors would strand those vectors in
   the index. `--dry-run` is never refused, and neither is a pass that finds no
-  expired rows or no archived rows to collect, but a real `delete`-strategy expiry pass
-  checks for the index as soon as it finds an expired row, even when every one is pinned, so it
-  can be refused too.
+  expired rows, no archived rows to collect, or (under the `delete` strategy) an expiry pass
+  whose expired rows are all pinned, which it keeps without loading the module. The archived
+  pass that follows an expiry pass is judged on its own: with an archived row it can collect, it still
+  needs the module and is refused.
   Note also that `gc --expired` under the default `ttl.strategy: archive`
   stops after archiving only when it actually archived something, and with no
   expired rows falls through to the archived-collection pass, which *is* refused

@@ -701,11 +701,15 @@ it could). Two algorithms are available via `DreamingGates.cluster_algorithm`:
   5,000, older edges of the partition may have been left out of clustering, and one `WARNING`
   per partition and run (logger `engrava.extensions.dreaming`) names the partition and the
   limit. The clusters, and so the reflections, are the same with or without the warning.
-- Shuffles with a seeded PRNG (`seed=42` by default) and breaks label ties by the
-  smallest label, but the order it shuffles starts from follows the order the
-  edges are read in, and the edges a run creates get random ids. Two runs on
-  identical stores can therefore cluster differently.
-- O(E * iterations), no external dependencies.
+- Starts from the thought ids in sorted order, shuffles them with a seeded PRNG
+  (`seed=42` by default) and breaks label ties by the smallest label, so for the
+  edges it was given the clusters depend only on the thought ids and the seed, not
+  on the order the edges were read in. The clusters come back ordered by their
+  smallest member. Below the 5,000-edge limit the edges given are the whole graph,
+  so the same store contents and seed give the same clusters. Above it, which
+  edges are read can still depend on edge ids when a creation-cycle tie straddles
+  the limit, and the order of `list_edges` is not changed.
+- O(V log V + E * iterations) for V thoughts and E edges, no external dependencies.
 - Works when the graph is dense enough to form communities.
 
 **`"agglomerative"`: cosine-similarity single-linkage**

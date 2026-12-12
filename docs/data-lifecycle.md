@@ -262,9 +262,10 @@ refused thought delete or TTL row exits `0`; a refused REFLECTION retirement in 
 > Removing the rows without removing their vectors would strand those vectors in
 > an index nothing can then reach them through. Only *deleting* passes are
 > refused: `--dry-run` is never refused, and neither is a pass that finds no
-> expired rows or no archived rows to collect. A real `delete`-strategy expiry pass
-> checks for the index as soon as it finds an expired row, even when every one is pinned and
-> would be kept, so it can be refused too. Read the archive strategy carefully, though: `gc --expired` under the
+> expired rows, no archived rows to collect, or (under the `delete` strategy) an expiry pass
+> whose expired rows are all pinned, which it keeps without loading the module. The archived
+> pass that follows an expiry pass is judged on its own: with an archived row it can collect, it still
+> needs the module and is refused. Read the archive strategy carefully, though: `gc --expired` under the
 > default `ttl.strategy: archive` stops after archiving **only when it actually
 > archived something**. With no expired rows to archive it falls through to the
 > archived-collection pass, which *is* refused when there are archived rows to

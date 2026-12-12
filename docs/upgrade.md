@@ -146,8 +146,8 @@ engrava --db my-data.db migrate
   build, an OS error, a SQLite error, not only a missing extra. Reinstall as
   `pip install 'engrava[vec]'` and retry. `--dry-run` is never refused, and
   neither is a pass that finds no expired rows or no archived rows to collect;
-  a real `delete`-strategy expiry pass checks for the index as soon as it finds an expired row,
-  even when every one is pinned, so it can be refused too; and `gc --expired` under the default
+  a `delete`-strategy expiry pass whose expired rows are all pinned deletes nothing, keeps them
+  and is not refused; and `gc --expired` under the default
   `ttl.strategy: archive` stops after archiving only when it actually archived
   something, and with no expired rows falls through to the archived-collection
   pass, which *is* refused when there are archived rows to collect. See
@@ -220,6 +220,22 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 [rolling-upgrades](#rolling-upgrades-multiple-workers) note below.
 
 ## Version Notes
+
+### 0.8.0 -> 0.8.1
+
+**Dreaming's label-propagation clusters no longer depend on the order the dream edges are read in.** The node
+list now starts from the sorted thought ids before the seeded shuffle, and the clusters come back ordered by
+their smallest member. With the same store contents and seed a run gives the same clusters; this holds while the
+store has at most 5,000 `ASSOCIATED` dream edges per scope partition, the most one run reads. The first dreaming
+run after the upgrade can compose clusters differently from the runs before it, once, for an existing store.
+Downstream review of reflections built from clusters should expect that change.
+
+**Under the `delete` strategy, the expiry pass skips loading `sqlite-vec` when every expired row is pinned.** It
+keeps those rows, reports `Cleaned up 0 expired thoughts (strategy: delete).` and the
+pinned-kept line, and does not itself refuse a store whose `embedding_vec` index it cannot load. The archived
+pass that follows is unchanged: if an archived thought is eligible for collection, it still needs the module, and
+the command exits `1` when the module cannot load. An expiry pass that finds an unpinned expired row is also
+unchanged and is still refused without the module.
 
 ### 0.7.2 -> 0.8.0
 

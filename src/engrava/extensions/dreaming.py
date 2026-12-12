@@ -2289,12 +2289,15 @@ def _lpa_clusters(
 ) -> list[frozenset[str]]:
     """Label Propagation Algorithm over an adjacency graph.
 
-    The node order is shuffled with a seeded random generator.  Each node
-    takes the most common label among its neighbours; ties broken by
-    smallest label string.  Convergence detected when no label changes.
-    The seed and the tie rule are fixed, but the shuffle starts from the
-    insertion order of *adjacency*, so the same graph inserted in another
-    order can give different clusters.
+    The node list starts from the sorted node ids and is then shuffled with a
+    seeded random generator.  Each node takes the most common label among its
+    neighbours; ties broken by smallest label string.  Convergence detected when
+    no label changes.  For a given adjacency the result therefore depends only
+    on the thought ids and the seed, not on the order the edges were read in.
+    That makes a run reproducible when the whole edge set was read: dreaming
+    reads at most 5,000 ``ASSOCIATED`` edges per partition, newest first, and
+    above that limit which edges are read can still depend on edge ids when
+    a creation-cycle tie straddles it.
 
     Args:
         adjacency: Mapping of node_id → set of neighbour node_ids.
@@ -2302,12 +2305,13 @@ def _lpa_clusters(
         seed: Random seed for deterministic shuffling.
 
     Returns:
-        List of clusters as frozen sets of node IDs.
+        List of clusters as frozen sets of node IDs, ordered by each
+        cluster's smallest member.
 
     """
     import random  # noqa: PLC0415
 
-    nodes = list(adjacency)
+    nodes = sorted(adjacency)
     labels: dict[str, str] = {n: n for n in nodes}
     rng = random.Random(seed)  # noqa: S311
 
@@ -2337,4 +2341,4 @@ def _lpa_clusters(
     for node, lbl in labels.items():
         groups.setdefault(lbl, set()).add(node)
 
-    return [frozenset(members) for members in groups.values()]
+    return sorted((frozenset(members) for members in groups.values()), key=min)
