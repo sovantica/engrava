@@ -275,6 +275,33 @@ another process committed in between are not in it, and steps that do not follow
 each, for example `19 -> 20, 21 -> 22`. Scripts that matched `Schema up to date` after an upgrade should match
 either line, or read `engrava info`.
 
+**A thought insert that a `BEFORE INSERT` trigger vetoes now raises `EngravaError`.** A trigger on `thought` that
+ends with `RAISE(IGNORE)` skips the row without an error, and in 0.8.0 the insert paths still reported success: they
+returned the thought, wrote its journal entry, embedded it, ran `on_store` and derivation, and (for `restore`) advanced
+the restore epoch, for a row that does not exist. Now `create_thought()`, `remember()`, MindQL `CREATE THOUGHT`, the
+miss paths of `create_thought(deduplicate=True)`, `get_or_create()` and `upsert_by_hash()`, `bulk_store()` and
+`supersede_thought()` raise `EngravaError` (the exact class, with the thought id in the message) for a Python caller to
+catch. `engrava remember` and `engrava query 'CREATE THOUGHT ...'` print that message and exit `1`.
+
+What is undone is the unit that raised, defined by transaction ownership: the insert's own savepoint, which removes
+the row's journal entry and any write the vetoing trigger itself made (no embedding, hook call or derived child
+follows), and, for `bulk_store()`, the
+whole batch when the call owns the outermost `suspend_auto_commit()` window. It is not everything the call touched:
+a nested `bulk_store()` whose caller catches the error can commit its successful prefix, and a write that a
+`prepare_thought_for_insert` override made before the insert savepoint, or an effect of a hook outside the database,
+can survive. A vetoed derived child is not an error: derivation goes on, and the child is in none of the `created`,
+`reused` and `skipped` tallies. A snapshot thought that a trigger skips fails `engrava restore` (exit `1`, naming the
+snapshot line and the thought id) and rolls the whole restore back, `--clear` deletions included, with the restore
+epoch unchanged. A deduplication hit runs no insert and is unchanged.
+
+**Who is affected.** Extensions that use a `BEFORE INSERT` veto as a filter on stored thoughts: where they got a
+thought back that was never stored, they now get an error, and their callers need a `try`/`except EngravaError`.
+Downstream review: re-test the paths above against your triggers. The error and its limits are described under
+[Persistence boundaries](error-handling.md#persistence-boundaries).
+
+**`bulk_store()` called from inside another `bulk_store()` (an `on_store` hook, say) no longer re-enables per-row
+auto-embedding for the outer batch** when the inner batch ends or fails; the outer batch keeps its one batch embed.
+
 **First-session changes.** None of the changes from here to the end of this section changes a search result, a
 stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
 below) now succeed.

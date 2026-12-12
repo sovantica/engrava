@@ -249,10 +249,14 @@ class DeriveResult:
         thought_id: The source thought the backfill ran over.
         created: Number of derived children newly inserted by this run.
         reused: Number of derived children that already existed and were reused
-            (content-addressed conflict-as-reuse), not re-inserted.
+            (content-addressed conflict-as-reuse), not re-inserted. A child whose
+            insert a ``BEFORE INSERT`` trigger on ``thought`` vetoed is not counted
+            here even when its identity already exists: the veto fires before the
+            conflict, so nothing was reused.
         skipped: Number of derived children skipped because their persistence
             failed under ``DeriveGates.on_error="log"`` (left for a later
             re-run to fill). It is always ``0`` when the run completes without a per-child failure.
+            A child a ``BEFORE INSERT`` trigger vetoed is in none of the three tallies.
 
     Examples:
         >>> result = DeriveResult(thought_id="t-1", created=3)

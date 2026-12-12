@@ -468,6 +468,25 @@ async def create_with_partial_state(store, thought):
 The `False` result means "the thought exists but embedding repair is required,"
 not "creation failed atomically."
 
+A `BEFORE INSERT` trigger on `thought` that skips the row with `RAISE(IGNORE)` makes
+`create_thought()` (and `remember()` and MindQL `CREATE THOUGHT`) raise
+`EngravaError`, whose message names the thought id; `engrava remember` and
+`engrava query` print that message and exit `1`. The check reads the insert's own
+row count inside the insert's savepoint, so the unwind removes whatever the trigger
+wrote, and no journal entry, embedding, `on_store` call or derived child follows. The
+miss paths of `create_thought(deduplicate=True)`, `get_or_create()` and
+`upsert_by_hash()` raise the same error and leave no write reservation open, inside an
+empty `suspend_auto_commit()` window too; a transaction the caller held keeps its
+earlier work. A deduplication hit runs no insert and is not affected. The undone unit
+is the insert's own savepoint: a write a `prepare_thought_for_insert` override made
+before that savepoint opened is not part of it and can survive.
+
+`engrava restore` fails the same way on a snapshot thought that a `BEFORE INSERT` trigger
+skips, whether the restore merges, is gated by the journal, or runs with `--clear`: it
+exits `1`, names the snapshot line and the thought id, and rolls the whole restore back.
+The target keeps its rows (a vetoed replacement of an existing id keeps the old row),
+the `--clear` deletions are undone, and the restore epoch does not advance.
+
 If the application retains the provider, it can rebuild the same payload and
 role-aware dispatch used by auto-embedding, then upsert the missing vector:
 
@@ -546,6 +565,9 @@ automatic derivation) is `create_thought()`'s, in the same context:
   exits leaves the supersession committed, together with the follow-up effects
   that completed before the error.
 
+A successor that a `BEFORE INSERT` trigger vetoes raises `EngravaError` before the
+lineage edge is attempted, and the call rolls back as above.
+
 A `SupersessionError` is raised before any write, so a refused call leaves the
 store as it was. With `expected_revision` (the predecessor's token) the token is
 checked once, under the write lock, when the predecessor is read; a stale token
@@ -572,12 +594,28 @@ catches the propagated exception and the outer window then exits cleanly, the
 batch's successful prefix commits along with the rest of the outer block's
 work instead of being rolled back.
 
+A row that a `BEFORE INSERT` trigger vetoes raises `EngravaError`, like any other
+failing row. The rollback covers the writes owned by the unit that raised: the row's
+own insert savepoint, and the whole batch when the call owns the outermost
+`suspend_auto_commit()` window (which also owns a raw transaction opened before
+entry). It does not cover writes a `prepare_thought_for_insert` override made before
+that unit, or effects of hooks outside the database, and a nested batch whose caller
+catches the error can commit its successful prefix.
+
 Automatic derivation runs only after the batch window has exited. A derivation failure can
 therefore leave the complete source batch durable and zero or more derived
 children durable. Reconcile sources by ID/content and use `derive_existing()` to
 complete deterministic derivation rather than blindly replaying `bulk_store()`.
 
 ### Derived records
+
+A derived child whose insert a `BEFORE INSERT` trigger on `thought` vetoes is not
+created and is not an error: its savepoint is unwound (the trigger's own writes with
+it), no journal entry, embedding or provenance edge is written, derivation goes on with
+the next child under either `on_error` policy, and the child is in none of the
+`created`, `reused` and `skipped` tallies, also when its content-addressed identity
+already exists. When that unwind itself fails, the connection is quarantined and no
+further child is attempted.
 
 Automatic derivation runs after a single-record create (`create_thought()`, `get_or_create()`,
 `upsert_by_hash()`, `supersede_thought()`) has run its own write and its `on_store` hook, or, for

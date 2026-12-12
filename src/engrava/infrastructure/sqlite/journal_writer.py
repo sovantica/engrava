@@ -544,7 +544,7 @@ class JournalWriter:
                 )
 
                 try:
-                    await self._db.execute(
+                    cursor = await self._db.execute(
                         "INSERT INTO journal_entry "
                         "(entry_id, sequence_number, mutation_type, target_id, "
                         " delta, parent_hash, entry_hash, created_at) "
@@ -560,6 +560,10 @@ class JournalWriter:
                             now,
                         ),
                     )
+                    # Drained: a connection with ``PRAGMA count_changes=ON`` hands the
+                    # changed-row count back as a result row, and a statement still in
+                    # progress refuses the ``RELEASE`` of the savepoint this append runs in.
+                    await cursor.fetchall()
                 except IntegrityError as exc:
                     if "journal_entry.sequence_number" not in str(exc):
                         raise

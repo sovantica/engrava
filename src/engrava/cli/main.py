@@ -3152,6 +3152,12 @@ async def _insert_record(
     :class:`~engrava.cli.snapshot_records.TableSpec`; no identifier is derived
     from snapshot data, and every value travels as a bound parameter.
 
+    A thought a ``BEFORE INSERT`` trigger skips (``RAISE(IGNORE)``) is not stored and the
+    statement raises nothing; for a ``thought`` record the cursor's ``rowcount`` tells, and a
+    skipped one fails the restore, whose rollback then undoes the whole transaction. The
+    cursor is drained first, since a connection with ``PRAGMA count_changes=ON`` reports 0
+    until its result row is consumed.
+
     Args:
         conn: Open aiosqlite connection.
         record: A validated core-table record.
@@ -3164,10 +3170,20 @@ async def _insert_record(
         sqlite3.IntegrityError: If ``plain_insert`` is set and the record
             collides with an existing row. The caller (:func:`_stream_insert`)
             translates this into a ``click.ClickException``.
+        click.ClickException: If a trigger skipped the insert of a ``thought`` record.
 
     """
     sql, values = record.to_insert(plain_insert=plain_insert)
-    await conn.execute(sql, values)
+    cursor = await conn.execute(sql, values)
+    if record.spec.table is not CoreTable.THOUGHT:
+        return
+    await cursor.fetchall()
+    if cursor.rowcount == 0:
+        msg = (
+            f"Restore failed: a BEFORE INSERT trigger on thought skipped snapshot line "
+            f"{record.line_number} (thought {record.data['thought_id']}); nothing was restored."
+        )
+        raise click.ClickException(msg)
 
 
 def _reembed_id(

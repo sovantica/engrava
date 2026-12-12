@@ -424,6 +424,31 @@ and while `_write_lock` and `_dedup_lock` are held.
 
 ---
 
+### 1B.4 A `BEFORE INSERT` trigger that vetoes a thought
+
+A `BEFORE INSERT` trigger on `thought` that ends with `RAISE(IGNORE)` skips the row without an
+error. Every package-owned thought insert detects that from the insert's own row count and
+fails instead of reporting success:
+
+- `create_thought()`, `remember()`, MindQL `CREATE THOUGHT`, the miss paths of
+  `create_thought(deduplicate=True)`, `get_or_create()` and `upsert_by_hash()`, `bulk_store()` and
+  `supersede_thought()` raise `EngravaError` (exactly that class) for a Python caller to catch.
+  `engrava remember` and `engrava query 'CREATE THOUGHT ...'` print the same message and exit `1`.
+- The unit that raised is undone: the insert's own savepoint (the row's journal entry and any
+  write the trigger itself made; no embedding, hook call or derived child follows) and, for `bulk_store()`, the whole batch
+  when the call owns the outermost `suspend_auto_commit()` window.
+- A vetoed **derived child** is not an error. Derivation goes on, and the child is in none of
+  the `DeriveResult` tallies.
+- A vetoed thought in `engrava restore` fails the restore, which rolls back as a whole (exit `1`).
+- A deduplication hit runs no insert and is unchanged.
+
+"The unit that raised" is defined by transaction ownership, so it has limits. A window that also
+owns a raw transaction opened before entry rolls that back with the batch. A write a
+`prepare_thought_for_insert` override made before the insert savepoint, an effect of a hook
+outside the database, and the successful prefix of a nested `bulk_store()` whose caller catches
+the error can survive. A caller that used such a veto as a filter on stored thoughts now has to
+catch `EngravaError`; see [Error handling](error-handling.md#persistence-boundaries).
+
 ## 2. Write your own hook in 20 lines
 
 ```python
