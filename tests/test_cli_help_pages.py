@@ -85,6 +85,17 @@ class TestTheUserFactsStayVisible:
             "(the default) prints a note on stderr" in flat
         )
 
+    def test_recall_says_how_to_hide_the_missing_provider_note(self) -> None:
+        flat = " ".join(_help("recall").split())
+        assert (
+            "To hide the note on a database at the current schema, put the database under "
+            "database.path and default_vector_weight: 0 under search in an engrava.yaml, and "
+            "run engrava --config engrava.yaml recall ... without --db or ENGRAVA_DB." in flat
+        )
+        assert "default_vector_weight: 0" in flat
+        assert "recall skips vector search" in flat
+        assert "matches words" not in flat
+
     @pytest.mark.parametrize("command", ["snapshot", "restore"])
     def test_snapshot_and_restore_say_how_the_service_is_chosen(self, command: str) -> None:
         flat = " ".join(_help(command).split())

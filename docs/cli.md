@@ -579,7 +579,12 @@ never change, and a failed `recall` prints neither note.
 The vector arm was skipped because no embedding provider is configured (a plain
 install, or a `--db` database):
 
-> Note: recall did not use vector search because no embedding provider is configured. To search by meaning, set one up: https://docs.engrava.ai/guides/embeddings/ . To hide this note on a database at the current schema, put it under database.path and default_vector_weight: 0 under search in an engrava.yaml, and run engrava --config engrava.yaml recall ... without --db or ENGRAVA_DB.
+> Note: recall did not use vector search because no embedding provider is configured. To search by meaning, see https://docs.engrava.ai/guides/embeddings/
+
+To hide this note on a database at the current schema, put the database under
+`database.path` and set `default_vector_weight: 0` under `search` in an
+`engrava.yaml`, then run `engrava --config engrava.yaml recall ...` without
+`--db` or `ENGRAVA_DB`.
 
 The vector arm ran, with a vector from a provider, and found nothing, and the
 store holds no embedding row at all, so there was nothing to compare against:

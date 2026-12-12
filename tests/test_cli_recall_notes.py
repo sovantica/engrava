@@ -1,8 +1,8 @@
 """``engrava recall`` says on stderr when it did not use vector search.
 
 A successful ``recall`` prints one ``Note:`` line per notice the search raised: that no
-embedding provider is configured (so the search matched words, not meaning), or that the
-vector arm found nothing because the store holds no embedding at all. stdout, the
+embedding provider is configured, or that the vector arm found nothing because the store
+holds no embedding at all. stdout, the
 ``--json`` payload and the exit code never change; a failed ``recall`` prints neither
 note; the library's own ``UserWarning`` is not what the command prints.
 """
@@ -34,6 +34,7 @@ from engrava.domain.enums import (
     ThoughtVisibility,
 )
 from engrava.domain.models.thought import ThoughtRecord
+from engrava.infrastructure.sqlite.core._search_notices import NoticeId
 from tests._recall_note_text import N1_LINE, N2_LINE
 from tests._search_notice_support import NO_EMBEDDINGS, open_store, reset_flags
 from tests._search_notice_support import provider as library_provider
@@ -223,6 +224,17 @@ class TestTheProviderMissingNote:
         result, _caught = _invoke("recall", "essence")
 
         assert result.stderr == N1_LINE + "\n"
+
+    def test_it_is_one_ascii_line_that_ends_with_the_link_and_has_no_hide_instruction(self) -> None:
+        assert "\n" not in N1_LINE
+        assert N1_LINE.isascii()
+        assert N1_LINE.strip() == N1_LINE
+        assert N1_LINE.endswith("https://docs.engrava.ai/guides/embeddings/")
+        lowered = N1_LINE.lower()
+        assert "hide" not in lowered
+        assert "default_vector_weight" not in lowered
+        assert "engrava.yaml" not in lowered
+        assert memory_commands._RECALL_NOTES[NoticeId.PROVIDER_MISSING] == N1_LINE
 
     def test_the_documented_remedy_silences_it(self, tmp_path: Path) -> None:
         db = _head_db(tmp_path)

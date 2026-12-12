@@ -352,11 +352,11 @@ $ engrava --db my_thoughts.db recall "concise answers"
 thought_id                            score               essence
 ------------------------------------  ------------------  ----------------------------
 091aa106-fcc0-45a3-a19b-d335ad05ea45  0.5142857142857143  User prefers concise answers
-Note: recall did not use vector search because no embedding provider is configured. To search by meaning, set one up: https://docs.engrava.ai/guides/embeddings/ . To hide this note on a database at the current schema, put it under database.path and default_vector_weight: 0 under search in an engrava.yaml, and run engrava --config engrava.yaml recall ... without --db or ENGRAVA_DB.
+Note: recall did not use vector search because no embedding provider is configured. To search by meaning, see https://docs.engrava.ai/guides/embeddings/
 ```
 
 The last line is a note on stderr: a plain install has no embedding provider, so
-`recall` matched words and says so (see [CLI reference](cli.md#notes-on-stderr)).
+`recall` skipped vector search and says so (see [CLI reference](cli.md#notes-on-stderr)).
 A broader query such as `"what does the user prefer?"` also matches the
 second, unrelated thought through the shared word "user": hybrid search
 ranks by relevance, it does not require every query word to appear.

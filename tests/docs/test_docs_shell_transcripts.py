@@ -76,7 +76,7 @@ EXPECTED_TRANSCRIPTS = (
     "docs/cli.md:179",
     "docs/cli.md:356",
     "docs/cli.md:366",
-    "docs/cli.md:629",
+    "docs/cli.md:634",
     "docs/quickstart.md:344",
     "docs/quickstart.md:368",
 )

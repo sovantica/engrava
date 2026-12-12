@@ -125,10 +125,7 @@ _MISSING_THOUGHT_ENDPOINT_OMITTED_MESSAGE = (
 _RECALL_NOTES: dict[NoticeId, str] = {
     NoticeId.PROVIDER_MISSING: (
         "Note: recall did not use vector search because no embedding provider is configured. "
-        "To search by meaning, set one up: https://docs.engrava.ai/guides/embeddings/ . To hide "
-        "this note on a database at the current schema, put it under database.path and "
-        "default_vector_weight: 0 under search in an engrava.yaml, and run engrava --config "
-        "engrava.yaml recall ... without --db or ENGRAVA_DB."
+        "To search by meaning, see https://docs.engrava.ai/guides/embeddings/"
     ),
     NoticeId.NO_EMBEDDINGS: (
         "Note: vector search returned no matches and the store has no embedding rows. "
@@ -1124,11 +1121,15 @@ def recall(
 
     The search is the library's recall(), so a configured embedding
     provider, hybrid-search weights and journal settings apply exactly as
-    they would to a direct library call. Without an embedding provider the
-    search matches words, not meaning. When no provider is configured, a
+    they would to a direct library call. Without an embedding provider,
+    recall skips vector search. When no provider is configured, a
     nonblank query with a positive vector weight (the default) prints a
     note on stderr that says so; printing the note leaves stdout
-    unchanged. The query command is structural MindQL and does no ranking.
+    unchanged. To hide the note on a database at the current schema, put
+    the database under database.path and default_vector_weight: 0 under
+    search in an engrava.yaml, and run engrava --config engrava.yaml
+    recall ... without --db or ENGRAVA_DB. The query command is structural
+    MindQL and does no ranking.
 
     Exits with code 3 naming the resolved path when the database does not
     exist, rather than silently reporting zero hits.

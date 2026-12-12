@@ -705,7 +705,7 @@ SPECS: tuple[BlockSpec, ...] = (
     BlockSpec(
         "docs/quickstart.md",
         "User prefers concise answers",
-        "04a97146127c84c1",
+        "8a92598316bb84df",
         start="empty",
         effects=(
             Effect(
