@@ -72,11 +72,11 @@ TRANSCRIPTS = [block for block in BLOCKS if is_transcript(block)]
 
 #: The transcripts at the tip: ``docs/cli.md`` and ``docs/quickstart.md``.
 EXPECTED_TRANSCRIPTS = (
-    "docs/cli.md:143",
-    "docs/cli.md:179",
-    "docs/cli.md:356",
-    "docs/cli.md:366",
-    "docs/cli.md:634",
+    "docs/cli.md:152",
+    "docs/cli.md:188",
+    "docs/cli.md:365",
+    "docs/cli.md:375",
+    "docs/cli.md:643",
     "docs/quickstart.md:344",
     "docs/quickstart.md:368",
 )
@@ -579,7 +579,7 @@ def test_the_edge_lookup_checks_the_edge_and_not_just_an_id(
 
 
 def test_the_thought_lookup_checks_the_content(docs_template: Path, tmp_path: Path) -> None:
-    """Control: ``docs/cli.md:351``'s shape, printing the id of a thought with other content, fails.
+    """Control: ``docs/cli.md:365``'s shape, printing the id of a thought with other content, fails.
 
     The same transcript, printing a thought that says ``first thought``, passes.
     """

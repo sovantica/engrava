@@ -65,6 +65,8 @@ VS Code needs `"type": "stdio"` in the entry:
 "engrava": {"type": "stdio", "command": "uvx", "args": ["engrava-mcp"], "env": {"ENGRAVA_DB_PATH": "/absolute/path/to/memory.db"}}
 ```
 
+The `engrava` command line does not read `ENGRAVA_DB_PATH`. To look at what the agent stored, give the CLI the same file with `--db`, for example `uvx --from engrava engrava --db /absolute/path/to/memory.db recall "dark theme"`.
+
 More in the [MCP guide](https://docs.engrava.ai/guides/mcp/).
 
 ## Use it from Python

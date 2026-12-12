@@ -325,6 +325,22 @@ except ReferentialIntegrityError:
     ...  # one endpoint is missing - create the thought, then retry
 ```
 
+## Memories stored through engrava-mcp do not show up in the CLI
+
+**Symptom.** `engrava recall "dark theme"` prints `(no rows)` or `Database not found: engrava.db`,
+although the agent stored memories.
+
+**Cause.** engrava-mcp reads `ENGRAVA_DB_PATH`; the `engrava` CLI does not. For
+`recall`, `remember`, `link` and `query`, the CLI takes, in order, a non-empty `--db`,
+a non-empty `ENGRAVA_DB`, the `database.path` of the configuration chosen by
+`--config` or `ENGRAVA_CONFIG`, and with none of these `./engrava.db` in the current
+directory. The CLI can therefore look for memories at a different path from the one engrava-mcp uses.
+
+**Fix.** Pass the same file with `--db`, for example
+`engrava --db "/absolute/path/to/memory.db" recall "dark theme"`, or run
+`export ENGRAVA_DB="/absolute/path/to/memory.db"` with the path from the MCP entry
+substituted; the quotes keep a path with spaces whole.
+
 ## Still stuck?
 
 - Use [Error handling and recovery](error-handling.md) to decide whether to

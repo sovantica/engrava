@@ -14,7 +14,7 @@ These apply to every command and go **before** the command name:
 
 | Option | Values / type | Default | Description |
 |---|---|---|---|
-| `--db` | path | `./engrava.db` | Path to the SQLite database. Falls back to the `ENGRAVA_DB` env var, then the default. |
+| `--db` | path | `./engrava.db` | Path to the SQLite database. Falls back to the `ENGRAVA_DB` env var, then see the precedence below. |
 | `--config` | path | none | Path to `engrava.yaml`. Falls back to the `ENGRAVA_CONFIG` env var. |
 | `--format` | `table` \| `json` \| `csv` | `table` | Output format for commands that print records. |
 | `--verbose` | flag | off | Emit DEBUG logs from Engrava modules to stderr for this invocation. Command data on stdout keeps its selected format. |
@@ -22,8 +22,17 @@ These apply to every command and go **before** the command name:
 | `--help` | flag | none | Show help and exit (works on the root and on every command). |
 
 **Environment variables.** `ENGRAVA_DB` and `ENGRAVA_CONFIG` are CLI fallbacks for
-`--db` and `--config` respectively; the explicit flag always wins
-(`--db` > `ENGRAVA_DB` > `./engrava.db`).
+`--db` and `--config` respectively. An empty flag value falls through to its
+variable: `--db ""` selects a non-empty `ENGRAVA_DB`, and `--config ""` selects a
+non-empty `ENGRAVA_CONFIG`. For a command that acts on one database, a non-empty
+`--db` wins, then a non-empty `ENGRAVA_DB`; for `remember`, `recall`, `link` and
+`query` a configured `database.path` comes before `./engrava.db` (see
+[Store resolution](#store-resolution-remember--recall--link)). `snapshot` and
+`restore` may select a service database instead; see
+[Service resolution](#service-resolution).
+`ENGRAVA_DB_PATH` is engrava-mcp's variable and the CLI does not read it. To work
+on the database engrava-mcp uses, pass that file's path with `--db`, or set
+`ENGRAVA_DB` to it and leave out `--db` (a non-empty `--db` still wins).
 `ENGRAVA_DISABLE_EXTENSIONS=1` activates `--no-extensions` before command
 resolution, including for root help and built-in commands.
 
@@ -323,7 +332,7 @@ precedence, highest first, plus the CLI's own default:
    `--db`, a `--config` file (even a missing or malformed one) is never
    read by these three commands at all. **`--db ""` does not count as given**:
    it is resolved the same way an *omitted* `--db` is (falling through to
-   `ENGRAVA_DB`, then the CLI's own default below), because this tier tests
+   a non-empty `ENGRAVA_DB`, then to the configuration and default tiers below), because this tier tests
    the value by truthiness, not by whether the flag appeared on the command
    line at all. `--db .` or `--db ./engrava.db` are values; `--db ""` is not.
 2. Otherwise, a `--config` file's own `database.path`: loaded the same way
