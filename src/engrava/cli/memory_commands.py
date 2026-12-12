@@ -73,6 +73,7 @@ from engrava.cli.main import (
 from engrava.cli.store_resolution import ResolvedStore, resolve_store_target
 from engrava.config_validation import ConfigError
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
+from engrava.infrastructure.sqlite.core._search_notices import NoticeId, collecting_notices
 from engrava.infrastructure.sqlite.engrava_core import _validate_metadata, _validate_thought_scope
 
 if TYPE_CHECKING:
@@ -119,6 +120,23 @@ _MISSING_THOUGHT_ENDPOINT_OMITTED_MESSAGE = (
     "link: FROM or TO does not reference an existing thought. Which one is "
     "omitted rather than shown here."
 )
+
+#: What ``recall`` prints on stderr for each notice its search raised (ASCII, one line each).
+_RECALL_NOTES: dict[NoticeId, str] = {
+    NoticeId.PROVIDER_MISSING: (
+        "Note: recall did not use vector search because no embedding provider is configured. "
+        "To search by meaning, set one up: https://docs.engrava.ai/guides/embeddings/ . To hide "
+        "this note on a database at the current schema, put it under database.path and "
+        "default_vector_weight: 0 under search in an engrava.yaml, and run engrava --config "
+        "engrava.yaml recall ... without --db or ENGRAVA_DB."
+    ),
+    NoticeId.NO_EMBEDDINGS: (
+        "Note: vector search returned no matches and the store has no embedding rows. "
+        "Embeddings are stored automatically with a provider and embeddings.auto_embed: true, "
+        "by backfill_embeddings() with a provider, or by store_embedding() with your own "
+        "vectors: https://docs.engrava.ai/guides/embeddings/"
+    ),
+}
 
 _VALID_THOUGHT_TYPES = tuple(t.value for t in ThoughtType)
 _VALID_PRIORITIES = tuple(p.value for p in Priority)
@@ -959,13 +977,13 @@ def _report_resolution(cfg: EngravaCLIConfig, resolved: ResolvedStore) -> None:
 @click.option(
     "--type",
     "thought_type",
-    type=click.Choice(_VALID_THOUGHT_TYPES),
+    type=click.Choice(_VALID_THOUGHT_TYPES, case_sensitive=False),
     default=ThoughtType.OBSERVATION.value,
     help="Thought type.",
 )
 @click.option(
     "--priority",
-    type=click.Choice(_VALID_PRIORITIES),
+    type=click.Choice(_VALID_PRIORITIES, case_sensitive=False),
     default=Priority.P2.value,
     help="Thought priority.",
 )
@@ -995,29 +1013,33 @@ def remember(
 ) -> None:
     """Store TEXT as a thought and print its id.
 
-    TEXT may be ``-`` to read the content from stdin instead of the command
-    line. Built over ``create_thought()`` with an explicitly constructed
-    ``ThoughtRecord``. Without ``--type`` and ``--priority`` the thought is
-    an ``OBSERVATION`` at ``P2``, as the library's ``remember()`` stores it.
+    TEXT may be - to read the content from stdin instead of the command line.
+    Without --type and --priority the thought is an OBSERVATION at priority
+    P2, as the library's remember() stores it. --type and --priority accept
+    any letter case.
 
-    Creates the resolved database if it does not already exist, printing the
-    path to stderr when it does. An existing database's core schema is not
-    migrated: one stamped below this build's head version is refused with a message naming
-    ``engrava migrate``, and one stamped above it is refused as newer than
-    this build understands. Both exit ``1`` with a plain message on stderr,
-    under ``--json`` too, and leave the file untouched.
+    Creates the database if it does not exist yet, printing its path to
+    stderr when it does. An existing database is not migrated: one with an
+    older schema is refused with a message naming "engrava migrate", and one
+    with a schema newer than this build understands is refused as too new.
+    Both exit 1 with a plain message on stderr, under --json too, and leave
+    the file untouched.
 
-    ``--meta`` values are stored as strings. A ``--meta`` that the store would
-    refuse (a ``scope`` outside ``^[a-z0-9][a-z0-9_.:-]{0,63}$``, or metadata
-    over the size cap) is a usage error: kind ``invalid_metadata``, exit ``2``,
-    with nothing written and no database created.
+    --meta values are stored as strings. A --meta that the store would refuse
+    (a scope outside ^[a-z0-9][a-z0-9_.:-]{0,63}$, or metadata over the size
+    cap) is a usage error: exit 2 with the error kind invalid_metadata,
+    nothing written and no database created.
+
+    \f
+    Built over ``create_thought()`` with an explicitly constructed
+    ``ThoughtRecord``.
 
     The whole body below runs under :func:`_error_boundary`: a validation
     failure this function checks for itself keeps its own specific ``error``
     kind and exit code, but any *other* exception — a corrupt database, an
     unreadable ``--config`` — becomes the documented error object with a
     generic kind instead of a traceback.
-    """
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     with _error_boundary(as_json=as_json, command="remember") as boundary_database:
         if text == "-":
             text = sys.stdin.read()
@@ -1100,21 +1122,27 @@ def recall(
 ) -> None:
     """Search for thoughts relevant to QUERY and print ranked results.
 
-    Calls the library ``recall()`` directly, so a configured embedding
-    provider, hybrid-search weights, and journal settings apply exactly as
-    they would to a direct library call — unlike a bare connection, which has
-    no embedding provider at all. ``query`` is structural MindQL, not this:
-    it has no ranking and no embedding provider of its own.
+    The search is the library's recall(), so a configured embedding
+    provider, hybrid-search weights and journal settings apply exactly as
+    they would to a direct library call. Without an embedding provider the
+    search matches words, not meaning. When no provider is configured, a
+    nonblank query with a positive vector weight (the default) prints a
+    note on stderr that says so; printing the note leaves stdout
+    unchanged. The query command is structural MindQL and does no ranking.
 
-    Exits ``3`` naming the resolved path when the database does not exist,
-    rather than silently reporting zero hits.
+    Exits with code 3 naming the resolved path when the database does not
+    exist, rather than silently reporting zero hits.
 
-    Checks the database's schema version before opening it, and exits ``1``
-    with a plain message on stderr (and nothing on stdout, under ``--json``
-    too) when the schema is newer than this build understands. A schema
-    below head is warned about on stderr and read as stored on ``--db`` and
-    the default path; under ``--config`` it is refused, because a configured
+    The database's schema version is checked before it is opened. A schema
+    newer than this build understands exits 1 with a plain message on stderr
+    (and nothing on stdout, under --json too). A schema older than the
+    current one is warned about on stderr and read as stored with --db and
+    the default path; with --config it is refused, because a configured
     store applies pending core migrations as it opens and a read must not.
+
+    \f
+    ``query`` has no embedding provider of its own: unlike a bare connection,
+    ``recall`` opens the store the configuration describes.
 
     The whole body below runs under :func:`_error_boundary`: a validation
     failure this function checks for itself — including a malformed
@@ -1123,7 +1151,7 @@ def recall(
     *other* exception — a corrupt database, an unreadable ``--config`` —
     becomes the documented error object with a generic kind instead of a
     traceback.
-    """
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     with _error_boundary(as_json=as_json, command="recall") as boundary_database:
         if top_k < 1:
             _fail(
@@ -1169,11 +1197,14 @@ def recall(
                 )
         metadata_filter = MetadataFilter(predicates) if predicates else None
 
-        async def _recall() -> None:
+        async def _recall() -> list[NoticeId]:
             async with _opened_full_store(resolved, cfg, create=False, command="recall") as store:
                 _report_resolution(cfg, resolved)
 
-                result = await store.recall(query, top_k=top_k, filters=metadata_filter)
+                # The collector belongs to this task: the search takes it and
+                # records its notices on it instead of warning.
+                with collecting_notices() as collector:
+                    result = await store.recall(query, top_k=top_k, filters=metadata_filter)
                 rows = []
                 for thought_id, score in result.results:
                     thought = await store.get_thought(thought_id)
@@ -1202,8 +1233,12 @@ def recall(
                             rows, cfg.output_format, columns=["thought_id", "score", "essence"]
                         )
                     )
+                return collector.notices
 
-        _run(_recall())
+        # Printed only now: the search, hydration, rendering and the store's
+        # close have all succeeded, so a failed recall never prints a note.
+        for notice in _run(_recall()):
+            click.echo(_RECALL_NOTES[notice], err=True)
 
 
 # ------------------------------------------------------------------
@@ -1235,22 +1270,27 @@ def link(
 ) -> None:
     """Create a typed edge FROM one thought TO another, and print its id.
 
+    --type names the edge type and accepts any letter case. Creates the
+    database if it does not exist yet, printing its path to stderr when it
+    does. An existing database is not migrated, and its schema is checked
+    before the two thought ids are: an older schema is refused with a message
+    naming "engrava migrate", a newer one as too new for this build, both
+    with exit 1 and the file untouched.
+
+    \f
     Builds an ``EdgeRecord`` and calls the public ``create_edge()`` — there is
-    no public ``link()`` to call instead. Creates the resolved database if it
-    does not already exist, printing the path to stderr when it does. An
-    existing database's core schema is not migrated, and is checked before the two thought
-    ids are: one below this build's head version is refused with a message
-    naming ``engrava migrate``, one above it as newer than this build
-    understands, both with exit ``1`` and the file untouched.
+    no public ``link()`` to call instead.
 
     The whole body below runs under :func:`_error_boundary`: a validation
     failure this function checks for itself keeps its own specific ``error``
     kind and exit code, but any *other* exception — a corrupt database, an
     unreadable ``--config`` — becomes the documented error object with a
     generic kind instead of a traceback.
-    """
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     with _error_boundary(as_json=as_json, command="link") as boundary_database:
-        if edge_type_str not in _VALID_EDGE_TYPES:
+        # Any letter case is accepted; the raw token is kept for the message.
+        edge_type_name = edge_type_str.upper()
+        if edge_type_name not in _VALID_EDGE_TYPES:
             _fail(
                 as_json=as_json,
                 kind="invalid_edge_type",
@@ -1296,7 +1336,7 @@ def link(
                     edge_id=str(uuid.uuid4()),
                     from_thought_id=from_id,
                     to_thought_id=to_id,
-                    edge_type=EdgeType(edge_type_str),
+                    edge_type=EdgeType(edge_type_name),
                     weight=weight,
                     created_cycle=0,
                 )

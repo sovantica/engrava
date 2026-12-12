@@ -44,12 +44,13 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 import engrava
-from engrava.config import ConfigError, load_config
+from engrava.config import load_config
+from engrava.config_validation import ConfigError
 from engrava.infrastructure.sqlite.engrava_core import CORE_SCHEMA_HEAD_VERSION
 from tests.docs import _network_guard
 from tests.docs._docs_blocks import (
@@ -704,7 +705,7 @@ SPECS: tuple[BlockSpec, ...] = (
     BlockSpec(
         "docs/quickstart.md",
         "User prefers concise answers",
-        "ef721ebaf683c4de",
+        "04a97146127c84c1",
         start="empty",
         effects=(
             Effect(
@@ -1096,22 +1097,30 @@ def test_cd_and_the_working_directory_check_work_in_a_root_with_a_space_and_a_qu
         run_synthetic(sandbox, [texts[-1]])
 
 
-@pytest.mark.parametrize("location", ["docs/cli.md:31", "docs/cli.md:652", "docs/cli.md:508"])
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        "export ENGRAVA_DB=/data/engrava.db",
+        "engrava --db engrava.db snapshot -o backup.jsonl",
+        'echo "piped content"',
+    ],
+)
 def test_a_documented_block_runs_in_a_sandbox_whose_path_has_a_space_and_a_quote(
-    docs_template: Path, tmp_path: Path, location: str
+    docs_template: Path, tmp_path: Path, anchor: str
 ) -> None:
     """Control: a root such as ``docs run's boxes`` breaks no line of the blocks using ``/data/``.
 
-    ``docs/cli.md:31`` exports ``ENGRAVA_DB=/data/engrava.db`` and ``:651`` snapshots into
-    ``/data/``; both insert the physical prefix into the line, which must stay one shell word. The
-    block ``:507`` pipes a word into ``engrava``. The launchers, ``PYTHONPATH``, the ``pwd -P``
-    check and the recorders all take the same root.
+    The ``ENGRAVA_DB`` export and the ``snapshot`` into ``/data/`` both insert the physical prefix
+    into the line, which must stay one shell word. The block that pipes a word into ``engrava``
+    does too. The launchers, ``PYTHONPATH``, the ``pwd -P`` check and the recorders all take the
+    same root. The blocks are found by their text, so a page edit that moves them breaks nothing.
     """
     base = tmp_path / "docs run's #456? 100% boxes"
     base.mkdir()
     executor = BlockExecutor(docs_template, base, BLOCKS, resolve_specs(BLOCKS, SPECS))
     try:
-        block = BLOCKS_BY_LOCATION[location]
+        block = locate(BLOCKS, "docs/cli.md", anchor)
+        location = block.location
         execution = executor.execute(block)
         check_outcomes(location, execution.run, execution.spec.rows)
         bindings = executor.bindings(block) if _needs_bindings(execution.spec) else None
@@ -1258,7 +1267,7 @@ def test_the_outcome_assertion_is_strict(
 def test_the_two_provider_refusals_are_matched_to_their_own_lines(
     docs_executor: BlockExecutor,
 ) -> None:
-    """Control: with the registered output lines of ``docs/cli.md:761`` swapped, both fail.
+    """Control: with the registered output lines of ``docs/cli.md:785`` swapped, both fail.
 
     Each line's output is matched to that line, not searched for in the whole block.
     """
@@ -2522,7 +2531,8 @@ def test_the_verify_fields_are_each_asserted(docs_executor: BlockExecutor) -> No
     block = locate(BLOCKS, "docs/cli.md", "engrava --db engrava.db verify")
     execution = docs_executor.execute(block)
     check_effects(block.location, execution.run, execution.spec, execution.texts)
-    rows = execution.run.states[0]["dbs"]["engrava.db"]["journal_entries"][0][0]
+    state: Any = execution.run.states[0]
+    rows = state["dbs"]["engrava.db"]["journal_entries"][0][0]
     assert rows > 0
     cases = (
         (0, "Journal integrity OK", "Journal integrity BROKEN", "did not report a valid journal"),
@@ -2579,7 +2589,7 @@ def test_exported_ids_are_compared_as_sets(docs_template: Path, tmp_path: Path) 
 
 
 def test_a_restore_is_checked_right_after_its_line(docs_template: Path, tmp_path: Path) -> None:
-    """Control: with the first restore of ``docs/cli.md:761`` skipped, the check fails there.
+    """Control: with the first restore of ``docs/cli.md:785`` skipped, the check fails there.
 
     The second restore fills the database, so a check at the end of the block would pass.
     """
@@ -2601,7 +2611,7 @@ def test_a_restore_is_checked_right_after_its_line(docs_template: Path, tmp_path
 def test_a_gc_effect_holds_for_the_first_collecting_line_only(
     docs_template: Path, tmp_path: Path
 ) -> None:
-    """Control: ``docs/cli.md:884``'s later ``gc`` lines have nothing left to collect.
+    """Control: ``docs/cli.md:908``'s later ``gc`` lines have nothing left to collect.
 
     An effect registered on one of them fails, which is why only the first is checked.
     """

@@ -17,7 +17,7 @@ Pick one **before** your first `pip install`, not after:
 
 | Profile | Install | Semantic search | Model runs where | One-time cost |
 |---|---|---|---|---|
-| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert**: no vector arm runs at all | nowhere: no provider configured | none |
+| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert** for a text query: no vector arm runs, and the search says so | nowhere: no provider configured | none |
 | [`network`](../examples/profile-network-ollama.yaml) | `pip install 'engrava[embeddings-ollama]'` | Works | out of process, in a separately-running Ollama server | none locally; needs Ollama running and the model pulled into it |
 | [`local`](../examples/profile-local.yaml) | `pip install 'engrava[embeddings-local]'` | Works, offline after warm-up | in this process | a large one-time dependency + model download (see below) |
 
@@ -32,11 +32,16 @@ database:
 No `embeddings:` section at all: that is the whole profile. FTS5/BM25
 keyword search, the edge graph, and MindQL all work exactly as usual, and the
 journal is available (off by default, same as every profile). **Semantic
-search is inert, not degraded**: with no provider configured,
-`search_hybrid()` / `recall()` never run a vector arm: verified against a
-live store: `HybridSearchResult.backends_used` comes back as
-`{'fts5', 'priority'}`, never containing `"vector"`, and a query that only a
-vector arm could answer returns nothing, silently, rather than raising. No
+search is inert, not degraded**: with no provider configured, a text query
+through `search_hybrid()` / `recall()` never runs a vector arm: verified
+against a live store: `HybridSearchResult.backends_used` comes back as
+`{'fts5', 'priority'}`, never containing `"vector"`. A query that only a
+vector arm could answer finds nothing, and the search says so rather than
+raising: with the shipped vector weight of 0.55, a library call gets one
+`UserWarning` per process, and `engrava recall` prints one note line on
+stderr (see [CLI](cli.md)). Set `search.default_vector_weight` to `0` to
+silence both. (`search_hybrid()` also accepts a caller-supplied
+`query_vector` without a provider; that call does run the vector arm.) No
 embeddings dependency is installed and no model is ever downloaded: the
 store-open cost is exactly the base install's, not claimed to be zero or
 "instant".

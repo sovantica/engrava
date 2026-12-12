@@ -54,6 +54,7 @@ from engrava.cli.main import (
 )
 from engrava.domain.protocols.hooks import MindQLExtension
 from engrava.infrastructure.sqlite.engrava_core import CORE_SCHEMA_HEAD_VERSION
+from tests._recall_note_text import N1_LINE
 from tests.test_migration_upgrade_chains import _bootstrap_core_at_version
 
 if TYPE_CHECKING:
@@ -585,7 +586,9 @@ def test_recall_warns_and_runs_on_a_behind_schema_on_the_bare_tier(
 
     assert asyncio.run(_stamped_version(db_path)) == _BEHIND_VERSION, "a read must not migrate"
     assert result.exit_code == 0, result.output
-    assert result.stderr.strip() == _behind_schema_warning(_BEHIND_VERSION, command="recall")
+    assert result.stderr.strip() == (
+        _behind_schema_warning(_BEHIND_VERSION, command="recall") + "\n" + N1_LINE
+    )
     assert result.stdout.strip(), "the read must still answer (rows, or '(no rows)')"
     if as_json:
         assert json.loads(result.stdout)["schema"] == "engrava.cli.recall.v1"
@@ -655,7 +658,7 @@ def test_a_schema_refusal_is_plain_text_under_the_root_json_format(
 
 
 @pytest.mark.parametrize("tier", _TIERS)
-def test_recall_on_a_head_schema_runs_without_a_warning(
+def test_recall_on_a_head_schema_runs_without_a_schema_warning(
     runner: CliRunner, tmp_path: Path, tier: str
 ) -> None:
     db_path = _head_db(tmp_path)
@@ -664,7 +667,9 @@ def test_recall_on_a_head_schema_runs_without_a_warning(
 
     assert asyncio.run(_stamped_version(db_path)) == CORE_SCHEMA_HEAD_VERSION
     assert result.exit_code == 0, result.output
-    assert result.stderr == ""
+    assert result.stderr == N1_LINE + "\n", (
+        "a head schema warns of nothing but the missing provider"
+    )
     assert result.stdout.strip(), "the read must answer (rows, or '(no rows)')"
 
 
@@ -1025,4 +1030,6 @@ def test_the_default_path_warns_and_runs_recall_on_a_behind_schema(
 
     assert asyncio.run(_stamped_version(db_path)) == _BEHIND_VERSION, "a read must not migrate"
     assert result.exit_code == 0, result.output
-    assert result.stderr.strip() == _behind_schema_warning(_BEHIND_VERSION, command="recall")
+    assert result.stderr.strip() == (
+        _behind_schema_warning(_BEHIND_VERSION, command="recall") + "\n" + N1_LINE
+    )

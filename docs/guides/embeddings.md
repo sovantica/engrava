@@ -15,6 +15,17 @@ works.
 > `auto_embed=True` (new thoughts are embedded on write) gives semantic
 > retrieval without supplying vectors yourself; otherwise store vectors
 > yourself with `store_embedding`.
+>
+> A plain install says so: with no provider, a text search through
+> `search_hybrid()` / `recall()` (vector weight above `0`, the default is
+> `0.55`) raises one `UserWarning` per process saying the vector arm was
+> skipped, and `engrava recall` prints a note line on stderr. Silence it by
+> setting `search.default_vector_weight` to `0` (or passing `vector_weight=0`
+> to `search_hybrid()`), or configure a provider below. With a provider
+> configured but nothing embedded yet (`auto_embed` off and no
+> `store_embedding()` or `backfill_embeddings()` yet), a search that finds
+> nothing raises a second one-time warning, because the store has no embedding
+> rows to compare against. See [Hybrid search](../search.md#graceful-degradation).
 
 ## Two things a provider gives you
 

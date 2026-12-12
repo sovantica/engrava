@@ -3,10 +3,13 @@
 # No embedding provider is configured. FTS5/BM25 keyword search, the edge
 # graph, and MindQL all work exactly as usual, and the journal is available
 # (off by default, same as every other profile). Semantic (vector) search is
-# INERT on this profile, not degraded: `search_hybrid()` / `recall()` never
-# run a vector arm when no provider is configured, so
-# `HybridSearchResult.backends_used` never contains `"vector"` and a vector
-# query returns nothing, silently — not an error.
+# INERT on this profile, not degraded: a text query through `search_hybrid()` /
+# `recall()` never runs a vector arm when no provider is configured, so
+# `HybridSearchResult.backends_used` never contains `"vector"`. A query that
+# only a vector arm could answer finds nothing and is not an error: with the
+# shipped vector weight of 0.55 a library call gets one UserWarning per process
+# and `engrava recall` prints one note line on stderr; setting
+# `search.default_vector_weight` to 0 silences both.
 #
 # Cost: none beyond the base install. `pip install engrava` is enough — no
 # embeddings extra, no additional dependency, no model download. This does

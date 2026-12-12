@@ -252,7 +252,11 @@ text output names the first broken `sequence`, and the JSON output carries
 integer is reported before any row is read, with no sequence and
 `entries_checked: 0`) or when the database is missing,
 so it drops straight into a CI job, a pre-backup hook, or a monitoring check. An
-empty or absent journal verifies as valid with `entries_checked: 0`. Entries
+empty or absent journal verifies as valid with `entries_checked: 0`; the text
+output then adds one sentence on the end of its line: `Journal recording is
+opt-in: set journal.enabled: true in engrava.yaml to record thought and edge
+mutations and action state transitions made through that configuration.` (the
+JSON output and the exit code do not change). Entries
 written before 0.8.0 verify in the earlier hash format, which binds less (see
 [Audit Trail](audit-trail.md#verifying-integrity)): the text output then says how
 many there are, and the JSON output carries `legacy_entries`.
@@ -498,8 +502,8 @@ with an explicitly constructed `ThoughtRecord`. Without `--type` and
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `TEXT` | positional | required | Content to store. `-` reads it from stdin instead. |
-| `--type` | thought type | `OBSERVATION` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`. |
-| `--priority` | priority | `P2` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest). |
+| `--type` | thought type | `OBSERVATION` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`, in any letter case (`note` stores `NOTE`). |
+| `--priority` | priority | `P2` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest), in any letter case. |
 | `--meta` | `KEY=VALUE` | none | Metadata entry (repeatable). Values are stored as strings. |
 | `--dedup` | flag | off | On identical existing content in the same scope, bump `confirmation_count` and print the *existing* id instead of inserting a duplicate. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.remember.v1`) instead of a bare id. |
@@ -566,6 +570,26 @@ offending `KEY=VALUE` token is named in the message.
 {"schema": "engrava.cli.recall.v1", "query": "concise answers", "top_k": 10, "backends_used": ["fts5", "priority"], "results": [{"thought_id": "091aa106-fcc0-45a3-a19b-d335ad05ea45", "score": 0.5142857142857143, "essence": "User prefers concise answers"}]}
 ```
 
+#### Notes on stderr
+
+A successful `recall` can print one of the following notes on stderr after its
+results. stdout, the `--json` payload and the exit code
+never change, and a failed `recall` prints neither note.
+
+The vector arm was skipped because no embedding provider is configured (a plain
+install, or a `--db` database):
+
+> Note: recall did not use vector search because no embedding provider is configured. To search by meaning, set one up: https://docs.engrava.ai/guides/embeddings/ . To hide this note on a database at the current schema, put it under database.path and default_vector_weight: 0 under search in an engrava.yaml, and run engrava --config engrava.yaml recall ... without --db or ENGRAVA_DB.
+
+The vector arm ran, with a vector from a provider, and found nothing, and the
+store holds no embedding row at all, so there was nothing to compare against:
+
+> Note: vector search returned no matches and the store has no embedding rows. Embeddings are stored automatically with a provider and embeddings.auto_embed: true, by backfill_embeddings() with a provider, or by store_embedding() with your own vectors: https://docs.engrava.ai/guides/embeddings/
+
+The same two conditions are a one-time `UserWarning` per process when you call
+`recall()` or `search_hybrid()` from Python (see [Search](search.md)); the CLI
+prints the note instead of that warning.
+
 `backends_used` names every search backend that was *available* for this
 query: `"vector"` appears only when a configured embedding provider actually
 reached the query (see [Store resolution](#store-resolution-remember--recall--link)
@@ -586,7 +610,7 @@ Creates a typed edge from `FROM` to `TO` and prints its id. Builds an
 |---|---|---|---|
 | `FROM` | positional | required | Source thought id. |
 | `TO` | positional | required | Target thought id. |
-| `--type` | edge type | required | One of `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY`, `SUPERSEDES`. |
+| `--type` | edge type | required | One of `ASSOCIATED`, `DEPENDS_ON`, `DERIVED_FROM`, `MESSAGE_OF`, `BRIDGE`, `CONSOLIDATED_FROM`, `CONTESTED_BY`, `SUPERSEDES`, in any letter case (`supersedes` stores `SUPERSEDES`). |
 | `--weight` | float | `1.0` | Relation strength, `0.0`-`1.0`. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.link.v1`) instead of a bare id. |
 
@@ -594,7 +618,7 @@ Creates a typed edge from `FROM` to `TO` and prints its id. Builds an
 engrava --db my.db link 091aa106-fcc0-45a3-a19b-d335ad05ea45 f4620859-3dfa-4f13-8d2e-d35df62dbba4 --type ASSOCIATED --weight 0.8
 ```
 
-An unknown `--type` exits `2` naming the value and every valid member. The
+An unknown `--type` exits `2` naming the value as you typed it and every valid member. The
 same id for `FROM` and `TO` exits `2` with the error kind `invalid_endpoints`,
 naming both: an edge cannot connect a thought to itself, and the check runs
 before the database is resolved, so nothing is created. A

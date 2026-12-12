@@ -74,11 +74,11 @@ TRANSCRIPTS = [block for block in BLOCKS if is_transcript(block)]
 EXPECTED_TRANSCRIPTS = (
     "docs/cli.md:143",
     "docs/cli.md:179",
-    "docs/cli.md:352",
-    "docs/cli.md:362",
-    "docs/cli.md:605",
+    "docs/cli.md:356",
+    "docs/cli.md:366",
+    "docs/cli.md:629",
     "docs/quickstart.md:344",
-    "docs/quickstart.md:365",
+    "docs/quickstart.md:368",
 )
 
 _FIRST = "091aa106-fcc0-45a3-a19b-d335ad05ea45"

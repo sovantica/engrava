@@ -11,6 +11,7 @@ import asyncio
 import json
 from typing import TYPE_CHECKING
 
+import pytest
 from click.testing import CliRunner
 
 from engrava.cli.main import cli
@@ -42,10 +43,23 @@ async def _seed(
 
 def _verify(path: Path, *, output: str = "text") -> tuple[int, str]:
     arguments = ["--db", str(path)]
-    if output == "json":
-        arguments += ["--format", "json"]
+    if output in {"json", "csv"}:
+        arguments += ["--format", output]
     result = CliRunner().invoke(cli, [*arguments, "verify"])
     return result.exit_code, result.output
+
+
+def _verify_streams(path: Path, *, output: str = "text") -> tuple[int, bytes, bytes]:
+    """Exit code, stdout bytes and stderr bytes: the output must be on stdout and nothing else."""
+    arguments = ["--db", str(path)]
+    if output in {"json", "csv"}:
+        arguments += ["--format", output]
+    result = CliRunner().invoke(cli, [*arguments, "verify"])
+    return result.exit_code, result.stdout_bytes, result.stderr_bytes
+
+
+def _on_stdout(code: int, text: str) -> tuple[int, bytes, bytes]:
+    return code, text.encode(), b""
 
 
 class TestTheTextOutput:
@@ -55,7 +69,7 @@ class TestTheTextOutput:
         path = tmp_path / "second.db"
         asyncio.run(_seed(path, [False] * 3))
 
-        assert _verify(path) == (0, _PLAIN_OK)
+        assert _verify_streams(path) == _on_stdout(0, _PLAIN_OK)
 
     def test_a_journal_in_the_first_format_names_the_count(self, tmp_path: Path) -> None:
         path = tmp_path / "first.db"
@@ -158,7 +172,95 @@ class TestTheJsonOutput:
         assert (payload["valid"], payload["first_invalid_sequence"]) == (False, 3)
 
 
-async def _edit(path: Path, sequence: int, column: str, value: str) -> None:
+#: What a valid chain with no entries says: the sentence it always said, then the opt-in note.
+_EMPTY_OK = (
+    "Journal integrity OK \u2014 0 entries verified. Journal recording is opt-in: set "
+    "journal.enabled: true in engrava.yaml to record thought and edge mutations and action "
+    "state transitions made through that configuration.\n"
+)
+
+
+_UNREADABLE_FIRST_TEXT = (
+    "Journal integrity FAILED at sequence None: Unreadable journal: column sequence_number "
+    "holds a value that is not an integer (0 entries checked).\n"
+)
+_UNREADABLE_FIRST_JSON = (
+    '{\n  "valid": false,\n  "entries_checked": 0,\n  "first_invalid_sequence": null,\n'
+    '  "error_message": "Unreadable journal: column sequence_number holds a value that is '
+    'not an integer",\n  "legacy_entries": 0\n}\n'
+)
+_EMPTY_JSON = (
+    '{\n  "valid": true,\n  "entries_checked": 0,\n  "first_invalid_sequence": null,\n'
+    '  "error_message": null,\n  "legacy_entries": 0\n}\n'
+)
+_THREE_JSON = _EMPTY_JSON.replace('"entries_checked": 0', '"entries_checked": 3')
+
+
+class TestTheEmptyJournalSentence:
+    @pytest.mark.parametrize("output", ["text", "csv"])
+    def test_a_valid_empty_chain_adds_the_opt_in_sentence(
+        self, tmp_path: Path, output: str
+    ) -> None:
+        path = tmp_path / "empty.db"
+        asyncio.run(_seed(path, []))
+
+        assert _verify_streams(path, output=output) == _on_stdout(0, _EMPTY_OK)
+
+    def test_a_store_with_journaling_enabled_and_no_entries_yet_says_it_too(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "enabled.db"
+        config = tmp_path / "engrava.yaml"
+        config.write_text(f"database:\n  path: {path}\njournal:\n  enabled: true\n")
+        asyncio.run(_seed(path, []))
+
+        result = CliRunner().invoke(cli, ["--db", str(path), "--config", str(config), "verify"])
+
+        assert (result.exit_code, result.stdout_bytes, result.stderr_bytes) == _on_stdout(
+            0, _EMPTY_OK
+        )
+
+    def test_a_valid_nonempty_chain_is_unchanged(self, tmp_path: Path) -> None:
+        path = tmp_path / "three.db"
+        asyncio.run(_seed(path, [False] * 3))
+
+        assert _verify_streams(path) == _on_stdout(0, _PLAIN_OK)
+
+    @pytest.mark.parametrize("output", ["text", "csv"])
+    def test_a_first_row_that_cannot_be_read_with_no_entries_checked_is_unchanged(
+        self, tmp_path: Path, output: str
+    ) -> None:
+        path = tmp_path / "corrupt-first.db"
+        asyncio.run(_seed(path, [False] * 3))
+        asyncio.run(_edit(path, 1, "sequence_number", 2.5))
+
+        assert _verify_streams(path, output=output) == _on_stdout(1, _UNREADABLE_FIRST_TEXT)
+
+    def test_the_json_of_an_unreadable_first_row_is_unchanged(self, tmp_path: Path) -> None:
+        path = tmp_path / "corrupt-first-json.db"
+        asyncio.run(_seed(path, [False] * 3))
+        asyncio.run(_edit(path, 1, "sequence_number", 2.5))
+
+        assert _verify_streams(path, output="json") == _on_stdout(1, _UNREADABLE_FIRST_JSON)
+
+    def test_the_json_and_exit_code_of_a_valid_empty_journal_do_not_change(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "empty-json.db"
+        asyncio.run(_seed(path, []))
+
+        assert _verify_streams(path, output="json") == _on_stdout(0, _EMPTY_JSON)
+
+    def test_the_json_and_exit_code_of_a_valid_nonempty_journal_do_not_change(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "three-json.db"
+        asyncio.run(_seed(path, [False] * 3))
+
+        assert _verify_streams(path, output="json") == _on_stdout(0, _THREE_JSON)
+
+
+async def _edit(path: Path, sequence: int, column: str, value: object) -> None:
     connection = await open_db(path)
     try:
         await set_column(connection, sequence, column, value)

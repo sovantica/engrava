@@ -1123,27 +1123,37 @@ def info(ctx: click.Context) -> None:
 # verify
 # ------------------------------------------------------------------
 
+#: Said after a valid chain with no entries: why there is nothing to verify, and how to change it.
+_EMPTY_JOURNAL_NOTE = (
+    " Journal recording is opt-in: set journal.enabled: true in engrava.yaml to record "
+    "thought and edge mutations and action state transitions made through that configuration."
+)
+
 
 @cli.command()
 @click.pass_context
 def verify(ctx: click.Context) -> None:
     """Verify the audit journal's hash chain for the current database.
 
-    Walks every recorded ``journal_entry`` in sequence order, recomputes
-    each SHA-256 hash, and checks the parent-hash linkage. The chain is
-    verified regardless of whether journaling is currently enabled, so a
-    journal recorded in an earlier session is still auditable.
+    Walks every recorded journal entry in sequence order, recomputes each
+    SHA-256 hash, and checks the link to the entry before it. The chain is
+    verified whether or not journaling is enabled now, so a journal recorded
+    in an earlier session is still auditable.
 
     Entries written before 0.8.0 use the first hash format and verify as
-    before, but their field boundaries, ``entry_id`` and ``created_at`` are
-    not bound by the hash. When there are any, the output names how many
-    (``legacy_entries`` in the JSON output). A row that cannot be read
-    (invalid text, a BLOB, a ``delta`` that is not JSON) is a failed
-    verification, not an error.
+    before, but their field boundaries, entry_id and created_at are not bound
+    by the hash. When there are any, the output names how many
+    (legacy_entries in the JSON output). A row that cannot be read (invalid
+    text, a BLOB, or a delta that is not JSON) is a failed verification, not
+    an error.
 
-    Exit code is ``0`` when the chain verifies and ``1`` when it does not
-    (or when the database is missing).
-    """
+    Exits 0 when the chain verifies and 1 when it does not (or when the
+    database is missing).
+
+    \f
+    The check is ``SqliteEngravaCore.verify_journal()``, run after the
+    read-side schema gate (``_apply_read_schema_gate``).
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _verify() -> None:
@@ -1159,7 +1169,10 @@ def verify(ctx: click.Context) -> None:
             if cfg.output_format == "json":
                 click.echo(json.dumps(asdict(result), indent=2))
             elif result.valid and not result.legacy_entries:
-                click.echo(f"Journal integrity OK — {result.entries_checked} entries verified.")
+                summary = f"Journal integrity OK — {result.entries_checked} entries verified."
+                if result.entries_checked == 0:
+                    summary += _EMPTY_JOURNAL_NOTE
+                click.echo(summary)
             elif result.valid:
                 click.echo(
                     f"Journal integrity OK - {result.entries_checked} entries verified, "
@@ -1242,18 +1255,23 @@ def query(ctx: click.Context, mql: str) -> None:
     Accepts FIND, COUNT, SELECT, registered extension commands, and the four
     mutations CREATE, UPDATE, DELETE and INVALIDATE, each of which names one
     thought, edge or action by id and prints one outcome row. The database is
-    resolved as ``remember`` and ``recall`` resolve theirs: a non-empty ``--db``
-    or ``ENGRAVA_DB`` first, then the ``database.path`` of ``--config``, then
-    ``./engrava.db``. A mutation needs a database at the current schema version
-    and, under ``--config``, runs through the store that file configures.
+    chosen as remember and recall choose theirs: a non-empty --db or
+    ENGRAVA_DB first, then the database.path of --config, then ./engrava.db.
+    A mutation needs a database at the current schema version and, under
+    --config, runs through the store that file configures.
 
-    Examples::
+    For example:
 
+    \b
         engrava query "FIND thoughts WHERE lifecycle_status = 'ACTIVE'"
         engrava query "COUNT thoughts WHERE priority = 'P1'"
         engrava query "SELECT thought_id, essence FROM thought LIMIT 5"
         engrava query "UPDATE THOUGHT 't1' SET priority = P1 EXPECT REVISION 'rv1.abc'"
-    """
+
+    \f
+    The target is resolved by ``_resolve_query_target`` and the parsed query
+    runs through ``execute_mindql()``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     db_explicit: bool = bool(ctx.obj.get("db_explicit", False))
 
@@ -1916,11 +1934,17 @@ async def _run_export_then_discard_on_failure(
 def snapshot(ctx: click.Context, output_path: str | None, service_name: str | None) -> None:
     """Export the entire database to a JSONL snapshot file.
 
-    Each line is a JSON object with ``{_type, ...}`` (metadata header)
-    or ``{_type, data}`` (thought/edge/embedding/action records).
+    Each line is one JSON object with a _type key: a metadata header line, or
+    a record line holding one thought, edge, embedding or action under data.
 
-    In multi-service mode, use ``--service`` to target a specific service.
-    """
+    In multi-service mode, --service names the service to export. Without it,
+    the default service from the configuration is used if there is one;
+    otherwise the single database is exported.
+
+    \f
+    The export is written to a temporary file that ``_discard_atomic_temp``
+    removes when the export fails.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     services_cfg: ServicesConfig | None = ctx.obj.get("services_config")
     full_config: EngravaConfig | None = ctx.obj.get("full_config")
@@ -4047,8 +4071,8 @@ async def _restore_single_db(
     help=(
         "Also clear the target's stored embedding identity (model name, "
         "dimension, and prefix metadata) while clearing. Requires --clear. "
-        "Use this to recover a target whose stored embedding_dimension is "
-        "corrupt -- plain --clear alone preserves an existing identity, "
+        "Use this to recover a target whose stored embedding dimension is "
+        "corrupt; plain --clear alone preserves an existing identity, "
         "corrupt or not."
     ),
 )
@@ -4067,7 +4091,7 @@ async def _restore_single_db(
     is_flag=True,
     help=(
         "Allow a merge restore (no --clear) to replace rows in a target whose "
-        "journal_entry table is not empty, even though the journal will then "
+        "journal is not empty, even though the journal will then "
         "describe data the merge discarded. Without this flag, such a "
         "collision is refused."
     ),
@@ -4090,16 +4114,25 @@ def restore(
     orphan_journal_entries: bool,
     service_name: str | None,
 ) -> None:
-    """Restore database from a JSONL snapshot file.
+    """Restore a database from a JSONL snapshot file.
 
-    Supports model-mismatch handling via ``--re-embed`` (re-generate
-    embeddings) or ``--skip-embeddings`` (import without vectors).
+    A snapshot made with a different embedding model can be restored with
+    --re-embed (regenerate the embeddings) or --skip-embeddings (import
+    without vectors).
 
-    A merge restore (no ``--clear``) into a target whose ``journal_entry``
-    table is not empty refuses any record that collides with an existing row,
-    to keep the audit trail from silently describing data the merge replaced
-    or removed. Pass ``--orphan-journal-entries`` to allow that merge anyway.
-    """
+    A merge restore (without --clear) into a database whose journal is not
+    empty refuses any record that collides with an existing row, so the audit
+    trail never silently describes data the merge replaced or removed. Pass
+    --orphan-journal-entries to allow that merge anyway.
+
+    In multi-service mode, --service names the service to restore into.
+    Without it, the default service from the configuration is used if there
+    is one; otherwise the single database is restored.
+
+    \f
+    A service restore runs through ``_restore_service_snapshot``; the
+    embedding provider it opens is closed by ``_close_provider_for_restore``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     services_cfg: ServicesConfig | None = ctx.obj.get("services_config")
     default_embeddings: EmbeddingConfig | None = ctx.obj.get("default_embeddings")
@@ -4814,14 +4847,18 @@ async def _gc_archived(
 def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool) -> None:
     """Garbage-collect archived thoughts, their edges, embeddings, and actions.
 
-    With ``--expired``, also clean up expired TTL thoughts first (archived
-    or deleted per the configured ``ttl.strategy``).
+    With --expired, expired TTL thoughts are cleaned up first (archived or
+    deleted, per the configured ttl.strategy).
 
-    Pinned and protected-priority (``P1`` unless ``--config`` names an
-    ``engrava.yaml`` with a different ``hygiene_policy.protected_priorities``)
-    archived thoughts are kept by default. Pass ``--include-pinned`` to delete
-    them too.
-    """
+    Pinned and protected-priority archived thoughts are kept by default. The
+    protected priority is P1 unless --config names an engrava.yaml with a
+    different hygiene_policy.protected_priorities. Pass --include-pinned to
+    delete them too.
+
+    \f
+    gc deletes, so it first applies ``_apply_destructive_schema_gate``; the
+    work is done by ``_gc_archived``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _gc() -> None:
@@ -4859,8 +4896,8 @@ def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool
 def migrate(ctx: click.Context) -> None:
     """Run pending schema migrations (ensure core tables exist).
 
-    Prints ``Schema upgraded: <path> (<from> -> <to>)`` when this invocation applied
-    a migration and ``Schema up to date: <path>`` otherwise, a fresh database included.
+    Prints "Schema upgraded: <path> (<from> -> <to>)" when this invocation applied
+    a migration and "Schema up to date: <path>" otherwise, a fresh database included.
     """
     cfg: EngravaCLIConfig = ctx.obj["config"]
 

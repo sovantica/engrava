@@ -38,6 +38,35 @@ value, still wins over the table.
 
 ## Graceful Degradation
 
+A search that ran without its vector arm, or whose vector arm had nothing to
+compare against, says so with a `UserWarning`, once per process for each of
+the two notices. A write never warns, and neither does a search that has no
+text to embed (a blank query with no `query_vector`) or no vector weight
+(`vector_weight=0`). A blank query that comes with a `query_vector` still runs the
+vector arm, so it can raise the second notice below.
+
+- **No embedding provider** (`query_vector` is `None`, the vector weight is
+  above `0`, and the store has no provider): the vector arm is skipped and the
+  warning says so. Two ways to silence it: set `search.default_vector_weight`
+  to `0` (for calls that pass no `vector_weight`), or pass `vector_weight=0` to
+  `search_hybrid()`. To search by meaning, configure a provider: see
+  [Embeddings](guides/embeddings.md).
+- **Nothing stored to compare** (the vector arm ran with a usable vector, from
+  the provider or from you, and returned nothing, and the store holds no
+  embedding row at all): the warning says that embeddings are stored
+  automatically with a provider and `embeddings.auto_embed: true`, by
+  `backfill_embeddings()` with a provider, or by `store_embedding()` with
+  vectors you supply. A store that holds some vectors never gets this warning
+  for a miss; neither does a degenerate (all-zero or non-finite) query vector,
+  which has its own counter.
+
+The warning points at the first line of your code outside the `engrava`
+package. Python's warning filters still decide whether it is shown, and a
+forked worker process gets its own once-per-process notices (the default
+filter can hide a child's warning at a call site the parent already reported).
+`engrava recall` does not show these warnings: it prints one note line on
+stderr instead (see [CLI](cli.md#recall)).
+
 - FTS5 unavailable or empty query -> FTS skipped.
 - `query_vector` is `None` and no embedding provider -> vector skipped.
 - `fts_weight` is `0.0` -> the FTS arm is skipped outright, the same as when

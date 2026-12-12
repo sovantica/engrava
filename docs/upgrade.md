@@ -231,7 +231,8 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 
 ### 0.8.0 -> 0.8.1
 
-Patch-level upgrade; no schema change (`user_version` stays 22).
+A patch release: no schema change (`user_version` stays 22), safe to roll across workers. The fixes come first;
+the first-session changes after them make a first session say what it did.
 
 **Dreaming's label-propagation clusters no longer depend on the order the dream edges are read in.** The node
 list now starts from the sorted thought ids before the seeded shuffle, and the clusters come back ordered by
@@ -273,6 +274,46 @@ database and when another process upgraded it first. The range names the steps t
 another process committed in between are not in it, and steps that do not follow one another are listed one range
 each, for example `19 -> 20, 21 -> 22`. Scripts that matched `Schema up to date` after an upgrade should match
 either line, or read `engrava info`.
+
+**First-session changes.** None of the changes from here to the end of this section changes a search result, a
+stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
+below) now succeed.
+
+**A search that did not use vector similarity now says so.** A hybrid search (`search_hybrid()`, `recall()`, and both
+methods of `ReadOnlyEngrava`) raises a `UserWarning`, once per process for each of two notices:
+
+- No embedding provider, a non-blank text query, no `query_vector`, and a vector weight above `0` (the default is
+  `0.55`): the vector arm is skipped. The warning names `search.default_vector_weight: 0` (for calls that pass no
+  `vector_weight`) and `vector_weight=0` as the two ways to silence it.
+- A provider or your own `query_vector` was used, the vector arm found nothing, and the store holds no `embedding`
+  row at all. A store that holds any vector never gets this warning, and neither does a degenerate query vector.
+
+**Who is affected.** Anyone who searches with a text query on a store with no provider (a plain install, a `lexical`
+profile), and anyone whose provider has not embedded anything yet. A test run with `-W error` fails on the warning;
+filter it with `warnings.filterwarnings("ignore", message="Vector search ")`, or set the vector weight to `0`. The
+warning points at your own call, not at engrava. A worker process forked after the parent warned warns once itself;
+the default warning filter can hide that second warning at a call site the parent already reported.
+
+**`engrava recall` prints a note instead.** After a successful `recall`, one line on stderr per cause (the same two
+conditions), after the results. stdout, `--json` and the exit code are unchanged, a failed `recall` prints neither
+line, and the other commands never print one. A script that reads stderr of `recall` as empty now sees the line. The
+wording is in the [CLI reference](cli.md#notes-on-stderr).
+
+**Help pages.** `engrava <command> --help` for `remember`, `recall`, `link`, `verify`, `query`, `snapshot`, `restore`
+and `gc` no longer shows implementation notes, double backticks or `:class:` markup, and says what each command does
+in plain words (`remember` reads stdin with `-`; `recall` exits `3` for a missing database; `snapshot` and `restore`
+use the default service when `--service` is not given).
+
+**Case.** `remember --type`, `remember --priority` and `link --type` accept any letter case (`supersedes`, `p1`,
+`observation`); the stored value is the upper-case one. An unknown edge type is still refused, now quoted as typed. A spelling that was
+refused with exit `2` before (`--type observation`, `--priority p1`, `link --type
+supersedes`) now succeeds with exit `0`: a script that relied on the refusal sees the
+different exit code.
+The global `--format` option stays lower-case.
+
+**`verify` on an empty journal.** The text output of a valid chain with no entries adds one sentence: journal
+recording is opt-in, and `journal.enabled: true` in `engrava.yaml` turns it on. The JSON output and the exit code do
+not change.
 
 ### 0.7.2 -> 0.8.0
 
