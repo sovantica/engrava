@@ -1697,8 +1697,7 @@ that catches the exception an Ollama call raises.
 **What changed.**
 
 - `OllamaProvider`, `OpenAICompatibleProvider` and `HuggingFaceProvider` have an idempotent `await provider.aclose()`
-  that releases the client the provider built (the Hugging Face hub shares one HTTP session per process, so
-  `HuggingFaceProvider` has no connection of its own to close). The provider can be used again afterwards: it
+  that releases the client the provider built (`HuggingFaceProvider` has no connection of its own to close). The provider can be used again afterwards: it
   builds a new client when it next needs one. A store closes the provider it resolved from configuration when it closes, when an open fails after the
   provider was resolved, and in `engrava restore --re-embed`; the wait is bounded by `close_timeout_seconds` and
   shielded from your cancellation, so a `close()` of a store that owns a provider can take up to four times
@@ -1711,11 +1710,10 @@ that catches the exception an Ollama call raises.
   propagate: code that caught `httpx.TimeoutException` or `httpx.ConnectError` around an Ollama call should catch
   `RuntimeError` and read `__cause__`, and `backfill_embeddings()` records `RuntimeError` for such a failure.
 - The three remote providers take a keyword-only `timeout`: `60.0` seconds for `OpenAICompatibleProvider` and `120.0`
-  for `OllamaProvider`, the values they used, and `120.0` for `HuggingFaceProvider`, which had none, so a request that
-  stalled in one phase without a bound now raises `huggingface_hub`'s `InferenceTimeoutError` once that phase has run
-  for the default. It is a phase timeout (connect, read, write and pool each), not a deadline for a whole call;
-  `timeout=None` keeps the unbounded wait. For a model named by id, `huggingface_hub` looks the model up through its own session, which this does not
-  bound; pass an endpoint URL as `model_name` to skip it.
+  for `OllamaProvider`, the values they used, and `120.0` for `HuggingFaceProvider`, which had none. `timeout` is passed to `InferenceClient`. If the inference
+  request times out, `HuggingFaceProvider` propagates the exception raised by `huggingface_hub`. `timeout=None` keeps
+  the unbounded wait. For a model named by id, `huggingface_hub` may look the model up first; `timeout` is not passed
+  to that lookup. Pass an endpoint URL as `model_name` to skip it.
 - `HuggingFaceProvider.embed_batch` makes its requests one await at a time, so cancelling the awaiting task stops the
   batch after the request in flight, where it used to send every remaining request.
 
@@ -2637,8 +2635,8 @@ alone.
 **What to do.** Nothing beyond the `WriteContentionError` handler described
 above; it applies to a no-op match as to any other `upsert_by_hash()` call.
 
-**A dedup hit's journal entry can no longer be lost while its confirmation
-bump survives: no concurrency required.** No schema change.
+**A journal insert rejected with `RAISE(ABORT)` undoes the dedup confirmation
+bump.** No schema change.
 
 **Who is affected.** Anyone journaling writes (`journal_enabled=True`) who
 relies on the journal for a complete audit trail, and who deduplicates via
@@ -2656,41 +2654,21 @@ directly: a dedup hit followed immediately by closing the connection left
 and its `UPDATE_THOUGHT` entry.
 
 **Who is not affected.** Anyone not journaling (`journal_enabled=False`,
-the default): there is no journal entry to lose either way. A dedup hit
-followed by any other guarded write on the same store before the connection
-closes was also fine on 0.6.x: that later write's own commit flushed the
-still-pending journal insert along with it.
+the default): there is no journal entry to lose either way. A later commit on the same
+connection made the pending journal entry durable. Closing the connection first lost it.
 
-**What changed.** `_increment_confirmation()` now performs the `UPDATE`, the
-read-back, and the journal append, then commits once at the end: the same
-single-commit-per-write-path rule this release applies elsewhere (see
-`update_thought`, `upsert_by_hash`, and the other guarded write paths). The
-row and its audit entry are durable together whenever `_increment_confirmation()`
-itself decides when to commit. **It does not decide that inside a caller-owned
-`suspend_auto_commit()` window, and the pair can still come apart there.** If
-the journal append raises (a trigger rejecting the insert is the concrete
-case) and the caller's own code catches that failure before the window's
-body returns, the bump is never rolled back: `_increment_confirmation()`'s own
-`_maybe_commit()` is a no-op inside the window, but the window's own clean
-exit commits the transaction anyway, bump included, with no journal entry for
-it. Executed directly, on both 0.6.x-shaped code and 0.7.0: a
-dedup hit inside `suspend_auto_commit()`, with a trigger rejecting the
-journal insert and the surrounding code catching that error before the block
-exits, left `confirmation_count` bumped and committed with no `UPDATE_THOUGHT`
-entry for it, on both versions. That change closes the single-connection,
-no-`suspend_auto_commit` gap described above; it does not make the pair
-atomic against a failure the caller catches inside its own deferred-commit
-window.
+**What changed.** `_increment_confirmation()` now performs the `UPDATE`, read-back, and
+journal append inside one savepoint before calling `_maybe_commit()`. If the journal insert
+fails with `RAISE(ABORT)`, the savepoint undoes the confirmation bump. The caller can catch
+that error inside `suspend_auto_commit()` and commit the window's other writes on
+normal exit.
 
 **What to do.** If you journal and deduplicate, nothing to change: this is
 a fix, not a new obligation. If you have tooling that reconciled a
 0.6.x journal against `confirmation_count` values and treated a missing
 `UPDATE_THOUGHT` entry after a dedup hit as evidence of corruption or
 tampering, it was more likely this gap; that reconciliation logic no longer
-needs to special-case it going forward. If you deduplicate inside your own
-`suspend_auto_commit()` window, do not catch a failure from that call inside
-the window if the bump and its journal entry must stay paired: let it
-propagate so the window's own rollback undoes the bump too.
+needs to special-case it going forward.
 
 **`suspend_auto_commit()` now rolls back on cancellation, and a nested
 window commits and rolls back only at the outermost exit.** No schema

@@ -1477,7 +1477,7 @@ YAML examples.
 |---|---|
 | `CallbackProvider` | Adapt caller-supplied embedding callbacks to `EmbeddingProviderProtocol` |
 | `SentenceTransformerProvider` | Local sentence-transformers provider |
-| `HuggingFaceProvider` | Hugging Face inference/provider adapter; `timeout` (default 120 seconds, a phase timeout), no retry, one request per text in a batch, `await aclose()` |
+| `HuggingFaceProvider` | Hugging Face inference/provider adapter; `timeout` (default 120 seconds, passed to `InferenceClient`), no retry, one request per text in a batch, `await aclose()` |
 | `OllamaProvider` | Ollama embedding provider; `timeout` (default 120 seconds, a phase timeout), retries transient failures like `OpenAICompatibleProvider` (`max_attempts`, `base_retry_delay_s`), `await aclose()` |
 | `OpenAICompatibleProvider` | Provider for OpenAI-compatible embedding endpoints; `timeout` (default 60 seconds, a phase timeout), retries transient failures (`max_attempts`, `base_retry_delay_s`), `await aclose()`; `embed_batch` splits a long batch into requests within `max_inputs_per_request` (default 2048) and `max_tokens_per_request` (default 300000) |
 | `RoleAwareEmbeddingProvider` | Optional protocol for distinct query/document embedding paths |

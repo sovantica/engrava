@@ -23,7 +23,7 @@ from engrava.domain.exceptions import EmbeddingDimensionUnknownError
 
 logger = logging.getLogger(__name__)
 
-#: The ``InferenceClient`` phase timeout (seconds), the same as the Ollama provider's.
+#: The default ``timeout`` (seconds) passed to ``InferenceClient``.
 #: Hosted inference may load a cold model before it answers, which a shorter one would cut.
 _DEFAULT_TIMEOUT_S = 120.0
 
@@ -49,16 +49,12 @@ class HuggingFaceProvider:
         document_prefix: Optional instruction prefix prepended to a stored
             document before encoding (e.g. ``"passage: "``). Keyword-only.
             Empty by default, with the same passthrough guarantee.
-        timeout: The ``InferenceClient`` timeout, in seconds, of the inference
-            request. Keyword-only; defaults to ``120.0``. It is an ``httpx``
-            *phase* timeout (connect, read, write and pool each; the read timeout
-            restarts with every chunk received), not a deadline for a whole call;
-            a request that times out raises ``huggingface_hub``'s
-            ``InferenceTimeoutError``. ``None`` waits without a bound. For a
-            model named by id, huggingface_hub first looks the model up through
-            its own process-wide HTTP session, which has no timeout and is shared
-            with other code in the process; this argument does not reach that
-            lookup. Pass an endpoint URL as ``model_name`` to skip it.
+        timeout: Keyword-only. ``timeout`` is passed to ``InferenceClient`` and
+            defaults to ``120.0`` seconds; ``None`` waits without a bound. If the
+            inference request times out, ``HuggingFaceProvider`` propagates the
+            exception raised by ``huggingface_hub``. For a model named by id,
+            ``huggingface_hub`` may look the model up first; this argument is not
+            passed to that lookup. Pass an endpoint URL as ``model_name`` to skip it.
 
     Examples:
         >>> provider = HuggingFaceProvider(dimension=384)
@@ -115,8 +111,7 @@ class HuggingFaceProvider:
 
         Idempotent, and a no-op for a provider that never made a request. The
         client's own ``close()`` is called where the installed huggingface_hub
-        has one; the hub shares one HTTP session per process, so there is no
-        connection of this provider's own to close. The provider stays usable:
+        has one; the provider holds no other connection to close. The provider stays usable:
         it builds a new client when it next needs one.
 
         """

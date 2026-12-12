@@ -272,17 +272,17 @@ model to run.
 configuration, and only that one. A provider you construct and pass in is yours to
 close: the three remote providers (`OpenAICompatibleProvider`, `OllamaProvider`
 and `HuggingFaceProvider`) have an idempotent `await provider.aclose()` that releases
-the client they built. The first two close their HTTP client; the Hugging Face
-hub shares one HTTP session per process, so `HuggingFaceProvider` has no
-connection of its own to close. The provider can be used again afterwards: it
+the client they built. The first two close their HTTP client; `HuggingFaceProvider`
+has no connection of its own to close. The provider can be used again afterwards: it
 builds a new client when it next needs one. See
 [Deployment: Graceful shutdown](../deployment.md#graceful-shutdown).
 
-**Timeouts are phase timeouts.** The `timeout` argument of the remote providers is
-an `httpx` timeout that applies to each phase of a request on its own (connect,
+**Timeouts.** The `timeout` argument of `OpenAICompatibleProvider` and `OllamaProvider`
+is an `httpx` timeout that applies to each phase of a request on its own (connect,
 read, write and pool), and the read timeout restarts with every chunk received.
 It is not a deadline for a whole call, so a response that keeps trickling in is not
-cut off by it. The defaults are `60.0` seconds for `OpenAICompatibleProvider`, `120.0` for
+cut off by it. `HuggingFaceProvider` passes `timeout` to `InferenceClient`. The defaults
+are `60.0` seconds for `OpenAICompatibleProvider`, `120.0` for
 `OllamaProvider` and `120.0` for `HuggingFaceProvider`; `None` waits without a bound.
 These are Python arguments, not `engrava.yaml` keys, like `max_attempts`.
 
@@ -404,7 +404,7 @@ and `base_retry_delay_s` (default `1.0`). A server that is down therefore fails
 after the two delays, about 3 seconds, instead of at once, and a transport
 failure that persists across every attempt is a `RuntimeError` chained to the
 `httpx` exception rather than the `httpx` exception itself. The `timeout` argument
-(default `120.0` seconds) is a phase timeout, as described under
+(default `120.0` seconds) is an `httpx` phase timeout, as described under
 [Providers](#providers).
 
 ### `HuggingFaceProvider`: HuggingFace Inference API
@@ -428,14 +428,12 @@ provider = HuggingFaceProvider(
 
 `api_key` defaults to the `HF_TOKEN` environment variable when omitted.
 
-The inference request has a `120.0` second phase timeout (`timeout=`; `None` for no
-bound), as described under [Providers](#providers); a request that times out raises
-`huggingface_hub`'s `InferenceTimeoutError`. This provider does not retry. For a
-model named by id, `huggingface_hub` first looks the model up through its own
-process-wide HTTP session, which has no timeout and is shared with other code in
-the process; Engrava does not reconfigure it, so that lookup is not bounded by
-`timeout`. Pass an endpoint URL as `model_name` to skip the lookup. See
-[Known limitations](../known-limitations.md#huggingface-model-lookup-has-no-timeout).
+`timeout` is passed to `InferenceClient` and defaults to 120 seconds (`timeout=`; `None`
+for no bound). If the inference request times out, `HuggingFaceProvider` propagates the
+exception raised by `huggingface_hub`. This provider does not retry. For a
+model named by id, `huggingface_hub` may look the model up first; Engrava does not
+pass `timeout` to that lookup. Pass an endpoint URL as `model_name` to skip the lookup. See
+[Known limitations](../known-limitations.md#huggingface-timeout-and-the-model-lookup).
 
 ### `CallbackProvider`: bring your own embedding function
 

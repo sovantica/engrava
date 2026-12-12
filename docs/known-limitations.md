@@ -66,15 +66,13 @@ startup instead.
 `dimension` is a required member of the protocol. See
 [Upgrade](upgrade.md#05---06).
 
-## HuggingFace model lookup has no timeout
+## HuggingFace timeout and the model lookup
 
-`HuggingFaceProvider` gives its inference request a 120 second phase timeout
-(`timeout=`, `None` for none). For a model named by id, such as the default
-`sentence-transformers/all-MiniLM-L12-v2`, `huggingface_hub` first looks the model
-up through its own process-wide HTTP session. That session has no timeout and
-other code in the process shares it, so Engrava does not reconfigure it: the
-lookup has no timeout at all, and the `timeout` on the request that follows applies to
-each phase of that request, not to its whole duration. Pass an endpoint URL as `model_name` to skip the lookup. See the
+`timeout` is passed to `InferenceClient` and defaults to 120 seconds (`timeout=`,
+`None` for none). For a model named by id, such as the default
+`sentence-transformers/all-MiniLM-L12-v2`, `huggingface_hub` may look the model
+up before the request. Engrava does not pass `timeout` to that lookup. Pass an
+endpoint URL as `model_name` to skip the lookup. See the
 [embeddings guide](guides/embeddings.md#huggingfaceprovider-huggingface-inference-api).
 
 ## Validity intervals cannot be inverted
