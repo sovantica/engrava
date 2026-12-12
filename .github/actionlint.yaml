@@ -1,0 +1,14 @@
+# actionlint configuration, read by `make workflow-lint` and by the lint job in
+# ci.yml (default discovery finds this file from the repository root).
+#
+# The metadata actionlint 1.7.12 bundles for actions/create-github-app-token@v3
+# predates its `client-id` input, so the release job's token step is reported
+# for a missing `app-id` and an undefined `client-id`. Both findings are false.
+# They are ignored here for release.yml only, and only when the message names
+# that action, so the same input names on any other action stay diagnosed.
+# Remove this file when an actionlint release that knows `client-id` is pinned.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - '^missing input "app-id" which is required by action "actions/create-github-app-token@v3"'
+      - '^input "client-id" is not defined in action "actions/create-github-app-token@v3"'

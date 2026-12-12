@@ -16,6 +16,8 @@
           { "type": "build",    "release": false  },
           { "type": "ci",       "release": false  },
           { "type": "chore",    "release": false  },
+          { "revert": true,     "release": false  },
+          { "type": "revert",   "release": false  },
           { "breaking": true,   "release": "minor" }
         ]
       }
