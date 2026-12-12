@@ -1,13 +1,13 @@
 """A cancelled ``_close_quietly`` wait leaves one log record, not two, on every Python.
 
-On Python 3.14 an ``asyncio.shield`` checks whether the shielded task is done at the moment
-its own done callback runs. When the waiter was cancelled and the task is still pending then,
-the shield logs that task's later exception through the loop's exception handler, even when
-the code retrieves it afterwards. A close that fails after its waiter was cancelled would
-then write two records for one failure: engrava's own warning and an ``asyncio`` error with
-a traceback. ``_close_quietly`` waits through the private shield (``_quiet_shield``) instead,
-which does what ``asyncio.shield`` does on 3.11 to 3.13 and logs nothing. Every outcome here is
-the one the stdlib ``shield`` gives on 3.11 to 3.13.
+On Python 3.14.0 to 3.14.8 an ``asyncio.shield`` checks whether the shielded task is done at
+the moment its own done callback runs. When the waiter was cancelled and the task is still
+pending then, the shield logs that task's later exception through the loop's exception
+handler, even when the code retrieves it afterwards. A close that fails after its waiter was
+cancelled would then write two records for one failure: engrava's own warning and an
+``asyncio`` error with a traceback. ``_close_quietly`` waits through the private shield
+(``_quiet_shield``) instead, which does what ``asyncio.shield`` does on 3.11 to 3.13 and logs
+nothing. Every outcome here is the one the stdlib ``shield`` gives on 3.11 to 3.13.
 
 Every case holds the close at an event it controls, so the order of events is fixed by the
 test, not by timing. The log capture stays on until the loop's callbacks have run

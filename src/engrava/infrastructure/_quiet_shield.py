@@ -1,26 +1,29 @@
 """A shield for waits that read the awaited task's failure themselves.
 
-``asyncio.shield`` on Python 3.14 logs a later failure of its inner through the loop's
-exception handler when the inner is still pending at the moment the shield's own done callback
-runs, which is when the waiting coroutine was cancelled. The sites that use this module wait
-on a close or a creation and are cancelled while it is pending. The close site reads the
+``asyncio.shield`` from Python 3.14.0 to 3.14.8 logs a later failure of its inner through the
+loop's exception handler when the inner is still pending at the moment the shield's own done
+callback runs, which is when the waiting coroutine was cancelled. The sites that use this module
+wait on a close or a creation and are cancelled while it is pending. The close site reads the
 close's failure itself, in its drain, and reports it once. For the creation waits, the
 cancelled waiter has already left, and the creator marks the failure retrieved. The extra
-record is then one of asyncio's own, besides whatever the site reports.
+record is then one of asyncio's own, besides whatever the site reports. From 3.14.9 the shield
+no longer logs.
 
 :func:`_quiet_shield` does what ``asyncio.shield`` does on Python 3.11 to 3.13, and adds
-nothing that logs. It is private to engrava.
+nothing that logs. On 3.14 it also lists its outer future in the awaitable's awaited-by set
+while it waits, as ``asyncio.shield`` does from 3.14.11. It is private to engrava.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable
 
 _T = TypeVar("_T")
+_AwaitedBy: TypeAlias = "Callable[[asyncio.Future[Any], asyncio.Future[Any]], None]"
 
 
 def _loop_of(future: asyncio.Future[Any]) -> asyncio.AbstractEventLoop:
@@ -39,23 +42,22 @@ def _loop_of(future: asyncio.Future[Any]) -> asyncio.AbstractEventLoop:
     return future._loop  # noqa: SLF001 -- the attribute a future-like without get_loop has
 
 
-def _list_the_waiter_as_awaiting(
-    inner: asyncio.Future[Any], loop: asyncio.AbstractEventLoop
-) -> None:
-    """On Python 3.14 and later, list the current task as awaiting *inner*.
+def _nothing(future: asyncio.Future[Any], waiter: asyncio.Future[Any]) -> None:
+    """Stand in for the awaited-by functions where ``asyncio`` has none."""
 
-    The entry is discarded when *inner* ends. Before 3.14 the ``asyncio`` functions that do this
-    do not exist, and nothing happens: not even the current-task lookup, which on 3.11 and 3.12
-    hashes the loop, as ``asyncio.shield`` there never does.
+
+def _awaited_by_functions() -> tuple[_AwaitedBy, _AwaitedBy]:
+    """Return ``asyncio``'s add and discard functions for the awaited-by set.
+
+    They are public from Python 3.14. Before that both are :func:`_nothing`: nothing is
+    registered, and there is no current-task lookup either, which on 3.11 and 3.12 hashes the
+    loop, as ``asyncio.shield`` there never does.
     """
-    add_awaited_by: Any = getattr(asyncio, "future_add_to_awaited_by", None)
-    discard_awaited_by: Any = getattr(asyncio, "future_discard_from_awaited_by", None)
+    add_awaited_by: _AwaitedBy | None = getattr(asyncio, "future_add_to_awaited_by", None)
+    discard_awaited_by: _AwaitedBy | None = getattr(asyncio, "future_discard_from_awaited_by", None)
     if add_awaited_by is None or discard_awaited_by is None:
-        return
-    waiter = asyncio.current_task(loop)
-    if waiter is not None:
-        add_awaited_by(inner, waiter)
-        inner.add_done_callback(lambda done: discard_awaited_by(done, waiter))
+        return _nothing, _nothing
+    return add_awaited_by, discard_awaited_by
 
 
 def _quiet_shield(awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
@@ -71,12 +73,15 @@ def _quiet_shield(awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
     runs first, while the awaitable is still pending, the copying callback is taken off again,
     and a later failure of the awaitable is for its owner to read, as with ``asyncio.shield``.
 
-    Python 3.14's ``asyncio.shield`` also adds a callback that logs the awaitable's later
-    failure when it is still pending as the outer future ends. This does not.
+    ``asyncio.shield`` from Python 3.14.0 to 3.14.8 also adds a callback that logs the
+    awaitable's later failure when it is still pending as the outer future ends. 3.14.9 and later
+    do not, and this never does.
 
-    On Python 3.14 and later the waiting task is also listed in the awaitable's awaited-by set,
-    through the public ``asyncio`` functions that do it for ``asyncio.shield``, for call-graph
-    introspection. Before 3.14 those functions do not exist and nothing is registered.
+    On Python 3.14 and later the outer future is listed in the awaitable's awaited-by set while
+    the wait lasts, as ``asyncio.shield`` does from 3.14.11, through the public ``asyncio``
+    functions, where asyncio records it. Call-graph introspection then shows the waiting task
+    through the outer future. The entry is discarded when the awaitable ends or when the outer
+    future ends first. Before 3.14 those functions do not exist and nothing is registered.
 
     Args:
         awaitable: A coroutine, task or future to wait on.
@@ -90,9 +95,11 @@ def _quiet_shield(awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
         return inner
     loop = _loop_of(inner)
     outer: asyncio.Future[_T] = loop.create_future()
-    _list_the_waiter_as_awaiting(inner, loop)
+    add_awaited_by, discard_awaited_by = _awaited_by_functions()
+    add_awaited_by(inner, outer)
 
     def copy_outcome(done: asyncio.Future[_T]) -> None:
+        discard_awaited_by(done, outer)
         if outer.cancelled():
             if not done.cancelled():
                 done.exception()
@@ -109,6 +116,7 @@ def _quiet_shield(awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
     def outer_is_done(_: asyncio.Future[_T]) -> None:
         if not inner.done():
             inner.remove_done_callback(copy_outcome)
+            discard_awaited_by(inner, outer)
 
     inner.add_done_callback(copy_outcome)
     outer.add_done_callback(outer_is_done)

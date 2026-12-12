@@ -223,9 +223,10 @@ class EngravaManager:
         # without waiting for the lock when the creation ends without one
         # (see ``_abandon_creation``). Every other caller awaits the future
         # through the private shield (``_quiet_shield``: ``asyncio.shield``
-        # without 3.14's log of a later failure), so a waiter's cancellation
-        # never cancels it. A creator that is cancelled resolves it with
-        # ``_CreationAbandonedError``, not with its own ``CancelledError``.
+        # without the log of a later failure that 3.14.0 to 3.14.8 add), so
+        # a waiter's cancellation never cancels it. A creator that is
+        # cancelled resolves it with ``_CreationAbandonedError``, not with
+        # its own ``CancelledError``.
         self._creating: dict[str, asyncio.Future[SqliteEngravaCore]] = {}
         self._lock = asyncio.Lock()
 
