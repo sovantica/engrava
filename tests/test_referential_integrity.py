@@ -70,6 +70,7 @@ from engrava.infrastructure.sqlite.engrava_core import (
     _close_quietly,
 )
 from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
+from tests._aiosqlite_worker import settle_quarantined_connection, wait_for_worker_exit
 from tests._cancel_unit_support import (
     cancel_while_queued,
     drain,
@@ -354,6 +355,25 @@ class TestCascadeOnDelete:
         row = await cursor.fetchone()
         assert row is not None
         assert row[0] == 0
+
+
+#: How long a quarantined store's own close of its connection may take, on a loaded host.
+_QUARANTINE_CLOSE_S = 10.0
+
+
+async def _assert_a_reopened_store_recovers(path: Path) -> None:
+    """A store opened on ``path`` reads what a failed deletion touched and accepts a write."""
+    # The context closes the connection however the block ends, the store's construction included.
+    async with aiosqlite.connect(str(path)) as reopened_db:
+        reopened_db.row_factory = aiosqlite.Row
+        reopened = SqliteEngravaCore(reopened_db, embedding_provider=None, auto_embed=False)
+        thought = await reopened.get_thought("t1")
+        assert thought is not None
+        assert thought.thought_id == "t1"
+        assert [edge.edge_id for edge in await reopened.get_edges("t1")] == ["e1"]
+        assert [action.action_id for action in await reopened.get_actions("t1")] == ["a1"]
+        await reopened.create_thought(_make_thought("t-after-reopen"))
+        assert await reopened.get_thought("t-after-reopen") is not None
 
 
 class TestDeleteThoughtChildrenAtomicity:
@@ -648,6 +668,83 @@ class TestDeleteThoughtChildrenAtomicity:
                 await asyncio.wait({close_task}, timeout=10)
             else:
                 await _close_quietly(db)
+
+    async def test_a_quarantined_store_refuses_reads_too_and_a_reopen_recovers(
+        self, tmp_path: Path
+    ) -> None:
+        """After a failed deletion quarantines the store, a read is refused as well as a write.
+
+        The same cancelled ``ROLLBACK TO`` as the test above, on a file database. Only
+        ``get_edges`` reaches the connection's ``execute`` and so tells a quarantine proxy that
+        let reads through from one that refuses them: ``get_thought`` and ``get_thoughts`` are
+        refused earlier, by the store's own usability check. The edges are read once before the
+        failure, which caches the edge column list, so the refused ``get_edges`` is refused at
+        its edge ``SELECT`` itself, not at the schema lookup that would otherwise come first. A
+        store reopened on the same file reads everything the failed deletion touched and
+        accepts a write.
+        """
+        path = tmp_path / "quarantine.db"
+        db = await aiosqlite.connect(str(path))
+        store: SqliteEngravaCore | None = None
+        try:
+            db.row_factory = aiosqlite.Row
+            store = SqliteEngravaCore(db, embedding_provider=None, auto_embed=False)
+            await store.ensure_schema()
+            await db.execute("PRAGMA foreign_keys = OFF")
+            await store.create_thought(_make_thought("t1"))
+            await store.create_thought(_make_thought("t2"))
+            await store.create_edge(_make_edge("e1", "t1", "t2"))
+            await store.create_action(_make_action("a1", "t1"))
+            await db.execute(
+                "CREATE TRIGGER reject_action_delete_for_quarantine BEFORE DELETE ON action "
+                "BEGIN SELECT RAISE(ABORT, 'policy: action rows are retained'); END"
+            )
+            await db.commit()
+            assert [edge.edge_id for edge in await store.get_edges("t1")] == ["e1"]
+
+            real_execute = db.execute
+            rollback_to_attempts = {"count": 0}
+
+            async def _cancel_the_rollback_to(sql: str, *args: object, **kwargs: object) -> object:
+                if (
+                    sql == "ROLLBACK TO delete_thought_children"
+                    and rollback_to_attempts["count"] == 0
+                ):
+                    rollback_to_attempts["count"] += 1
+                    raise asyncio.CancelledError
+                return await real_execute(sql, *args, **kwargs)
+
+            db.execute = _cancel_the_rollback_to  # type: ignore[method-assign,assignment]
+            with pytest.raises(asyncio.CancelledError):
+                await store.delete_thought("t1")
+            assert rollback_to_attempts["count"] == 1, "the injected rollback never ran"
+            assert store._connection_quarantined is True
+            quarantine_close = store._quarantine_close_task
+            assert quarantine_close is not None, "the quarantine started no close of its connection"
+
+            with pytest.raises(ConnectionQuarantinedError):
+                await store.get_thought("t1")
+            with pytest.raises(ConnectionQuarantinedError):
+                await store.get_thoughts(["t1"])
+            with pytest.raises(ConnectionQuarantinedError):
+                await store.get_edges("t1")
+            with pytest.raises(ConnectionQuarantinedError):
+                await store.create_thought(_make_thought("t-after-quarantine"))
+            await store.close()
+            # The store's own close of the connection, not this test's cleanup, is what the
+            # reopen below relies on: it must have finished, and the worker exited, first.
+            _, still_closing = await asyncio.wait({quarantine_close}, timeout=_QUARANTINE_CLOSE_S)
+            assert not still_closing, "the quarantine's close of the connection did not finish"
+            assert await wait_for_worker_exit(db) is True
+        finally:
+            # Cleanup only: on the passing path the store has already closed the connection.
+            if store is not None and store._quarantine_close_task is not None:
+                await settle_quarantined_connection(store, db)
+            else:
+                # No store quarantined the connection: the failure came earlier, so close it here.
+                await _close_quietly(db)
+
+        await _assert_a_reopened_store_recovers(path)
 
 
 class TestParentDeleteSeesChildrenBeforeTheyAreGone:
