@@ -302,6 +302,27 @@ Downstream review: re-test the paths above against your triggers. The error and 
 **`bulk_store()` called from inside another `bulk_store()` (an `on_store` hook, say) no longer re-enables per-row
 auto-embedding for the outer batch** when the inner batch ends or fails; the outer batch keeps its one batch embed.
 
+**A MindQL `WHERE` is limited to 256 conditions and 10,000 `IN` values, and one too large for the connection raises
+`MindQLParseError`.** This covers `FIND` and `COUNT`, and `EXPLAIN` of them. A clause with more than 256 conditions
+(comparisons, `IN` conditions and valid-time predicates, counted over the whole clause) or more than 10,000 `IN`
+values across its lists now raises `MindQLParseError` before anything runs, whether the text is parsed or a
+`MindQLQuery` is built by hand. A clause that is within those limits but too large for the connection's own SQLite
+limits (a lowered expression-depth or variable limit) raises `MindQLParseError`, `query is too large for this
+database connection (...)`, when the statement is executed, instead of a raw `sqlite3.OperationalError`. A `SELECT`
+passthrough still raises the raw error. Only those two size failures change: any other error from a `FIND` or
+`COUNT` keeps its existing handling.
+
+Before, SQLite refused a large query with a raw `sqlite3.OperationalError`, at thresholds that depended on the
+query's shape and the SQLite build: about 1,000 simple comparisons, about 250 `valid_between` predicates, or 32,767
+bound values on a default build. Some queries above 256 conditions or 10,000 `IN` values ran; they are refused now,
+a deliberate narrowing to one stated limit in place of the build's. A clause of up to 256 temporal predicates now
+runs, where it could fail before. A `FIND` or `COUNT` whose `WHERE` is within the limits either runs or raises
+`MindQLParseError`, for the number of conditions, the number of `IN` values, expression depth and bind count. Other
+SQLite or driver limits are outside that guarantee and propagate as before: for example `too many terms in ORDER BY
+clause` for thousands of repeated sort keys, or the driver's `OverflowError` for an integer above 2^63 - 1 in an `IN`
+list. Downstream review: a caller that catches `sqlite3.OperationalError` around a large `FIND` or `COUNT` should
+catch `MindQLParseError` too.
+
 **First-session changes.** None of the changes from here to the end of this section changes a search result, a
 stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
 below) now succeed.

@@ -158,7 +158,11 @@ FIND thoughts WHERE created_cycle IN (1, 2, 3)
 Each value follows the same quoting rule as a comparison value: single-quoted
 stays a **verbatim string**, unquoted is coerced to `int`/`float`. An empty
 `IN ()` is a parse error. Every value is bound as a `?` placeholder (never
-interpolated), and the field must be in the per-table allowlist.
+interpolated), and the field must be in the per-table allowlist. The `IN` lists
+of one query may hold **10,000** values in total; more raises `MindQLParseError`.
+A connection whose SQLite limits are lower (a build, or a caller, can lower the
+bound-variable limit) refuses a smaller query with the same error: `query is too
+large for this database connection (too many SQL variables)`.
 
 #### Boolean expressions: AND, OR, parentheses
 
@@ -180,7 +184,18 @@ parentheses, no `IN`) is read as a flat list of conditions joined by `AND`; a
 leading, trailing, or doubled `AND` raises `MindQLParseError`.
 
 Parenthesised grouping may nest up to **256** levels deep; nesting deeper than
-that raises `MindQLParseError`.
+that raises `MindQLParseError`. A `WHERE` may also hold at most **256**
+conditions (comparisons, `IN` conditions and valid-time predicates, counted over
+the whole clause), and more raises `MindQLParseError`. The limits apply to
+`FIND`, `COUNT` and `EXPLAIN` of them, and to a `MindQLQuery` built by hand. A
+`FIND` or `COUNT` whose `WHERE` is within them either runs or raises
+`MindQLParseError`, for the number of conditions, the number of `IN` values,
+expression depth and bind count: a connection whose SQLite expression-depth or
+variable limit is lower than the library's refuses the query with
+`query is too large for this database connection (...)`. Other SQLite or driver
+limits are outside that guarantee and raise as before, for example
+`too many terms in ORDER BY clause` for thousands of repeated sort keys, or the
+driver's `OverflowError` for an integer above 2^63 - 1 in an `IN` list.
 
 ### COUNT
 
