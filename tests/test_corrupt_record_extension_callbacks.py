@@ -15,11 +15,13 @@ import asyncio
 import itertools
 import json
 import logging
+from collections import defaultdict
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import click
 import pytest
+from click.testing import CliRunner
 
 from engrava import CorruptRecordError, DreamingConfig, SqliteEngravaCore
 from engrava._composition import compose_dreaming_consolidator
@@ -41,9 +43,10 @@ from tests._corrupt_record_support import (
     open_connection,
     thought,
 )
+from tests.test_cli_exception_text import _CorruptRaisesInterruptError, _nested
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator
+    from collections.abc import AsyncIterator, Callable, ItemsView, Iterator, KeysView
     from pathlib import Path
 
 _DAMAGE = next(d for d in THOUGHT_DAMAGES if d.name == "top-level-array")
@@ -214,6 +217,164 @@ class TestEntryPointDiscovery:
         assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
 
+_KIND: Final = "thought"
+
+
+def _command(name: str, output: str | None = None) -> click.Command:
+    """A click command that prints ``output`` (its name by default)."""
+    text = name if output is None else output
+
+    def run() -> None:
+        click.echo(text)
+
+    return click.Command(name, callback=run)
+
+
+class _ObservingName(click.Command):
+    """A command that inspects its group when its name is read, then fails or answers once.
+
+    The first read happens while discovery reads names, after every entry point loaded
+    and after the earlier command's name was read, so a group that registered that
+    command live shows it here. With ``fail`` the first read raises after inspecting;
+    otherwise it answers, and any later read raises.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        group: click.Group,
+        seen: list[tuple[list[str], click.Command | None]],
+        *,
+        fail: bool,
+    ) -> None:
+        self._group = group
+        self._seen = seen
+        self._fail = fail
+        self._reads = 0
+        self._stored = name
+        super().__init__(name, callback=lambda: click.echo(name))
+
+    @property
+    def name(self) -> str:
+        self._reads += 1
+        if self._reads > 1:
+            msg = "the name was read again"
+            raise RuntimeError(msg)
+        self._seen.append(_view(self._group, disabled=True))
+        self._seen.append(_view(self._group, disabled=False))
+        if self._fail:
+            raise CorruptRecordError(_KIND, "t-9")
+        return self._stored
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._stored = value
+
+
+class _ClashingName(str):
+    """A name that shares one hash with its peers and cannot be compared."""
+
+    __slots__ = ()
+
+    def __hash__(self) -> int:
+        return 7
+
+    def __eq__(self, other: object) -> bool:
+        msg = "the name was compared"
+        raise RuntimeError(msg)
+
+
+class _AddsOnRead(click.Command):
+    """A command whose name getter registers another command on the group first."""
+
+    def __init__(self, name: str, group: click.Group, other: click.Command, as_name: str) -> None:
+        self._stored = name
+        self._group = group
+        self._other = other
+        self._as_name = as_name
+        super().__init__(name, callback=lambda: click.echo(name))
+
+    @property
+    def name(self) -> str:
+        self._group.add_command(self._other, self._as_name)
+        return self._stored
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._stored = value
+
+
+class _ReadOnceName(click.Command):
+    """A command whose name answers once; any later read raises."""
+
+    def __init__(self, name: str, output: str) -> None:
+        self._stored = name
+        self._reads = 0
+        super().__init__(name, callback=lambda: click.echo(output))
+
+    @property
+    def name(self) -> str:
+        self._reads += 1
+        if self._reads > 1:
+            msg = "the name was read again"
+            raise RuntimeError(msg)
+        return self._stored
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._stored = value
+
+
+class _RecordingCommands(dict[str, click.Command]):
+    """A command dict that records each read or write made through its methods."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def __iter__(self) -> Iterator[str]:
+        self.calls.append("__iter__")
+        return super().__iter__()
+
+    def __contains__(self, key: object) -> bool:
+        self.calls.append("__contains__")
+        return super().__contains__(key)
+
+    def __getitem__(self, key: str) -> click.Command:
+        self.calls.append("__getitem__")
+        return super().__getitem__(key)
+
+    def __setitem__(self, key: str, value: click.Command) -> None:
+        self.calls.append("__setitem__")
+        super().__setitem__(key, value)
+
+    def keys(self) -> KeysView[str]:
+        self.calls.append("keys")
+        return super().keys()
+
+    def items(self) -> ItemsView[str, click.Command]:
+        self.calls.append("items")
+        return super().items()
+
+    def update(self, *args: object, **kwargs: click.Command) -> None:
+        self.calls.append("update")
+        super().update(*args, **kwargs)  # type: ignore[arg-type]
+
+
+def _damaged_entry_point() -> SimpleNamespace:
+    def load() -> object:
+        raise CorruptRecordError(_KIND, "t-9")
+
+    return _entry_point("damaged", load)
+
+
+def _view(group: click.Group, *, disabled: bool) -> tuple[list[str], click.Command | None]:
+    """What the group shows for a first command, without starting a scan when disabled."""
+    ctx = click.Context(group)
+    ctx.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = disabled
+    return group.list_commands(ctx), group.get_command(ctx, "first")
+
+
 class TestCliDiscovery:
     @pytest.fixture
     def entry_points(self, monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
@@ -260,6 +421,362 @@ class TestCliDiscovery:
             assert cli_main._discover_extension_commands() == []
 
         assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
+
+    @pytest.fixture
+    def scans(
+        self, entry_points: list[SimpleNamespace], monkeypatch: pytest.MonkeyPatch
+    ) -> list[int]:
+        """One item per scan of the entry points, over the same list the tests fill."""
+        calls: list[int] = []
+
+        def counting(**_kwargs: object) -> list[SimpleNamespace]:
+            calls.append(1)
+            return list(entry_points)
+
+        monkeypatch.setattr(cli_main, "entry_points", counting)
+        return calls
+
+    @staticmethod
+    def _group() -> cli_main._ExtensionAwareGroup:
+        return cli_main._ExtensionAwareGroup(name="engrava")
+
+    @pytest.mark.parametrize("retry", ["help-first", "direct"])
+    def test_a_failed_scan_is_retried_on_the_same_group(
+        self, entry_points: list[SimpleNamespace], scans: list[int], retry: str
+    ) -> None:
+        group = self._group()
+        runner = CliRunner()
+        entry_points.append(_damaged_entry_point())
+
+        failed = runner.invoke(group, ["--help"])
+
+        assert failed.exit_code == 1
+        assert "corrupt_record" in failed.output
+        assert len(scans) == 1
+        entry_points[:] = [_entry_point("good", lambda: _command("first"))]
+
+        if retry == "help-first":
+            listed = runner.invoke(group, ["--help"])
+            assert listed.exit_code == 0
+            assert "first" in listed.output
+            invoked = runner.invoke(group, ["first"])
+            assert (invoked.exit_code, invoked.output) == (0, "first\n")
+            assert len(scans) == 2
+        else:
+            invoked = runner.invoke(group, ["first"])
+            assert (invoked.exit_code, invoked.output) == (0, "first\n")
+            assert len(scans) == 2
+
+    def test_an_interrupt_while_discovery_reports_propagates_and_is_retried(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+
+        def interrupting() -> object:
+            raise _nested(_CorruptRaisesInterruptError)
+
+        entry_points.append(_entry_point("interrupts", interrupting))
+
+        with pytest.raises(KeyboardInterrupt):
+            group._register_extension_commands()
+        entry_points[:] = [_entry_point("good", lambda: _command("first"))]
+        group._register_extension_commands()
+
+        assert len(scans) == 2
+        assert "first" in group.commands
+
+    def test_an_entry_point_that_lists_the_group_while_loading_is_loaded_once(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        seen: list[list[str]] = []
+
+        def load() -> click.Command:
+            ctx = click.Context(group)
+            seen.append(group.list_commands(ctx))
+            return _command("first")
+
+        entry_points.append(_entry_point("lists", load))
+
+        enabled, command = _view(group, disabled=False)
+
+        assert len(scans) == 1
+        assert seen == [[]]
+        assert enabled == ["first"]
+        assert command is not None
+        disabled, hidden = _view(group, disabled=True)
+        assert (disabled, hidden) == ([], None)
+
+    def test_a_failing_registration_publishes_nothing_until_the_scan_succeeds(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        seen: list[tuple[list[str], click.Command | None]] = []
+        entry_points.extend(
+            [
+                _entry_point("one", lambda: _command("first")),
+                _entry_point("two", lambda: _ObservingName("second", group, seen, fail=True)),
+            ]
+        )
+
+        with pytest.raises(CorruptRecordError):
+            group._register_extension_commands()
+
+        assert seen == [([], None), ([], None)]
+        assert group.commands == {}
+        assert group._extension_command_names == frozenset()
+        seen.clear()
+        entry_points[1] = _entry_point(
+            "two", lambda: _ObservingName("second", group, seen, fail=False)
+        )
+        group._register_extension_commands()
+
+        assert seen == [([], None), ([], None)]
+        assert len(scans) == 2
+        assert set(group.commands) == {"first", "second"}
+        disabled = click.Context(group)
+        disabled.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = True
+        assert group.list_commands(disabled) == []
+        assert group.get_command(disabled, "first") is None
+        assert group.get_command(disabled, "second") is None
+
+    def test_publication_runs_no_extension_code_on_the_names(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        group.add_command(_command("builtin"))
+        entry_points.extend(
+            [
+                _entry_point("a", lambda: _command(_ClashingName("alpha"))),
+                _entry_point("b", lambda: _command(_ClashingName("bravo"))),
+            ]
+        )
+
+        group._register_extension_commands()
+
+        assert set(group.commands) == {"builtin", "alpha", "bravo"}
+        assert group._extension_command_names == frozenset({"alpha", "bravo"})
+        disabled = click.Context(group)
+        disabled.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = True
+        assert group.list_commands(disabled) == ["builtin"]
+
+    def test_a_command_registered_while_the_scan_runs_keeps_its_name(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        builtin = _command("same", "builtin")
+        entry_points.extend(
+            [
+                _entry_point("a", lambda: _command("same", "extension")),
+                _entry_point("b", lambda: _AddsOnRead("other", group, builtin, "same")),
+            ]
+        )
+
+        group._register_extension_commands()
+
+        enabled = click.Context(group)
+        disabled = click.Context(group)
+        disabled.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = True
+        assert group.get_command(enabled, "same") is builtin
+        assert group.get_command(disabled, "same") is builtin
+        assert group._extension_command_names == frozenset({"other"})
+        assert group.get_command(disabled, "other") is None
+
+    @pytest.mark.parametrize("scan_has_extension", [False, True], ids=["empty", "nonempty"])
+    def test_a_group_sharing_the_registry_keeps_seeing_the_same_commands(
+        self, entry_points: list[SimpleNamespace], scans: list[int], scan_has_extension: bool
+    ) -> None:
+        cli = self._group()
+        other = click.Group(name="other", commands=cli.commands)
+        if scan_has_extension:
+            entry_points.append(_entry_point("good", lambda: _command("first")))
+
+        cli._register_extension_commands()
+        other.add_command(_command("later"))
+
+        runner = CliRunner()
+        assert other.commands is cli.commands
+        assert runner.invoke(cli, ["later"]).output == "later\n"
+        if scan_has_extension:
+            assert "first" in other.commands
+            assert runner.invoke(other, ["first"]).output == "first\n"
+
+    @pytest.mark.parametrize("scan_has_extension", [False, True], ids=["empty", "nonempty"])
+    @pytest.mark.parametrize("register_through", ["extension-aware", "ordinary"])
+    def test_a_supplied_dict_stays_the_registry_of_both_groups(
+        self,
+        entry_points: list[SimpleNamespace],
+        scans: list[int],
+        scan_has_extension: bool,
+        register_through: str,
+    ) -> None:
+        shared: dict[str, click.Command] = {}
+        cli = cli_main._ExtensionAwareGroup(name="engrava", commands=shared)
+        other = click.Group(name="other", commands=shared)
+        if scan_has_extension:
+            entry_points.append(_entry_point("good", lambda: _command("first")))
+        runner = CliRunner()
+
+        assert runner.invoke(cli, ["--help"]).exit_code == 0
+        registrar = cli if register_through == "extension-aware" else other
+        registrar.add_command(_command("later"))
+
+        assert len(scans) == 1
+        expected = ["first", "later"] if scan_has_extension else ["later"]
+        for group in (cli, other):
+            for name in expected:
+                assert runner.invoke(group, [name]).output == f"{name}\n"
+        assert sorted(shared) == expected
+        assert cli.commands is shared
+        assert other.commands is shared
+
+    def test_commands_reassigned_to_a_plain_dict_before_discovery_still_work(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        cli = self._group()
+        replacement: dict[str, click.Command] = {"builtin": _command("builtin")}
+        cli.commands = replacement
+        entry_points.append(_entry_point("good", lambda: _command("first")))
+        runner = CliRunner()
+
+        listed = runner.invoke(cli, ["--help"])
+
+        assert listed.exit_code == 0
+        assert "first" in listed.output
+        assert cli.commands is replacement
+        assert sorted(replacement) == ["builtin", "first"]
+        assert runner.invoke(cli, ["first"]).output == "first\n"
+
+    def test_the_registry_still_copies_after_a_scan(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        cli = self._group()
+        builtin = _command("builtin")
+        cli.add_command(builtin)
+        first = _command("first")
+        entry_points.append(_entry_point("good", lambda: first))
+        cli._register_extension_commands()
+
+        copied = cli.commands.copy()  # type: ignore[attr-defined]
+
+        assert copied == {"builtin": builtin, "first": first}
+        assert copied is not cli.commands
+
+    def test_an_empty_scan_leaves_the_registry_untouched(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        supplied = _RecordingCommands()
+        cli = cli_main._ExtensionAwareGroup(name="engrava", commands=supplied)
+        supplied.calls.clear()
+
+        cli._register_extension_commands()
+
+        assert len(scans) == 1
+        assert supplied.calls == []
+        assert cli._extension_commands_loaded
+        assert cli.commands is supplied
+
+    def test_a_disabled_lookup_of_a_missing_name_reads_a_supplied_mapping_as_click_does(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        supplied: defaultdict[str, click.Command] = defaultdict(lambda: _command("made"))
+        cli = cli_main._ExtensionAwareGroup(name="engrava", commands=supplied)
+        disabled = click.Context(cli)
+        disabled.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = True
+
+        assert cli.get_command(disabled, "missing") is None
+        assert dict(supplied) == {}
+        assert scans == []
+
+    @pytest.mark.parametrize("chain", [False, True], ids=["plain", "chain"])
+    def test_an_empty_name_is_read_once(
+        self, entry_points: list[SimpleNamespace], scans: list[int], chain: bool
+    ) -> None:
+        group = cli_main._ExtensionAwareGroup(name="engrava", chain=chain)
+        entry_points.append(_entry_point("empty", lambda: _ReadOnceName("", "ran")))
+
+        result = CliRunner().invoke(group, [""])
+
+        assert (result.exit_code, result.output) == (0, "ran\n")
+        assert len(scans) == 1
+
+    def test_a_command_returned_twice_has_its_name_read_once(
+        self,
+        entry_points: list[SimpleNamespace],
+        scans: list[int],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        group = self._group()
+        command = _ReadOnceName("demo", "ran")
+
+        def factory() -> list[click.Command]:
+            return [command, command]
+
+        entry_points.append(_entry_point("twice", lambda: factory))
+
+        with caplog.at_level(logging.WARNING, logger="engrava.cli.main"):
+            result = CliRunner().invoke(group, ["demo"])
+
+        assert (result.exit_code, result.output) == (0, "ran\n")
+        assert len(scans) == 1
+        assert group._extension_command_names == frozenset({"demo"})
+        assert ["already registered" in r.getMessage() for r in caplog.records] == [True]
+
+    def test_a_nested_group_in_chain_mode_fails_the_scan_and_the_retry_succeeds(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = cli_main._ExtensionAwareGroup(name="engrava", chain=True)
+        entry_points.append(_entry_point("nested", lambda: click.Group("inner")))
+
+        with pytest.raises(RuntimeError, match="chain mode"):
+            group._register_extension_commands()
+
+        assert dict(group.commands) == {}
+        assert not group._extension_commands_loaded
+        entry_points[:] = [_entry_point("good", lambda: _command("first"))]
+        group._register_extension_commands()
+
+        assert len(scans) == 2
+        assert set(group.commands) == {"first"}
+
+    def test_name_collisions_resolve_as_before_after_a_failed_scan(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        builtin = _command("builtin")
+        group.add_command(builtin)
+        entry_points.append(_damaged_entry_point())
+        with pytest.raises(click.ClickException):
+            group._register_extension_commands()
+        winner = _command("same", "winner")
+        entry_points[:] = [
+            _entry_point("a", lambda: winner),
+            _entry_point("b", lambda: _command("same", "loser")),
+            _entry_point("c", lambda: _command("builtin", "impostor")),
+        ]
+        group._register_extension_commands()
+
+        enabled = click.Context(group)
+        assert group.get_command(enabled, "builtin") is builtin
+        assert group.get_command(enabled, "same") is winner
+        disabled = click.Context(group)
+        disabled.meta[cli_main._DISABLE_EXTENSIONS_META_KEY] = True
+        assert group.get_command(disabled, "builtin") is builtin
+        assert group.get_command(disabled, "same") is None
+        assert group.list_commands(disabled) == ["builtin"]
+
+    def test_two_successful_help_invocations_scan_once(
+        self, entry_points: list[SimpleNamespace], scans: list[int]
+    ) -> None:
+        group = self._group()
+        runner = CliRunner()
+        entry_points.append(_entry_point("good", lambda: _command("first")))
+
+        first = runner.invoke(group, ["--help"])
+        second = runner.invoke(group, ["--help"])
+
+        assert (first.exit_code, second.exit_code) == (0, 0)
+        assert len(scans) == 1
 
 
 class TestTheJudge:

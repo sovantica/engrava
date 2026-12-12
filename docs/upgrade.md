@@ -323,6 +323,23 @@ clause` for thousands of repeated sort keys, or the driver's `OverflowError` for
 list. Downstream review: a caller that catches `sqlite3.OperationalError` around a large `FIND` or `COUNT` should
 catch `MindQLParseError` too.
 
+**A CLI extension scan that fails no longer hides the extension commands for the rest of the process.** In 0.8.0, once
+an entry point of the `engrava.cli` group raised a `CorruptRecordError` while loading, the CLI reported it
+(`corrupt_record`) as before, but the same process then listed and resolved no extension command again, even after the
+cause was repaired: the next lookup answered `No such command`. The group now publishes the discovered commands
+together once the whole scan has succeeded, so a failed scan leaves nothing registered. With extensions enabled, the
+next listing or lookup of an unregistered command retries the scan. This assumes the group's `commands` is a `dict` or
+a mapping with dict semantics: keys compared by ordinary string equality, values stored as given, and an `update()`
+that calls nothing on the stored values. An entry point that lists the group while it loads is still loaded once.
+Retrying a failed scan matters to callers that reuse the CLI group, including `click.testing.CliRunner`.
+
+**A MindQL extension handler's own `sqlite3.OperationalError` is no longer replaced when its text cannot be read.**
+`execute` inspects every `OperationalError` to translate the driver's UTF-8 decode failure into `CorruptRecordError`.
+If the error an extension command's handler raised had a `__str__` that itself raised, the caller received that
+exception instead of the handler's error. The handler's error now propagates unchanged. A `CorruptRecordError`, a
+cancellation and any other non-`Exception` raised while reading the text are not converted either. A handler error
+whose text looks like the decode failure is still reported as `CorruptRecordError` with the source unknown.
+
 **First-session changes.** None of the changes from here to the end of this section changes a search result, a
 stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
 below) now succeed.

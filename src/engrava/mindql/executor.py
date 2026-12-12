@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure.exception_text import _exception_text_guarded
 from engrava.mindql.mutation import refuse_reserved_extension_names
 from engrava.mindql.parser import (
     MUTATION_COMMANDS,
@@ -71,7 +72,7 @@ def _driver_decode_label(exc: sqlite3.OperationalError) -> str | None:
         label this parser can read; ``None`` for any other error.
 
     """
-    text = str(exc)
+    text = _exception_text_guarded(exc)
     if not text.startswith("Could not decode to UTF-8 column "):
         return None
     match = _DRIVER_DECODE_FAILURE.match(text)

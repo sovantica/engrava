@@ -54,7 +54,7 @@ from engrava.config import (
     ServicesConfig,
     resolve_embedding_provider,
 )
-from engrava.config_validation import ConfigError
+from engrava.config_validation import ConfigError, own_str
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
 from engrava.domain.exceptions import (
     CorruptRecordError,
@@ -783,6 +783,7 @@ class _ExtensionAwareGroup(click.Group):
     """
 
     _extension_commands_loaded = False
+    _extension_discovery_in_progress = False
     _extension_command_names: frozenset[str] = frozenset()
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
@@ -803,12 +804,39 @@ class _ExtensionAwareGroup(click.Group):
         )
 
     def _register_extension_commands(self) -> None:
-        """Discover and register installed extension commands once."""
-        if self._extension_commands_loaded:
+        """Discover and register installed extension commands once.
+
+        A scan that fails publishes nothing and leaves the group not completed, so the
+        next lookup or listing scans again. A call made while a scan is running (an
+        entry point that lists the group while it loads) returns at once.
+        """
+        if self._extension_commands_loaded or self._extension_discovery_in_progress:
             return
 
-        self._extension_commands_loaded = True
-        loaded_names: set[str] = set()
+        self._extension_discovery_in_progress = True
+        try:
+            staged = self._stage_extension_commands()
+            if staged:
+                # Publication calls no extension code: the staged names are exact ``str``
+                # read once while staging. A name registered while the scan ran keeps its
+                # command. The group's own mapping is updated in place, so a mapping the
+                # caller supplied, or shares with another group, stays the registry.
+                additions = {
+                    name: command for name, command in staged.items() if name not in self.commands
+                }
+                names = frozenset(additions)
+                self.commands.update(additions)
+                self._extension_command_names = names
+            self._extension_commands_loaded = True
+        finally:
+            self._extension_discovery_in_progress = False
+
+    def _stage_extension_commands(self) -> dict[str, click.Command]:
+        """Scan the entry points and return the commands to publish, keyed by their name.
+
+        Nothing is registered here. A built-in name, or a name an earlier extension
+        already took, is skipped, so the first claimant keeps it.
+        """
         try:
             discovered = _discover_extension_commands()
         except CorruptRecordError as exc:
@@ -817,20 +845,44 @@ class _ExtensionAwareGroup(click.Group):
             # the same kind and exit code.
             msg = f"{_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}"
             raise click.ClickException(msg) from None
+        staged: dict[str, click.Command] = {}
+        # Each command object's name is read once per scan, even when discovery returns the
+        # same object more than once. Keyed by identity, so no extension object is hashed or
+        # compared; ``discovered`` keeps every object alive, so no identity is reused.
+        names_read: dict[int, str | None] = {}
         for command in discovered:
-            command_name = command.name
+            identity = id(command)
+            if identity in names_read:
+                command_name = names_read[identity]
+            else:
+                raw_name = command.name
+                command_name = None if raw_name is None else own_str(raw_name)
+                names_read[identity] = command_name
             if command_name is None:
                 logger.warning("Ignoring unnamed CLI extension command")
                 continue
-            if command_name in self.commands:
+            if command_name in self.commands or command_name in staged:
                 logger.warning(
                     "Ignoring CLI extension command %r because the name is already registered",
                     command_name,
                 )
                 continue
-            self.add_command(command)
-            loaded_names.add(command_name)
-        self._extension_command_names = frozenset(loaded_names)
+            self._check_extension_not_nested_in_chain(command_name, command)
+            staged[command_name] = command
+        return staged
+
+    def _check_extension_not_nested_in_chain(self, name: str, command: click.Command) -> None:
+        """Refuse a group under a chain-mode group, as Click's ``add_command`` does.
+
+        The check takes the name read once while staging; Click's ``add_command`` would
+        read the command's name again when that name is empty.
+        """
+        if self.chain and isinstance(command, click.Group):
+            msg = (
+                f"It is not possible to add the group {name!r} to another"
+                f" group {self.name!r} that is in chain mode."
+            )
+            raise RuntimeError(msg)
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         """List built-ins and, unless disabled, discovered extension commands."""
