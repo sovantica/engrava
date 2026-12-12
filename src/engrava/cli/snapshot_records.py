@@ -38,6 +38,10 @@ import click
 from engrava.domain.models._temporal import canonical_timestamp_or_none
 from engrava.domain.models.edge import EDGE_TIMESTAMP_FIELDS
 from engrava.domain.models.thought import THOUGHT_TIMESTAMP_FIELDS
+from engrava.infrastructure.sqlite.engrava_core import (
+    _EDGE_METADATA_ADAPTER,
+    _read_stored_payloads,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -258,6 +262,42 @@ class InvalidEmbeddingBlobError(SnapshotRestoreError):
         )
 
 
+def _first_damaged_payload_column(table: CoreTable, data: Mapping[str, object]) -> str | None:
+    """Return the first payload column a snapshot or export would refuse, or ``None``.
+
+    A thought's ``metadata_json`` and ``provenance`` and an edge's ``metadata_json``
+    are judged by the check ``snapshot`` and ``export`` make on a stored row, so a
+    row restore accepts never blocks the next snapshot. The snapshot's values are
+    text already (the column kinds were checked), so no codec is needed. Other
+    tables carry no such payload.
+
+    Args:
+        table: The table the record belongs to.
+        data: The record's ``data`` mapping, already past the scalar checks.
+
+    Returns:
+        The name of the first damaged column, or ``None``.
+
+    """
+    if table is CoreTable.THOUGHT:
+        payloads = _read_stored_payloads(
+            cast("str | None", data.get("metadata_json")),
+            cast("str | None", data.get("provenance")),
+            codec=None,
+        )
+    elif table is CoreTable.EDGE:
+        payloads = _read_stored_payloads(
+            cast("str | None", data.get("metadata_json")),
+            None,
+            codec=None,
+            adapter=_EDGE_METADATA_ADAPTER,
+            has_provenance=False,
+        )
+    else:
+        return None
+    return payloads.columns[0] if payloads.columns else None
+
+
 @dataclass(frozen=True, slots=True)
 class TableSpec:
     """The immutable restore contract for one core table.
@@ -313,6 +353,9 @@ class TableSpec:
             # columns were already proven non-null above.
             if value is not None and not _value_matches_kind(value, self.column_types[column]):
                 raise InvalidColumnValueError(self.table, column, line_number)
+        damaged = _first_damaged_payload_column(self.table, data)
+        if damaged is not None:
+            raise InvalidColumnValueError(self.table, damaged, line_number)
 
     def canonicalise_timestamps(
         self, data: Mapping[str, SnapshotScalar]

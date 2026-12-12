@@ -118,6 +118,8 @@ _FACADE_REFERENCE_ATTR = "_core"
 #: reads or writes. Empty for any class not listed here.
 _OWNED_STATE: dict[str, frozenset[str]] = {
     "MetricsCollector": frozenset({"_latency_buffer"}),
+    # What the last ``ensure_core`` call ran and committed, for ``engrava migrate`` to report.
+    "CoreSchemaMigrator": frozenset({"_committed_steps", "_step_found_version"}),
 }
 
 #: Qualified names (``<module stem>.<Class>.<method>`` or
@@ -379,6 +381,7 @@ def _import_from_targets(module_stem: str, node: ast.ImportFrom) -> set[str]:
     ``from engrava.infrastructure.sqlite import engrava_core`` names the
     module as an imported attribute rather than as ``node.module`` itself.
     """
+    target: str | None
     if node.level:
         base = _CORE_PACKAGE_PREFIX
         target = f"{base}.{node.module}" if node.module else base

@@ -157,6 +157,30 @@ class CoreSchemaMigrator:
 
     def __init__(self, core: SqliteEngravaCore) -> None:
         self._core = core
+        # The version a step found when it ran under the write lock, set by
+        # ``_apply_core_step`` and read by the loop once that step has committed.
+        self._step_found_version: int | None = None
+        # The ``(found, target)`` pair of every step this migrator ran and committed
+        # in its last ``ensure_core`` call, in order. A step a peer applied is not
+        # in it.
+        self._committed_steps: list[tuple[int, int]] = []
+
+    @property
+    def upgraded_ranges(self) -> tuple[tuple[int, int], ...]:
+        """The version ranges the last ``ensure_core`` call itself committed.
+
+        Each pair is ``(from, to)``; steps that follow one another are one range,
+        and a step a peer committed in between ends the range. Empty when the call
+        applied nothing (the database was at head, a peer upgraded it first, or it
+        was bootstrapped fresh).
+        """
+        ranges: list[tuple[int, int]] = []
+        for found, target in self._committed_steps:
+            if ranges and ranges[-1][1] == found:
+                ranges[-1] = (ranges[-1][0], target)
+            else:
+                ranges.append((found, target))
+        return tuple(ranges)
 
     async def ensure_core(self) -> None:
         """Create the core schema on a fresh database, or upgrade an existing one.
@@ -191,6 +215,7 @@ class CoreSchemaMigrator:
                 contention budget; the open holds no transaction then.
 
         """
+        self._committed_steps = []
         open_budget = self._core._open_budget
         if open_budget is not None:
             await self._ensure_core_under(open_budget)
@@ -440,6 +465,7 @@ class CoreSchemaMigrator:
         for target_version, migrate in self._core_migration_steps():
             if target_version <= current_version:
                 continue
+            self._step_found_version = None
             if target_version == _FK_RECREATE_TARGET_VERSION:
                 found = await self._run_foreign_key_step(target_version, migrate, budget)
             else:
@@ -448,6 +474,10 @@ class CoreSchemaMigrator:
                     _step_name(target_version),
                     partial(self._apply_core_step, target_version, migrate),
                 )
+            # The step committed. Whether this call ran it was decided under the write
+            # lock, from the version found there, not from the one read before it.
+            if self._step_found_version is not None:
+                self._committed_steps.append((self._step_found_version, target_version))
             current_version = max(current_version, found)
 
     async def _apply_core_step(
@@ -482,6 +512,7 @@ class CoreSchemaMigrator:
             return found
         await migrate()
         await self._core._db.execute(f"PRAGMA user_version = {target_version}")
+        self._step_found_version = found
         return target_version
 
     async def _has_any_core_table(self) -> bool:

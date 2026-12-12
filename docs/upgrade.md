@@ -173,12 +173,20 @@ if needed, but keep the SQL error and schema version details intact.
 Downgrades are not supported for `0.x` releases. Migrations are forward-only.
 
 If you must move data into an older version, use an export/import flow instead
-of opening the upgraded database file directly:
+of opening the upgraded database file directly. Take the snapshot **before**
+you upgrade, with the version that wrote the database, and restore it with the
+version it came from:
 
 ```bash
 engrava --db my-data.db snapshot -o backup.snapshot.jsonl
 engrava --db new-old-version.db restore -i backup.snapshot.jsonl
 ```
+
+Do not rely on an older release to refuse an upgraded database. A 0.7.x build
+refuses a schema-22 database with `SchemaVersionError`, but a 0.6.x build reads
+the schema version and still permits a database newer than its own head: it
+opens a schema-22 database and writes to it, with nothing marking the file as
+one it does not understand.
 
 > **Note:** a snapshot exports thoughts, edges, embeddings, and actions, but
 > **not** the audit journal (`journal_entry`). `new-old-version.db` above is a
@@ -223,6 +231,8 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 
 ### 0.8.0 -> 0.8.1
 
+Patch-level upgrade; no schema change (`user_version` stays 22).
+
 **Dreaming's label-propagation clusters no longer depend on the order the dream edges are read in.** The node
 list now starts from the sorted thought ids before the seeded shuffle, and the clusters come back ordered by
 their smallest member. With the same store contents and seed a run gives the same clusters; this holds while the
@@ -236,6 +246,33 @@ pinned-kept line, and does not itself refuse a store whose `embedding_vec` index
 pass that follows is unchanged: if an archived thought is eligible for collection, it still needs the module, and
 the command exits `1` when the module cannot load. An expiry pass that finds an unpinned expired row is also
 unchanged and is still refused without the module.
+
+**`engrava restore` refuses a thought or edge metadata or provenance payload that `engrava snapshot` would refuse,** with the table, column and line, and rolls back (see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)).
+
+**`engrava restore --re-embed` keeps the vector width the configuration declares.** With the sqlite-vec backend, the
+width is `extensions.vector.dimension` of the configuration you pass with `--config`. A provider that declares a
+different width is refused before anything is cleared or embedded, exit `1`, naming both widths; a provider that
+learns its width on its first call is refused at the first vector of another width, which names the thought, and the
+restore rolls back. In 0.8.0, a single-file restore could exit `0` with embeddings the configured server could not open. With
+`--service NAME --clear --re-embed` the sqlite-vec index is built from the replacement corpus inside the restore
+transaction, so a service that held embeddings of another width restores, and a failure while building the index
+rolls the whole restore back. With the NumPy backend the configured dimension is still ignored.
+
+**`restore --re-embed` sends each batch of up to 128 thoughts to the provider in one call** instead of one call per
+thought, so a large migration makes far fewer requests. The text embedded for each thought is unchanged. A
+provider that returns a number of vectors different from the batch size now fails the restore, exit `1`.
+
+**`OpenAICompatibleProvider` checks every response against its own request.** A batch above the per-request cap is
+sent as several requests; each response must carry the indices `0..n-1` of the request it answers, once each, in any
+order, or the provider raises `RuntimeError`. Before, only the total count was compared, so a short response
+followed by a long one paired vectors with the wrong inputs. This also applies to `bulk_store`.
+
+**`engrava migrate` now says whether it upgraded the schema.** It prints `Schema upgraded: <path> (<from> -> <to>)`
+when this invocation applied a migration, and `Schema up to date: <path>` when it did not, including on a fresh
+database and when another process upgraded it first. The range names the steps this invocation committed; steps
+another process committed in between are not in it, and steps that do not follow one another are listed one range
+each, for example `19 -> 20, 21 -> 22`. Scripts that matched `Schema up to date` after an upgrade should match
+either line, or read `engrava info`.
 
 ### 0.7.2 -> 0.8.0
 
@@ -920,7 +957,7 @@ refused call raises `SupersessionError` before writing anything. `EngravaCorePro
 See [Supersede a fact](bitemporal.md#supersede-a-fact).
 
 **The schema step.** `user_version` 21 -> 22 changes no table or row. `edge.edge_type` is free text, so a 21 database
-already stores the new type, and the version is what keeps older builds out: a 0.7.x build that opens a 22 database
+already stores the new type, and the version is what keeps 0.7.x builds out (a 0.6.x build does not check it): a 0.7.x build that opens a 22 database
 raises `SchemaVersionError` (`newer_than_head`) instead of failing on the first `SUPERSEDES` edge it reads. The step
 refuses, and leaves the version at 21, a database whose `edge` table carries a `CHECK` constraint on `edge_type`,
 which no release has shipped. The step also creates six triggers, `thought_revision_floor_delete`,

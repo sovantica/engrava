@@ -221,8 +221,10 @@ class OpenAICompatibleProvider:
             List of embedding vectors, in the order of ``texts``.
 
         Raises:
-            RuntimeError: On API error. The error of any one request fails the
-                call; the vectors of the requests before it are dropped.
+            RuntimeError: On API error, or when a response does not answer its own
+                request (its indices are not ``0..n-1`` once each). The error of
+                any one request fails the call; the vectors of the requests before
+                it are dropped.
 
         """
         vectors: list[list[float]] = []
@@ -288,8 +290,9 @@ class OpenAICompatibleProvider:
             List of embedding vectors, ordered by input index.
 
         Raises:
-            RuntimeError: On a non-retryable response, or on a transient
-                failure that persists across every attempt.
+            RuntimeError: On a non-retryable response, on a transient
+                failure that persists across every attempt, or when the response
+                does not answer this request (see :meth:`_parse_response`).
 
         """
         client = self._get_client()
@@ -306,20 +309,62 @@ class OpenAICompatibleProvider:
             base_retry_delay_s=self._base_retry_delay_s,
             label="OpenAI embeddings",
         )
-        return self._parse_response(response)
+        return self._parse_response(response, expected_count=len(texts))
 
-    def _parse_response(self, response: Any) -> list[list[float]]:  # noqa: ANN401
+    def _parse_response(
+        self,
+        response: Any,  # noqa: ANN401
+        *,
+        expected_count: int,
+    ) -> list[list[float]]:
         """Parse a successful embeddings response into ordered vectors.
+
+        The response must answer its own request: its items carry the indices
+        ``0..expected_count-1``, each exactly once, in any order. A response that
+        does not (short, long, or repeating an index) is refused here, before its
+        vectors can be joined to those of another request and paired with the
+        wrong inputs.
 
         Args:
             response: The ``httpx.Response`` from a ``200`` reply.
+            expected_count: The number of inputs of the request it answers.
 
         Returns:
             List of embedding vectors, ordered by input index.
 
+        Raises:
+            RuntimeError: If the response's indices are not ``0..expected_count-1``
+                exactly once each.
+
         """
-        data = response.json()
-        embeddings_data = data.get("data", [])
+        try:
+            data = response.json()
+        except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError alike
+            msg = "OpenAI embeddings response does not answer its request: the body is not JSON."
+            raise RuntimeError(msg) from exc
+        embeddings_data = data.get("data", []) if isinstance(data, dict) else None
+        if not isinstance(embeddings_data, list):
+            msg = (
+                "OpenAI embeddings response does not answer its request: the body is not "
+                "an object whose 'data' is a list."
+            )
+            raise RuntimeError(msg)  # noqa: TRY004 -- the provider's one error for a response that is no answer
+        # An index is an ``int`` and nothing else: ``False`` and ``0.0`` compare equal to 0,
+        # and a missing or non-scalar index is no answer to any input.
+        indices = [
+            item.get("index") if isinstance(item, dict) else None for item in embeddings_data
+        ]
+        if (
+            not all(type(index) is int for index in indices)
+            or len(indices) != expected_count
+            or set(indices) != set(range(expected_count))
+        ):
+            msg = (
+                f"OpenAI embeddings response does not answer its request: expected "
+                f"{expected_count} item(s) indexed 0..{expected_count - 1} once each, "
+                f"got {len(indices)} item(s)."
+            )
+            raise RuntimeError(msg)
         # Sort by index to ensure correct ordering
         embeddings_data.sort(key=lambda x: x["index"])
         vectors: list[list[float]] = [item["embedding"] for item in embeddings_data]

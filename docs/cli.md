@@ -738,6 +738,14 @@ for each restored thought. A target that already contains embeddings requires
 the snapshot. The sqlite-vec reset described above prevents stale index rows
 from surviving the re-embed.
 
+With the sqlite-vec backend, `extensions.vector.dimension` of the configuration is the width every re-embedded
+vector must have, in single-database and service mode alike. A provider that declares another width is refused
+before anything is cleared, exit `1`, naming both widths; one that learns its width on its first call is refused at
+the first vector of another width, naming the thought, and the restore rolls back. With `--service --clear
+--re-embed` the index is built from the replacement corpus inside the restore transaction. Each batch of thoughts is
+embedded with one provider call. A restore also refuses a thought or edge payload the next `snapshot` would refuse
+(see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)).
+
 If neither level declares a provider, restore fails before importing records and
 names the missing configuration. An explicit `--service` without a config-backed
 provider fails for the same reason. Use `--skip-embeddings` to import text
@@ -923,6 +931,10 @@ With no expired rows to archive it falls through to collecting pre-existing
 
 Runs pending schema migrations (ensures the core tables exist and are
 up to date). Takes no command-specific options. Safe to run after an upgrade.
+
+It prints `Schema upgraded: <path> (<from> -> <to>)` when this invocation applied a migration and
+`Schema up to date: <path>` otherwise, a fresh database and one that another process upgraded first included. The
+range names the steps this invocation committed. It prints text under `--format json` too.
 
 ```bash
 engrava --db engrava.db migrate

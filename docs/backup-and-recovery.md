@@ -45,6 +45,14 @@ both its own value and the one in the snapshot's header, so the epoch never
 moves backwards. A snapshot from 0.7.x has no such field; restoring one
 advances the target's epoch the same way.
 
+A restore refuses a payload that the next snapshot would refuse. A thought's `metadata_json` or `provenance`, or an
+edge's `metadata_json`, that cannot be decoded and validated the way every read of the row decodes it (not JSON, an
+array where an object is required, nested too deeply, not a provenance object) stops the restore with the table, the
+column and the snapshot line, exit `1`, and the restore rolls back, so the target keeps its rows, journal,
+embedding identity and restore epoch. A payload that passes is stored as the snapshot has it, so a restored payload
+never blocks the next `snapshot`. (This covers the two payload columns only; a thought whose `lifecycle_status` is
+not a known value is not refused here.)
+
 A restore also keeps revisions moving forward. The database keeps one revision
 floor: the highest revision any deleted thought, edge or action held, or `-1`
 while nothing has been deleted. A row created at or below the floor starts above
@@ -181,6 +189,14 @@ engrava --config engrava.yaml restore -i backup.jsonl --service main --clear --r
 Without either provider, `--re-embed` fails before importing records. Retain the
 snapshot embeddings or use `--skip-embeddings` when no provider is available.
 The re-embed and its model/dimension/prefix identity update commit atomically.
+Each bounded batch of thoughts goes to the provider in one call.
+With the sqlite-vec backend the vector width is `extensions.vector.dimension` of the
+configuration passed with `--config`: a provider that declares another width is refused before
+anything is cleared, naming both widths, and a provider that learns its width on its first call is refused at the
+first vector of another width, naming the thought, with the restore rolled back. With `--service ... --clear
+--re-embed` the sqlite-vec index is built from the replacement corpus inside the restore transaction, so a
+service holding embeddings of another width restores, and a failure building the index rolls the restore back.
+The NumPy backend ignores the configured dimension; a vector is checked against the provider's own width.
 Use a fresh target or `--clear`: a target with existing embeddings is rejected
 without `--clear` so surviving vectors cannot be mislabeled as the new corpus.
 The general `--clear` sqlite-vec reset described above also protects this path.

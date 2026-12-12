@@ -2458,6 +2458,7 @@ class SqliteEngravaCore:
         cycle_provider: CycleProvider | None,
         write_lock_acquire_timeout_seconds: float,
         close_timeout_seconds: float,
+        prepare_vector_index: bool = True,
     ) -> Self:
         """Open *db_path* and wire every setting *config* carries.
 
@@ -2534,6 +2535,10 @@ class SqliteEngravaCore:
                 constructor.
             close_timeout_seconds: Forwarded verbatim to the constructor and
                 to :meth:`close`.
+            prepare_vector_index: ``False`` leaves the sqlite-vec index uncreated
+                and unfilled (see :meth:`_configure_vector_backend_without_index`); the caller
+                prepares it. The provider and configuration checks above are not
+                affected.
 
         Returns:
             A configured ``SqliteEngravaCore``, with its schema applied
@@ -2709,18 +2714,23 @@ class SqliteEngravaCore:
                         db_path,
                     )
 
-            await (
-                store._configure_read_only_vector_backend(
+            if read_only:
+                await store._configure_read_only_vector_backend(
                     configured=config.vector_backend,
                     embedding_dimension=config.embedding_dimension,
                 )
-                if read_only
-                else store._configure_vector_backend(
+            elif prepare_vector_index:
+                await store._configure_vector_backend(
                     backend_name=config.vector_backend,
                     embedding_dimension=config.embedding_dimension,
                     budget=budget,
                 )
-            )
+            else:
+                await store._configure_vector_backend_without_index(
+                    backend_name=config.vector_backend,
+                    embedding_dimension=config.embedding_dimension,
+                    budget=budget,
+                )
         except BaseException:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives
             # from ``BaseException``, and a cancellation during any await
@@ -3657,6 +3667,58 @@ class SqliteEngravaCore:
         finally:
             await waiting.restore()
         self._vector_backend = backend
+
+    async def _configure_vector_backend_without_index(
+        self,
+        *,
+        backend_name: str,
+        embedding_dimension: int,
+        budget: ContentionBudget | None = None,
+    ) -> None:
+        """Configure the vector backend and leave its sqlite-vec index uncreated and unfilled.
+
+        Used only by ``engrava restore --clear --re-embed`` on a service, which creates and
+        fills the index itself from the replacement corpus inside its restore transaction:
+        the old corpus may have another width, and building the index from it at open would
+        fail before the replacement is written. Every other open goes through
+        :meth:`_configure_vector_backend`. The NumPy backend has no index and is configured
+        as there. When sqlite-vec cannot be loaded the backend stays ``None``, as there.
+
+        Args:
+            backend_name: Backend identifier from config.
+            embedding_dimension: Expected embedding vector dimension.
+            budget: The open's contention budget, for the read that tells whether the
+                database counts index currency.
+
+        Raises:
+            ConfigError: When *backend_name* is not a string.
+            WriteContentionError: When a peer holds the database busy past the budget.
+
+        """
+        if not isinstance(backend_name, str):
+            msg = "vector_backend must be a string"
+            raise ConfigError(msg)
+        if own_str(backend_name) != "sqlite-vec":
+            await self._configure_vector_backend(
+                backend_name=backend_name, embedding_dimension=embedding_dimension, budget=budget
+            )
+            return
+        from engrava.infrastructure.sqlite.vector_sqlite_vec import (  # noqa: PLC0415
+            SqliteVecSearchBackend,
+            load_sqlite_vec,
+        )
+
+        if not await load_sqlite_vec(self._db):
+            logger.warning("sqlite-vec requested but unavailable — using numpy fallback")
+            self._vector_backend = None
+            return
+        waiting = budget if budget is not None else ContentionBudget()
+        try:
+            self._vector_backend = SqliteVecSearchBackend(
+                embedding_dimension, tracked=await self._tracks_vector_index_currency(waiting)
+            )
+        finally:
+            await waiting.restore()
 
     async def _tracks_vector_index_currency(self, budget: ContentionBudget | None = None) -> bool:
         """Say whether the vector backend of this store counts and checks index currency.

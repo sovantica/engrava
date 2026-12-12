@@ -377,7 +377,7 @@ finally:
 emit({"pid": os.getpid(), "trace": trace, "rows": rows, "error": error})
 """
 
-_DECODERS: dict[str, Callable[[str], object]] = {
+_DECODERS: dict[str, Callable[[Any], object]] = {
     "null": lambda _text: None,
     "int": int,
     "float": float,
@@ -668,7 +668,7 @@ def test_the_four_sql_fences_are_all_accounted_for() -> None:
     assert [block.location for block, _d, _h in FENCE_ROWS] == [
         "docs/data-lifecycle.md:373",
         "docs/guides/migrating-from-other-memory.md:287",
-        "docs/upgrade.md:1075",
+        "docs/upgrade.md:1112",
         "docs/error-handling.md:371",
     ]
     assert sum(how.startswith("elsewhere") for _b, _d, how in FENCE_ROWS) == 2
@@ -1132,7 +1132,7 @@ def test_the_documented_sql_splits_into_the_statements_the_tip_has() -> None:
     assert {block.location: len(split_statements(block.body)) for block, _d, _h in FENCE_ROWS} == {
         "docs/data-lifecycle.md:373": 2,
         "docs/guides/migrating-from-other-memory.md:287": 1,
-        "docs/upgrade.md:1075": 1,
+        "docs/upgrade.md:1112": 1,
         "docs/error-handling.md:371": 7,
     }
     assert [len(split_statements(item.argument)) for item in EXEMPT_ARGUMENTS] == [1, 1, 1]

@@ -56,7 +56,11 @@ from engrava.config import (
 )
 from engrava.config_validation import ConfigError
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
-from engrava.domain.exceptions import CorruptRecordError
+from engrava.domain.exceptions import (
+    CorruptRecordError,
+    EmbeddingProviderContractError,
+    VectorDimensionMismatchError,
+)
 from engrava.domain.protocols.hooks import MindQLExtension
 from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
 from engrava.infrastructure.sqlite.core._cleanup import (
@@ -94,6 +98,7 @@ if TYPE_CHECKING:
 
     from engrava.cli.store_resolution import ResolvedStore
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
+    from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
     from engrava.mindql.parser import MindQLQuery
 
 logger = logging.getLogger(__name__)
@@ -2698,16 +2703,33 @@ async def _reembed_thoughts(
     conn: aiosqlite.Connection,
     thought_ids: list[str],
     embedding_provider: EmbeddingProviderProtocol,
+    *,
+    vector_width: int | None = None,
 ) -> int:
     """Re-embed a batch of imported thoughts via the target provider.
+
+    The whole batch goes to the provider in one call (role-aware when the
+    provider has the capability), each input being the thought's
+    ``essence`` and ``content`` joined by a newline, as stored when the batch is read. A repeated id
+    is embedded once per occurrence, in order, and stored once per occurrence. Each
+    returned vector is checked before it is inserted: against ``vector_width`` first,
+    when the target's vector index has a configured width, so its mismatch names the thought,
+    and then against the provider's own declared dimension, which the identity stamped
+    afterwards declares.
 
     Args:
         conn: Open aiosqlite connection.
         thought_ids: IDs of thoughts to re-embed (a single bounded batch).
         embedding_provider: Async embedding provider.
+        vector_width: The width the target's sqlite-vec index is configured for, or
+            ``None`` when the target has no such index.
 
     Returns:
         Number of embeddings created.
+
+    Raises:
+        click.ClickException: When the provider returns a vector count that differs
+            from the batch, or a vector whose width is not the one the target takes.
 
     """
     import datetime  # noqa: PLC0415
@@ -2715,10 +2737,11 @@ async def _reembed_thoughts(
     import uuid as _uuid  # noqa: PLC0415
 
     from engrava.infrastructure.sqlite.engrava_core import (  # noqa: PLC0415
-        _embed_document,
+        _embed_documents_batch,
     )
 
-    count = 0
+    owners: list[str] = []
+    texts: list[str] = []
     for tid in thought_ids:
         cursor = await conn.execute(
             "SELECT essence, content FROM thought WHERE thought_id = ?", (tid,)
@@ -2726,8 +2749,26 @@ async def _reembed_thoughts(
         row = await cursor.fetchone()
         if not row:
             continue
-        text = f"{row[0]}\n{row[1]}"
-        vector = await _embed_document(embedding_provider, text)
+        owners.append(tid)
+        texts.append(f"{row[0]}\n{row[1]}")
+    if not texts:
+        return 0
+    try:
+        vectors = await _embed_documents_batch(embedding_provider, texts)
+    except EmbeddingProviderContractError as exc:
+        raise click.ClickException(_exception_text(exc)) from exc
+
+    for tid, vector in zip(owners, vectors, strict=True):
+        # The configured width first, so its mismatch names the thought; then the provider's
+        # own (by now learned) dimension, which is what the identity stamped below declares.
+        if vector_width is not None and len(vector) != vector_width:
+            raise click.ClickException(
+                str(
+                    VectorDimensionMismatchError(
+                        expected=vector_width, actual=len(vector), thought_id=tid
+                    )
+                )
+            )
         if len(vector) != embedding_provider.dimension:
             msg = (
                 f"Embedding provider {embedding_provider.model_name!r} returned "
@@ -2746,13 +2787,12 @@ async def _reembed_thoughts(
                 "THOUGHT",
                 tid,
                 embedding_provider.model_name,
-                embedding_provider.dimension,
+                len(vector),
                 blob,
                 now,
             ),
         )
-        count += 1
-    return count
+    return len(owners)
 
 
 async def _delete_embedding_identity_metadata(conn: aiosqlite.Connection) -> None:
@@ -3354,6 +3394,7 @@ async def _stream_insert(
     re_embed: bool,
     embedding_provider: EmbeddingProviderProtocol | None,
     plain_insert: bool,
+    vector_width: int | None = None,
 ) -> StreamInsertResult:
     """Stream a snapshot once, validating and inserting each record in order.
 
@@ -3395,6 +3436,8 @@ async def _stream_insert(
             collision gate computed once by :func:`_import_records_to_db`), so
             a colliding primary key or ``UNIQUE`` constraint is refused rather
             than silently replacing (or cascade-deleting) the existing row.
+        vector_width: The width the target's sqlite-vec index is configured for,
+            or ``None`` when it has none; every re-embedded vector must have it.
 
     Returns:
         The total records written, the ``embedding`` rowids this pass
@@ -3451,13 +3494,17 @@ async def _stream_insert(
         if tid is not None and embedding_provider is not None:
             reembed_batch.append(tid)
             if len(reembed_batch) >= _REEMBED_BATCH_SIZE:
-                batch_count = await _reembed_thoughts(conn, reembed_batch, embedding_provider)
+                batch_count = await _reembed_thoughts(
+                    conn, reembed_batch, embedding_provider, vector_width=vector_width
+                )
                 total += batch_count
                 reembedded += batch_count
                 reembed_batch.clear()
 
     if reembed_batch and embedding_provider is not None:
-        batch_count = await _reembed_thoughts(conn, reembed_batch, embedding_provider)
+        batch_count = await _reembed_thoughts(
+            conn, reembed_batch, embedding_provider, vector_width=vector_width
+        )
         total += batch_count
         reembedded += batch_count
     if re_embed and embedding_provider is not None:
@@ -3521,6 +3568,8 @@ async def _import_records_to_db(
     re_embed: bool = False,
     embedding_provider: EmbeddingProviderProtocol | None = None,
     orphan_journal_entries: bool = False,
+    vector_width: int | None = None,
+    deferred_vector_index: SqliteVecSearchBackend | None = None,
 ) -> RestoreImportResult:
     """Import JSONL records into a database connection atomically.
 
@@ -3614,6 +3663,12 @@ async def _import_records_to_db(
         orphan_journal_entries: Opt out of the journalled-merge collision gate
             described above, restoring the unconditional ``INSERT OR REPLACE``
             merge even when the target's journal is non-empty.
+        vector_width: The width the target's sqlite-vec index is configured for,
+            or ``None`` when it has none; every re-embedded vector must have it.
+        deferred_vector_index: The sqlite-vec backend of a store opened without its
+            index (see :func:`_restore_service_snapshot`). Its index is created and
+            filled from the replacement corpus inside this transaction, which the
+            preparation does not commit, so a failure there rolls the restore back.
 
     Returns:
         The total records imported and how many journal entries ``--clear``
@@ -3674,6 +3729,7 @@ async def _import_records_to_db(
             re_embed=re_embed,
             embedding_provider=embedding_provider,
             plain_insert=plain_insert,
+            vector_width=vector_width,
         )
         total = stream_result.total_records
         # Ordinary merge never drops the vec0 index the way clear/re_embed do
@@ -3681,6 +3737,8 @@ async def _import_records_to_db(
         # have replaced embedding rows whose freed rowid a later insert in
         # this same pass reused -- refresh exactly those before committing.
         await _refresh_sqlite_vec_for_replaced_rows(conn, stream_result.replaced_embedding_rowids)
+        if deferred_vector_index is not None:
+            await deferred_vector_index.settle_in_transaction(conn)
         # On every restore path -- merge or --clear -- so a stale thought_fts
         # entry (see _rebuild_fts_index_for_restore) can never survive a
         # restore, including one that inherits damage already present in the
@@ -3745,6 +3803,55 @@ def _require_valid_cli_service_name(service_name: str) -> None:
         raise click.ClickException(msg) from exc
 
 
+def _configured_vector_width(config: EngravaConfig | None) -> int | None:
+    """Return the width a restore must enforce on re-embedded vectors, or ``None``.
+
+    The configured ``extensions.vector.dimension`` binds only with the sqlite-vec
+    backend; the NumPy backend ignores it, and a vector there is checked against
+    the provider's own declared width instead.
+
+    Args:
+        config: The parsed configuration restore loaded, or ``None`` without one.
+
+    Returns:
+        The configured sqlite-vec width, or ``None``.
+
+    """
+    if config is None or config.vector_backend != "sqlite-vec":
+        return None
+    return config.embedding_dimension
+
+
+def _refuse_provider_width_before_restore(
+    config: EngravaConfig | None, provider: EmbeddingProviderProtocol
+) -> None:
+    """Refuse a provider that already declares a width other than the configured one.
+
+    Runs before the restore touches the target, with the check and the text the
+    store's open uses. A provider that learns its width on its first call declares
+    none; its vectors are checked one by one as they arrive.
+
+    Args:
+        config: The parsed configuration restore loaded, or ``None`` without one.
+        provider: The provider ``--re-embed`` will call.
+
+    Raises:
+        click.ClickException: When the configured sqlite-vec width differs from the
+            provider's declared one; the message names both.
+
+    """
+    if config is None:
+        return
+    try:
+        SqliteEngravaCore._require_provider_to_match_vector_dimension(  # noqa: SLF001
+            backend_name=config.vector_backend,
+            embedding_dimension=config.embedding_dimension,
+            provider=provider,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(_exception_text(exc)) from exc
+
+
 async def _restore_service_snapshot(
     *,
     effective_service: str,
@@ -3783,6 +3890,11 @@ async def _restore_service_snapshot(
         services_config=services_cfg,
         base_config=base_config,
     )
+    vector_width = _configured_vector_width(base_config) if re_embed else None
+    # A cleared service is rebuilt from the replacement corpus: opening it must not
+    # build the vector index from the old one, whose width may differ.
+    defer_vector_index = clear and vector_width is not None
+    manager._defer_vector_index = defer_vector_index  # noqa: SLF001
     try:
         # restore is destructive (an existing target can be cleared, and is
         # always rewritten), and no CLI command migrates a database
@@ -3800,6 +3912,15 @@ async def _restore_service_snapshot(
                 f"embedding provider: {_exception_text(exc)}"
             )
             raise click.ClickException(msg) from exc
+        if defer_vector_index and store._vector_backend is None:  # noqa: SLF001
+            # Checked before the import clears anything: without a backend there is no index
+            # to build, and the restore would replace the corpus and leave none.
+            msg = (
+                "--clear --re-embed on a service with the sqlite-vec backend needs sqlite-vec "
+                "to build the replacement index, but it could not be loaded. "
+                "Install 'engrava[vec]' and retry."
+            )
+            raise click.ClickException(msg)
         emb_provider = None
         if re_embed:
             emb_provider = store._embedding_provider  # noqa: SLF001
@@ -3820,6 +3941,8 @@ async def _restore_service_snapshot(
             re_embed=re_embed,
             embedding_provider=emb_provider,
             orphan_journal_entries=orphan_journal_entries,
+            vector_width=vector_width,
+            deferred_vector_index=store._vector_backend if defer_vector_index else None,  # noqa: SLF001
         )
         click.echo(
             f"Restored {result.total_records} records to service {effective_service!r} "
@@ -3841,12 +3964,14 @@ async def _restore_single_db(
     orphan_journal_entries: bool,
     cfg: EngravaCLIConfig,
     default_embeddings: EmbeddingConfig | None,
+    full_config: EngravaConfig | None,
 ) -> None:
     """Restore a JSONL snapshot into the single-file database.
 
     Raises:
-        click.ClickException: On an embedding-provider initialisation failure or
-            a missing ``--re-embed`` provider.
+        click.ClickException: On an embedding-provider initialisation failure, a
+            missing ``--re-embed`` provider, or a provider that declares a width
+            other than the configured sqlite-vec one.
 
     """
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore  # noqa: PLC0415
@@ -3869,6 +3994,10 @@ async def _restore_single_db(
     # The provider above is the CLI's own: no store holds it, so this call closes it, on
     # success, on failure and on interrupt, after the connection.
     try:
+        vector_width = _configured_vector_width(full_config) if re_embed else None
+        if emb_provider is not None:
+            # Before the target is opened, let alone cleared, and before any embedding call.
+            _refuse_provider_width_before_restore(full_config, emb_provider)
         # restore is destructive, and no CLI command migrates a database
         # implicitly. Checked *before* connecting opens (and therefore creates)
         # the file, so a target that does not exist yet is unambiguously a fresh
@@ -3900,6 +4029,7 @@ async def _restore_single_db(
                 re_embed=re_embed,
                 embedding_provider=emb_provider,
                 orphan_journal_entries=orphan_journal_entries,
+                vector_width=vector_width,
             )
             click.echo(f"Restored {result.total_records} records from {input_path}")
             if clear:
@@ -4020,6 +4150,7 @@ def restore(
                 orphan_journal_entries=orphan_journal_entries,
                 cfg=cfg,
                 default_embeddings=default_embeddings,
+                full_config=full_config,
             )
 
     _run_command(
@@ -4726,7 +4857,11 @@ def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool
 @cli.command()
 @click.pass_context
 def migrate(ctx: click.Context) -> None:
-    """Run pending schema migrations (ensure core tables exist)."""
+    """Run pending schema migrations (ensure core tables exist).
+
+    Prints ``Schema upgraded: <path> (<from> -> <to>)`` when this invocation applied
+    a migration and ``Schema up to date: <path>`` otherwise, a fresh database included.
+    """
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _migrate() -> None:
@@ -4761,7 +4896,14 @@ def migrate(ctx: click.Context) -> None:
             except SchemaVersionError as exc:
                 click.echo(_exception_text(exc), err=True)
                 sys.exit(1)
-        click.echo(f"Schema up to date: {cfg.db_path}")
+            # What this invocation's migrator committed, decided under the write lock:
+            # a peer that upgraded the database first leaves this one with nothing to report.
+            upgraded = store._migrator.upgraded_ranges  # noqa: SLF001
+        if upgraded:
+            steps = ", ".join(f"{start} -> {end}" for start, end in upgraded)
+            click.echo(f"Schema upgraded: {cfg.db_path} ({steps})")
+        else:
+            click.echo(f"Schema up to date: {cfg.db_path}")
 
     _run_command(_migrate(), command="migrate", db_path=cfg.db_path)
 
