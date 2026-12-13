@@ -104,9 +104,9 @@ class EmbeddingBackfillResult:
             call is recorded here; a damaged record, a quarantined connection
             the store call meets and an error outside those two calls end the
             run instead.
-        remaining: Thoughts that should own a vector and still do not once the
-            run is over: the failed ones, the skipped ones, and the ones a
-            ``limit`` kept the run from reaching.
+        remaining: Eligible thoughts still missing a vector, counted afresh once
+            the run is over; a thought deleted, embedded or made ineligible
+            meanwhile is not counted.
 
     Examples:
         >>> result = EmbeddingBackfillResult(embedded=["t-1"], failed={"t-2": "TimeoutError"})

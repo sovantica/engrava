@@ -689,10 +689,10 @@ It is applied before cosine and `top_k`, so the nearest rows that pass it are fo
 however many closer rows do not. A filter takes the exhaustive scan, as a filtered
 `search_hybrid()` does, even on a store with a `vec0` backend.
 
-**Determinism.** Results are ordered by combined score descending, with ties
-broken by canonical `thought_id` ascending: a stable total order independent of
-the underlying scan order. (This tie-break is always applied, with or without a
-filter.)
+**Determinism.** Results are ordered by combined score descending. When the keyword
+or the vector arm runs, ties are broken by canonical `thought_id` ascending: a
+stable total order independent of the underlying scan order, with or without a
+filter. With neither arm, the order of equal scores is not specified.
 
 > **Note on BM25 scores.** The keyword arm's BM25 ranking uses store-global
 > corpus statistics. A filter changes which rows are *eligible*, but does not

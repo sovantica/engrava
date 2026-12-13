@@ -1554,8 +1554,8 @@ class ReadOnlyEngrava(EngravaReadProtocol):
     ) -> NoReturn:
         """Blocked: read-only contexts do not allow writes.
 
-        A backfill stores a vector for each thought that has none, so it is a
-        write. The coverage figures it works from are readable through
+        A backfill stores vectors for eligible thoughts that have none, so it
+        is a write. The coverage figures it works from are readable through
         :meth:`metrics`.
 
         Raises:

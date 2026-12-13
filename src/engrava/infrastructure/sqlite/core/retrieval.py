@@ -2412,8 +2412,8 @@ class RetrievalEngine:
                 # (built by ``_sort_scored_descending`` at the call site
                 # below), so filtering it reproduces exactly what the re-sort
                 # produced. The query-less fallback's ``ranked`` carries a
-                # different order — recency- or priority-ranked, ties broken
-                # by the DB's own pre-order — which a ``(score, id)`` re-sort
+                # different order — recency- or priority-ranked, with no id
+                # tiebreak — which a ``(score, id)`` re-sort
                 # would silently discard in favour of id order. Filtering
                 # ``ranked`` in place keeps whichever order it already
                 # carries, for either caller.
@@ -2770,8 +2770,8 @@ class RetrievalEngine:
                     resolved_reflection_boost=resolved_reflection_boost,
                     needs_reflection_ids=needs_reflection_ids,
                 )
-                # Preserve the fallback's own deterministic order (recency- and
-                # priority-scored, DB pre-order on ties) instead of re-deriving
+                # Preserve the fallback's own order (recency- and
+                # priority-scored) instead of re-deriving
                 # one from dict/scan order — only the filter/boost step above
                 # needed dict semantics. A stable sort by score alone keeps that
                 # relative order for every tie the boost left untouched, and only

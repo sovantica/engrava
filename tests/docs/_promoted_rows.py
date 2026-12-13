@@ -1337,7 +1337,7 @@ database.close()
     PromotedBlock(
         path="docs/guides/embeddings.md",
         anchor="async def batch_ingest",
-        digest="a1e8826c0287a91e",
+        digest="646c4155c92c09de",
         shape=Shape.EXERCISED,
         covers=(
             "calls batch_ingest with three texts and asserts, on the store the block opened, "

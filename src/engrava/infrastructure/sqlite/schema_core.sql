@@ -5,13 +5,14 @@
 --          triggers and the two counters in _metadata that tell whether the
 --          sqlite-vec index is current; the revision_floor value in _metadata
 --          and the six <table>_revision_floor_delete / _insert triggers on
---          thought, edge and action that keep a row created again under the
---          id of a deleted one above every revision a deleted row held; no
+--          thought, edge and action that keep a row with a non-NULL id created
+--          again under the id of a deleted one above the highest revision the
+--          delete triggers recorded, up to the signed 64-bit maximum; no
 --          table or column changes);
 --          core-21 (thought.revision / edge.revision / action.revision - the
 --          row-version guard column, INTEGER NOT NULL DEFAULT 0 on all three,
---          incremented atomically by every guarded UPDATE as part of the same
---          statement that checks it (revision = revision + 1 WHERE id = ? AND
+--          assigned revision + 1 by every guarded UPDATE in the same statement
+--          that checks it (revision = revision + 1 WHERE id = ? AND
 --          revision = ?);
 --          appended last for column-order parity with the in-place ALTER ...
 --          ADD COLUMN; not added to embedding, which is a carrier owned by its
@@ -116,10 +117,9 @@ CREATE TABLE IF NOT EXISTS thought (
     -- existed) has no real-time stamp and is therefore never GC-eligible while
     -- the wall-clock window is active — the irreversible stage fails closed.
     archived_at       TEXT,
-    -- Row-version guard (core-21). Incremented atomically by every guarded
-    -- UPDATE (update_thought / restore_thought) as part of the same statement
-    -- that checks it, so a write matches only the row this call actually
-    -- read. NOT NULL DEFAULT 0 needs no backfill: a pre-existing row and a
+    -- Row-version guard (core-21). Every guarded UPDATE (update_thought /
+    -- restore_thought) assigns revision + 1 in the same statement that checks
+    -- it, so a write matches only the row this call actually read. NOT NULL DEFAULT 0 needs no backfill: a pre-existing row and a
     -- freshly inserted one both start at 0. Appended last for the same
     -- column-order parity as the columns above.
     revision          INTEGER NOT NULL DEFAULT 0
@@ -270,15 +270,18 @@ END;
 -- -------------------------------------------------------------------
 -- A new row starts at revision 0, so a row deleted and created again under the
 -- same id could be brought back to a revision an old token holds. The
--- ``revision_floor`` value is the highest revision any deleted thought, edge or
--- action held, or -1 while none has been deleted. Each delete trigger raises it,
--- and never lowers it. Each insert trigger moves a new row that is at or below
--- it to one above it, so a re-created row can never hold a revision that a row
--- under its id held before. Both run for every delete and insert, a
--- foreign-key cascade or a statement from outside engrava included. While the
--- floor is -1 an insert is left as it is. The one UPDATE an insert trigger runs
--- sets ``revision`` alone, so the full-text trigger, which fires on a change to
--- essence or content, does not run. Values are decimal text.
+-- ``revision_floor`` value is the highest revision recorded when a thought,
+-- edge or action was deleted, or -1 while none is recorded. Each delete trigger
+-- raises it to the revision of the row it removes, when that is higher. Each
+-- insert trigger moves a new row with a non-null key that is at or below it to
+-- one above it, so a re-created row starts above the highest revision the
+-- delete triggers recorded. Both run for
+-- every DELETE statement and every insert, a foreign-key cascade or a statement
+-- from outside engrava included. While the floor is -1 an insert at revision 0
+-- or above is left as it is. The one UPDATE an insert trigger runs sets
+-- ``revision`` alone, so the full-text trigger, which fires on a change to
+-- essence or content, does not run. Values are decimal text, and all of this
+-- holds for revisions up to the signed 64-bit maximum, 9223372036854775807.
 
 INSERT OR IGNORE INTO _metadata (key, value) VALUES ('revision_floor', '-1');
 

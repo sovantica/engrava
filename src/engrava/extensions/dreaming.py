@@ -1880,7 +1880,8 @@ class DreamingExtension:
                     )
                     continue
 
-                # Centroid = unit-length mean of the unit-normalized member vectors.
+                # Centroid = mean of the unit-normalized member vectors, scaled to unit
+                # length unless it is zero.
                 # Shared with the re-bind path so creation and refresh cannot diverge.
                 centroid = compute_centroid(member_vectors)
 

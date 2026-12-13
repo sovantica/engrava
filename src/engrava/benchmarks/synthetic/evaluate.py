@@ -605,8 +605,8 @@ async def measure_synthesis_coverage(
     The helper builds its own store + DreamingExtension from the
     benchmark's binding ``_build_dreaming_config`` pair, ingests every
     conversation, runs consolidation per-conversation (matching the
-    evaluator's flow), and finally walks every REFLECTION in the
-    store enumerating cluster members.
+    evaluator's flow), and finally walks the REFLECTIONs in the store
+    (up to 10,000) enumerating cluster members.
 
     Args:
         conversations: Output of
@@ -740,7 +740,7 @@ def _build_coverage_question_records(
 async def _collect_reflection_memberships(
     store: SqliteEngravaCore,
 ) -> list[set[str]]:
-    """Walk every REFLECTION in the store and return cluster memberships.
+    """Walk the REFLECTIONs in the store (up to 10,000) and return cluster memberships.
 
     Two representations are unioned for each REFLECTION: the
     ``ThoughtRecord.consolidated_from`` field (forward-compat) and

@@ -111,8 +111,8 @@ _REVISION_FLOOR_TABLES = (
 )
 
 #: The ``_metadata`` key that holds the revision floor, and the value it is seeded
-#: with: -1 means that no delete has been recorded, so a store that never deletes
-#: a row keeps creating rows at revision 0.
+#: with: -1 means that no delete has been recorded, so an insert at revision 0
+#: or above is left as it is.
 _REVISION_FLOOR_KEY = "revision_floor"
 _REVISION_FLOOR_SEED = "-1"
 
@@ -1728,8 +1728,8 @@ class CoreSchemaMigrator:
 
         This column is the enforcement primitive the guarded ``UPDATE``
         statements on ``update_thought`` / ``restore_thought`` / ``update_edge``
-        / ``update_action`` compare and increment atomically (``revision =
-        revision + 1 WHERE id = ? AND revision = ?``) — it replaces
+        / ``update_action`` check and assign ``revision + 1`` in one statement
+        (``revision = revision + 1 WHERE id = ? AND revision = ?``) — it replaces
         ``updated_cycle`` as the guard column, since ``updated_cycle`` is a
         cognitive-recency signal nothing in this store advances on its own and
         is not safe to overload as a write counter.
@@ -1847,12 +1847,14 @@ class CoreSchemaMigrator:
         skipped.
 
         **Revision floor.** Creates the two triggers on each of ``thought``,
-        ``edge`` and ``action`` that keep a row created again under the id of a
-        deleted one above every revision a deleted row held, and seeds the
+        ``edge`` and ``action`` that keep a row with a non-NULL id created again under the
+        id of a deleted one above the highest revision the delete triggers recorded, while
+        the floor's history and arithmetic stay within the signed 64-bit range, and seeds the
         ``revision_floor`` value in ``_metadata`` with -1 when it is absent. A
         table that is missing gets no triggers, so a thought-only partial
-        bootstrap gets the ``thought`` pair and the seed. Deletes made before
-        the step are not recorded.
+        bootstrap gets the ``thought`` pair and the seed; a database without
+        ``_metadata`` gets neither. Deletes made before the step are not
+        recorded.
 
         Raises:
             CoreMigrationError: If a new index or trigger is missing after the
@@ -1988,8 +1990,9 @@ class CoreSchemaMigrator:
 
         The delete trigger raises the floor to the revision of the row it
         removes, when that is higher. The insert trigger runs when the new row's
-        revision is at or below the floor, and sets it to one above the floor,
-        keyed by the primary key, so the one ``UPDATE`` it runs names
+        revision is at or below the floor, and sets it to one above the floor
+        (within the signed 64-bit range), keyed by the primary key (a row whose key is
+        NULL is not found, so it is left as it is), so the one ``UPDATE`` it runs names
         ``revision`` alone.
         """
         if not await self._table_exists("_metadata"):

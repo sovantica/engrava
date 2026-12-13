@@ -3183,8 +3183,8 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
 
     Args:
         conn: Restore connection with an active transaction. Must run before
-            the transaction commits, so a failed restore still rolls the
-            rebuild back with everything else.
+            the transaction commits, so a rollback undoes the rebuild with
+            everything else.
 
     """
     if not await _has_fts_index(conn):
@@ -3380,8 +3380,10 @@ async def _insert_record_above_revision_floor(
 
     The stored revision can be higher still. The ``AFTER INSERT`` trigger of each
     of the three tables moves a row whose revision is at or below the database-wide
-    ``revision_floor`` in ``_metadata`` (raised by every delete, the deletes of
-    ``--clear`` included) to one above that value. So the revision a restored row
+    ``revision_floor`` in ``_metadata`` (set to the revision of a deleted row when
+    that is higher, the deletes of ``--clear`` included) to one above that value, while
+    the floor and the revisions stay within the signed 64-bit range. So the
+    revision a restored row
     ends with is the highest of three values: the snapshot's, one above the
     revision the target held for that id, and one above the target's
     ``revision_floor`` when the snapshot's is at or below it. The row is read back
@@ -3722,20 +3724,22 @@ async def _import_records_to_db(
     gate decides the collision policy only; the revision rule below applies on
     every path.
 
-    Every restore also advances the **restore epoch** (``_metadata`` key
-    ``restore_epoch``) inside this same transaction, to one above both the
-    target's epoch (read right after ``BEGIN``) and the epoch the snapshot
-    header records, so it never moves backwards. The epoch write is not
-    journalled, and a restore that fails anywhere -- a malformed stored epoch
-    included -- writes none.
+    The **restore epoch** (``_metadata`` key ``restore_epoch``) advances inside
+    this same transaction, so a restore that commits raises it to one above both
+    the target's epoch (read right after ``BEGIN``) and the epoch the snapshot
+    header records, and it never moves backwards. The epoch write is not
+    journalled, and an import that rolls back -- a malformed stored epoch
+    included -- leaves it alone.
 
-    A thought, edge or action the target held when the restore began comes back
-    with a revision above the one it had, whatever path the restore takes (see
-    :func:`_capture_revision_floor` and :func:`_insert_record_above_revision_floor`).
+    An incoming thought, edge or action whose id the target held when the restore
+    began comes back with a revision above the one it had, whatever path the restore takes, while
+    that revision is below ``2^63 - 1`` (see :func:`_capture_revision_floor` and
+    :func:`_insert_record_above_revision_floor`).
     Any restored row whose revision is at or below the target's ``revision_floor``
-    (the highest revision any deleted row held, ``--clear`` included) is given one
-    above it, so a row the target never held can come back above the snapshot's
-    revision too.
+    (the highest revision recorded when a ``DELETE`` removed a row, ``--clear``
+    included) is given one above it, within the same signed 64-bit range, so a row the
+    target never held can come back
+    above the snapshot's revision too.
 
     Args:
         conn: Open aiosqlite connection with schema applied.

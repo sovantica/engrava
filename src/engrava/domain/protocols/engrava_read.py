@@ -248,10 +248,12 @@ class EngravaReadProtocol(Protocol):
             order_by: What the listing is ordered by, newest first:
                 ``"updated_cycle"`` (the default), ``"updated_at"`` or
                 ``"created_at"``. Every order ends with ``thought_id``
-                descending, so tied rows come back in a fixed order and
-                ``limit``/``offset`` pages partition the result while it does
-                not change between them. An unknown value raises
-                ``ValueError``.
+                descending, so, given non-``NULL`` ids, tied rows come back in
+                a fixed order and ``limit``/``offset`` pages partition the
+                selected rows while those rows and their order do not change
+                between calls (unless
+                ``include_expired``, a row that expires in between leaves the
+                set). An unknown value raises ``ValueError``.
             limit: Maximum number of results to return.
                 An ``int`` from ``0`` to ``9223372036854775807`` (not a ``bool``); a negative
                 or larger value raises ``ValueError``, and a ``bool`` or non-``int``

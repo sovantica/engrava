@@ -4,8 +4,9 @@ Two expression indexes on ``thought`` evaluate ``json_extract(provenance, ...)``
 evaluates them on the **old** value when it updates the indexed column of a row, deletes
 the row or replaces it, so a ``provenance`` that SQLite itself cannot parse makes every
 such statement fail with ``malformed JSON``, whatever engrava does. engrava never writes
-such a value and the same indexes refuse it on every write, so it can only come from
-damage to the database file.
+such a value and the indexes refuse it on every write while they exist, so it comes from
+outside engrava, for example damage to the database file or a write made with the
+indexes dropped.
 
 ``first_unparseable_row`` answers, before a repair or a restore writes, whether a row is
 one of those. The predicate is the indexes' own: it evaluates exactly the indexed

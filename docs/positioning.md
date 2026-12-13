@@ -67,13 +67,14 @@ relates to the other memory options you might be choosing between.
 These are deliberate boundaries, not missing features:
 
 - **No LLM-side intelligence.** Engrava core and built-in Dreaming do not call a
-  language model. They do no fact extraction, no summarisation, no entity
+  language model themselves; a hook or signal you register runs whatever code it
+  contains. They do no fact extraction, no summarisation, no entity
   resolution, no semantic
   contradiction detection, no truth arbitration, and no automatic "memory
   writing" from raw text. Those belong in your agent (or a downstream
   extension), above the storage layer. The one consolidation feature that
   *does* synthesise, [dreaming](dreaming.md), is purely structural
-  (clustering + centroids + keyword counts), with **no LLM involved**. See
+  (clustering + centroids + keyword counts), with no LLM in its built-in path. See
   [Evidence and conflicts](evidence-and-conflicts.md) for the explicit graph
   pattern available in core.
 - **Retrieval is unscoped by default.** Queries rank across the whole store unless

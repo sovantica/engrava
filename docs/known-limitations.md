@@ -235,7 +235,7 @@ as a real gap is a competing write from **outside** that lock: a same-task
 nested call reached through a caller-owned hook, or a write from a *second
 store on the same database file* (a second connection, or a second process).
 Every core row carries a `revision` column that every guarded update
-checks and increments atomically, so a competing write landing in either of
+checks and increments atomically (within the signed 64-bit range), so a competing write landing in either of
 those gaps makes the guard match no row and raises `StaleDataError` (nothing
 of the rejected update is written) rather than silently overwriting. Two
 writers editing the same field, serialised through that guard, still resolve
@@ -266,7 +266,8 @@ locking: that is the supported way to run independent writers.
 Separately: if the store ever quarantines its connection (an internal safety
 response to an indeterminate transaction), quarantine revokes admission
 synchronously: any new operation that touches the database or its journal then
-fails fast with `ConnectionQuarantinedError`, so no write can flush an orphaned
+fails fast with `ConnectionQuarantinedError` (`close()` catches it from its
+access-tracking flush), so no write can flush an orphaned
 transaction. A call that never reaches the database can still return, for
 example `search_fts()` with an empty query text, or `search_similar()` with a
 degenerate query vector that passes dimension validation, which returns `[]`.
@@ -433,8 +434,8 @@ on stderr that the schema is behind rather than staying silent about it.
 ## A damaged stored record stops what reads or writes it
 
 A thought or edge whose `metadata_json` or `provenance` SQLite accepts but Engrava cannot turn into its record (invalid
-UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) can come from a
-hand-edited or damaged file, or from a restored snapshot. Until it is repaired, it stops every read that hydrates it
+UTF-8, JSON that is not an object, a nested array, a provenance that is not a provenance object) can come, for example, from a
+hand-edited or damaged file or a restored snapshot. Until it is repaired, it stops every read that hydrates it
 (`get_thought()`, a `list_thoughts()` page that holds it, `get_edges()`, `list_edges()`, the commands built on them)
 and every write that reads it to change it, other than a repair and the exceptions in
 [A damaged stored record](error-handling.md#a-damaged-stored-record), each with a `CorruptRecordError` naming the record. That includes expiry cleanup,
@@ -447,10 +448,10 @@ written the record in. `count_thoughts()`, `engrava info` and search scoring do 
   rewrite a row on its own.
 - **A provenance SQLite cannot parse** blocks the repairs that would fail inside SQLite (an update that sets
   `provenance`, a delete, a restore that replaces the row) with `repair_blocked`; the same page gives the recovery.
-- **Your own SQL.** SQL an extension runs on the connection it holds is its own: it meets the driver's error for
-  invalid UTF-8 text, which can quote the value.
-- **Snapshots from before 0.8.0.** A payload stored as a BLOB was written to a snapshot as base64 and restores as text,
-  which reads then name as damaged. Repair those rows after the restore.
+- **Your own SQL.** SQL your own code runs on a connection it holds, outside a MindQL command's handler, is its own: it
+  meets the driver's error for invalid UTF-8 text, which can quote the value.
+- **Snapshots from before 0.8.0.** A payload stored as a BLOB was written to a snapshot as base64; `restore` refuses
+  that line (exit `1`), so repair it in the file first.
 - **Other columns.** A value in another column that Engrava cannot decode or validate (for example a type outside its
   set, a timestamp that does not parse, or a `consolidated_from` that is not JSON) is not named: the reads that
   hydrate that row, and `update_thought()` or `update_edge()` on it, fail with the underlying decoding, validation or

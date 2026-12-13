@@ -171,9 +171,9 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
     (
         "docs/dreaming.md",
         "",
-        "confirmation_count grows",
+        "confirmation_count records it",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
-        "7d0032e04348af7c",
+        "95ab265c5f9fb833",
     ),
     (
         "docs/dreaming.md",
@@ -403,7 +403,7 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
         "sql",
         "json_extract(metadata_json",
         ExemptionReason.RAW_SQL_ILLUSTRATION,
-        "4869234d6c6358c3",
+        "c8d8688ac76f417d",
     ),
     (
         "docs/upgrade.md",

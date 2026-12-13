@@ -199,9 +199,10 @@ _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
 
 # Each table's primary-key column. A FIND ends its ORDER BY with this column (unless
 # the query names it already), descending unless _TIEBREAK_FOLLOWS says otherwise,
-# so that rows tied on every sort key still come back in a fixed order and
-# consecutive LIMIT/OFFSET pages partition a result that does not change between
-# them. Every value must also be in the table's column allowlist.
+# so that rows tied on every sort key still come back in a fixed order (for a
+# non-NULL id: the schema accepts several NULL ids) and consecutive LIMIT/OFFSET
+# pages partition the selected rows while those rows and their order do not
+# change between calls. Every value must also be in the table's column allowlist.
 _ID_COLUMNS: dict[str, str] = {
     "thought": "thought_id",
     "edge": "edge_id",
@@ -1142,8 +1143,9 @@ class MindQLExecutor:
         identifier checked against the table allowlist, and the direction is a
         keyword checked against ``ASC``/``DESC``.
 
-        The table's id column is appended as the last sort key, so a FIND never
-        leaves the order of tied rows to SQLite. It is descending, except on the
+        The table's id column is appended as the last sort key, so a FIND does not
+        leave the order of tied rows to SQLite (rows with a NULL id, which the
+        schema accepts, still tie). It is descending, except on the
         ``thought`` table when the query's last sort key is ``updated_cycle``: the
         id then takes that key's direction, so ``updated_cycle ASC`` ends with
         ``thought_id ASC``. The index on ``updated_cycle`` and ``thought_id`` holds

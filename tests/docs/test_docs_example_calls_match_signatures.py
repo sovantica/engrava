@@ -777,7 +777,7 @@ SELECTION: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),  # docs/recipes/index.md:97
     (
         "docs/recipes/index.md",
-        "confirmation_count incremented, no new row",
+        "confirmation recorded, no new row",
         (
             "store.create_thought",
             "store.create_thought",

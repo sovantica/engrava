@@ -669,7 +669,7 @@ class ExtensionMigrationRunner:
     Migrations are executed in filename-sort order (convention:
     ``NNN_slug.sql``, e.g. ``001_initial.sql``, ``002_add_tags.sql``).
 
-    Each successfully applied migration is appended to the immutable
+    Each successfully applied migration is appended to the append-only
     ``extension_schema_migrations`` history table (extension name, 1-based
     ordinal index, filename, content checksum).  Pending work is the suffix of
     the manifest's migration list beyond the recorded history.  Before applying

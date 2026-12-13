@@ -408,10 +408,10 @@ vector dimension lives under `extensions.vector.dimension`, not here.
 |-----|------|---------|-------------|
 | `provider` | `str` | `null` | Provider type: `"sentence-transformer"`, `"openai-compatible"`, `"ollama"`, `"huggingface"` |
 | `model` | `str` | `null` | Model name or identifier |
-| `auto_embed` | `bool` | `false` | Auto-embed on `create_thought` / `update_thought`. Governs writes only: with a provider configured and `auto_embed` off, a non-blank search query is still sent to the provider whenever the vector weight is above `0` and no query vector is supplied |
+| `auto_embed` | `bool` | `false` | Auto-embed on `create_thought`, and on `update_thought` when `essence` or `content` changes. Governs writes only: with a provider configured and `auto_embed` off, a non-blank search query is still sent to the provider whenever the vector weight is above `0` and no query vector is supplied |
 | `require_embedding` | `bool` | `false` | Turn a failure of the provider's embed call into a hard error. With the default `false`, a failure logs a `WARNING` naming the thought and re-raises the provider's own error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: that window's exit decides. If the call does own it, the path decides: `create_thought` and `update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` has not: its inserts and the single trailing embed call share one transaction, so the failure rolls the whole batch back. What is left behind is path-specific: `create_thought` leaves no embedding row at all, so the row stays unfindable by vector search; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale and the row stays findable by vector search against it, but if the row had no embedding before, it still has none and remains unfindable; a rolled-back standalone `bulk_store` leaves nothing behind. Set `true` to instead raise a typed `EmbeddingGenerationError`, the explicit fail-fast an operator opts into. No effect unless `auto_embed` is on. A derived child's own embedding failure is a separate path: under the default derivation `on_error="log"` gate it is logged and derivation continues instead of raising here |
 | `device` | `str` | `"cpu"` | Compute device for local providers (`"cpu"`, `"cuda"`) |
-| `batch_size` | `int` | `32` | Batch encoding size for local providers |
+| `batch_size` | `int` | `32` | Batch encoding size for the `sentence-transformer` provider; the other providers ignore it |
 | `base_url` | `str` | `null` | Base URL for remote providers |
 | `api_key` | `str` | `null` | API key for remote providers (supports `${ENV_VAR}`) |
 | `query_prefix` | `str` | `null` | Instruction prefix prepended to a search query before embedding (e.g. `"query: "`). Applies only to `sentence-transformer` / `ollama` / `huggingface`; `openai-compatible` ignores it. Empty/`null` is a literal passthrough: byte-identical to no prefixing |
@@ -666,7 +666,7 @@ Ingest-layer behaviour (content-hash deduplication).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `deduplication_enabled` | `bool` | `true` | Whether ingest pipelines should pass `deduplicate=True` so identical `content` collapses into one thought (bumping `confirmation_count`) instead of a duplicate row |
+| `deduplication_enabled` | `bool` | `true` | Whether ingest pipelines should pass `deduplicate=True` so identical `content` collapses into one thought (recording a confirmation) instead of a duplicate row |
 
 > Note: this flag advises ingest-layer callers; the persistence-layer
 > `create_thought` still defaults to `deduplicate=False`: see

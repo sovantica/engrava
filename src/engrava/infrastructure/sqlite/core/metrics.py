@@ -105,7 +105,7 @@ class MetricsCollector:
         return (db_bytes, wal_bytes, vec_index_bytes, total_bytes)
 
     async def _embedding_coverage(self) -> EmbeddingCoverage | None:
-        """Count the thoughts that own a vector and read the recorded model identity.
+        """Count the eligible thoughts that own a vector and read the recorded model identity.
 
         Returns:
             The coverage section, or ``None`` when the store has no embedding

@@ -70,7 +70,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             deduplicate: When ``True`` and an existing thought of the same
                 scope (``metadata["scope"]``) with the
                 same SHA-256 ``content_hash`` already exists,
-                implementations should increment its
+                implementations should record a confirmation in its
                 ``confirmation_count`` and return the existing record
                 rather than inserting a duplicate.  Default ``False``
                 preserves create-on-every-call semantics so existing
@@ -80,7 +80,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
 
         Returns:
             The persisted thought record (or the existing record with a
-            bumped ``confirmation_count`` when deduplication hits).
+            confirmation recorded when deduplication hits).
 
         Raises:
             ValueError: If a thought with the same ID already exists, or if
@@ -101,7 +101,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         A convenience over content-hash deduplication that returns whether it
         created, eliminating the caller's check-then-create round trip. On a
         hash hit the existing record is returned with ``created=False`` (its
-        ``confirmation_count`` bumped, identical to
+        a confirmation recorded, identical to
         ``create_thought(deduplicate=True)``); on a miss a new row is inserted
         and returned with ``created=True``. The matched row's mutable fields are
         not altered from ``thought`` — use :meth:`upsert_by_hash` for that.
@@ -188,7 +188,9 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         batch's already-inserted rows along with the caller's own work — see
         the concrete store's ``bulk_store`` docstring for the full mechanics.
         The returned list is in input order. When auto-embed is active, the
-        inserted thoughts, if any, are embedded in a single batch provider call.
+        records whose returned id was not already stored before the batch (or
+        returned earlier in it) are embedded in a single batch provider call
+        once the insert loop has completed; there is no call when none qualify.
 
         Args:
             thoughts: The thoughts to persist, in order (empty list ⇒ ``[]``).
@@ -236,8 +238,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
             metadata: Optional structured attributes (e.g. ``speaker``,
                 ``lang``, ``session_id``).  Defaults to an empty mapping.
             deduplicate: When ``True`` and a thought with byte-identical
-                ``content`` already exists, its ``confirmation_count`` is
-                incremented and the existing record is returned instead of
+                ``content`` already exists, a confirmation is recorded on it
+                and the existing record is returned instead of
                 inserting a duplicate (delegated to
                 ``create_thought(deduplicate=True)``).  The stored row is
                 not changed otherwise: the other arguments of the second
@@ -245,7 +247,7 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
 
         Returns:
             The persisted thought record (or the existing record with a
-            bumped ``confirmation_count`` when deduplication hits).
+            confirmation recorded when deduplication hits).
 
         """
         ...
@@ -262,7 +264,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         Only the fields named in ``changes`` are written, so a column another
         writer changed earlier is preserved. The write carries a ``revision``
         guard (``thought_id = ? AND revision = ?``) and the engine bumps
-        ``revision`` on every guarded write to the row, so another guarded write
+        ``revision`` on every guarded write to the row (within the signed 64-bit
+        range), so another guarded write
         that lands on this row between this call's own read and its write makes
         the guard match no row and rejects this update in full, shared column or
         not. That guard covers this one call's read-to-write window only. A
@@ -457,17 +460,15 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
     async def confirm_thought(self, thought_id: str) -> ThoughtRecord:
         """Record one confirmation of a thought.
 
-        Increments ``confirmation_count`` by 1, exactly what a deduplication
-        hit records, and returns the stored record. It does not bump
-        ``revision`` and does not write ``updated_at``. One call records one
-        confirmation.
+        Records one confirmation, exactly what a deduplication hit records, and
+        returns the stored record. It does not bump ``revision`` and does not
+        write ``updated_at``. One call records one confirmation.
 
         Args:
             thought_id: UUID of the thought to confirm.
 
         Returns:
-            The stored thought record, with the incremented
-            ``confirmation_count``.
+            The stored thought record, read back after the write.
 
         Raises:
             ThoughtNotFoundError: If the thought does not exist.
@@ -664,10 +665,8 @@ class EngravaCoreProtocol(EngravaReadProtocol, Protocol):
         write. When no producer capability is registered it is a clean no-op for
         a readable source; a damaged source raises either way.
 
-        Idempotent by construction: because derived-child identity is content-
-        addressed and insertion is conflict-as-reuse, re-running it converges
-        (already-present children are reused, missing ones filled). A source
-        recognised as a derived record is not re-derived (a clean, empty result).
+        It can retry eligible sources. A source recognised as a derived record is
+        not re-derived (a clean, empty result).
 
         Stability: additive public method under the ``X.Y.x`` guarantee — it is a
         write entry point, so it belongs to the writable core, never a read-only

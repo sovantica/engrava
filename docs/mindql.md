@@ -59,9 +59,9 @@ Filterable `thought` columns include `thought_type`, `lifecycle_status`,
 `priority`, `essence`, `content`, `source`, `confidence`, `visibility`,
 `confirmation_count`, `created_cycle`, `updated_cycle`, `created_at`,
 `updated_at`, and `thought_id`. `created_at` and `updated_at` are compared as
-text; they are stored in one canonical UTC form (`2026-04-12T15:00:00+00:00`),
-so their text order is their time order, and a filter value should be written
-in that form too.
+text; values in the canonical UTC form (`2026-04-12T15:00:00+00:00`)
+sort as text in time order, so a filter value should be written in that
+form too.
 A column outside the per-table allowlist raises `MindQLParseError`.
 
 **No metadata predicate yet.** `FIND`'s `WHERE` has no way to reach into the
@@ -116,8 +116,10 @@ its order with the table's id column (`thought_id`, `edge_id`, `embedding_id` or
 on `thought`, when your last sort key is `updated_cycle`, the id takes that key's
 direction, so `ORDER BY updated_cycle ASC` ends with `thought_id ASC` and
 `ORDER BY updated_cycle DESC` with `thought_id DESC`. Rows that tie on every key
-you named therefore come back in a fixed order, and `LIMIT`/`OFFSET` pages
-partition the result while it does not change between them. If your `ORDER BY`
+you named therefore come back in a fixed order (given non-`NULL` ids: the schema
+accepts several `NULL` ones, which tie on the id), and `LIMIT`/`OFFSET` pages
+partition the selected rows while those rows and their order do not change
+between calls. If your `ORDER BY`
 already names the id column, nothing is appended and your direction stands:
 `FIND thoughts ORDER BY thought_id ASC` runs in ascending id order. A `FIND` with
 no `ORDER BY` at all returns its first rows by id descending.
@@ -139,10 +141,9 @@ FIND thoughts ORDER BY created_cycle DESC LIMIT 20 OFFSET 40
 
 SQLite requires a `LIMIT` for `OFFSET`, so an `OFFSET` with no explicit `LIMIT`
 applies the [default row cap](#find) as the limit. `OFFSET` is rejected on
-`COUNT` and the `SELECT` passthrough. Pages of one `FIND` come back in a fixed
-order because the order of every `FIND` includes the table's id column (see
-[the id tiebreak](#order-by)); pair `OFFSET` with an `ORDER BY` to choose which
-rows come first.
+`COUNT` and the `SELECT` passthrough. The order of every `FIND` includes the table's
+id column (see [the id tiebreak](#order-by)); pair `OFFSET` with an `ORDER BY` to
+choose which rows come first.
 
 ### WHERE operators
 

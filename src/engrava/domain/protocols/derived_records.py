@@ -181,8 +181,7 @@ class DeriveGates:
             this switch.
         on_error: Failure policy for producer / child-persistence errors.
             ``"log"`` (default) records the failure with ordinary application
-            logging and continues (best-effort — a failed child is left for a
-            later re-run to fill; a ``CorruptRecordError``, or a failure that
+            logging and continues (best-effort; a ``CorruptRecordError``, or a failure that
             quarantines the connection, still propagates); ``"raise"``
             re-raises, aborting the remaining children. This is ordinary logging
             only — never a telemetry, benchmark, or audit surface.
@@ -243,7 +242,7 @@ class DeriveResult:
     concepts. Because derived-child identity is content-addressed and insertion
     is conflict-as-reuse, a backfill converges with the on-store path: re-running
     it over a fully-derived source yields ``created == 0`` (every child already
-    present ⇒ ``reused``), which is what makes backfill idempotent.
+    present ⇒ ``reused``) for a deterministic producer, which is what makes backfill idempotent.
 
     Attributes:
         thought_id: The source thought the backfill ran over.
@@ -254,8 +253,8 @@ class DeriveResult:
             here even when its identity already exists: the veto fires before the
             conflict, so nothing was reused.
         skipped: Number of derived children skipped because their persistence
-            failed under ``DeriveGates.on_error="log"`` (left for a later
-            re-run to fill). It is always ``0`` when the run completes without a per-child failure.
+            failed under ``DeriveGates.on_error="log"``.
+            It is always ``0`` when the run completes without a per-child failure.
             A child a ``BEFORE INSERT`` trigger vetoed is in none of the three tallies.
 
     Examples:

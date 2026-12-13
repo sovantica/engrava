@@ -536,7 +536,7 @@ with an explicitly constructed `ThoughtRecord`. Without `--type` and
 | `--type` | thought type | `OBSERVATION` | One of `TASK`, `OBSERVATION`, `BELIEF`, `REFLECTION`, `OUTPUT_DRAFT`, `NOTE`, in any letter case (`note` stores `NOTE`). |
 | `--priority` | priority | `P2` | One of `P1`, `P2`, `P3`, `P4` (`P1` highest), in any letter case. |
 | `--meta` | `KEY=VALUE` | none | Metadata entry (repeatable). Values are stored as strings. |
-| `--dedup` | flag | off | On identical existing content in the same scope, bump `confirmation_count` and print the *existing* id instead of inserting a duplicate. |
+| `--dedup` | flag | off | On identical existing content in the same scope, record a confirmation and print the *existing* id instead of inserting a duplicate. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.remember.v1`) instead of a bare id. |
 
 ```bash
@@ -764,15 +764,16 @@ and backfills it. Because SQLite must load the virtual-table module before it ca
 remove that table safely, install `engrava[vec]` before clearing a database that
 already contains a persisted sqlite-vec index.
 
-Every restore raises the target's restore epoch (a counter in `_metadata`, also
+A restore that commits raises the target's restore epoch (a counter in `_metadata`, also
 recorded in the snapshot header) to one above both its own value and the
 snapshot's. Every restored thought, edge or action comes back at or above the
-snapshot's revision and above the revision the target held for that id when the
-restore began (on a merge and under `--clear` alike). One written at or below the
-target's revision floor (the highest revision any deleted row held, which the
-deletes of `--clear` raise too) starts above the floor.
-A later copy of the same id in the same snapshot goes above the copy restored
-before it. See [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore).
+snapshot's revision and, while the target's revisions stay below `2^63 - 1`, above the
+revision the target held for that id when the restore began (on a merge and under `--clear` alike). One written at or below the
+target's revision floor (the highest revision recorded when a `DELETE` removed a
+row, `--clear` deletes included) starts above the floor.
+Under the same bound, a later copy of the same id in the same snapshot goes above
+the copy restored before it. Revisions follow these rules up to `9223372036854775807`, the signed 64-bit
+maximum. See [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore).
 
 `--service` resolves exactly as for [`snapshot`](#service-resolution): an explicit
 `--service NAME` targets that service even without a services config (its database
@@ -784,8 +785,8 @@ single `--db` database.
 Thought and edge timestamps are written in the canonical UTC form engrava stores
 (`2026-07-01T00:00:00+00:00`; a value without an offset is read as UTC), so a
 snapshot taken by an earlier version, which may hold other ISO-8601 forms,
-restores with its timestamps compared by instant. A value that cannot be read
-as an ISO-8601 instant is restored as it was.
+restores with its timestamps compared by instant. A value with no UTC form (not
+ISO-8601, or an instant outside the years 1 to 9999 in UTC) is restored as it was.
 
 `--skip-embeddings` and `--re-embed` are **mutually exclusive**: passing both
 fails with:
@@ -811,7 +812,7 @@ before anything is cleared, exit `1`, naming both widths; one that learns its wi
 the first vector of another width, naming the thought, and the restore rolls back. With `--service --clear
 --re-embed` the index is built from the replacement corpus inside the restore transaction. Each batch of thoughts is
 embedded with one provider call. A restore also refuses a thought or edge payload the next `snapshot` would refuse
-(see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)).
+under the same Python integer digit limit (see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)).
 
 If neither level declares a provider, restore fails before importing records and
 names the missing configuration. An explicit `--service` without a config-backed

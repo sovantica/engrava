@@ -95,7 +95,7 @@ FENCES: tuple[tuple[str, str, str, str, str], ...] = (
         "docs/guides/migrating-from-other-memory.md",
         "sql",
         "json_extract(metadata_json",
-        "4869234d6c6358c3",
+        "c8d8688ac76f417d",
         "named-parameter",
     ),
     (
@@ -668,8 +668,8 @@ def test_the_four_sql_fences_are_all_accounted_for() -> None:
     assert [block.location for block, _d, _h in FENCE_ROWS] == [
         "docs/data-lifecycle.md:373",
         "docs/guides/migrating-from-other-memory.md:287",
-        "docs/upgrade.md:1251",
-        "docs/error-handling.md:371",
+        "docs/upgrade.md:1255",
+        "docs/error-handling.md:372",
     ]
     assert sum(how.startswith("elsewhere") for _b, _d, how in FENCE_ROWS) == 2
 
@@ -810,8 +810,8 @@ def _fence_of(root: Path, rel: str) -> tuple[CodeBlock, str]:
     ("old", "new", "fragment"),
     [
         (
-            "-- thoughts for one user, most recent first\nSELECT thought_id, essence",
-            "-- thoughts for one user, most recent first\nSELECT thought_id, content",
+            "-- thoughts for one user, highest updated_cycle first\nSELECT thought_id, essence",
+            "-- thoughts for one user, highest updated_cycle first\nSELECT thought_id, content",
             "columns are not",
         ),
         (
@@ -1132,8 +1132,8 @@ def test_the_documented_sql_splits_into_the_statements_the_tip_has() -> None:
     assert {block.location: len(split_statements(block.body)) for block, _d, _h in FENCE_ROWS} == {
         "docs/data-lifecycle.md:373": 2,
         "docs/guides/migrating-from-other-memory.md:287": 1,
-        "docs/upgrade.md:1251": 1,
-        "docs/error-handling.md:371": 7,
+        "docs/upgrade.md:1255": 1,
+        "docs/error-handling.md:372": 7,
     }
     assert [len(split_statements(item.argument)) for item in EXEMPT_ARGUMENTS] == [1, 1, 1]
 

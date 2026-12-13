@@ -115,9 +115,9 @@ On LongMemEval-S, Engrava 0.8.0 answered 415 of 500 questions correctly (83.0%),
 
 ## When to use something else
 
-Use a hosted memory service if several machines must share one memory, or if you want a model to extract the facts for you. Use Engrava if you want the memory in one local file, stored exactly as your agent wrote it, inside your own process.
+Use a hosted memory service if several machines must share one memory, or if you want a model to extract the facts for you. Use Engrava if you want the memory in one local file, inside your own process.
 
-On a plain install, writing calls no model at all. Engrava's own code never calls a language model.
+With no embedding provider configured, Engrava's own code calls no model when writing, and it never calls a language model. A hook you register runs whatever code it contains.
 
 ## Questions
 

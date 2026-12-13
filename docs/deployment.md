@@ -307,7 +307,7 @@ consequence if either one expires:**
   pending, it waits out its own bound on that same close and raises
   `ConnectionQuarantinedError` too, but once that close finishes, a later
   `close()` call returns normally instead; every other operation on the
-  store still raises.
+  store that reaches the database still raises.
 
 **A background flush is part of the flush wait.** When the access buffer reached three
 quarters of its cap, a background flush may be in flight. The flush wait is one deadline

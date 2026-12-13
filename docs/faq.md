@@ -171,8 +171,8 @@ both backup kinds, the WAL-safe procedure, and restore.
 ## Is the audit trail tamper-proof?
 
 It is **tamper-evident**, not tamper-proof. The journal is a keyless in-file
-SHA-256 hash chain: it detects changed retained journal rows and broken links
-when the affected hashes are not recomputed. It cannot detect self-consistent
+SHA-256 hash chain: it detects a changed hash preimage in retained journal rows and
+broken links when the affected hashes are not recomputed. It cannot detect self-consistent
 tail removal without an external high-water mark/tail anchor, and it does not
 reconcile live thought or edge rows against journal history. It covers entry
 **ordering and content**. An entry written by 0.8.0 or later is bound in every

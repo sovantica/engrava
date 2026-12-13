@@ -78,8 +78,8 @@ EXPECTED_TRANSCRIPTS = (
     "docs/cli.md:386",
     "docs/cli.md:396",
     "docs/cli.md:672",
-    "docs/quickstart.md:344",
-    "docs/quickstart.md:368",
+    "docs/quickstart.md:343",
+    "docs/quickstart.md:367",
 )
 
 _FIRST = "091aa106-fcc0-45a3-a19b-d335ad05ea45"
@@ -379,7 +379,7 @@ def _edited_transcript(block: CodeBlock, old: str, new: str) -> str:
 
 
 def test_one_changed_character_of_an_output_line_fails(docs_executor: BlockExecutor) -> None:
-    """Control: a copy of ``docs/quickstart.md:344`` with one character changed fails there."""
+    """Control: a copy of ``docs/quickstart.md:343`` with one character changed fails there."""
     block = locate(BLOCKS, "docs/quickstart.md", '"User prefers concise answers"')
     run = docs_executor.execute(block).run
     compare_transcript(block.location, block.body, run)

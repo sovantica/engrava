@@ -4,8 +4,8 @@ A restore replaces rows wholesale, so a caller holding something read before
 the restore cannot tell, from the rows alone, that the database moved under it
 -- a deleted row leaves no history to compare against. The epoch is the
 database-wide answer: one non-negative integer in ``_metadata`` that every
-restore raises above both its own value and the value recorded in the snapshot
-it restores, so it never moves backwards.
+restore that commits raises above both its own value and the value recorded in
+the snapshot it restores, so it never moves backwards.
 
 This module is the one place that knows the key and how to read it, so the CLI
 (which writes it) and the store (which reads it) cannot disagree. An absent

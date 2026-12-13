@@ -219,7 +219,7 @@ Stage 2 (garbage collection) runs **only** when `auto_gc_enabled` is set (it is
 - A hygiene-archived row whose wall-clock `archived_at` is `None` is **never**
   GC'd while the wall-clock window is active: the irreversible stage **fails
   closed** rather than guess an age.
-- Deletion runs an orphan-reflection sweep first (so no
+- Deletion runs an orphan-reflection sweep first (so no unprotected
   [REFLECTION](dreaming.md) is left summarising a cluster the delete would empty),
   then cascades to edges/embeddings/actions, then purges the vector index.
 - Each GC delete also retires the unprotected `ACTIVE` REFLECTIONs (not pinned, not at a protected priority) the deleted thought fed, separately from that sweep: see [Dreaming: Orphan sweep](dreaming.md#orphan-sweep).
@@ -249,9 +249,8 @@ for what `engrava migrate` cleans up on a database that already holds dangling
 
 - **Bounded, for the archive and GC selections.** `max_evictions_per_run`
   (default `100`) caps **each stage** independently: at most that many
-  archived, and at most that many GC'd, per run. The GC stage also runs an
-  orphan-reflection sweep beforehand, so a synthesis never outlives its whole
-  source cluster; that sweep is **not** capped by `max_evictions_per_run` and
+  archived, and at most that many GC'd, per run. When the GC stage has a thought to collect, it first runs an
+  orphan-reflection sweep; that sweep is **not** capped by `max_evictions_per_run` and
   retires every qualifying orphan reflection it finds, counted separately
   from `archived_count`.
 - **Deterministic for fixed inputs, for the windows `now` governs.** The

@@ -76,9 +76,8 @@ interactions the engine reviews the thoughts that have proven
 durable (confirmed and revisited over time) and groups related
 memories into **REFLECTION** nodes: structural summaries that record which
 observations were grouped and the
-keywords distilled from them. It uses no language model and
-touches no network. Dreaming is deliberately conservative: a
-brand-new store of one-off facts has nothing to consolidate yet;
+keywords distilled from them. Its built-in steps use no language model. Dreaming is
+deliberately conservative: a brand-new store of one-off facts has nothing to consolidate yet;
 REFLECTIONs emerge as memories accumulate and repeat over an
 agent's lifetime.
 

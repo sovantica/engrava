@@ -191,7 +191,7 @@ print(len(result.embedded), result.failed, result.remaining)
 ```
 
 The run is idempotent: a thought that has a vector is never embedded again, so a
-second run with a working provider finds nothing to do. It builds each text and
+second run does not repeat what the first embedded. It builds each text and
 sends it the way auto-embed does, and each vector goes through `store_embedding`, so the model identity
 lock and the width check apply. A failed provider call fails the thoughts of that
 batch and the run continues; a vector the store refuses fails that thought only,
@@ -211,12 +211,15 @@ reference](../api-reference.md#embedding-operations) for the details.
 all-or-nothing when it owns that transaction outright (nested inside a
 caller's own `suspend_auto_commit()`, a caught failure can still commit the
 batch's already-inserted rows; see the [API reference](../api-reference.md))
-and, when `auto_embed` is on, embeds the rows it inserted, if any, in **one** batch provider
-call (using the role-aware `embed_document_batch` when the provider implements `RoleAwareEmbeddingProvider`,
-else `embed_batch`). Whether that call saves round trips depends on the provider:
+and, when `auto_embed` is on, embeds the records whose returned id was not already stored before the batch
+(or returned earlier in it) in **one** batch provider call, once the insert loop has completed (using the
+role-aware `embed_document_batch` when the provider implements `RoleAwareEmbeddingProvider`, else
+`embed_batch`); with none to embed, or after an error in the loop, there is no call. Whether that call saves
+round trips depends on the provider:
 `OllamaProvider` sends the whole batch in one request and retries it when it
-fails transiently, `OpenAICompatibleProvider` sends it in as few requests as the
-API's limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
+fails transiently, `OpenAICompatibleProvider` packs the texts in input order into requests,
+counting a text's UTF-8 bytes as tokens, which can be more requests than the API itself needs
+(see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
 and retries a request that fails transiently, and
 `SentenceTransformerProvider` encodes it in a single model call, but
 `HuggingFaceProvider` and `CallbackProvider` implement the batch as a loop that
@@ -258,7 +261,7 @@ async def batch_ingest(provider: object, texts: list[str]) -> None:
             )
             for i, t in enumerate(texts)
         ]
-        # One transaction, one commit, one embed_batch call for the whole list.
+        # One transaction, one commit, and one batch embedding call for the rows it embeds.
         await store.bulk_store(thoughts)
 ```
 
