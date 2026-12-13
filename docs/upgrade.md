@@ -340,6 +340,39 @@ exception instead of the handler's error. The handler's error now propagates unc
 cancellation and any other non-`Exception` raised while reading the text are not converted either. A handler error
 whose text looks like the decode failure is still reported as `CorruptRecordError` with the source unknown.
 
+**`engrava --config <file> recall` refuses a database with pending extension migrations instead of applying them.**
+In 0.8.0 a configured `recall` on a database at the current core schema opened the store the way a write does, so it
+applied the pending migrations of every extension the configuration lists and recorded them in the database it was
+only asked to read. Now it checks the core schema version and the extension migration status on the connection it
+then searches with, reading one snapshot inside one read transaction that it rolls back before the search, and when any migration is still to apply it exits `1` with one ASCII line
+on stderr naming the pending migration files, and nothing on stdout. `engrava --config engrava.yaml recall QUERY --json`
+refuses with the same plain line, as the schema-version refusals do. The database is not changed by the refusal. A manifest whose recorded history disagrees with its files (an edited applied file, a summary that does not
+match, files removed) fails as an unexpected error, exit `1`, the same way it failed when `recall` tried to apply it.
+
+**Who is affected.** Anyone who ran `recall --config` on a database whose extensions had never been migrated, and
+relied on that run to migrate them. Apply the migrations with `ensure_schema()` on a store opened with the manifests
+(`SqliteEngravaCore.from_config()` does it), or run a configured write command such as
+`engrava --config engrava.yaml remember TEXT` once, then run `recall` again. Once the migrations are applied, `recall`
+behaves as before. See [Schema-version checks](cli.md#schema-version-checks).
+
+**A migration-history filename or checksum stored as a BLOB is reported as corrupt bookkeeping, not as drift.**
+When the extension migration runner loads an extension's migration history, which it does for a manifest that
+declares at least one migration file, it now checks the SQLite storage class of each row's `migration_file` and
+`checksum` in `extension_schema_migrations`. A value stored as a BLOB, even one holding the right bytes, raises
+`ExtensionMigrationError` with `Corrupt migration bookkeeping: <field> is stored as <class>, not TEXT.` (here
+`<class>` is `blob`, as SQLite's `typeof()` names it). 0.8.0 reported the same row as historical drift: a checksum
+mismatch, or a filename shown as `b'...'`. The new message tells a damaged stored value apart from an edited or
+renamed migration file. A manifest that declares no migration files does not load the history: as in 0.8.0, it
+counts the recorded migrations and reports any as a downgrade. The other text columns, such as the history's
+`extension_version` and the summary's `migration_file`, are not checked for their storage class, with one exception:
+the same error, for `extension_version`, now refuses a legacy summary row (a database from before the migration
+history) whose `extension_version` is stored as a BLOB, when the runner would otherwise adopt the legacy prefix: the
+row records at least one applied migration and no more than the manifest declares. 0.8.0 adopted that prefix and
+recorded the text `b'...'` in the new history. In each case where this error is raised, a configured write and a
+configured `recall` both fail, exit `1`, as an unexpected `ExtensionMigrationError`. A legacy row the runner would not
+adopt is handled as in 0.8.0: with a recorded count of zero the declared files are pending, and a count above the
+declared files is reported as a downgrade.
+
 **First-session changes.** None of the changes from here to the end of this section changes a search result, a
 stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
 below) now succeed.

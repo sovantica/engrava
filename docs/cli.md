@@ -117,11 +117,31 @@ act, and the two kinds of command are held to different rules:
 | Destructive | `gc`, `restore`, a `query` that is a mutation (`CREATE`, `UPDATE`, `DELETE`, `INVALIDATE`) | **Refuses**, exit `1`, names `engrava migrate` | **Refuses**, exit `1` |
 | Read | `info`, `verify`, `export`, `snapshot`, `recall` (with `--db` or the default path), a `query` that parses as `FIND`/`COUNT`/`SELECT` | Warns on stderr and runs anyway | **Refuses**, exit `1` |
 
-Under `--config`, `recall` refuses on a schema below head as well as above it,
-because a configured store applies pending core migrations as it opens and a
-read must not. It also applies the pending migrations of the extensions listed
-under [`manifests`](configuration.md#manifests) whatever the core schema's
-version, so a configured `recall` can run those on a database at head.
+Under `--config`, `recall` never applies a migration, so it refuses on a schema
+below head as well as above it. It also refuses a database on which an extension
+listed under [`manifests`](configuration.md#manifests) has migrations still to
+apply, exit `1`, with one ASCII line on stderr and nothing on stdout. The refusal
+path writes no other line itself; what every command writes (a warning from loading
+the configuration, `--verbose` output) still comes first. The line starts `Database <path> has pending extension migrations (<name>, <name>);
+'recall' does not apply them.`, naming the database and the pending migration
+files (sorted), and goes on to say how to apply them.
+
+`engrava --config engrava.yaml recall QUERY --json` refuses with the same plain
+line, not a JSON object. Any character in the path or a name outside printable
+ASCII is written as a Python escape (`\n`, `\xe9`, `\u2028`), so the refusal is
+always one line. The core and extension checks read one snapshot inside one read
+transaction, which is rolled back before the search; the search then uses the same
+connection, so it can see a commit made after the checks. `recall` writes nothing
+on the refusal path. Apply the
+migrations with `ensure_schema()` on a store opened with the same manifests
+(`SqliteEngravaCore.from_config()` does it), or run a configured write command:
+`remember`, `link` or a mutating `query` apply them as they open the store. A
+manifest whose migration files fail the runner's own checks (a missing file, an
+edited applied file, a summary that disagrees with the history) is not a pending
+refusal: it is the unexpected-error failure described under
+[Store resolution](#store-resolution-remember--recall--link), exit `1`. A
+successful configured `recall` may still stage access counts when dreaming tracks
+access.
 
 `remember` and `link` do not migrate the core schema of a database that already
 exists. Below head they refuse, exit `1`, naming `engrava migrate`; above head they refuse
@@ -132,7 +152,8 @@ A destructive command never deletes rows through an engine that does not
 understand the schema it is deleting from: that gap is how a deleted thought
 could come back on an unmigrated database (see
 [Deletion on a database that has not been migrated](known-limitations.md#deletion-on-a-database-that-has-not-been-migrated)).
-Apart from `recall` under `--config`, a read command is allowed to attempt
+Apart from `recall` under `--config` (which refuses a core schema that is not at
+head, and pending extension migrations), a read command is allowed to attempt
 anyway, because refusing an ordinary read over a pending migration would be a worse failure than the one this replaces,
 but it is never silent about the gap. `query` classifies by the **parsed**
 command, not by the fact that you typed `query`: a registered extension
@@ -383,7 +404,7 @@ $ echo $?
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | A database refused for its schema version (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output escaping immediately too. |
+| `1` | A database refused for its schema version, or, for `recall` under `--config`, for extension migrations still to apply (see [Schema-version checks](#schema-version-checks)), or an **unanticipated** failure: anything the command's own validation does not specifically check for (a corrupt database file, a directory given as `--db`, an unreadable or non-UTF-8 `--config`, ...). Every one of these three commands runs its whole body under a single error boundary: a check the command performs itself (below) keeps its own specific code and `error` kind, but *any other* exception is converted here instead of tracebacking. For an unanticipated failure the message names the resolved database's path, right after the command name, followed by the exception's own type and text (e.g. `recall: /data/store.db: unexpected DatabaseError: file is not a database`), actionable, and specific to *this* invocation's database rather than leaving an operator running against several stores to guess which one failed. It is never a stack trace; either half of the exception's own description falls back to a fixed placeholder if it cannot be read safely, and a genuine Ctrl-C or `sys.exit()` raised while that message is being built escapes immediately instead of becoming this exit code at all. The path is only named once the database has actually been resolved: a failure earlier than that, such as a non-UTF-8 `--config`, falls back to the path-free `recall: unexpected ...` form. Rerun with `--verbose` to log the caught exception's stack (to stderr, at `DEBUG`) for a real bug report, deliberately not a full traceback: it lists each frame's filename, line number, and function name, read from the exception's own traceback without calling the exception's formatter (or a cause's, a context's, or an exception group's) a second time. That trade gives up some diagnostic detail (no chained-exception text, no source lines, no local variables) for a Ctrl-C or `sys.exit()` landing while `--verbose` builds that output escaping immediately too. |
 | `2` | A usage or validation error: an unknown edge type, `link` given the same id for `FROM` and `TO`, an empty `TEXT`, a malformed `--meta` / `--filter` token, a `--meta` the store would refuse (`invalid_metadata`), an out-of-range `--top-k` / `--weight`, or a non-empty `--config` that does not exist or fails to parse. The message names the offending value when available, and for an enum, every valid member. |
 | `3` | The resolved database does not exist (`recall` only, `remember` / `link` create it instead). |
 | `4` | `link` named a `FROM` or `TO` thought that does not exist. The message names it, when available. |
@@ -409,8 +430,9 @@ for the full, non-exhaustive list. It also does not cover a genuine Ctrl-C or
 very failure's message, or, under `--verbose`, while it is building that
 message's stack log), which propagates immediately, exactly as it would
 from a command's own body, rather than becoming a JSON object at all. A
-schema-version refusal is not covered either: it is a plain message on stderr
-(see [Schema-version checks](#schema-version-checks)).
+schema-version refusal is not covered either, and neither is the refusal
+`recall` gives under `--config` for pending extension migrations: each is a
+plain message on stderr (see [Schema-version checks](#schema-version-checks)).
 
 ```json
 {"schema": "engrava.cli.error.v1", "error": "invalid_edge_type", "message": "Invalid edge type 'MADE_UP'; valid values: ASSOCIATED, DEPENDS_ON, DERIVED_FROM, MESSAGE_OF, BRIDGE, CONSOLIDATED_FROM, CONTESTED_BY, SUPERSEDES"}
@@ -481,8 +503,8 @@ extra argument, an invalid root `--format`, and a missing value for any
 option that takes one (`--db`, `--config`, `--meta`, `--filter`, `--top-k`,
 `--weight`, `--type`, `--priority`). The rule for a consumer: **if `--json`'s
 own JSON object was never confirmed to have been reached (i.e. you cannot
-rule out a parse-phase rejection or a schema-version refusal), do not assume
-stderr decodes**; attempt `json.loads()` and fall back to treating the raw text
+rule out a parse-phase rejection, a schema-version refusal or a pending-extension-migrations
+refusal), do not assume stderr decodes**; attempt `json.loads()` and fall back to treating the raw text
 as plain text on failure, rather than relying on an enumerated exception list (this one or
 any other) to be complete.
 
@@ -558,6 +580,13 @@ mutation under `--config` runs through the configured store and its provider.
 | `--top-k` | int | `10` | Maximum results to return. |
 | `--filter` | `KEY=VALUE` | none | `KEY` is a metadata filter path (a dotted key such as `a.b` addresses a nested field); equality only; repeatable, different keys AND-combine, a repeated key keeps its last value. |
 | `--json` | flag | off | Emit a JSON object (schema `engrava.cli.recall.v1`) instead of a formatted table. |
+
+Under `--config`, `recall` opens the configured store but never applies a
+migration, core or extension. It refuses a database that is not at the current
+core schema, and one on which a listed extension has migrations still to apply
+(`engrava --config engrava.yaml recall QUERY --json` included): see
+[Schema-version checks](#schema-version-checks) for the refusal and how to
+clear it.
 
 ```bash
 engrava --db my.db recall "concise answers"

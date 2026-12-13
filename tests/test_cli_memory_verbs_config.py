@@ -2,9 +2,12 @@
 
 :mod:`engrava.cli.store_resolution` exists specifically so a ``--config``
 file's ``search`` and ``journal`` sections travel with the database it names
-— ``_opened_full_store`` (see :mod:`engrava.cli.memory_commands`) dispatches
-the ``config`` tier through ``SqliteEngravaCore.from_config()`` rather than a
-bare connection precisely so those sections are not silently dropped. Both
+— ``_opened_full_store`` (see :mod:`engrava.cli.memory_commands`) opens the
+``config`` tier as a configured store rather than a bare connection precisely
+so those sections are not silently dropped: ``remember`` and ``link`` through
+``SqliteEngravaCore.from_config()``, ``recall`` by passing the parsed
+configuration to the shared builder ``SqliteEngravaCore._build_configured_store``
+with ``migrate=False``. Both
 tests here need that positively demonstrated, not merely "a bare and a
 configured call happen to agree" (two routes that both ignore the config
 would agree with each other too):

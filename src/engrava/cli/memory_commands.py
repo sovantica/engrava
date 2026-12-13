@@ -34,6 +34,7 @@ import logging
 import sys
 import uuid
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, NoReturn
 
 import click
@@ -74,15 +75,26 @@ from engrava.cli.store_resolution import ResolvedStore, resolve_store_target
 from engrava.config_validation import ConfigError
 from engrava.infrastructure.sqlite.aiosqlite_connect import connect, read_only_uri
 from engrava.infrastructure.sqlite.core._search_notices import NoticeId, collecting_notices
-from engrava.infrastructure.sqlite.engrava_core import _validate_metadata, _validate_thought_scope
+from engrava.infrastructure.sqlite.engrava_core import (
+    _CLOSE_TIMEOUT_SECONDS,
+    _WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
+    CORE_SCHEMA_HEAD_VERSION,
+    _validate_metadata,
+    _validate_thought_scope,
+)
+from engrava.infrastructure.sqlite.extension_migrations import (
+    ExtensionMigrationRunner,
+    read_transaction,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Iterator, Sequence
     from pathlib import Path
 
     import aiosqlite
 
     from engrava.cli.config import EngravaCLIConfig
+    from engrava.domain.manifest import ExtensionManifest
     from engrava.domain.models.thought import MetadataValue
 
 logger = logging.getLogger(__name__)
@@ -698,6 +710,132 @@ async def _gate_stored_schema(
         _apply_read_schema_gate_for_version(version, command=command)
 
 
+def _ascii_line_text(text: str) -> str:
+    r"""Return *text* with every character outside printable ASCII escaped, as ``ascii()`` does.
+
+    Characters from space to ``~`` are kept as they are; every other one (a
+    newline as ``\n``, ``\xe9``, ``\u2028`` and so on) is written the way
+    :func:`ascii` writes it, without the quotes, so the result is one ASCII line.
+    """
+    return "".join(c if " " <= c <= "~" else ascii(c)[1:-1] for c in text)
+
+
+def _pending_extension_migrations_refusal(
+    db_path: Path, config_path: Path | None, names: Sequence[str], *, command: str
+) -> str:
+    """Build the one-line refusal for a configured read of a database with pending migrations.
+
+    Args:
+        db_path: The database file.
+        config_path: The configuration file the store was resolved from.
+        names: The pending migration file names, in any order; printed sorted.
+        command: The command name, named in the message.
+
+    Returns:
+        One ASCII line; the paths and names are escaped by :func:`_ascii_line_text`.
+
+    """
+    listed = ", ".join(_ascii_line_text(name) for name in sorted(names))
+    return (
+        f"Database {_ascii_line_text(str(db_path))} has pending extension migrations "
+        f"({listed}); '{command}' does not apply them. Apply them with ensure_schema() on a "
+        "store opened with these manifests (from_config() does it), or run a write command "
+        f"such as 'engrava --config {_ascii_line_text(str(config_path))} remember TEXT' first, "
+        f"then run '{command}' again."
+    )
+
+
+async def _refuse_stale_configured_database(
+    db: aiosqlite.Connection,
+    *,
+    manifests: Sequence[ExtensionManifest],
+    resolved: ResolvedStore,
+    command: str,
+) -> None:
+    """Decide, on the connection a configured read will use, whether it may go on.
+
+    Runs inside one deferred read transaction that starts before the stamped
+    ``user_version`` is read and ends only after the extension status check, so
+    both checks read one database state. Writes nothing. The transaction is
+    held by :func:`read_transaction`, which ends it before this call returns or
+    raises, cancellation included, and before a refusal is issued.
+
+    Refuses a schema above or below head exactly as :func:`_gate_stored_schema`
+    does, then a database on which any manifest has migrations still to apply.
+
+    Args:
+        db: The open connection the store is built on.
+        manifests: The manifests the store is wired with, resolved once.
+        resolved: The ``--config`` target.
+        command: The command name, named in the refusals.
+
+    Raises:
+        SystemExit: Exit code ``1``, after one line on stderr, for a refusal.
+        ExtensionMigrationError: Whatever the migration runner raises for the same
+            bookkeeping; the caller reports it as an unexpected error.
+
+    """
+    pending: tuple[str, ...] = ()
+    async with read_transaction(db):
+        version = await _read_schema_version(db)
+        if version == CORE_SCHEMA_HEAD_VERSION:
+            status = await ExtensionMigrationRunner().status(db, manifests)
+            pending = status.pending
+    _apply_destructive_schema_gate_for_version(version, command=command)
+    if pending:
+        click.echo(
+            _pending_extension_migrations_refusal(
+                resolved.db_path, resolved.config_path, pending, command=command
+            ),
+            err=True,
+        )
+        sys.exit(1)
+
+
+async def _open_configured_store_for_read(
+    resolved: ResolvedStore, *, command: str
+) -> SqliteEngravaCore:
+    """Build the store a configured read uses, without migrating anything.
+
+    The configuration is the one already parsed into *resolved* and the database
+    is its path, never the file again; the manifests are resolved once, here, and
+    the store is wired with those same objects. The database is opened read-write
+    but never created, and the schema and extension checks run on that very
+    connection before anything that can write (see
+    :func:`_refuse_stale_configured_database`).
+
+    Args:
+        resolved: The ``--config`` target, with an absolute database path.
+        command: The command name, named in a refusal.
+
+    Returns:
+        The open store.
+
+    """
+    config = resolved.config
+    assert config is not None  # noqa: S101 -- tier invariant, not user input
+    manifests = SqliteEngravaCore._resolve_manifests(config)  # noqa: SLF001 -- one resolution
+
+    async def _preflight(db: aiosqlite.Connection) -> None:
+        await _refuse_stale_configured_database(
+            db, manifests=manifests, resolved=resolved, command=command
+        )
+
+    return await SqliteEngravaCore._build_configured_store(  # noqa: SLF001 -- shared builder
+        config,
+        resolved.db_path,
+        migrate=False,
+        embeddings=config.embeddings,
+        embedding_provider=None,
+        cycle_provider=None,
+        write_lock_acquire_timeout_seconds=_WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
+        close_timeout_seconds=_CLOSE_TIMEOUT_SECONDS,
+        manifests=manifests,
+        must_exist=True,
+        preflight=_preflight,
+    )
+
+
 @asynccontextmanager
 async def _opened_full_store(
     resolved: ResolvedStore,
@@ -709,8 +847,10 @@ async def _opened_full_store(
     """Open the resolved target as a fully configured store.
 
     Dispatches on ``resolved.source``: a ``config`` target is built via
-    :meth:`SqliteEngravaCore.from_config` (embeddings, search weights, and
-    journal settings all apply); ``db_flag`` and ``default`` both open bare,
+    :meth:`SqliteEngravaCore.from_config` when the caller may write
+    (embeddings, search weights, and journal settings all apply) and from the
+    already-parsed configuration, without migrating, when it may not
+    (:func:`_open_configured_store_for_read`); ``db_flag`` and ``default`` both open bare,
     through the same ``_opened_db`` helper ``info`` / ``verify`` / ``query`` /
     ``gc`` already use, since ``resolved.db_path`` is ``cfg.db_path`` by
     construction on those two tiers.
@@ -724,9 +864,12 @@ async def _opened_full_store(
     outright. A schema below head is refused too, naming ``engrava migrate``,
     when the caller may write (``create=True``: ``remember`` / ``link`` do not
     migrate a core schema they were not asked to) or when the target is a
-    ``--config`` store (``from_config`` applies pending core migrations as it
-    opens, which a read must not do; it applies pending extension migrations
-    whatever the core version). A read on the bare tiers warns and runs
+    ``--config`` store (a configured read never migrates, so it cannot run
+    against a schema that is not at head). A configured read also refuses a
+    database on which an extension manifest has migrations still to apply,
+    naming them; ``remember`` and ``link`` apply those as they open. Both
+    checks run on the connection the store is built on, in one read
+    transaction, before anything can write. A read on the bare tiers warns and runs
     against the schema as stored. A path that does not exist yet is not
     checked; with ``create=True`` it is created and brought to head. So is an
     existing file that holds no schema at all (zero bytes, or freshly
@@ -749,6 +892,11 @@ async def _opened_full_store(
     """
     # Decided before anything opens the file: the bare tier's ``_opened_db``
     # creates it, so a later ``exists()`` would always be true.
+    configured_read = resolved.source == "config" and not create
+    if configured_read:
+        # Before any manifest factory runs: a factory may change the working
+        # directory, and a relative database path would then name another file.
+        resolved = replace(resolved, db_path=resolved.db_path.absolute())
     pre_existing = resolved.db_path.exists()
     if pre_existing:
         await _gate_stored_schema(
@@ -763,7 +911,10 @@ async def _opened_full_store(
 
     if resolved.source == "config":
         assert resolved.config_path is not None  # noqa: S101 -- tier invariant, not user input
-        store = await SqliteEngravaCore.from_config(resolved.config_path)
+        if configured_read:
+            store = await _open_configured_store_for_read(resolved, command=command)
+        else:
+            store = await SqliteEngravaCore.from_config(resolved.config_path)
         try:
             yield store
         except BaseException:
@@ -1138,8 +1289,12 @@ def recall(
     newer than this build understands exits 1 with a plain message on stderr
     (and nothing on stdout, under --json too). A schema older than the
     current one is warned about on stderr and read as stored with --db and
-    the default path; with --config it is refused, because a configured
-    store applies pending core migrations as it opens and a read must not.
+    the default path; with --config it is refused, because recall never
+    applies migrations. With --config, a database on which a configured
+    extension has migrations still to apply is refused too: exit 1 with one
+    line on stderr naming them and nothing on stdout (under --json too).
+    Apply them with ensure_schema() on a store opened with those manifests,
+    or run a write command such as remember first.
 
     \f
     ``query`` has no embedding provider of its own: unlike a bare connection,

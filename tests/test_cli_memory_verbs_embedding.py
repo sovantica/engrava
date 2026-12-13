@@ -11,8 +11,11 @@ agree, since two silent lexical-only routes would agree with each other too.
 Uses the real ``sentence-transformer`` provider, with the package's own
 default model (``all-MiniLM-L12-v2``, see
 ``SentenceTransformerProvider``'s default) rather than a mock, because the
-point is that the CLI reaches the *actual* configured provider through
-``from_config()`` — a mock would only prove the CLI can call a mock. CI warms
+point is that the CLI reaches the *actual* configured provider through the
+parsed configuration it hands the shared builder
+(``SqliteEngravaCore._build_configured_store``, with ``migrate=False``; ``remember``
+and ``link`` use ``from_config()``) — a mock would only prove the CLI can call a
+mock. CI warms
 this model into the HuggingFace cache alongside ``all-MiniLM-L6-v2`` before
 this file's job runs (see ``warm-hf-cache`` in ``.github/workflows/ci.yml``).
 Skipped when the package or its cached weights are not available -- e.g. a

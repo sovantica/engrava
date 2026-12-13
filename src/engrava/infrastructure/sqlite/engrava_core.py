@@ -148,6 +148,7 @@ from engrava.infrastructure.exception_text import (
 from engrava.infrastructure.sqlite.aiosqlite_connect import (
     connect,
     read_only_uri,
+    read_write_existing_uri,
     read_write_target,
 )
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
@@ -2493,6 +2494,9 @@ class SqliteEngravaCore:
         write_lock_acquire_timeout_seconds: float,
         close_timeout_seconds: float,
         prepare_vector_index: bool = True,
+        manifests: Sequence[ExtensionManifest] | None = None,
+        must_exist: bool = False,
+        preflight: Callable[[aiosqlite.Connection], Awaitable[None]] | None = None,
     ) -> Self:
         """Open *db_path* and wire every setting *config* carries.
 
@@ -2573,6 +2577,19 @@ class SqliteEngravaCore:
                 and unfilled (see :meth:`_configure_vector_backend_without_index`); the caller
                 prepares it. The provider and configuration checks above are not
                 affected.
+            manifests: The extension manifests to wire. ``None`` resolves them
+                from *config*, as :meth:`from_config` does. A sequence, an empty
+                one included, is used as given and no factory is called again,
+                so a caller that has already resolved them (to check them before
+                opening) builds the store from the very same objects.
+            must_exist: ``True`` opens *db_path* with a read-write URI
+                (``mode=rw``), so a file that is not there is an error and is
+                never created.
+            preflight: An async callable run on the new connection right after
+                its busy timeout is set and before any statement that can write
+                (the WAL switch, the schema, the vector index). Whatever it
+                raises fails the open: the connection, and a provider this open
+                resolved, are closed as for any failed open.
 
         Returns:
             A configured ``SqliteEngravaCore``, with its schema applied
@@ -2604,6 +2621,9 @@ class SqliteEngravaCore:
             # ``mode=ro`` without ``immutable``: a reader still takes SQLite's
             # locks, so a writer that appears later is read consistently.
             db = await connect(read_only_uri(db_path), uri=True)
+        elif must_exist:
+            # ``mode=rw`` opens the file as it is and never creates it.
+            db = await connect(read_write_existing_uri(db_path), uri=True)
         else:
             # An absolute name, so no SQLite build reads a ``file:`` prefix as a URI.
             db = await connect(read_write_target(db_path))
@@ -2625,6 +2645,9 @@ class SqliteEngravaCore:
                 # refuses any statement that would write.
                 await db.execute("PRAGMA query_only=ON")
             db.row_factory = aiosqlite.Row
+
+            if preflight is not None:
+                await preflight(db)
 
             if read_only:
                 await cls._require_head_schema_for_read_only(db)
@@ -2660,7 +2683,7 @@ class SqliteEngravaCore:
             if config.wal_mode and not read_only:
                 await cls._run_setup_statement(db, "PRAGMA journal_mode=WAL", budget)
 
-            manifests = cls._resolve_manifests(config)
+            wired_manifests = cls._resolve_manifests(config) if manifests is None else manifests
 
             # Access tracking feeds the dreaming ``frequency`` signal. It is on
             # only when dreaming is enabled AND its ``access_tracking_enabled``
@@ -2686,7 +2709,7 @@ class SqliteEngravaCore:
                 ttl_check_every_n=0 if read_only else config.ttl.check_every_n_operations,
                 ttl_default_seconds=config.ttl.default_ttl_seconds,
                 metrics_config=config.metrics,
-                manifests=manifests,
+                manifests=wired_manifests,
                 access_tracking_enabled=access_tracking_enabled,
                 hygiene_policy=config.hygiene_policy,
                 derive_gates=config.derive,

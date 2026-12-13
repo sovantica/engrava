@@ -33,6 +33,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     import aiosqlite
@@ -44,6 +45,48 @@ from engrava.infrastructure.exception_text import _exception_text
 from engrava.infrastructure.sqlite.contention import ContentionBudget
 
 _CHECKSUM_ALGORITHM = "sha256"
+
+
+def _stored_text(value: object, storage_class: object, *, extension_name: str, column: str) -> str:
+    """Return a bookkeeping value that must have been stored as TEXT, as ``str``.
+
+    The reader selects ``typeof()`` beside each value. Anything stored in another class
+    (a BLOB holding the right ASCII bytes, say) is corrupt history and is refused, as
+    it was refused when such a value could never equal the text it stood for. TEXT that a
+    ``bytes`` text factory returned as bytes is decoded strictly: invalid UTF-8 is an
+    error, never a replacement character that could match a manifest's name.
+
+    Args:
+        value: The value as the connection returned it.
+        storage_class: ``typeof(value)`` as SQLite reports it.
+        extension_name: The extension whose history is read, for the error.
+        column: The column, for the error.
+
+    Returns:
+        The text.
+
+    Raises:
+        ExtensionMigrationError: If the value is not TEXT, or is not valid UTF-8.
+
+    """
+    if isinstance(storage_class, bytes):
+        storage_class = storage_class.decode("ascii")
+    if storage_class != "text":
+        msg = (
+            f"Corrupt migration bookkeeping: {column} is stored as {storage_class}, not TEXT.  "
+            f"The bookkeeping is corrupt; refusing to proceed."
+        )
+        raise ExtensionMigrationError(extension_name, msg)
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            msg = (
+                f"Corrupt migration bookkeeping: {column} is not valid UTF-8.  Refusing to proceed."
+            )
+            raise ExtensionMigrationError(extension_name, msg) from exc
+    return str(value)
+
 
 # Leading keywords of statements that manage transaction or savepoint state.
 # Extension migrations are pure schema/data changes; the runner owns the
@@ -341,6 +384,40 @@ class _PreparedMigration:
     statements: list[str]
 
 
+@dataclass(frozen=True)
+class _LegacyAdoption:
+    """The history a legacy summary row would be adopted as, read and checksummed.
+
+    Attributes:
+        baseline: One entry per migration the legacy summary records as applied.
+        applied_at: The legacy row's ``applied_at``.
+        extension_version: The legacy row's ``extension_version``, if it has one.
+
+    """
+
+    baseline: list[_AppliedMigration]
+    applied_at: float
+    extension_version: str | None
+
+
+@dataclass(frozen=True)
+class MigrationStatus:
+    """What a set of manifests still has to apply to a database, read without writing.
+
+    Attributes:
+        pending: Basenames of the migration files that ``apply_pending`` would
+            apply, in manifest order and then file order.
+        adoption_pending: Whether a legacy summary row would be adopted as
+            history (its migrations are recorded as applied but no history row
+            exists yet). Adopting writes the history, so a read leaves it to the
+            next write.
+
+    """
+
+    pending: tuple[str, ...]
+    adoption_pending: bool
+
+
 def _read_migration_sql(manifest: ExtensionManifest, path: Path) -> str:
     """Resolve *path* and return its SQL content.
 
@@ -447,6 +524,143 @@ async def _read(
         lambda: db.execute(sql) if params is None else db.execute(sql, params),
         db=db,
     )
+
+
+@dataclass
+class _WorkerOutcome:
+    """Whether one statement succeeded on a connection's worker thread, recorded there."""
+
+    succeeded: bool = False
+
+
+def _settle(finished: asyncio.Future[None]) -> None:
+    """Mark *finished* done, on its loop; nothing else ever completes it."""
+    if not finished.done():
+        finished.set_result(None)
+
+
+async def _run_to_completion(
+    db: aiosqlite.Connection, sql: str
+) -> tuple[bool, asyncio.CancelledError | None]:
+    """Run one statement on *db*'s worker thread and wait until it has run, however cancelled.
+
+    The statement is queued before this coroutine first suspends, so once it is called the
+    statement runs. Whether it succeeded is recorded on the worker thread itself, and its end
+    is announced on a future only this function holds, so neither a cancelled task nor a
+    cancelled statement future (``asyncio.run`` cancels both at shutdown) can lose it.
+
+    Args:
+        db: Open connection.
+        sql: The statement.
+
+    Returns:
+        Whether the statement succeeded, and the last cancellation that reached this task
+        while it waited, or ``None``.
+
+    Raises:
+        sqlite3.Error: The statement's failure, when no cancellation reached the task.
+        ValueError: If *db* is closed; nothing was queued then.
+
+    """
+    loop = asyncio.get_running_loop()
+    finished: asyncio.Future[None] = loop.create_future()
+    outcome = _WorkerOutcome()
+
+    def run_and_record() -> None:
+        try:
+            db._conn.execute(sql)  # noqa: SLF001 -- on the worker thread that owns it
+            outcome.succeeded = True
+        finally:
+            # A loop that is already closed has no one left waiting.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_settle, finished)
+
+    cancellation: asyncio.CancelledError | None = None
+    try:
+        # aiosqlite's private _execute is untyped; it queues the callable on the worker. A
+        # failure it raises comes after the worker settled ``finished``.
+        await db._execute(run_and_record)  # type: ignore[no-untyped-call]  # noqa: SLF001
+    except asyncio.CancelledError as exc:
+        cancellation = exc
+    while not finished.done():
+        try:
+            await asyncio.shield(finished)
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    return outcome.succeeded, cancellation
+
+
+@contextlib.asynccontextmanager
+async def read_transaction(db: aiosqlite.Connection) -> AsyncIterator[None]:
+    """Hold a deferred transaction on *db* for the body, and end it before leaving.
+
+    The one owner of the read transaction the status check and the configured read's
+    preflight open. Whether ``BEGIN`` started a transaction is the outcome recorded on
+    the connection's worker thread, never the state of an asyncio task, so it holds when
+    the task, or the statement's own future, is cancelled while ``BEGIN`` is queued or
+    running, and at event-loop shutdown. A transaction this call started is rolled back
+    on every way out: normal completion, an error in the body, and a cancellation at any
+    point, including during the final ``ROLLBACK``. The rollback is awaited to the end
+    however often the task is cancelled meanwhile, and the cancellation is raised after
+    it, so the next call on *db* always finds no transaction of this one open.
+
+    A ``BEGIN`` that fails (a transaction is already open, or one queued ahead of this
+    ``BEGIN`` started first) started nothing: that transaction is not this call's, and it
+    is never rolled back.
+
+    The waits for ``BEGIN`` and ``ROLLBACK`` are bounded only by the statements
+    themselves: SQLite's busy timeout bounds a wait for a lock, and nothing here adds a
+    deadline of its own.
+
+    Args:
+        db: Open connection, used by nothing else while the call runs.
+
+    Yields:
+        Nothing; the body runs inside the transaction.
+
+    Raises:
+        sqlite3.Error: If ``BEGIN`` fails (nothing is rolled back then), or if the
+            closing ``ROLLBACK`` fails after a body that succeeded.
+        asyncio.CancelledError: A cancellation that reached the call, once the
+            transaction it started is ended.
+
+    """
+    began, cancellation = await _run_to_completion(db, "BEGIN")
+    if cancellation is not None:
+        if began:
+            await _end_read_transaction(db, body_failed=True)
+        raise cancellation
+    try:
+        yield
+    except BaseException:
+        await _end_read_transaction(db, body_failed=True)
+        raise
+    await _end_read_transaction(db, body_failed=False)
+
+
+async def _end_read_transaction(db: aiosqlite.Connection, *, body_failed: bool) -> None:
+    """Roll back the transaction :func:`read_transaction` started, and wait until it is ended.
+
+    Args:
+        db: The connection the transaction is open on.
+        body_failed: Whether the body raised, or the call was cancelled before it ran.
+            A rollback that fails then is not reported, so the error already on its
+            way is the one to see.
+
+    Raises:
+        asyncio.CancelledError: A cancellation that arrived while the rollback ran,
+            once it has run.
+        sqlite3.Error: The rollback's failure after a body that succeeded.
+
+    """
+    cancellation: asyncio.CancelledError | None = None
+    try:
+        _ended, cancellation = await _run_to_completion(db, "ROLLBACK")
+    except sqlite3.Error:
+        if not body_failed:
+            raise
+    if cancellation is not None:
+        raise cancellation
 
 
 class ExtensionMigrationRunner:
@@ -617,6 +831,162 @@ class ExtensionMigrationRunner:
                 partial(self._apply_step_under_lock, db, manifest, sorted_files, total, step),
             )
 
+    async def status(
+        self,
+        db: aiosqlite.Connection,
+        manifests: Sequence[ExtensionManifest],
+    ) -> MigrationStatus:
+        """Report what :meth:`apply_pending` would do for *manifests*, writing nothing.
+
+        Needs exclusive use of *db* for the duration of the call: another task issuing
+        statements on the same connection meanwhile can end or replace its transaction.
+
+        Runs inside the caller's read transaction when *db* has one open, and
+        otherwise inside a deferred read transaction of its own
+        (:func:`read_transaction`), which is ended before the call returns on every
+        way out, a cancellation during ``BEGIN`` or the final ``ROLLBACK`` and
+        event-loop shutdown included. It runs the same reads and validation
+        :meth:`apply_pending` runs before its first write: discovery of the
+        declared files, duplicate filenames, the history and summary cross-check,
+        legacy adoption detection, downgrade and drift detection, and the
+        validation of every pending file (readable, valid UTF-8, terminated
+        statements, no transaction control).
+
+        Manifests that share an extension name are checked in order, each against
+        the state the writer would leave after the earlier ones: the history an
+        earlier manifest would adopt or append is carried in memory into the
+        check of the next, so two manifests that pass alone but conflict together
+        raise the error ``apply_pending`` raises for them, and identical
+        declarations pass.
+
+        These guarantees hold for a connection whose ``text_factory`` is the default
+        ``str`` or ``bytes``. A callable factory that transforms text (normalisation,
+        replacement) is not covered: with one, this check and the writer can disagree,
+        and damaged bookkeeping can pass both.
+
+        Args:
+            db: Open connection.
+            manifests: The manifests in the order the store applies them.
+
+        Returns:
+            The pending migration files and whether a legacy adoption is pending.
+
+        Raises:
+            ExtensionMigrationError: For anything ``apply_pending`` rejects before
+                it writes (a corrupt or inconsistent bookkeeping, a downgrade,
+                drift, an unreadable or unsupported pending file).
+
+        """
+        if db.in_transaction:
+            return await self._status(db, manifests)
+        async with read_transaction(db):
+            return await self._status(db, manifests)
+
+    async def _status(
+        self,
+        db: aiosqlite.Connection,
+        manifests: Sequence[ExtensionManifest],
+    ) -> MigrationStatus:
+        """Run :meth:`status` inside the transaction already open on *db*."""
+        # SQLite resolves the writer's table references without regard to case, so presence
+        # is probed the same way, and by count so that no text decoding is involved.
+        tables = {name for name in sorted(_BOOKKEEPING_TABLES) if await self._has_table(db, name)}
+        # The history each extension name would hold after the manifests checked so far.
+        carried: dict[str, list[_AppliedMigration]] = {}
+        pending: list[str] = []
+        adoption_pending = False
+        for manifest in manifests:
+            if not manifest.schema_migrations:
+                if manifest.name in carried:
+                    recorded = len(carried[manifest.name])
+                else:
+                    recorded = await self._recorded_migration_count(db, manifest.name)
+                if recorded > 0:
+                    raise ExtensionMigrationError(manifest.name, _downgrade_message(recorded, 0))
+                continue
+            sorted_files = sorted(manifest.schema_migrations, key=lambda p: p.name)
+            total = len(sorted_files)
+            self._reject_duplicate_filenames(manifest, sorted_files)
+            if manifest.name in carried:
+                applied = carried[manifest.name]
+                self._check_applied(manifest, sorted_files, total, applied)
+            else:
+                applied, adopted = await self._read_state_without_writing(
+                    db, manifest, sorted_files, total, tables
+                )
+                adoption_pending = adoption_pending or adopted
+            steps = self._prepare_pending(manifest, sorted_files, len(applied))
+            pending.extend(step.basename for step in steps)
+            carried[manifest.name] = [
+                *applied,
+                *(
+                    _AppliedMigration(
+                        index=step.index, migration_file=step.basename, checksum=step.checksum
+                    )
+                    for step in steps
+                ),
+            ]
+        return MigrationStatus(pending=tuple(pending), adoption_pending=adoption_pending)
+
+    @staticmethod
+    async def _has_table(db: aiosqlite.Connection, name: str) -> bool:
+        """Whether a table or view called *name* exists, by SQLite's rule for identifiers.
+
+        The writer reads these relations by name, so a view that stands in for the
+        history table is read as it would be there, and case does not matter.
+        """
+        cursor = await db.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') "
+            "AND name = ? COLLATE NOCASE",
+            (name,),
+        )
+        row = await cursor.fetchone()
+        return bool(row and row[0])
+
+    async def _read_state_without_writing(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        tables: set[str],
+    ) -> tuple[list[_AppliedMigration], bool]:
+        """Read and check what is recorded for *manifest*, as :meth:`_read_state` does.
+
+        The same reads and checks, for a database whose bookkeeping tables may
+        not exist yet and which must not be written: an absent table reads as an
+        empty one, and a legacy summary row is planned as an adoption, never
+        recorded.
+
+        Args:
+            db: Open connection.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            tables: The bookkeeping tables the database holds.
+
+        Returns:
+            The history the writer would hold after its checks, and whether it
+            would have to adopt a legacy summary row to get it.
+
+        Raises:
+            ExtensionMigrationError: On a bookkeeping mismatch, a downgrade or
+                historical drift.
+
+        """
+        applied, plan = await self._decide_state(
+            db,
+            manifest,
+            sorted_files,
+            total,
+            has_history="extension_schema_migrations" in tables,
+            has_summary="extension_schema_versions" in tables,
+        )
+        if plan is not None:
+            applied = plan.baseline
+        self._check_applied(manifest, sorted_files, total, applied)
+        return applied, plan is not None
+
     async def _is_up_to_date(
         self,
         db: aiosqlite.Connection,
@@ -755,16 +1125,60 @@ class ExtensionMigrationRunner:
                 historical drift.
 
         """
-        applied = await self._load_history(db, manifest.name)
-        if applied:
-            await self._verify_summary_matches_history(db, manifest, len(applied))
-        else:
+        applied, plan = await self._decide_state(db, manifest, sorted_files, total)
+        if plan is not None:
             applied = await self._adopt_legacy_history(
-                db, manifest, sorted_files, total, commit=commit_adoption
+                db, manifest, sorted_files, total, commit=commit_adoption, plan=plan
             )
 
         self._check_applied(manifest, sorted_files, total, applied)
         return applied
+
+    async def _decide_state(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        *,
+        has_history: bool = True,
+        has_summary: bool = True,
+    ) -> tuple[list[_AppliedMigration], _LegacyAdoption | None]:
+        """Read what is recorded for *manifest* and decide whether a legacy adoption is due.
+
+        The one decision the writer (:meth:`_read_state`) and the read-only status check
+        share, so the two cannot disagree: the history is loaded, the summary is
+        cross-checked against it, and with no history the legacy summary row is planned
+        as an adoption. Nothing is written.
+
+        Args:
+            db: Open connection.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            has_history: ``False`` when the history table does not exist (a read that
+                must not create it), which reads as an empty history.
+            has_summary: ``False`` when the summary table does not exist, which reads
+                as no summary row.
+
+        Returns:
+            The recorded history, and the adoption to record when there is none.
+
+        Raises:
+            ExtensionMigrationError: On a summary that disagrees with the history or a
+                legacy version that exceeds the declared files.
+
+        """
+        applied = await self._load_history(db, manifest.name) if has_history else []
+        if applied:
+            await self._verify_summary_matches_history(
+                db, manifest, len(applied), has_summary_table=has_summary
+            )
+            return applied, None
+        plan = await self._plan_legacy_adoption(
+            db, manifest, sorted_files, total, has_summary_table=has_summary
+        )
+        return [], plan
 
     async def _apply_step_under_lock(
         self,
@@ -987,14 +1401,16 @@ class ExtensionMigrationRunner:
         count = 0
         cursor = await _read(
             db,
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "('extension_schema_migrations', 'extension_schema_versions')",
+            "SELECT COALESCE(SUM(name = 'extension_schema_migrations' COLLATE NOCASE), 0), "
+            "COALESCE(SUM(name = 'extension_schema_versions' COLLATE NOCASE), 0) "
+            "FROM sqlite_master WHERE type IN ('table', 'view')",
             budget=budget,
             step=step,
         )
-        existing = {str(row[0]) for row in await cursor.fetchall()}
+        flags = await cursor.fetchone()
+        has_history, has_summary = (bool(flags[0]), bool(flags[1])) if flags else (False, False)
 
-        if "extension_schema_migrations" in existing:
+        if has_history:
             cursor = await _read(
                 db,
                 "SELECT COUNT(*) FROM extension_schema_migrations WHERE extension_name = ?",
@@ -1005,7 +1421,7 @@ class ExtensionMigrationRunner:
             row = await cursor.fetchone()
             count = max(count, int(row[0]) if row else 0)
 
-        if "extension_schema_versions" in existing:
+        if has_summary:
             cursor = await _read(
                 db,
                 "SELECT version FROM extension_schema_versions WHERE extension_name = ?",
@@ -1040,7 +1456,8 @@ class ExtensionMigrationRunner:
         """
         cursor = await _read(
             db,
-            "SELECT migration_index, migration_file, checksum "
+            "SELECT migration_index, migration_file, checksum, "
+            "typeof(migration_file), typeof(checksum) "
             "FROM extension_schema_migrations "
             "WHERE extension_name = ? ORDER BY migration_index",
             (extension_name,),
@@ -1049,7 +1466,15 @@ class ExtensionMigrationRunner:
         )
         rows = await cursor.fetchall()
         return [
-            _AppliedMigration(index=int(row[0]), migration_file=str(row[1]), checksum=str(row[2]))
+            _AppliedMigration(
+                index=int(row[0]),
+                migration_file=_stored_text(
+                    row[1], row[3], extension_name=extension_name, column="migration_file"
+                ),
+                checksum=_stored_text(
+                    row[2], row[4], extension_name=extension_name, column="checksum"
+                ),
+            )
             for row in rows
         ]
 
@@ -1061,6 +1486,7 @@ class ExtensionMigrationRunner:
         *,
         budget: ContentionBudget | None = None,
         step: str = "",
+        has_summary_table: bool = True,
     ) -> None:
         """Cross-check the legacy summary version against the history length.
 
@@ -1078,6 +1504,8 @@ class ExtensionMigrationRunner:
             history_length: Number of contiguous rows in the applied history.
             budget: When given, the statement is a budgeted attempt; see :func:`_read`.
             step: Names the work, for the error raised when the budget is spent.
+            has_summary_table: ``False`` when the summary table does not exist (a
+                read that must not create it), which reads as no summary row.
 
         Raises:
             ExtensionMigrationError: If the summary version (``0`` when no summary
@@ -1085,14 +1513,16 @@ class ExtensionMigrationRunner:
                 value is not an integer.
 
         """
-        cursor = await _read(
-            db,
-            "SELECT version FROM extension_schema_versions WHERE extension_name = ?",
-            (manifest.name,),
-            budget=budget,
-            step=step,
-        )
-        row = await cursor.fetchone()
+        row = None
+        if has_summary_table:
+            cursor = await _read(
+                db,
+                "SELECT version FROM extension_schema_versions WHERE extension_name = ?",
+                (manifest.name,),
+                budget=budget,
+                step=step,
+            )
+            row = await cursor.fetchone()
         stored = row[0] if row is not None else 0
         # Fail closed on a non-integer summary. ``extension_schema_versions`` is a
         # non-STRICT ``INTEGER`` column, so a corrupted/tampered bookkeeping row can
@@ -1115,6 +1545,76 @@ class ExtensionMigrationRunner:
             )
             raise ExtensionMigrationError(manifest.name, msg)
 
+    async def _plan_legacy_adoption(
+        self,
+        db: aiosqlite.Connection,
+        manifest: ExtensionManifest,
+        sorted_files: list[Path],
+        total: int,
+        *,
+        has_summary_table: bool = True,
+    ) -> _LegacyAdoption | None:
+        """Read the legacy summary row and the baseline it would be adopted as.
+
+        Everything :meth:`_adopt_legacy_history` decides before it writes: the
+        summary row, the downgrade check and the read and checksum of every
+        baseline file. Nothing is written.
+
+        Args:
+            db: Open connection.
+            manifest: Extension manifest under migration.
+            sorted_files: Migration paths in filename-sort order.
+            total: Number of migration files the manifest declares.
+            has_summary_table: ``False`` when the summary table does not exist
+                (a read that must not create it), which reads as no summary row.
+
+        Returns:
+            The planned adoption, or ``None`` when there is no legacy summary row
+            to adopt.
+
+        Raises:
+            ExtensionMigrationError: If the recorded legacy version exceeds the
+                number of declared migration files (downgrade), or a baseline
+                file cannot be read.
+
+        """
+        if not has_summary_table:
+            return None
+        cursor = await db.execute(
+            "SELECT version, applied_at, extension_version, typeof(extension_version) "
+            "FROM extension_schema_versions WHERE extension_name = ?",
+            (manifest.name,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        legacy_version = int(row[0])
+        if legacy_version <= 0:
+            return None
+        if legacy_version > total:
+            raise ExtensionMigrationError(manifest.name, _downgrade_message(legacy_version, total))
+
+        legacy_applied_at = float(row[1])
+        legacy_extension_version = (
+            None
+            if row[2] is None
+            else _stored_text(
+                row[2], row[3], extension_name=manifest.name, column="extension_version"
+            )
+        )
+
+        # Read + checksum every baseline file first; a read failure raises before
+        # any write, keeping the backfill atomic.
+        baseline = [
+            _AppliedMigration(
+                index=index,
+                migration_file=sorted_files[index - 1].name,
+                checksum=_checksum(_read_migration_sql(manifest, sorted_files[index - 1])),
+            )
+            for index in range(1, legacy_version + 1)
+        ]
+        return _LegacyAdoption(baseline, legacy_applied_at, legacy_extension_version)
+
     async def _adopt_legacy_history(
         self,
         db: aiosqlite.Connection,
@@ -1123,6 +1623,7 @@ class ExtensionMigrationRunner:
         total: int,
         *,
         commit: bool = True,
+        plan: _LegacyAdoption | None = None,
     ) -> list[_AppliedMigration]:
         """Backfill history from a pre-checksum ``extension_schema_versions`` row.
 
@@ -1146,6 +1647,8 @@ class ExtensionMigrationRunner:
             total: Number of migration files the manifest declares.
             commit: Whether the adoption commits on its own. ``False`` when the
                 caller holds a write transaction of its own, which then ends it.
+            plan: The adoption :meth:`_decide_state` already planned, if any; ``None``
+                plans it here.
 
         Returns:
             The adopted baseline as history entries, or an empty list when there
@@ -1161,33 +1664,13 @@ class ExtensionMigrationRunner:
                 unwrapped so the caller's own cancellation handling still runs.
 
         """
-        cursor = await db.execute(
-            "SELECT version, applied_at, extension_version "
-            "FROM extension_schema_versions WHERE extension_name = ?",
-            (manifest.name,),
-        )
-        row = await cursor.fetchone()
-        if row is None:
+        if plan is None:
+            plan = await self._plan_legacy_adoption(db, manifest, sorted_files, total)
+        if plan is None:
             return []
-        legacy_version = int(row[0])
-        if legacy_version <= 0:
-            return []
-        if legacy_version > total:
-            raise ExtensionMigrationError(manifest.name, _downgrade_message(legacy_version, total))
-
-        legacy_applied_at = float(row[1])
-        legacy_extension_version = None if row[2] is None else str(row[2])
-
-        # Read + checksum every baseline file first; a read failure raises before
-        # any write, keeping the backfill atomic.
-        baseline = [
-            _AppliedMigration(
-                index=index,
-                migration_file=sorted_files[index - 1].name,
-                checksum=_checksum(_read_migration_sql(manifest, sorted_files[index - 1])),
-            )
-            for index in range(1, legacy_version + 1)
-        ]
+        baseline = plan.baseline
+        legacy_applied_at = plan.applied_at
+        legacy_extension_version = plan.extension_version
 
         savepoint = self._savepoint_name(manifest.name, "adopt")
         try:
