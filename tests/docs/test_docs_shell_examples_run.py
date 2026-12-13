@@ -17,9 +17,11 @@ The run is hermetic and bounded:
   sandbox;
 * a documented absolute path must start with a mapped prefix (``/data/``), which is
   rewritten into the sandbox; every other path must stay inside it;
-* only the commands ``engrava``, ``echo``, ``export``, ``cd``, ``printf``, ``test``,
-  ``true`` and ``false`` may start a segment of a line, only the documented assignments are
-  allowed, and a nested command is refused;
+* only the commands ``engrava``, ``echo``, ``export``, ``uvx``, ``cd``, ``printf``, ``test``,
+  ``true`` and ``false`` may start a segment of a line, ``uvx`` only as the exact
+  ``uvx --from engrava engrava ARGS`` (the sandbox's ``uvx`` runs its own ``engrava`` with
+  ``ARGS`` and refuses everything else), only the documented assignments are allowed, and a
+  nested command is refused;
 * the process group of a block is killed when it outlives its timeout.
 
 Every line succeeds unless a registry row (:class:`Row`) says it fails, with its exit code
@@ -63,6 +65,7 @@ from tests.docs._docs_blocks import (
 )
 from tests.docs._docs_checks import (
     METRICS_SCHEMA_VERSION,
+    PAGE_ID,
     BlockSpec,
     Effect,
     Reason,
@@ -83,6 +86,8 @@ from tests.docs._docs_lines import (
     BlockTimeoutError,
     _map_prefixes,
     _rendered_words,
+    engrava_arguments,
+    line_invokes_engrava,
     prepare_lines,
     run_lines,
 )
@@ -123,6 +128,7 @@ from tests.docs._network_guard import (
     install_audit,
 )
 from tests.docs.conftest import TemplateBuild
+from tests.docs.test_docs_shell_examples import _synthetic_block, block_has_invocation
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -137,43 +143,44 @@ pytestmark = [
     ),
 ]
 
+#: The README's two commands, by the anchors that find their blocks and the line the first runs.
+README = "README.md"
+README_REMEMBER_ANCHOR = "--db demo.db remember"
+README_RECALL_ANCHOR = "--db demo.db recall"
+README_REMEMBERED_TEXT = "The user prefers tabs over spaces and a dark theme"
+README_REMEMBER_LINE = (
+    f'uvx --from engrava engrava --db demo.db remember "{README_REMEMBERED_TEXT}"'
+)
+
 #: Blocks and lines at the tip; a change fails the count test, naming both numbers.
-EXPECTED_BLOCKS = 35
-EXPECTED_LINES = 85
+EXPECTED_BLOCKS = 36
+EXPECTED_LINES = 80
+EXPECTED_INVOCATION_LINES = 75
 
 # The registry. A block with no row runs from the template and must succeed on every line.
 SPECS: tuple[BlockSpec, ...] = (
+    # The README's two commands, as a reader types them: `demo.db` is not a template
+    # database, so the first starts from an empty directory and the second from its end state.
     BlockSpec(
-        "README.md",
-        "engrava --db mydata.db info",
-        "c1fb44707af25f97",
+        README,
+        README_REMEMBER_ANCHOR,
+        "2d93de481d23ea6c",
+        start="empty",
         effects=(
             Effect(
-                "engrava --db mydata.db info          # Database stats",
-                "info",
-                ("mydata.db",),
-            ),
-            Effect(
-                "engrava --db mydata.db snapshot -o backup.jsonl",
-                "snapshot",
-                ("mydata.db",),
-                ("backup.jsonl",),
-            ),
-            Effect(
-                (
-                    "engrava --db mydata.db gc            # Collect ARCHIVED thoughts + "
-                    "their edges/embeddings/actions"
-                ),
-                "gc",
-                ("mydata.db",),
-            ),
-            Effect(
-                "engrava --db mydata.db export -o portable.json",
-                "export",
-                ("mydata.db",),
-                ("portable.json",),
+                README_REMEMBER_LINE,
+                "bound-thought",
+                ("demo.db",),
+                arg=(PAGE_ID, README_REMEMBERED_TEXT),
             ),
         ),
+    ),
+    BlockSpec(
+        README,
+        README_RECALL_ANCHOR,
+        "daed2594de8d26a2",
+        start="chain",
+        chain_from=(README, README_REMEMBER_ANCHOR),
     ),
     BlockSpec(
         "docs/backup-and-recovery.md",
@@ -874,19 +881,29 @@ def test_every_registered_line_exists_exactly_once() -> None:
 
 
 def test_the_run_covers_the_blocks_and_lines_the_tip_has() -> None:
-    """35 blocks and 85 command lines, 80 of them invoking ``engrava``."""
+    """36 blocks and 80 command lines, 75 of them invoking ``engrava``.
+
+    Each count is the previous one with the old README's rows taken out and the new README's
+    added: 35 - 1 + 2 blocks, 85 - 7 + 2 lines, 80 - 7 + 2 invocation lines. A line is an
+    invocation when a segment of it runs engrava by the rule the grammar uses (the line
+    ``export ENGRAVA_DB=/data/engrava.db`` names engrava and does not run it).
+    """
     lines = [line for block in BLOCKS for line in line_texts(block)]
     assert len(BLOCKS) == EXPECTED_BLOCKS, f"{len(BLOCKS)} blocks, expected {EXPECTED_BLOCKS}"
     assert len(lines) == EXPECTED_LINES, f"{len(lines)} lines, expected {EXPECTED_LINES}"
-    assert sum("engrava" in line for line in lines) >= 80
+    invocations = sum(line_invokes_engrava(line) for line in lines)
+    assert invocations == EXPECTED_INVOCATION_LINES, (
+        f"{invocations} invocation lines, expected {EXPECTED_INVOCATION_LINES}"
+    )
 
 
 def test_every_documented_line_passes_the_grammar(tmp_path: Path) -> None:
-    """Each of the 85 documented lines is accepted by the narrow grammar, with no extra word.
+    """Each of the 80 documented lines is accepted by the narrow grammar, with no extra word.
 
     The grammar is the one in the module docstring of ``_docs_lines``, derived from these
-    lines; the default allowance is the three words the pages use (``engrava``, ``echo`` and
-    ``export``), so a documented line that needed more would be refused here.
+    lines; the default allowance is the four words the pages use (``engrava``, ``echo``,
+    ``export`` and ``uvx``, the last only as ``uvx --from engrava engrava``), so a documented
+    line that needed more would be refused here.
     """
     sandbox = make_sandbox(tmp_path / "sandbox")
     accepted = 0
@@ -1682,6 +1699,204 @@ def test_a_line_that_starts_another_program_fails_before_it_runs(
     assert not (sandbox.support / "block.sh").exists()
 
 
+@pytest.mark.parametrize(
+    ("line", "fragment"),
+    [
+        pytest.param(
+            "uvx --from engrava other-exe --db x.db info",
+            "the command word 'uvx' is not one a documented line may run",
+            id="other-executable",
+        ),
+        pytest.param(
+            "uvx --from other engrava --db x.db info",
+            "the command word 'uvx' is not one a documented line may run",
+            id="other-package",
+        ),
+        pytest.param(
+            "uvx engrava --db x.db info",
+            "the command word 'uvx' is not one a documented line may run",
+            id="no-from",
+        ),
+        pytest.param(
+            "uvx engrava-mcp",
+            "the command word 'uvx' is not one a documented line may run",
+            id="the-mcp-server",
+        ),
+        pytest.param(
+            "ENGRAVA_DISABLE_EXTENSIONS=1 uvx --from other engrava --db x.db info",
+            "the command word 'uvx' is not one a documented line may run",
+            id="assignment-then-other-package",
+        ),
+        pytest.param(
+            "echo x | uvx --from other engrava --db x.db remember -",
+            "a pipeline is only",
+            id="pipeline-other-package",
+        ),
+        pytest.param(
+            "uvx --from engrava engrava --db ../x.db info",
+            "outside the sandbox",
+            id="path-outside-the-sandbox",
+        ),
+    ],
+)
+def test_a_uvx_line_other_than_the_launcher_form_fails_before_anything_runs(
+    tmp_path: Path, line: str, fragment: str
+) -> None:
+    """Control: only ``uvx --from engrava engrava ARGS`` runs; the rest fails before ``block.sh``.
+
+    The refusal is the grammar's, with the wording a refused command word already has; the
+    arguments of the accepted form are checked as for a line that starts with ``engrava``.
+    """
+    sandbox = synthetic_sandbox(tmp_path / "sandbox")
+    refusal = _refusal(sandbox, [line])
+    assert refusal is not None, "the line was not refused"
+    assert fragment in str(refusal)
+    assert not (sandbox.support / "block.sh").exists()
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        pytest.param(("engrava", "info"), ["info"], id="bare-tuple"),
+        pytest.param(["engrava", "info"], ["info"], id="bare-list"),
+        pytest.param(("engrava",), [], id="bare-alone"),
+        pytest.param(
+            ("uvx", "--from", "engrava", "engrava", "info"), ["info"], id="launcher-tuple"
+        ),
+        pytest.param(("uvx", "--from", "other", "engrava", "info"), None, id="other-package"),
+        pytest.param((), None, id="empty"),
+    ],
+)
+def test_engrava_arguments_reads_a_sequence_of_either_kind(
+    words: tuple[str, ...] | list[str], expected: list[str] | None
+) -> None:
+    """Control: the words after the command are found for a tuple as for a list."""
+    assert engrava_arguments(words) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(
+            "uvx --from engrava\u00a0engrava --db x.db info", id="between-the-engrava-words"
+        ),
+        pytest.param("\u00a0engrava --db x.db info", id="before-the-command-word"),
+    ],
+)
+def test_a_no_break_space_is_part_of_a_word_as_bash_reads_it(tmp_path: Path, line: str) -> None:
+    """Control: Bash splits words on spaces and tabs only, so these lines are not engrava's.
+
+    Bash passes ``engrava\u00a0engrava`` to ``--from`` as one word and looks for a command
+    named ``\u00a0engrava``. The static checker does not read either line as an invocation,
+    and the grammar refuses it before ``block.sh`` is written.
+    """
+    block = _synthetic_block(line)
+    assert not block_has_invocation(block)
+    sandbox = synthetic_sandbox(tmp_path / "sandbox")
+    with pytest.raises(BlockRejectedError, match="is not one a documented line may run"):
+        prepare_lines([line], sandbox, label="synthetic.md:1")
+    assert not (sandbox.support / "block.sh").exists()
+
+
+@pytest.mark.parametrize("dollar", [pytest.param("$", id="alone"), pytest.param("$\t", id="tab")])
+def test_a_dollar_line_in_an_ordinary_block_reaches_the_grammar_and_is_refused(
+    tmp_path: Path, dollar: str
+) -> None:
+    """Control: an ordinary block has no prompt, so a ``$`` line is a command, not dropped.
+
+    Bash runs it and fails (``$: command not found``); the grammar refuses it before
+    ``block.sh`` is written.
+    """
+    block = _synthetic_block(f"engrava --db x.db info\n{dollar}")
+    texts = line_texts(block)
+    assert texts == ["engrava --db x.db info", dollar]
+    sandbox = synthetic_sandbox(tmp_path / "sandbox")
+    with pytest.raises(BlockRejectedError, match="the command word '\\$' is not one"):
+        prepare_lines(texts, sandbox, label="synthetic.md:1")
+    assert not (sandbox.support / "block.sh").exists()
+
+
+def test_an_empty_prompt_in_a_transcript_is_refused() -> None:
+    """Control: ``$ `` with no command in a transcript is refused, not read as nothing typed."""
+    block = _synthetic_block("$ engrava --db x.db info\nok\n$ ")
+    with pytest.raises(AssertionError, match="a prompt with no command"):
+        line_texts(block)
+
+
+def test_a_line_that_names_a_uvx_package_in_the_default_allowance_is_refused(
+    tmp_path: Path,
+) -> None:
+    """Control: ``uvx engrava --db x.db info`` is refused by the default allowance."""
+    sandbox = synthetic_sandbox(tmp_path / "sandbox")
+    with pytest.raises(BlockRejectedError, match="the command word 'uvx' is not one"):
+        prepare_lines(["uvx engrava --db x.db info"], sandbox, label="synthetic.md:1")
+    assert not (sandbox.support / "block.sh").exists()
+    prepare_lines(["uvx --from engrava engrava --db x.db info"], sandbox, label="synthetic.md:1")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(
+            'echo "piped content" | uvx --from engrava engrava --db my.db remember -',
+            id="pipeline-consumer",
+        ),
+        pytest.param(
+            "ENGRAVA_DISABLE_EXTENSIONS=1 uvx --from engrava engrava --db memory.db info",
+            id="leading-assignment",
+        ),
+    ],
+)
+def test_the_launcher_form_is_accepted_where_the_grammar_accepts_engrava(
+    docs_template: Path, tmp_path: Path, line: str
+) -> None:
+    """Control: wrapped versions of ``docs/cli.md``'s pipeline and assignment lines run.
+
+    They are the lines of ``docs/cli.md`` that pipe into ``engrava`` and that put an
+    assignment before it, written with the README's launcher. Both pass the grammar and
+    succeed.
+    """
+    sandbox = synthetic_sandbox(tmp_path / "sandbox", template=docs_template)
+    run = run_synthetic(sandbox, [line])
+    assert [result.exit_code for result in run.lines] == [0], run.raw
+
+
+def test_the_uvx_launcher_runs_only_the_exact_form(docs_template: Path, tmp_path: Path) -> None:
+    """Control: ``bin/uvx --from other engrava info`` exits non-zero and runs nothing.
+
+    The accepted form runs the sandbox's own ``engrava`` launcher by its quoted absolute path
+    (no ``PATH`` lookup); every other first-three-arguments form prints a refusal to stderr.
+    """
+    sandbox = synthetic_sandbox(tmp_path / "sandbox", template=docs_template)
+    launcher = sandbox.bin_dir / "uvx"
+    text = launcher.read_text(encoding="utf-8")
+    assert f"exec {shlex.quote(str(sandbox.bin_dir / 'engrava'))} " in text
+    assert "exec engrava" not in text
+    environment = build_environment(sandbox)
+    for arguments in (
+        ["--from", "other", "engrava", "--db", "x.db", "info"],
+        ["--from", "engrava", "other-exe", "--db", "x.db", "info"],
+        ["engrava", "--db", "x.db", "info"],
+        ["--from", "engrava"],
+        [],
+    ):
+        result = run_process(
+            [str(launcher), *arguments], cwd=sandbox.path, env=environment, merge_stderr=False
+        )
+        assert result.returncode != 0, arguments
+        assert "refused" in result.stderr, (arguments, result.stderr)
+        assert result.output == "", (arguments, result.output)
+        assert not (sandbox.path / "x.db").exists(), arguments
+    accepted = run_process(
+        [str(launcher), "--from", "engrava", "engrava", "--db", "engrava.db", "info"],
+        cwd=sandbox.path,
+        env=environment,
+        merge_stderr=False,
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    assert "Database:" in accepted.output
+
+
 def test_the_environment_is_built_and_not_inherited(
     docs_template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1734,11 +1949,12 @@ def test_a_process_group_that_outlives_the_timeout_is_killed(tmp_path: Path) -> 
 
 
 def test_the_launchers_run_the_tree_under_test(docs_template: Path, tmp_path: Path) -> None:
-    """Control: the ``python`` and ``engrava`` launchers both import the tree under test.
+    """Control: the ``python``, ``engrava`` and ``uvx`` launchers all run the tree under test.
 
     The ``python`` launcher prints where ``engrava`` is imported from. The ``engrava``
-    launcher is made to fail on a file that is not a database, with ``--verbose``, so the
-    stack it prints names the source files it runs, under the imported package's directory.
+    launcher, and ``uvx --from engrava engrava`` through the ``uvx`` launcher, are made to fail
+    on a file that is not a database, with ``--verbose``, so the stack they print names the
+    source files they run, under the imported package's directory.
     """
     sandbox = synthetic_sandbox(tmp_path / "sandbox", template=docs_template)
     run = run_synthetic(
@@ -1746,12 +1962,16 @@ def test_the_launchers_run_the_tree_under_test(docs_template: Path, tmp_path: Pa
         [
             'python -c "import engrava; print(engrava.__file__)"',
             "engrava --verbose --db corrupt.sqlite info",
+            "uvx --from engrava engrava --verbose --db corrupt.sqlite info",
         ],
     )
     assert run.lines[0].output.strip() == str(Path(engrava.__file__).resolve())
     assert run.lines[0].output.startswith(str(PACKAGE_PARENT))
     assert run.lines[1].exit_code != 0, run.raw
     assert f"{PACKAGE_PARENT}/engrava/cli/main.py" in run.lines[1].output, run.raw
+    # The README's launcher form runs the same checkout, not an installed package.
+    assert run.lines[2].exit_code != 0, run.raw
+    assert f"{PACKAGE_PARENT}/engrava/cli/main.py" in run.lines[2].output, run.raw
 
 
 # ---------------------------------------------------------------------------

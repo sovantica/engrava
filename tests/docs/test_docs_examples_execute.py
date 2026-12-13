@@ -108,9 +108,10 @@ import ast
 import asyncio
 import inspect
 import os
+import re
 import subprocess
 import sys
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast, overload
 
 import aiosqlite
 import pytest
@@ -124,9 +125,12 @@ from engrava import (
     ThoughtRecord,
     ThoughtType,
 )
+from tests.docs._docs_blocks import following_output_block
+from tests.docs._docs_pages import copy_pages, docs_root, edit_page
 from tests.docs._md_blocks import (
     REPO_ROOT,
     CodeBlock,
+    extract_all_fenced_blocks,
     extract_fenced_blocks,
     extract_python_blocks,
     lines_outside_fences,
@@ -134,7 +138,7 @@ from tests.docs._md_blocks import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
     from pathlib import Path
 
     # A registered post-execution call for one FIXTURE_EXECUTED_BLOCKS entry: given
@@ -343,6 +347,13 @@ def _unique_block_index(blocks: list[CodeBlock], rel_path: str, anchor: str, rol
     return matches[0]
 
 
+def _fresh_directory(parent: Path) -> Path:
+    """Create and return a new, empty directory under ``parent`` to use as a working directory."""
+    directory = parent / "cwd"
+    directory.mkdir()
+    return directory
+
+
 def _resolve_page_script(rel_path: str, first_anchor: str, last_anchor: str) -> str:
     """Concatenate the inclusive, contiguous block range bounded by the anchors."""
     path = REPO_ROOT / rel_path
@@ -358,14 +369,30 @@ def _resolve_page_script(rel_path: str, first_anchor: str, last_anchor: str) -> 
     return "\n\n".join(b.body for b in blocks[start : end + 1])
 
 
-def _run_script(body: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+@overload
+def _run_script(
+    body: str, tmp_path: Path, *, cwd: Path | None = None, raw: Literal[False] = False
+) -> subprocess.CompletedProcess[str]: ...
+@overload
+def _run_script(
+    body: str, tmp_path: Path, *, cwd: Path | None = None, raw: Literal[True]
+) -> subprocess.CompletedProcess[bytes]: ...
+def _run_script(
+    body: str, tmp_path: Path, *, cwd: Path | None = None, raw: bool = False
+) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
+    """Run a snippet as a script; with ``raw``, its output is bytes, exactly as it was written.
+
+    Text mode reads ``\r`` and ``\r\n`` as ``\n``, so a check of exact line endings needs
+    ``raw``.
+    """
     script = tmp_path / "doc_snippet.py"
     script.write_text(body, encoding="utf-8")
     return subprocess.run(  # noqa: S603 — trusted, repo-authored doc snippet
         [sys.executable, str(script)],
         check=False,
         capture_output=True,
-        text=True,
+        text=not raw,
+        cwd=cwd,
         timeout=_RUN_TIMEOUT_S,
         # The snippets read nothing from stdin; closing it removes a stdin-
         # inheritance wedge when the parent runs under pytest's output capture.
@@ -382,7 +409,10 @@ def _run_script(body: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
 def test_self_contained_doc_block_runs(rel_path: str, anchor: str, tmp_path: Path) -> None:
     """A complete, runnable documentation snippet exits 0 against installed engrava."""
     body = _resolve_block_body(rel_path, anchor)
-    result = _run_script(body, tmp_path)
+    # The README's example writes a relative ``agent.db``: run it where nothing else is, so the
+    # file does not land in the checkout and does not accumulate across runs.
+    cwd = _fresh_directory(tmp_path) if rel_path == "README.md" else None
+    result = _run_script(body, tmp_path, cwd=cwd)
     assert result.returncode == 0, (
         f"Documentation snippet from {rel_path} exited {result.returncode}.\n"
         f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
@@ -1012,3 +1042,621 @@ async def test_fixture_executed_doc_block_runs(
     """
     body = _resolve_fixture_block_body(rel_path, anchor, invoke)
     await _run_fixture_block(body, invoke)
+
+
+# ---------------------------------------------------------------------------
+# The README's Python example prints the line the page shows
+# ---------------------------------------------------------------------------
+
+_README = "README.md"
+_README_EXAMPLE_ANCHOR = "async def main() -> None:"
+_README_INSTALL_ANCHOR = "pip install engrava"
+
+#: Each setup fence of the README, by an anchor, and the heading it must sit under. The nearest
+#: heading above a fence names the section a reader is in when they reach it.
+_README_SETUP_FENCES: tuple[tuple[str, tuple[int, str]], ...] = (
+    ("claude mcp add", (2, "Use it from your coding agent")),
+    (_README_INSTALL_ANCHOR, (2, "Use it from Python")),
+)
+
+
+def _readme_fence(fences: list[tuple[str, CodeBlock]], language: str, anchor: str) -> CodeBlock:
+    """Return the one fence of that language whose body holds ``anchor``."""
+    matches = [block for info, block in fences if info == language and anchor in block.body]
+    assert len(matches) == 1, (
+        f"README example: {len(matches)} {language!r} fences hold {anchor!r}, expected one"
+    )
+    return matches[0]
+
+
+#: Raw HTML anywhere in a line: ``<`` then a letter, ``/``, ``!`` or ``?`` (a tag, a comment,
+#: CDATA, a declaration or a processing instruction, finished or not), or the end of a comment,
+#: of CDATA or of a processing instruction.
+_RAW_HTML_RE = re.compile(r"<[A-Za-z/!?]|-->|\]\]>|\?>")
+#: A block quote mark or a list marker, at the start of what is left of a line.
+_CONTAINER_MARK_RE = re.compile(r">|(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
+#: The marks that may open an ATX heading: one to six ``#``, then a space, a tab or the end.
+_ATX_MARKS_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
+#: A run of only ``=`` or only ``-``: a setext underline when it follows a line of text.
+_UNDERLINE_RE = re.compile(r"(?:=+|-+)[ \t]*$")
+#: An ATX heading the check reads: at the first column, the marks, then its text.
+_ATX_HEADING_RE = re.compile(r"(?P<marks>#{1,6})(?:[ \t]+(?P<text>.*))?$")
+_CLOSING_HASHES_RE = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
+#: A run of the only characters Markdown trims and collapses in a heading's text.
+_SPACES_AND_TABS_RE = re.compile(r"[ \t]+")
+#: The end of a line that may be a hard line break: two spaces or a backslash (Markdown's two
+#: forms), or a tab, then any spaces and tabs.
+_HARD_BREAK_RE = re.compile(r"(?:  |\t|\\)[ \t]*$")
+
+
+def _remainders(line: str) -> Iterator[str]:
+    """Yield what is left of a line as each leading indentation, ``>`` and list marker goes."""
+    rest = line.lstrip(" \t")
+    yield rest
+    while (mark := _CONTAINER_MARK_RE.match(rest)) is not None:
+        rest = rest[mark.end() :].lstrip(" \t")
+        yield rest
+
+
+def _looks_like_heading(line: str, *, after_text: bool) -> bool:
+    """Whether a line may render as a heading, or as a heading's underline, in some container.
+
+    Any indentation and any mix of ``>`` marks and list markers before the heading marks
+    count, so a line in a block quote, a list item or even an indented code block looks like
+    a heading here. An underline looks like one only after a line of text.
+    """
+    return any(
+        _ATX_MARKS_RE.match(rest) is not None
+        or (after_text and _UNDERLINE_RE.match(rest) is not None)
+        for rest in _remainders(line)
+    )
+
+
+def _is_plain_text(line: str) -> bool:
+    """Whether a line can only be paragraph text at the top level of the page.
+
+    It starts at the first column with neither a ``>`` mark, a list marker nor heading marks,
+    holds no table pipe, and is not an underline.
+    """
+    return (
+        bool(line)
+        and line[0] not in " \t"
+        and "|" not in line
+        and _CONTAINER_MARK_RE.match(line) is None
+        and not _looks_like_heading(line, after_text=True)
+    )
+
+
+def _is_blank(line: str) -> bool:
+    """Whether Markdown counts a line as blank: spaces and tabs only (a no-break space is text)."""
+    return not line.strip(" \t")
+
+
+def _read_heading(lines: list[str], index: int) -> tuple[int, str] | None:
+    """Return the level and text of the heading at ``index``, if the check reads it.
+
+    It reads a heading that starts at the first column, after a blank line, outside any block
+    quote or list: an ATX line, or a paragraph of plain text lines with an underline of ``=``
+    (level 1) or ``-`` (level 2) at the first column. The paragraph's lines are joined, and
+    none but the last may end in what may be a hard line break (see ``_HARD_BREAK_RE``).
+    Runs of spaces and tabs in the text become one space and none is kept at either end; any
+    other character, other whitespace and control characters included, is kept as it is.
+    """
+    line = lines[index]
+    atx = _ATX_HEADING_RE.fullmatch(line)
+    if atx is not None:
+        start = index
+        level = len(atx.group("marks"))
+        text = _CLOSING_HASHES_RE.sub("", atx.group("text") or "")
+    elif _UNDERLINE_RE.fullmatch(line):
+        start = index
+        while start > 0 and not _is_blank(lines[start - 1]):
+            start -= 1
+        paragraph = lines[start:index]
+        if not paragraph or not all(_is_plain_text(entry) for entry in paragraph):
+            return None
+        if any(_HARD_BREAK_RE.search(entry) for entry in paragraph[:-1]):
+            return None
+        level = 1 if line.startswith("=") else 2
+        text = " ".join(paragraph)
+    else:
+        return None
+    if start > 0 and not _is_blank(lines[start - 1]):
+        return None
+    return level, _SPACES_AND_TABS_RE.sub(" ", text).strip(" ")
+
+
+def _heading_above(root: Path, fence: CodeBlock) -> tuple[int, str]:
+    """Return the level and text of the heading a fence sits under, read conservatively.
+
+    The page's source lines are read as they are, fences included; the fences only decide
+    which lines may be a heading (none inside a fence is). The line nearest the fence that
+    looks like a heading must be a heading this check can read exactly, and that heading is
+    returned. The check does not interpret HTML, so a page with raw HTML anywhere above the
+    fence fails it. The rule:
+
+    * a line looks like a heading when, behind any indentation and any mix of ``>`` marks and
+      list markers, it starts with one to six ``#`` and a space, a tab or the end; or when,
+      behind the same, it is a run of only ``=`` or only ``-`` and the line above it has text
+      (a line is blank only when it holds nothing but spaces and tabs; a fence line is text);
+    * the check reads only a heading at the first column, after a blank line and outside any
+      block quote or list: an ATX line, or plain paragraph lines over an underline at the
+      first column (their text joined, so no line but the last may end in two spaces, a tab
+      or a backslash: a hard line break). The text has its inner spacing collapsed to one space.
+      A heading directly below a closing fence is not after a blank line;
+    * no line from the first line of the page down to the fence, fenced lines included, may
+      hold raw HTML: ``<`` followed by a letter, ``/``, ``!`` or ``?``, or the end of a
+      comment, CDATA or a processing instruction (``-->``, ``]]>``, ``?>``), inline code spans
+      included, since HTML anywhere above (an unfinished tag, a declaration, a processing
+      instruction) can hide the heading or add another.
+
+    Anything else fails the check, even where Markdown would show the right section (an
+    indented code block that only looks like a heading, an autolink, a comment): such a false
+    failure is visible and the page can be fixed, while a misread could let the fence pass in
+    the wrong section.
+
+    Raises:
+        AssertionError: When nothing above the fence looks like a heading, the nearest line
+            that does is not a heading the check can read, or a line above the fence holds raw
+            HTML.
+
+    """
+    page = markdown_lines((root / _README).read_text(encoding="utf-8"))
+    lines = page[: fence.start_line - 1]
+    # A line the mask changed is a fence line or a fence's body: it cannot be a heading.
+    masked = lines_outside_fences(page, _README)[: fence.start_line - 1]
+    nearest = None
+    for index, line in enumerate(lines):
+        if masked[index] != line:
+            continue
+        after_text = index > 0 and not _is_blank(lines[index - 1])
+        if not _is_blank(line) and _looks_like_heading(line, after_text=after_text):
+            nearest = index
+    assert nearest is not None, f"README example: no heading above the fence at {fence.location}"
+    heading = _read_heading(lines, nearest)
+    assert heading is not None, (
+        f"README example: the fence at {fence.location} sits under line {nearest + 1}, "
+        f"{lines[nearest]!r}, which may render as a heading this check does not read"
+    )
+    for number, line in enumerate(lines, start=1):
+        assert _RAW_HTML_RE.search(line) is None, (
+            f"README example: the fence at {fence.location} sits under line {nearest + 1}, "
+            f"with raw HTML at line {number}, {line!r}, which this check does not read"
+        )
+    return heading
+
+
+def run_readme_example(root: Path, scratch: Path) -> subprocess.CompletedProcess[bytes]:
+    """Check the README's setup fences, run its Python example, and compare what it prints.
+
+    The example runs as a self-contained script, as a reader would run it, with a fresh empty
+    directory as its working directory (its ``agent.db`` is relative). It must exit 0 and its
+    stdout, as bytes, must equal the bare fence that directly follows it, exactly: the page's
+    text in UTF-8 and one trailing ``\n``, nothing stripped and no line ending translated. Its
+    stderr (the missing-provider ``UserWarning``) is what a terminal also shows, and is not
+    compared.
+
+    The script runs with an interpreter that already has engrava, so the page's own order is
+    checked too: the install fence comes before the example, and each setup fence sits under
+    its own heading.
+
+    Args:
+        root: A tree with the page (the real one, or a control's copy).
+        scratch: A new directory to write the script and the working directory under.
+
+    Returns:
+        The finished run.
+
+    Raises:
+        AssertionError: Naming the README example, for any of the checks above.
+
+    """
+    with docs_root(root):
+        fences = extract_all_fenced_blocks(root / _README)
+    example = _readme_fence(fences, "python", _README_EXAMPLE_ANCHOR)
+    install = _readme_fence(fences, "bash", _README_INSTALL_ANCHOR)
+    for anchor, heading in _README_SETUP_FENCES:
+        fence = _readme_fence(fences, "bash", anchor)
+        found = _heading_above(root, fence)
+        assert found == heading, (
+            f"README example: the fence {anchor!r} sits under {found!r}, expected {heading!r}"
+        )
+    assert install.start_line < example.start_line, (
+        f"README example: the install fence (line {install.start_line}) comes after the "
+        f"example (line {example.start_line})"
+    )
+    documented = following_output_block(example).body
+    scratch.mkdir(parents=True, exist_ok=True)
+    result = _run_script(example.body, scratch, cwd=_fresh_directory(scratch), raw=True)
+    assert result.returncode == 0, (
+        f"README example: exited {result.returncode}.\n"
+        f"--- stdout ---\n{result.stdout!r}\n--- stderr ---\n{result.stderr!r}"
+    )
+    expected = (documented + "\n").encode("utf-8")
+    assert result.stdout == expected, (
+        f"README example: prints {result.stdout!r}, the page shows {expected!r}"
+    )
+    return result
+
+
+def test_the_readme_python_example_prints_the_line_the_page_shows(tmp_path: Path) -> None:
+    """The README's example exits 0 in an empty directory and prints the page's output block."""
+    run_readme_example(REPO_ROOT, tmp_path)
+
+
+def test_the_readme_example_leaves_nothing_in_the_checkout(tmp_path: Path) -> None:
+    """Control: the example's relative ``agent.db`` lands in its own directory, not the checkout."""
+    before = (REPO_ROOT / "agent.db").exists()
+    run_readme_example(REPO_ROOT, tmp_path)
+    assert (tmp_path / "cwd" / "agent.db").is_file()
+    assert (REPO_ROOT / "agent.db").exists() == before
+
+
+def test_an_output_block_that_says_something_else_fails_at_the_comparison(tmp_path: Path) -> None:
+    """Control: a copy of the page whose output block differs fails at the output comparison."""
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(
+        root,
+        _README,
+        "```\nUser prefers concise answers\n```",
+        "```\nUser prefers long answers\n```",
+    )
+    with pytest.raises(AssertionError, match=r"README example: prints b'User prefers concise"):
+        run_readme_example(root, tmp_path / "run")
+
+
+def test_a_carriage_return_for_the_newline_fails_at_the_comparison(tmp_path: Path) -> None:
+    """Control: an example that ends its line with ``\\r`` does not print the page's line.
+
+    A terminal shows ``\\r`` as a return to the start of the line, not as a new line, and text
+    mode would read it as ``\\n``: the bytes are compared.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, "print(thought.essence)", 'print(thought.essence, end="\\r")')
+    with pytest.raises(
+        AssertionError, match=r"README example: prints b'User prefers concise answers\\r'"
+    ):
+        run_readme_example(root, tmp_path / "run")
+
+
+def test_an_install_fence_below_the_example_fails_the_order_check(tmp_path: Path) -> None:
+    """Control: the install fence moved below the example and its output fails before it runs."""
+    root = copy_pages(tmp_path / "pages", (_README,))
+    install = "```bash\npip install engrava\n```\n\n"
+    output = "```\nUser prefers concise answers\n```\n\n"
+    edit_page(root, _README, install, "")
+    edit_page(root, _README, output, output + install)
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"the install fence .* comes after the example"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists(), "the example ran although the order check failed"
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        pytest.param("### Another client\n", id="atx"),
+        pytest.param("###  Another client\n", id="atx-two-spaces"),
+        pytest.param(" ## Another client\n", id="atx-one-space-indent"),
+        pytest.param("Another client\n--------------\n", id="setext-dashes"),
+        pytest.param("Another client\n==============\n", id="setext-equals"),
+    ],
+)
+def test_a_heading_between_the_section_and_its_fence_fails_the_heading_check(
+    tmp_path: Path, heading: str
+) -> None:
+    """Control: any Markdown heading above the setup fence is the nearest, and is not its own."""
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, "```bash\nclaude mcp add", f"{heading}\n```bash\nclaude mcp add")
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists()
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        pytest.param("\n## Output from a different example\n\n", id="heading"),
+        pytest.param("\u00a0\n", id="no-break-space-paragraph"),
+    ],
+)
+def test_a_fence_not_directly_below_the_example_is_not_its_output(
+    tmp_path: Path, between: str
+) -> None:
+    """Control: anything but blank lines between the example and the next fence fails.
+
+    A heading is another section, and a line holding a no-break space is a paragraph (Markdown
+    counts only spaces and tabs as blank).
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(
+        root,
+        _README,
+        "asyncio.run(main())\n```\n\n```\nUser prefers",
+        f"asyncio.run(main())\n```\n{between}```\nUser prefers",
+    )
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"the next fence is not directly below the block"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists()
+
+
+_PYTHON_HEADING = "## Use it from Python\n"
+_PIP_FENCE = "```bash\npip install engrava"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Other\n    Use it from Python\n---\n",
+            id="indented-text-is-code-not-a-setext-heading",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Other\n\n<pre>\n## Use it from Python\n</pre>\n",
+            id="expected-heading-inside-pre",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Other\n\n<script>\n## Use it from Python\n</script>\n",
+            id="expected-heading-inside-script",
+        ),
+        pytest.param(_PIP_FENCE, "> ### Other\n\n" + _PIP_FENCE, id="block-quoted-heading-between"),
+        pytest.param(_PIP_FENCE, "- ### Other\n\n" + _PIP_FENCE, id="list-item-heading-between"),
+        pytest.param(
+            _PIP_FENCE,
+            "Notes for another tool\nUse it from Python\n------------------\n\n" + _PIP_FENCE,
+            id="multi-line-setext-heading-between",
+        ),
+        pytest.param(
+            _PIP_FENCE,
+            "Troubleshooting\n\u00a0\n---\n\n" + _PIP_FENCE,
+            id="setext-heading-over-a-no-break-space-line",
+        ),
+        pytest.param(
+            _PYTHON_HEADING, "## Use it from\u001fPython\n", id="unit-separator-in-the-heading"
+        ),
+    ],
+)
+def test_a_page_that_renders_another_heading_nearest_the_fence_fails(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    """Control: what a renderer shows nearest the fence is not the section the check expects.
+
+    Indented text over ``---`` is code and a rule, an expected heading inside a ``<pre>`` or
+    ``<script>`` block is not shown, a heading inside a block quote or a list item is, and a
+    setext heading's text is its whole paragraph, not only the line above the underline (a
+    line holding a no-break space is text, not a blank line). Only spaces and tabs collapse in
+    a heading's text: a control character such as U+001F is shown, so the title differs.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, old, new)
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under"):
+        run_readme_example(root, scratch)
+
+
+def test_a_list_item_setext_heading_under_each_section_fails_both_fences(tmp_path: Path) -> None:
+    """Control: ``- Troubleshooting`` over ``  -----`` beneath each expected heading fails.
+
+    Markdown shows a level-two heading ``Troubleshooting`` inside a list item, nearer each setup
+    fence than its section's heading; each fence fails on its own, before the example runs.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    for _anchor, (_level, title) in _README_SETUP_FENCES:
+        edit_page(root, _README, f"## {title}\n\n", f"## {title}\n\n- Troubleshooting\n  -----\n\n")
+    with docs_root(root):
+        fences = extract_all_fenced_blocks(root / _README)
+    for anchor, _heading in _README_SETUP_FENCES:
+        fence = _readme_fence(fences, "bash", anchor)
+        with pytest.raises(AssertionError, match=r"sits under line \d+, '  -----', which may"):
+            _heading_above(root, fence)
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists()
+
+
+#: The end of the VS Code fence and the start of the paragraph below it.
+_VS_CODE_FENCE_END = '"}}\n```\n'
+_BELOW_VS_CODE_FENCE = "\nThe `engrava` command line"
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param(
+            [
+                (f"\n{_PYTHON_HEADING}\n{_PIP_FENCE}", f"\n{_PIP_FENCE}"),
+                (
+                    _VS_CODE_FENCE_END + _BELOW_VS_CODE_FENCE,
+                    _VS_CODE_FENCE_END + _PYTHON_HEADING + _BELOW_VS_CODE_FENCE,
+                ),
+            ],
+            id="heading-directly-below-a-closing-fence",
+        ),
+        pytest.param(
+            [(_PYTHON_HEADING, f"```text\n<path>\n```\n\n{_PYTHON_HEADING}")],
+            id="raw-html-in-a-fence-above-the-heading",
+        ),
+    ],
+)
+def test_the_heading_rules_read_fence_lines_as_text(
+    tmp_path: Path, edits: list[tuple[str, str]]
+) -> None:
+    """Control: a fence's lines count for the blank-line rule and the raw-HTML scan.
+
+    In the first page the Python heading sits directly below the VS Code fence's closing
+    backticks, with no blank line between; in the second a fence above it holds ``<path>``.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    for old, new in edits:
+        edit_page(root, _README, old, new)
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under line"):
+        run_readme_example(root, tmp_path / "run")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("    ### Other\n", id="heading-marks-in-indented-code"),
+        pytest.param("Other\n    ---\n", id="underline-indented-four-columns"),
+    ],
+)
+def test_a_line_that_only_looks_like_a_heading_fails_too(tmp_path: Path, line: str) -> None:
+    """Control: the check is conservative, so a heading-like line it cannot read fails it.
+
+    Markdown shows neither as a heading: the first is an indented code block, and the second
+    is paragraph text, since an underline indented four columns continues the paragraph. The
+    check does not follow indentation, and fails instead of guessing.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, _PIP_FENCE, f"{line}\n{_PIP_FENCE}")
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under line"):
+        run_readme_example(root, tmp_path / "run")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(
+            _PIP_FENCE,
+            "Write `<!--` to open a comment.\n\n## Troubleshooting\n\nand `-->` to close it.\n\n"
+            + _PIP_FENCE,
+            id="comment-delimiters-in-code-spans-around-a-heading",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n<!-- Example -->## Use it from Python\n",
+            id="comment-before-the-expected-heading-on-its-line",
+        ),
+        pytest.param(
+            _PIP_FENCE, "<h2>Troubleshooting</h2>\n\n" + _PIP_FENCE, id="html-heading-between"
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n<![CDATA[\n\n## Use it from Python\n\n]]>\n",
+            id="expected-heading-inside-cdata",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n<?example\n\n## Use it from Python\n\n?>\n",
+            id="expected-heading-inside-a-processing-instruction",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n<!DOCTYPE\n\n## Use it from Python\n\nhtml>\n",
+            id="expected-heading-inside-a-declaration",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n<div\n\n" + _PYTHON_HEADING,
+            id="unfinished-start-tag-above-the-expected-heading",
+        ),
+        pytest.param(
+            _PIP_FENCE,
+            "```text\n<path>\n```\n\n" + _PIP_FENCE,
+            id="html-in-a-fence-between-the-heading-and-the-fence",
+        ),
+    ],
+)
+def test_raw_html_above_the_fence_fails(tmp_path: Path, old: str, new: str) -> None:
+    """Control: the check does not read HTML, so any above the fence fails.
+
+    Most pages render a heading other than the expected one nearest the fence: one a regex
+    over comments would erase, an HTML heading, the expected heading's line hidden in a
+    comment, CDATA, a processing instruction or a declaration under another heading, or the
+    expected heading taken into a start tag left unfinished above it. The last page renders
+    the right section; it fails because fenced lines between the heading and the fence are
+    read too.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, old, new)
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* with raw HTML at line"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists()
+
+
+def test_a_heading_inside_an_html_comment_is_not_the_nearest_heading(tmp_path: Path) -> None:
+    """Control: a commented-out copy of the right heading does not stand in for a wrong one.
+
+    The visible heading above the fence is changed, and the right one is left in a multi-line
+    HTML comment between it and the fence. A renderer shows only the visible one.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(
+        root,
+        _README,
+        "## Use it from Python\n",
+        "## Something else\n\n<!--\n## Use it from Python\n-->\n",
+    )
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under"):
+        run_readme_example(root, scratch)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("## Use it from Python ##\n", id="closing-hashes"),
+        pytest.param("Use it from Python\n------------------\n", id="setext-level-two"),
+        pytest.param("##   Use  it from   Python\n", id="inner-spacing"),
+        pytest.param("Use it\nfrom Python\n---\n", id="setext-two-lines"),
+        pytest.param("Use it \nfrom Python\n---\n", id="setext-one-trailing-space"),
+        pytest.param("Use it\nfrom Python  \n---\n", id="setext-last-line-two-spaces"),
+    ],
+)
+def test_an_equivalent_visible_level_two_heading_passes(tmp_path: Path, spelling: str) -> None:
+    """Control: the same level-two heading, spelled another way Markdown allows, still passes."""
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, "## Use it from Python\n", spelling)
+    run_readme_example(root, tmp_path / "run")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("Use it  \nfrom Python\n---\n", id="two-spaces"),
+        pytest.param("Use it\\\nfrom Python\n---\n", id="backslash"),
+        pytest.param("Use it\t\nfrom Python\n---\n", id="tab"),
+        pytest.param("Use\nit  \nfrom Python\n---\n", id="two-spaces-on-a-middle-line"),
+    ],
+)
+def test_a_hard_line_break_in_a_setext_heading_fails(tmp_path: Path, spelling: str) -> None:
+    """Control: a paragraph line ending in a hard line break is not joined with a space.
+
+    Markdown shows ``Use it`` and ``from Python`` on two lines, so the heading is not the one
+    the check expects; a trailing tab fails as well, as the check reads it conservatively.
+    """
+    root = copy_pages(tmp_path / "pages", (_README,))
+    edit_page(root, _README, "## Use it from Python\n", spelling)
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"may render as a heading this check does not read"):
+        run_readme_example(root, scratch)
+    assert not (scratch / "cwd").exists()
+
+
+def test_swapped_setup_fences_fail_the_heading_check(tmp_path: Path) -> None:
+    """Control: the ``claude mcp add`` and ``pip install`` fences swapped fail the heading check."""
+    root = copy_pages(tmp_path / "pages", (_README,))
+    text = (root / _README).read_text(encoding="utf-8")
+    claude = next(line for line in text.splitlines() if line.startswith("claude mcp add"))
+    pip = "pip install engrava"
+    swapped = text.replace(claude, "\0").replace(pip, claude).replace("\0", pip)
+    (root / _README).write_text(swapped, encoding="utf-8")
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    with pytest.raises(AssertionError, match=r"README example: the fence .* sits under"):
+        run_readme_example(root, scratch)

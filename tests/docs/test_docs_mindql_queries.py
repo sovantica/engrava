@@ -1,6 +1,6 @@
 """Every documented MindQL query parses and runs.
 
-The bare fences registered as ``mindql-query`` in the full census hold 33 queries. They are
+The bare fences registered as ``mindql-query`` in the full census hold 30 queries. They are
 split by one rule: skip blank lines and ``--`` comment lines, parse line by line, and join a
 line to the next while the joined text does not yet parse. Every query must parse with
 ``engrava.mindql.parser.parse``. Then all of them run in page order, fence after fence,
@@ -69,8 +69,8 @@ pytestmark = [
 ]
 
 #: Fences and queries at the tip.
-EXPECTED_FENCES = 11
-EXPECTED_QUERIES = 33
+EXPECTED_FENCES = 10
+EXPECTED_QUERIES = 30
 
 DATABASE = "m.db"
 
@@ -101,9 +101,6 @@ _REVISION_QUERY = (
 )
 
 SPECS: tuple[FenceSpec, ...] = (
-    FenceSpec(
-        "README.md", "COUNT thoughts WHERE lifecycle_status = 'ACTIVE'", "adb1e1cf9734cbb0", 3
-    ),
     FenceSpec(
         "docs/mindql.md", "FIND edges WHERE edge_type = 'ASSOCIATED' LIMIT 5", "b8a76919f1d1fdbf", 5
     ),
@@ -363,7 +360,7 @@ def test_the_autouse_fixture_alone_guards_the_process() -> None:
 
 
 def test_the_fences_and_queries_are_the_ones_the_tip_has() -> None:
-    """11 fences, 33 queries, and every fence's count is the one the registry pins."""
+    """10 fences, 30 queries, and every fence's count is the one the registry pins."""
     assert len(BLOCKS) == EXPECTED_FENCES
     assert sum(len(block.queries) for block in BLOCKS) == EXPECTED_QUERIES
     check_counts(BLOCKS, SPECS)
@@ -378,7 +375,7 @@ def test_every_documented_query_parses() -> None:
 
 
 def test_every_documented_query_runs(seeded_database: Path, tmp_path: Path) -> None:
-    """All 33 run in page order against one database: 32 exit 0, one is its registered row."""
+    """All 30 run in page order against one database: 29 exit 0, one is its registered row."""
     sandbox = query_sandbox(seeded_database, tmp_path / "sandbox")
     runs = run_query_blocks(sandbox, BLOCKS)
     expected = [(block.block.location, query) for block in BLOCKS for query in block.queries]

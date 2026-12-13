@@ -21,7 +21,7 @@ uvx --from engrava engrava --db demo.db remember "The user prefers tabs over spa
 
 ```
 Created database: demo.db
-278a8ac5-06f7-4990-9f33-0344dbfeb6a3
+7b84fb63-645c-4e2e-bc70-825247437eb2
 ```
 
 ```bash
@@ -31,7 +31,8 @@ uvx --from engrava engrava --db demo.db recall "dark theme"
 ```
 thought_id                            score               essence
 ------------------------------------  ------------------  --------------------------------------------------
-278a8ac5-06f7-4990-9f33-0344dbfeb6a3  0.5142857142857143  The user prefers tabs over spaces and a dark theme
+7b84fb63-645c-4e2e-bc70-825247437eb2  0.5142857142857143  The user prefers tabs over spaces and a dark theme
+Note: recall did not use vector search because no embedding provider is configured. To search by meaning, see https://docs.engrava.ai/guides/embeddings/
 ```
 
 The memory is now in `demo.db`. `score` ranks the match and `essence` is the text you stored. Run `recall` tomorrow, in the same folder, and it is still there.

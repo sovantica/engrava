@@ -40,7 +40,6 @@ _NO_SUBTRACTIVE_FRAMING = (
 
 #: (file, text that opens the forgetting section, the label must follow it closely)
 _EXPERIMENTAL_LABEL = (
-    ("README.md", "### Forgetting / Memory Hygiene"),
     ("docs/memory-hygiene.md", "# Forgetting"),
     ("docs/configuration.md", "### `hygiene_policy`"),
     ("src/engrava/config.py", "class HygienePolicyConfig"),

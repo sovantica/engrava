@@ -313,114 +313,7 @@ async def inspect_on_open(store):
     )
 """
 
-_ROWS_README_AND_STORES: tuple[PromotedBlock, ...] = (
-    PromotedBlock(
-        path="README.md",
-        anchor='from_config("engrava.yaml") as store:',
-        digest="8e9a87d099f5e62d",
-        shape=Shape.EXERCISED,
-        covers=(
-            "opens the configured store, reads an unknown id as None (the schema was applied "
-            "by from_config), and finds the connection closed on exit"
-        ),
-        prelude=_HELPERS,
-        checks="""
-import sqlite3
-
-assert thought is None
-await assert_closed(store)
-assert sqlite3.connect("engrava.db").execute("SELECT count(*) FROM thought").fetchone() == (0,)
-""",
-        files={"engrava.yaml": _YAML},
-    ),
-    PromotedBlock(
-        path="README.md",
-        anchor="class MyHooks(DefaultEngravaHooks):",
-        digest="ae03efef23bbff92",
-        shape=Shape.EXERCISED,
-        covers=(
-            "invokes on_store through the store after a write and decay_function through an "
-            "enabled hygiene pass, and checks MyHooks satisfies the hooks protocol"
-        ),
-        prelude=_HELPERS,
-        checks="""
-import datetime
-
-import aiosqlite
-
-from engrava import (
-    EngravaHooksProtocol,
-    HygienePolicyConfig,
-    Priority,
-    SqliteEngravaCore,
-)
-
-calls = []
-
-
-class Spy(MyHooks):
-    async def on_store(self, thought):
-        calls.append(("on_store", thought.thought_id))
-        return await super().on_store(thought)
-
-    async def decay_function(self, thought, elapsed_cycles):
-        multiplier = await super().decay_function(thought, elapsed_cycles)
-        calls.append(("decay_function", thought.thought_id, elapsed_cycles, multiplier))
-        return multiplier
-
-
-assert isinstance(MyHooks(), EngravaHooksProtocol)
-conn = await aiosqlite.connect(":memory:")
-conn.row_factory = aiosqlite.Row
-store = SqliteEngravaCore(
-    conn,
-    hooks=Spy(),
-    hygiene_policy=HygienePolicyConfig(enabled=True),
-    access_tracking_enabled=True,
-)
-await store.ensure_schema()
-created = await store.create_thought(
-    make_thought("h1", "A thought the hooks observe.", priority=Priority.P3)
-)
-assert calls == [("on_store", "h1")], calls
-# Memory Hygiene consults decay_function only once the pool has a usage signal.
-await store.get_thought("h1")
-await store.get_thought("h1")
-await store.run_hygiene(
-    current_cycle=1000, now=datetime.datetime(2030, 1, 1, tzinfo=datetime.UTC)
-)
-assert ("decay_function", "h1", 1000, 1.0) in calls, calls
-await conn.close()
-""",
-    ),
-    PromotedBlock(
-        path="README.md",
-        anchor="EngravaManager(data_dir=Path(",
-        digest="0e2f0b4a6aa88790",
-        shape=Shape.EXERCISED,
-        covers=(
-            "writes to the block's own first store before its manager closes and shows the "
-            "block's own second store cannot see it, then that leaving the manager closed "
-            "both connections and left one file each"
-        ),
-        prelude=_HELPERS
-        + """
-async def exercise(manager):
-    await agent_a.create_thought(make_thought("only-in-a", "Written to agent-a."))
-    assert await agent_a.count_thoughts() == 1
-    assert await agent_b.count_thoughts() == 0
-    assert await agent_b.get_thought("only-in-a") is None
-"""
-        + _exercise_before_close("EngravaManager"),
-        checks="""
-from pathlib import Path
-
-assert len(exercised) == 1
-await assert_closed(agent_a)
-await assert_closed(agent_b)
-assert sorted(p.name for p in Path("data").iterdir()) == ["agent-a.db", "agent-b.db"]
-""",
-    ),
+_ROWS_STORES: tuple[PromotedBlock, ...] = (
     PromotedBlock(
         path="docs/api-reference.md",
         anchor="schema already applied by from_config",
@@ -1768,7 +1661,7 @@ await plain.close()
 )
 
 PROMOTED_BLOCKS: tuple[PromotedBlock, ...] = (
-    *_ROWS_README_AND_STORES,
+    *_ROWS_STORES,
     *_ROWS_ERRORS_HOOKS_JOURNAL_CONFIG,
     *_ROWS_LIFECYCLE_HOOKS_EMBEDDINGS,
 )

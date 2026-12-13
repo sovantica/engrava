@@ -17,10 +17,15 @@ has the UUID form, and so must its counterpart.
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from tests.docs.test_docs_shell_examples import _command_line_candidates
+from tests.docs.test_docs_shell_examples import (
+    _command_line_candidates,
+    fence_lines,
+    prompt_command,
+)
 
 if TYPE_CHECKING:
     from tests.docs._docs_lines import BlockRun
@@ -69,17 +74,30 @@ class DocumentedCommand:
 
 
 def parse_transcript(body: str) -> list[DocumentedCommand]:
-    """Split a transcript block into its commands and their documented output."""
-    candidates = [c for c in _command_line_candidates(body) if c.text]
-    raw = body.splitlines()
+    """Split a transcript block into its commands and their documented output.
+
+    A line is a prompt by the same rule the command reader uses (:func:`prompt_command`), so
+    a line it reads as output is output here too, and is compared.
+
+    Raises:
+        AssertionError: For a line the reader refuses: an empty prompt, output before the first
+            prompt, or a line the page and the captured output would split differently.
+
+    """
+    candidates = _command_line_candidates(body)
+    refused = [c for c in candidates if c.refusal is not None]
+    assert not refused, "transcript lines refused: " + "; ".join(
+        f"{c.refusal}: {c.display!r}" for c in refused
+    )
+    raw = fence_lines(body)
     commands: list[DocumentedCommand] = []
     position = 0
     for candidate in candidates:
-        while not raw[position].lstrip().startswith("$ "):
+        while prompt_command(raw[position]) is None:
             position += 1
         position += candidate.display.count("\n") + 1
         output: list[str] = []
-        while position < len(raw) and not raw[position].lstrip().startswith("$ "):
+        while position < len(raw) and prompt_command(raw[position]) is None:
             output.append(raw[position].rstrip())
             position += 1
         while output and not output[-1]:
@@ -168,3 +186,43 @@ def compare_transcript(
     for command, result in zip(commands, run.lines, strict=True):
         compare_output(label, command, run.unmap(result.output), bindings)
     return bindings
+
+
+def _checked_thought_id(label: str, role: str, line: str) -> str:
+    """Return the id a complete line holds, which must be a version-4 UUID.
+
+    The line is the raw one, without its line terminator, and nothing is dropped from it: the
+    whole line must match ``UUID_PATTERN`` (lower case, no prefix, no suffix, no padding), and
+    the id must be version 4, which is what ``remember`` generates.
+
+    Raises:
+        AssertionError: Naming the block and the role (``documented`` or ``printed``).
+
+    """
+    text = line
+    assert re.fullmatch(UUID_PATTERN, text) is not None, (
+        f"{label}: the {role} id line {line!r} is not a UUID (UUID_PATTERN)"
+    )
+    version = uuid.UUID(text).version
+    assert version == 4, f"{label}: the {role} id {text} is a version {version} UUID, not 4"
+    return text
+
+
+def bind_thought_id(
+    label: str, documented_line: str, printed_line: str, bindings: Bindings
+) -> None:
+    """Bind the id a page shows to the id the command that printed it printed.
+
+    Both raw lines (no line terminator, nothing trimmed) are checked first: each must be a
+    version-4 UUID. Then the pair is
+    bound as for a transcript, so a documented id cannot stand for two printed ids, nor two
+    documented ids for one printed id.
+
+    Raises:
+        AssertionError: For a line that is not a version-4 UUID, or a pair that does not bind.
+
+    """
+    documented = _checked_thought_id(label, "documented", documented_line)
+    printed = _checked_thought_id(label, "printed", printed_line)
+    problem = bindings.bind(documented, printed)
+    assert problem is None, f"{label}: {problem}"

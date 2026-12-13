@@ -17,15 +17,21 @@ whole set partitions into exactly:
 * the ``yaml`` blocks, checked against the real config classes or exempt
   (``test_docs_config_examples.py``); and
 * every remaining block (a bare fence, or one of the small ``text`` / ``sql``
-  / ``json`` buckets) — none of these name a checkable engrava claim, so each
-  is registered in ``BARE_AND_MISC_BLOCKS`` with a reason from the closed
-  ``ExemptionReason`` vocabulary: a usage-grammar placeholder (a syntax
-  template, not a concrete example), an architecture diagram / directory tree
-  / error transcript, a scoring formula or algorithm sketch, a concrete bare
-  MindQL query, or raw SQL run directly against the database file. Each reason
-  is the block's *true* category, not the nearest available one — a formula
-  is not filed as a diagram, and a grammar template is not filed as "not an
-  invocation".
+  / ``json`` buckets), registered in ``BARE_AND_MISC_BLOCKS`` with a reason
+  from the closed ``ExemptionReason`` vocabulary: a usage-grammar placeholder
+  (a syntax template, not a concrete example), an architecture diagram /
+  directory tree / error transcript, a scoring formula or algorithm sketch, a
+  concrete bare MindQL query, raw SQL run directly against the database file,
+  or a client-configuration fragment. This census records each block's
+  category and checks none of them: a block either is checked by another
+  module or names no checkable engrava claim. For example, the MindQL queries
+  are checked by ``test_docs_mindql_queries.py``, the SQL fences by
+  ``test_docs_sql_blocks.py`` and the tests it names, the README's client
+  configuration fragments and its command output by
+  ``test_docs_readme_blocks.py``, and the README Python example's output by
+  ``test_docs_examples_execute.py``. Each reason is the block's *true*
+  category, not the nearest available one — a formula is not filed as a
+  diagram, and a grammar template is not filed as "not an invocation".
 
 A block whose location none of these partitions covers, or a bare block that
 is not registered, fails ``test_every_fenced_block_is_classified_exactly_once``
@@ -75,9 +81,9 @@ from tests.docs.test_docs_config_examples import (
 _KNOWN_FENCE_LANGUAGES = frozenset({"python", "bash", "yaml", "text", "sql", "json", ""})
 
 # Every fenced block that is neither `python`, `bash`, nor `yaml`: a bare fence
-# (no info string) or one of the small `text` / `sql` / `json` buckets. None of
-# these name a checkable engrava claim (a real command, flag, or config key),
-# so each is registered here with a reason instead of a checker.
+# (no info string) or one of the small `text` / `sql` / `json` buckets. Each is
+# registered here with a reason, not checked here: a block that holds a checkable claim
+# is checked by another module (see the module docstring), and the others name none.
 #
 # Entries are (markdown_path, exact_language, anchor_substring, reason, digest). The
 # anchor must appear in exactly one block of that language within its file. The
@@ -88,9 +94,37 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
     (
         "README.md",
         "",
-        "COUNT thoughts WHERE lifecycle_status = 'ACTIVE'",
-        ExemptionReason.MINDQL_QUERY,
-        "adb1e1cf9734cbb0",
+        "Created database: demo.db",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "0a639b66f901d98f",
+    ),
+    (
+        "README.md",
+        "",
+        "thought_id                            score",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "448d4d10101f4ea1",
+    ),
+    (
+        "README.md",
+        "json",
+        '"engrava": {"command": "uvx"',
+        ExemptionReason.CLIENT_CONFIGURATION_INPUT,
+        "a887dbd9c36c3840",
+    ),
+    (
+        "README.md",
+        "json",
+        '"type": "stdio"',
+        ExemptionReason.CLIENT_CONFIGURATION_INPUT,
+        "3b3fe573b602d29d",
+    ),
+    (
+        "README.md",
+        "",
+        "User prefers concise answers",
+        ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
+        "ac496ebce8f2bc0b",
     ),
     (
         "docs/architecture.md",
