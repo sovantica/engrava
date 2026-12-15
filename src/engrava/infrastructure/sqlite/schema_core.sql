@@ -117,9 +117,10 @@ CREATE TABLE IF NOT EXISTS thought (
     -- existed) has no real-time stamp and is therefore never GC-eligible while
     -- the wall-clock window is active — the irreversible stage fails closed.
     archived_at       TEXT,
-    -- Row-version guard (core-21). Every guarded UPDATE (update_thought /
-    -- restore_thought) assigns revision + 1 in the same statement that checks
-    -- it, so a write matches only the row this call actually read. NOT NULL DEFAULT 0 needs no backfill: a pre-existing row and a
+    -- Row-version guard (core-21). Incremented atomically by every guarded
+    -- UPDATE (update_thought / restore_thought) as part of the same statement
+    -- that checks it, so a write matches only the row this call actually
+    -- read. NOT NULL DEFAULT 0 needs no backfill: a pre-existing row and a
     -- freshly inserted one both start at 0. Appended last for the same
     -- column-order parity as the columns above.
     revision          INTEGER NOT NULL DEFAULT 0

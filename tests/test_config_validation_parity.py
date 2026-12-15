@@ -1088,10 +1088,21 @@ _NON_CONFIG_CLASSES: dict[str, str] = {
         "anything, not settings"
     ),
     "engrava.infrastructure.sqlite.engrava_core._DerivationOutcome": "one derivation's outcome",
+    "engrava.infrastructure.sqlite.extension_migrations.MigrationStatus": (
+        "what a set of manifests still has to apply, read without writing -- the pending "
+        "files and whether a legacy summary would be adopted, not settings"
+    ),
     "engrava.infrastructure.sqlite.extension_migrations._AppliedMigration": (
         "a migration ledger row"
     ),
+    "engrava.infrastructure.sqlite.extension_migrations._LegacyAdoption": (
+        "the history a legacy summary row would be adopted as, read and checksummed, not settings"
+    ),
     "engrava.infrastructure.sqlite.extension_migrations._PreparedMigration": "a migration to run",
+    "engrava.infrastructure.sqlite.extension_migrations._WorkerOutcome": (
+        "whether one statement succeeded on a connection's worker thread, recorded there "
+        "-- an outcome flag, not settings"
+    ),
     "engrava.infrastructure.sqlite.hygiene.EvictionReason": "why one thought was evicted",
     "engrava.infrastructure.sqlite.hygiene.HygieneResult": "the outcome of a hygiene run",
     "engrava.infrastructure.sqlite.journal_writer._StoredRow": (

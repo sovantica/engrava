@@ -9289,7 +9289,7 @@ class SqliteEngravaCore:
             updated_at=now_iso,
         )
 
-    async def _insert_derived_row(
+    async def _insert_derived_row(  # noqa: C901 -- one unit with its three outcomes
         self, child: ThoughtRecord
     ) -> SqliteEngravaCore._DerivedRowOutcome:
         """Insert a derived child row conflict-safely (conflict-as-reuse).
@@ -9342,6 +9342,8 @@ class SqliteEngravaCore:
 
         Raises:
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: When a damaged stored record is met; it is never
+                taken for a veto.
 
         """
         async with self._write_lock:
@@ -9375,6 +9377,10 @@ class SqliteEngravaCore:
                             target_id=child.thought_id,
                             delta={"before": None, "after": child.model_dump(mode="json")},
                         )
+            except CorruptRecordError:
+                # A damaged record is never a veto, whatever an override of
+                # `_vetoed_insert_error` returns: it reaches the caller.
+                raise
             except EngravaError as exc:
                 # The veto is recognised by identity, and counts as an outcome only once
                 # the unit unwound: a quarantined connection means the unwind failed

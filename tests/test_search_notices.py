@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from engrava import ReadOnlyEngrava
+from tests._async_support import gather_structured
 from tests._search_notice_support import (
     NO_EMBEDDINGS,
     PROVIDER_MISSING,
@@ -119,7 +120,9 @@ class TestProviderMissingNotice:
     async def test_overlapping_searches_warn_once(self) -> None:
         async with open_store() as store:
             caught = await recorded(
-                asyncio.gather(store.recall("alpha"), store.recall("beta"), store.recall("gamma"))
+                gather_structured(
+                    store.recall("alpha"), store.recall("beta"), store.recall("gamma")
+                )
             )
         assert notice_texts(caught) == [PROVIDER_MISSING]
 

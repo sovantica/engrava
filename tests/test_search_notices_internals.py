@@ -17,6 +17,7 @@ import pytest
 
 from engrava.infrastructure.sqlite.core import _search_notices as notices
 from engrava.infrastructure.sqlite.core.embedding_coverage import holds_embedding_rows
+from tests._async_support import gather_structured
 from tests._search_notice_support import (
     NO_EMBEDDINGS,
     fork_child_count,
@@ -95,11 +96,14 @@ class TestNoEmbeddingsConcurrency:
         async with open_store(provider=provider()) as store:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                first = asyncio.create_task(store.recall("alpha"))
-                second = asyncio.create_task(store.recall("beta"))
-                await _parked(arrived, calls, expected=2)
-                release.set()
-                await asyncio.gather(first, second)
+
+                async def release_once_parked() -> None:
+                    await _parked(arrived, calls, expected=2)
+                    release.set()
+
+                await gather_structured(
+                    store.recall("alpha"), store.recall("beta"), release_once_parked()
+                )
         assert notice_texts(caught) == [NO_EMBEDDINGS]
 
     async def test_a_search_cancelled_at_the_inventory_leaves_the_flag_unclaimed(

@@ -39,6 +39,7 @@ import threading
 import warnings
 from typing import TYPE_CHECKING
 
+from engrava.domain.exceptions import CorruptRecordError
 from engrava.infrastructure.sqlite.core.embedding_coverage import holds_embedding_rows
 
 if TYPE_CHECKING:
@@ -255,17 +256,24 @@ async def announce_no_embeddings(db: aiosqlite.Connection, sink: NoticeCollector
 
     The delivery path is chosen before the store is read: a collector probes
     on every eligible miss, the library path not at all once it has delivered.
-    A failed read skips the notice; cancellation propagates.
+    A failed read skips the notice; cancellation and a damaged stored record
+    (``CorruptRecordError``, which a caller-supplied connection can make the
+    read raise) propagate.
 
     Args:
         db: The store's connection.
         sink: The collector the search took, or ``None`` for the library path.
+
+    Raises:
+        CorruptRecordError: When the inventory read meets a damaged stored record.
 
     """
     if sink is None and _NO_EMBEDDINGS.is_claimed():
         return
     try:
         populated = await holds_embedding_rows(db)
+    except CorruptRecordError:
+        raise
     except Exception:  # noqa: BLE001 -- a notice never fails the search it describes
         return
     if populated:
