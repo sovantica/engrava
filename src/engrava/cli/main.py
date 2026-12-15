@@ -59,6 +59,8 @@ from engrava.domain.dreaming import CENTROID_MODEL_NAME
 from engrava.domain.exceptions import (
     CorruptRecordError,
     EmbeddingProviderContractError,
+    InvalidRevisionTokenError,
+    ThoughtNotFoundError,
     VectorDimensionMismatchError,
 )
 from engrava.domain.protocols.hooks import MindQLExtension
@@ -1292,7 +1294,7 @@ async def _execute_and_print(
 
     try:
         result = await store.execute_mindql(parsed, extensions=extensions)
-    except MindQLParseError as exc:
+    except (MindQLParseError, ThoughtNotFoundError, InvalidRevisionTokenError) as exc:
         click.echo(f"Query error: {_exception_text(exc)}", err=True)
         sys.exit(1)
     click.echo(_format_rows(result.rows, output_format, columns=result.columns))

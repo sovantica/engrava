@@ -170,7 +170,7 @@ SITES: tuple[Site, ...] = (
         "docs/concurrency.md",
         "",
         "Failed to append journal entry",
-        "e3cb21885ff2c261",
+        "2976185a48a5a4a6",
     ),
 )
 
@@ -314,9 +314,11 @@ class _AlwaysCollides:
 
     def __init__(self, real: aiosqlite.Connection) -> None:
         self._real = real
+        self.insert_attempts = 0
 
     async def execute(self, sql: str, parameters: Sequence[object] = ()) -> aiosqlite.Cursor:
         if sql.lstrip().startswith("INSERT INTO journal_entry"):
+            self.insert_attempts += 1
             message = "UNIQUE constraint failed: journal_entry.sequence_number"
             raise sqlite3.IntegrityError(message)
         return await self._real.execute(sql, parameters)
@@ -333,9 +335,11 @@ def produce_journal_retry(workdir: Path) -> str:
     async def attempt() -> str:
         async with aiosqlite.connect(str(database)) as conn:
             conn.row_factory = aiosqlite.Row
-            writer = JournalWriter(_AlwaysCollides(conn))  # type: ignore[arg-type]
+            collider = _AlwaysCollides(conn)
+            writer = JournalWriter(collider)  # type: ignore[arg-type]
             with pytest.raises(RuntimeError) as caught:
                 await writer.append("INSERT_THOUGHT", "t-1", {"before": None, "after": {}})
+            assert collider.insert_attempts == 5, "the message counts the attempts made"
             return f"{type(caught.value).__name__}: {caught.value}"
 
     return asyncio.run(attempt())

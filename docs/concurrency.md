@@ -896,7 +896,7 @@ single store object and stops at its boundary:
    persists past that it raises:
 
    ```
-   RuntimeError: Failed to append journal entry after 5 retries due to sequence contention
+   RuntimeError: Failed to append journal entry after 5 attempts due to sequence contention
    ```
 
    That error is the loud symptom of this topology. The first of the three

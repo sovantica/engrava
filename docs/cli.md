@@ -342,6 +342,13 @@ does. With `--db` (or `ENGRAVA_DB`) it runs through a bare store at that path.
 The statements, their refusals and the outcome row are described under
 [Mutations](mindql.md#mutations).
 
+**Two named query errors.** When a mutation fails with `ThoughtNotFoundError` or
+`InvalidRevisionTokenError`, `engrava query` reports it as `Query error: <message>` on stderr, in the
+style of the other MindQL execution errors: for example `Query error: Thought not found: absent` for
+`DELETE THOUGHT 'absent'`, or `Query error: Invalid revision token: ...` for an `EXPECT REVISION` token
+that cannot be decoded or that was issued for another thought. Nothing is printed on stdout, under
+`--format json` too, the mutation makes no change to the target record, and the exit code is `1`.
+
 ## Store resolution (`remember` / `recall` / `link`)
 
 `remember`, `recall`, and `link` are the one-shot memory verbs: store or

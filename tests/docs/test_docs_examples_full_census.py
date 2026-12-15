@@ -166,7 +166,7 @@ BARE_AND_MISC_BLOCKS: tuple[tuple[str, str, str, ExemptionReason, str], ...] = (
         "",
         "sequence contention",
         ExemptionReason.DIAGRAM_OR_TRANSCRIPT,
-        "e3cb21885ff2c261",
+        "2976185a48a5a4a6",
     ),
     (
         "docs/dreaming.md",

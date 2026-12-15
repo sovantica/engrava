@@ -75,9 +75,9 @@ TRANSCRIPTS = [block for block in BLOCKS if is_transcript(block)]
 EXPECTED_TRANSCRIPTS = (
     "docs/cli.md:173",
     "docs/cli.md:209",
-    "docs/cli.md:386",
-    "docs/cli.md:396",
-    "docs/cli.md:672",
+    "docs/cli.md:393",
+    "docs/cli.md:403",
+    "docs/cli.md:679",
     "docs/quickstart.md:343",
     "docs/quickstart.md:367",
 )
@@ -443,7 +443,7 @@ def test_a_line_before_the_first_prompt_is_refused(
 def test_a_line_boundary_other_than_a_newline_is_refused(
     docs_executor: BlockExecutor, line: str, boundary: str
 ) -> None:
-    """Control: a boundary ``str.splitlines`` knows, before a newline of ``docs/cli.md:365``.
+    """Control: a boundary ``str.splitlines`` knows, before a newline of ``docs/cli.md:393``.
 
     The captured output is split by ``str.splitlines``, the page on newlines only: such a
     character would split the two sides differently, in an output line or in a command line.
@@ -466,7 +466,7 @@ def test_a_line_boundary_other_than_a_newline_is_refused(
 def test_a_prompt_behind_a_no_break_space_is_refused(
     docs_executor: BlockExecutor, old: str, new: str
 ) -> None:
-    """Control: ``\\u00a0$ ...`` in ``docs/cli.md:375`` is refused by every reader.
+    """Control: ``\\u00a0$ ...`` in ``docs/cli.md:403`` is refused by every reader.
 
     A no-break space is no Bash blank, so the line is no prompt; a reader of the page still sees
     one, so it may be neither run nor compared as output.
@@ -663,7 +663,7 @@ def test_the_edge_lookup_checks_the_edge_and_not_just_an_id(
 
 
 def test_the_thought_lookup_checks_the_content(docs_template: Path, tmp_path: Path) -> None:
-    """Control: ``docs/cli.md:386``'s shape, printing the id of a thought with other content, fails.
+    """Control: ``docs/cli.md:393``'s shape, printing the id of a thought with other content, fails.
 
     The same transcript, printing a thought that says ``first thought``, passes.
     """

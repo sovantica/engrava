@@ -580,7 +580,7 @@ class JournalWriter:
                     created_at=now,
                 )
 
-        msg = "Failed to append journal entry after 5 retries due to sequence contention"
+        msg = "Failed to append journal entry after 5 attempts due to sequence contention"
         raise RuntimeError(msg)
 
     async def _text_codec(self) -> str:

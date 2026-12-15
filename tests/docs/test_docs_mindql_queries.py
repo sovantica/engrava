@@ -136,8 +136,7 @@ SPECS: tuple[FenceSpec, ...] = (
             Row(
                 _REVISION_QUERY,
                 1,
-                "query: m.db: unexpected InvalidRevisionTokenError: "
-                "Invalid revision token: the payload cannot be decoded",
+                "Query error: Invalid revision token: the payload cannot be decoded",
                 Reason.PLACEHOLDER_VALUE,
             ),
         ),

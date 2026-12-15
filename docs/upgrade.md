@@ -374,6 +374,14 @@ configured `recall` both fail, exit `1`, as an unexpected `ExtensionMigrationErr
 adopt is handled as in 0.8.0: with a recorded count of zero the declared files are pending, and a count above the
 declared files is reported as a downgrade.
 
+**Behaviour change: the stderr text of two `engrava query` failures.** A MindQL mutation that fails with
+`ThoughtNotFoundError` (for example `DELETE THOUGHT 'absent'`) or with `InvalidRevisionTokenError` (for example an
+`EXPECT REVISION` token that cannot be decoded) used to print
+`query: <database>: unexpected ThoughtNotFoundError: ...` (or `unexpected InvalidRevisionTokenError: ...`). It now
+prints `Query error: Thought not found: <id>` (or `Query error: Invalid revision token: ...`) on stderr. The exit code
+stays `1` and stdout stays empty. The change covers only these two error types. A script that matched the old text
+needs the new one. See [`query`](cli.md#query).
+
 **First-session changes.** None of the changes from here to the end of this section changes a search result, a
 stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
 below) now succeed.

@@ -666,10 +666,7 @@ SPECS: tuple[BlockSpec, ...] = (
                     "'rv1.token-from-a-read'\""
                 ),
                 1,
-                (
-                    "query: my.db: unexpected InvalidRevisionTokenError: Invalid revision "
-                    "token: the payload cannot be decoded"
-                ),
+                "Query error: Invalid revision token: the payload cannot be decoded",
                 Reason.PLACEHOLDER_VALUE,
             ),
         ),
@@ -1284,7 +1281,7 @@ def test_the_outcome_assertion_is_strict(
 def test_the_two_provider_refusals_are_matched_to_their_own_lines(
     docs_executor: BlockExecutor,
 ) -> None:
-    """Control: with the registered output lines of ``docs/cli.md:837`` swapped, both fail.
+    """Control: with the registered output lines of ``docs/cli.md:844`` swapped, both fail.
 
     Each line's output is matched to that line, not searched for in the whole block.
     """
@@ -2809,7 +2806,7 @@ def test_exported_ids_are_compared_as_sets(docs_template: Path, tmp_path: Path) 
 
 
 def test_a_restore_is_checked_right_after_its_line(docs_template: Path, tmp_path: Path) -> None:
-    """Control: with the first restore of ``docs/cli.md:837`` skipped, the check fails there.
+    """Control: with the first restore of ``docs/cli.md:844`` skipped, the check fails there.
 
     The second restore fills the database, so a check at the end of the block would pass.
     """
@@ -2831,7 +2828,7 @@ def test_a_restore_is_checked_right_after_its_line(docs_template: Path, tmp_path
 def test_a_gc_effect_holds_for_the_first_collecting_line_only(
     docs_template: Path, tmp_path: Path
 ) -> None:
-    """Control: ``docs/cli.md:960``'s later ``gc`` lines have nothing left to collect.
+    """Control: ``docs/cli.md:967``'s later ``gc`` lines have nothing left to collect.
 
     An effect registered on one of them fails, which is why only the first is checked.
     """
