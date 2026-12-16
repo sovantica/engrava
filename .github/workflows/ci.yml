@@ -204,7 +204,7 @@ jobs:
       - name: Run upgrade matrix
         env:
           ENGRAVA_RUN_UPGRADE_MATRIX: "1"
-          ENGRAVA_UPGRADE_FROM_SPEC: "engrava==0.6.0"
+          ENGRAVA_UPGRADE_FROM_SPEC: "engrava==0.8.0"
           ENGRAVA_UPGRADE_TO_EDITABLE: "0"
         run: |
           wheel_path="$(ls "$PWD"/dist/engrava-*.whl | head -n1)"

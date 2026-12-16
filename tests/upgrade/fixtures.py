@@ -130,6 +130,7 @@ def _populate_fixture_script(
     return textwrap.dedent(
         f"""
         import asyncio
+        import inspect
         import json
         from pathlib import Path
 
@@ -148,7 +149,9 @@ def _populate_fixture_script(
             ThoughtType,
             VerificationStatus,
         )
-        from engrava.cli.main import _export_db_to_jsonl
+        from engrava.cli import main as _cli_main
+
+        _export_db_to_jsonl = _cli_main._export_db_to_jsonl
 
         DB_PATH = r"{db_path}"
         PRE_SNAPSHOT_PATH = r"{pre_snapshot_path}"
@@ -252,7 +255,19 @@ def _populate_fixture_script(
                 # on the FROM release, for verify_data() to diff against after
                 # the upgrade -- reusing the same export function `snapshot`
                 # itself calls, rather than inventing a second dump format.
-                await _export_db_to_jsonl(conn, Path(PRE_SNAPSHOT_PATH))
+                #
+                # The export function's shape differs between releases: later
+                # ones take a keyword-only ``db_path``, return the temp file and
+                # the real target, and leave publication to the caller; earlier
+                # ones write the target themselves. Decide by what the installed
+                # release offers, not by its version string.
+                if "db_path" in inspect.signature(_export_db_to_jsonl).parameters:
+                    _, pre_snapshot_tmp, pre_snapshot_out = await _export_db_to_jsonl(
+                        conn, Path(PRE_SNAPSHOT_PATH), db_path=Path(DB_PATH)
+                    )
+                    _cli_main._publish_atomic_replacement(pre_snapshot_tmp, pre_snapshot_out)
+                else:
+                    await _export_db_to_jsonl(conn, Path(PRE_SNAPSHOT_PATH))
 
                 integrity = await store.verify_journal()
                 journal_state = {{
