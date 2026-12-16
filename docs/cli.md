@@ -71,10 +71,10 @@ The built-in `query` command performs a second scan of
 schema migrations (a mutation under `--config` opens the configured store, which
 runs the migrations of the extensions that file lists: see [`query`](#query)).
 
-Both scans import and may execute code from installed packages. Failed entry
-points are skipped with a warning log. Put `--no-extensions` before the command,
-or set `ENGRAVA_DISABLE_EXTENSIONS=1`, to prevent **both** entry-point groups from
-being scanned or loaded:
+Both scans import and may execute code from installed packages. Failed entry points are skipped with a warning
+log, except one that raises a damaged-record error: that stops the command (`corrupt_record`, exit `1`), and the next
+lookup scans again. Put `--no-extensions` before the command, or set `ENGRAVA_DISABLE_EXTENSIONS=1`, to prevent
+**both** entry-point groups from being scanned or loaded:
 
 ```bash
 engrava --no-extensions --help
@@ -181,9 +181,12 @@ $ echo $?
 A thought or edge whose stored `metadata_json` or `provenance` cannot be decoded (see
 [A damaged stored record](error-handling.md#a-damaged-stored-record)) stops the commands that read it. `recall`,
 `query` (a read over an invalid UTF-8 payload, or a mutation whose domain call refuses a damaged record), `snapshot`,
-`export` and `gc` exit `1` with the error kind `corrupt_record`, naming the record (its kind, id and columns, never the
-stored text). A `query` mutation also exits this way when the revision read after a successful call meets a damaged
-record; the mutation has then already been applied, and no outcome row is printed. `recall` carries the kind in its
+`export` and `gc` exit `1` with the error kind `corrupt_record`. Except for a `query` read, the error names the record
+(its kind, id and columns, never the stored text). A `query` read over an invalid UTF-8 payload never names the id: it
+names the kind and columns only for a `FIND` or `COUNT` over one table failing in that table's own payload column, and
+any other query leaves the source unknown (see "Raw readers" under
+[A damaged stored record](error-handling.md#a-damaged-stored-record)). A `query` mutation also exits this way when the
+revision read after a successful call meets a damaged record; the mutation has then already been applied, and no outcome row is printed. `recall` carries the kind in its
 `--json` error object (`"error": "corrupt_record"`); the other commands print
 `<command>: <database>: corrupt_record: <message>` on stderr. `snapshot` and `export` write no output file (an existing
 one stays byte-identical), the `gc` pass that meets the record deletes nothing and journals nothing (with `--expired` and

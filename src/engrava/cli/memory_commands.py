@@ -1167,11 +1167,13 @@ def remember(
     any letter case.
 
     Creates the database if it does not exist yet, printing its path to
-    stderr when it does. An existing database is not migrated: one with an
-    older schema is refused with a message naming "engrava migrate", and one
-    with a schema newer than this build understands is refused as too new.
-    Both exit 1 with a plain message on stderr, under --json too, and leave
-    the file untouched.
+    stderr when it does. The core schema of an existing database is not
+    migrated: one with an older schema is refused with a message naming
+    "engrava migrate", and one with a schema newer than this build understands
+    is refused as too new. Both exit 1 with a plain message on stderr, under
+    --json too, and leave the file untouched. With --config, opening the
+    configured store applies the pending migrations of the extensions that
+    file lists.
 
     --meta values are stored as strings. A --meta that the store would refuse
     (a scope outside ^[a-z0-9][a-z0-9_.:-]{0,63}$, or metadata over the size
@@ -1428,10 +1430,12 @@ def link(
 
     --type names the edge type and accepts any letter case. Creates the
     database if it does not exist yet, printing its path to stderr when it
-    does. An existing database is not migrated, and its schema is checked
-    before the two thought ids are: an older schema is refused with a message
-    naming "engrava migrate", a newer one as too new for this build, both
-    with exit 1 and the file untouched.
+    does. The core schema of an existing database is not migrated, and it is
+    checked before the two thought ids are: an older schema is refused with a
+    message naming "engrava migrate", a newer one as too new for this build,
+    both with exit 1 and the file untouched. With --config, opening the
+    configured store applies the pending migrations of the extensions that
+    file lists.
 
     \f
     Builds an ``EdgeRecord`` and calls the public ``create_edge()`` — there is
