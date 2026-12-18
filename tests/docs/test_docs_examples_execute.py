@@ -1072,7 +1072,7 @@ def _readme_fence(fences: list[tuple[str, CodeBlock]], language: str, anchor: st
 #: Raw HTML anywhere in a line: ``<`` then a letter, ``/``, ``!`` or ``?`` (a tag, a comment,
 #: CDATA, a declaration or a processing instruction, finished or not), or the end of a comment,
 #: of CDATA or of a processing instruction.
-_RAW_HTML_RE = re.compile(r"<[A-Za-z/!?]|-->|\]\]>|\?>")
+_RAW_HTML_RE = re.compile(r"<[A-Za-z/!?]|--!?>|\]\]>|\?>")
 #: A block quote mark or a list marker, at the start of what is left of a line.
 _CONTAINER_MARK_RE = re.compile(r">|(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
 #: The marks that may open an ATX heading: one to six ``#``, then a space, a tab or the end.
@@ -1186,9 +1186,9 @@ def _heading_above(root: Path, fence: CodeBlock) -> tuple[int, str]:
       A heading directly below a closing fence is not after a blank line;
     * no line from the first line of the page down to the fence, fenced lines included, may
       hold raw HTML: ``<`` followed by a letter, ``/``, ``!`` or ``?``, or the end of a
-      comment, CDATA or a processing instruction (``-->``, ``]]>``, ``?>``), inline code spans
-      included, since HTML anywhere above (an unfinished tag, a declaration, a processing
-      instruction) can hide the heading or add another.
+      comment, CDATA or a processing instruction (``-->``, ``--!>``, ``]]>``, ``?>``), inline
+      code spans included, since HTML anywhere above (an unfinished tag, a declaration, a
+      processing instruction) can hide the heading or add another.
 
     Anything else fails the check, even where Markdown would show the right section (an
     indented code block that only looks like a heading, an autolink, a comment): such a false
@@ -1560,6 +1560,11 @@ def test_a_line_that_only_looks_like_a_heading_fails_too(tmp_path: Path, line: s
             _PYTHON_HEADING,
             "## Troubleshooting\n\n<div\n\n" + _PYTHON_HEADING,
             id="unfinished-start-tag-above-the-expected-heading",
+        ),
+        pytest.param(
+            _PYTHON_HEADING,
+            "## Troubleshooting\n\n--!>\n\n" + _PYTHON_HEADING,
+            id="comment-end-with-a-bang-above-the-expected-heading",
         ),
         pytest.param(
             _PIP_FENCE,
