@@ -93,7 +93,7 @@ async def _close_quietly(
     still alive. The close is run as its own task and shielded so that
     cancelling *this* coroutine does not also cancel the close itself.
     The shield is :func:`~engrava.infrastructure._quiet_shield._quiet_shield`,
-    not :func:`asyncio.shield`: on Python 3.14 that logs a later failure of a
+    not :func:`asyncio.shield`: on Python 3.14.0 to 3.14.8 that logs a later failure of a
     close still pending when the cancelled waiter's callback runs, a record
     of its own besides whatever this function reports. The shield
     alone would not be enough, though, since it only stops the

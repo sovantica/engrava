@@ -201,6 +201,11 @@ class EngravaManager:
         # ``SqliteEngravaCore``'s own ``cycle_provider``, rather than owned
         # through a config-object boundary.
         self._embedding_provider_factory = embedding_provider_factory
+        # Set only by ``engrava restore --clear --re-embed``, which prepares the
+        # sqlite-vec index itself once the replacement corpus is written: opening
+        # the store would build it from the old corpus, whose width may differ.
+        # Not a constructor argument, so the public signature does not change.
+        self._defer_vector_index = False
         self._stores: dict[str, SqliteEngravaCore] = {}
         # Tracks a creation in flight for a name that is not in ``_stores``
         # yet. ``self._lock`` guards the bookkeeping on both dicts
@@ -218,9 +223,10 @@ class EngravaManager:
         # without waiting for the lock when the creation ends without one
         # (see ``_abandon_creation``). Every other caller awaits the future
         # through the private shield (``_quiet_shield``: ``asyncio.shield``
-        # without 3.14's log of a later failure), so a waiter's cancellation
-        # never cancels it. A creator that is cancelled resolves it with
-        # ``_CreationAbandonedError``, not with its own ``CancelledError``.
+        # without the log of a later failure that 3.14.0 to 3.14.8 add), so
+        # a waiter's cancellation never cancels it. A creator that is
+        # cancelled resolves it with ``_CreationAbandonedError``, not with
+        # its own ``CancelledError``.
         self._creating: dict[str, asyncio.Future[SqliteEngravaCore]] = {}
         self._lock = asyncio.Lock()
 
@@ -821,7 +827,12 @@ class EngravaManager:
                 store._open_budget = budget  # noqa: SLF001
                 await store.ensure_schema()
 
-            await store._configure_vector_backend(  # noqa: SLF001
+            configure = (
+                store._configure_vector_backend_without_index  # noqa: SLF001
+                if self._defer_vector_index
+                else store._configure_vector_backend  # noqa: SLF001
+            )
+            await configure(
                 backend_name=self._vector_backend,
                 embedding_dimension=self._embedding_dimension,
                 budget=budget,
@@ -892,6 +903,7 @@ class EngravaManager:
             cycle_provider=None,
             write_lock_acquire_timeout_seconds=_WRITE_LOCK_ACQUIRE_TIMEOUT_SECONDS,
             close_timeout_seconds=_CLOSE_TIMEOUT_SECONDS,
+            prepare_vector_index=not self._defer_vector_index,
         )
 
     async def _create_registered_store(

@@ -158,7 +158,8 @@ class StaleDataError(EngravaError):
     Either way nothing of the operation was applied.
 
     The engine bumps ``revision`` by one on *every* guarded write to a row,
-    automatically. So, for a call without a token, this error means
+    automatically, while it stays within the signed 64-bit range. So, for a call without a
+    token, this error means
     what its name says: the row really did move since this call read it (or it
     is gone). It is still broader than "the row changed" in one direction: a
     delete raises it too, since there is no longer a row to distinguish
@@ -1208,12 +1209,14 @@ class ConnectionQuarantinedError(EngravaError):
     connection may still hold an open transaction. Continuing to use such a
     connection could flush an orphaned partial write or run later operations on
     an indeterminate transaction, so every public operation that reaches the
-    database fails fast with this error instead. The condition is terminal for
-    the store instance: a new store over a fresh connection must be constructed
-    to recover.
+    database fails fast with this error instead (``close()`` catches it from its
+    access-buffer flush). The condition is terminal for the store
+    instance: a new store over a fresh connection must be constructed to
+    recover.
 
     Scope: quarantine revokes *admission* — every NEW operation on the store or
-    its journal that reaches the database fails fast with this error, so no
+    its journal that reaches the database fails fast with this error (an
+    enclosing operation may handle it: ``close()`` does for its flush), so no
     write/commit can flush an orphaned transaction. It does not retract an
     operation already admitted before revocation: a reader admitted just before
     revocation may complete its in-flight read on the pre-revocation connection
@@ -1435,9 +1438,8 @@ class CorruptRecordError(EngravaError):
     A stored ``metadata_json`` or ``provenance`` that SQLite accepts but engrava
     cannot decode (invalid UTF-8, JSON that is not an object, a nested array, an
     integer past Python's digit limit, nesting past the recursion limit, a
-    provenance that is not a provenance object) can come from a hand-edited or
-    damaged database file, or from a restored snapshot (``engrava restore``
-    checks the type of these columns, not their content). Every read that
+    provenance that is not a provenance object) can come, for example, from a
+    hand-edited or damaged database file or a restored snapshot. Every read that
     hydrates such a row raises this error, naming the row, and so does
     every write that reads it to change it other than a repair
     (``update_thought`` or ``update_edge`` that replaces every damaged column,

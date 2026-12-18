@@ -111,15 +111,15 @@ explicit `delete_thought`.
 ## Deduplicate repeated facts
 
 Pass `deduplicate=True` so identical `content` collapses into one thought with a
-bumped `confirmation_count` instead of a duplicate row:
+confirmation recorded instead of a duplicate row:
 
 ```python
 first = await store.create_thought(fact, deduplicate=True)
 again = await store.create_thought(same_fact, deduplicate=True)
-# again.thought_id == first.thought_id; confirmation_count incremented, no new row
+# again.thought_id == first.thought_id; confirmation recorded, no new row
 ```
 
-The growing `confirmation_count` is also a reliability signal dreaming uses (a
+The `confirmation_count` is also a reliability signal dreaming uses (a
 fact re-confirmed many times ranks as more trustworthy); see
 [Core Concepts](../concepts.md#reliability-confidence-vs-confirmation_count).
 

@@ -538,10 +538,10 @@ COMPILE_ONLY: tuple[tuple[str, str, CompileOnlyReason, str, str], ...] = (
     ),
     (
         "docs/recipes/index.md",
-        "confirmation_count incremented, no new row",
+        "confirmation recorded, no new row",
         CompileOnlyReason.UNDEFINED_DOMAIN_VALUE,
         "undefined fact/same_fact; illustrative dedup",
-        "aad28f9a7875990a",
+        "a8fac14ccc343d4a",
     ),
     (
         "docs/recipes/index.md",

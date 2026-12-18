@@ -200,8 +200,8 @@ assert digest == JournalWriter.compute_entry_hash(
 ```
 
 Rewriting any column of a format-2 entry, `entry_id` and `created_at` included, or rewriting the stored
-`delta` text to an equal JSON value (other whitespace, key order or escapes), fails verification at that
-entry unless the hashes from there on are recomputed.
+`delta` text to an equal JSON value (other whitespace, key order or escapes), fails verification unless
+the hashes from there on are recomputed.
 
 An entry written before 0.8.0 (**hash format 1**) keeps the hash it was written with. Nothing rewrites it at
 upgrade: a rehash would change every hash (and any head you recorded) and would bless whatever the file
@@ -328,9 +328,9 @@ journal.
 
 **What this check proves.** Verification proves that every journal row still on
 disk has self-consistent hashed content and links to the preceding row that was
-walked. It detects an in-row journal mutation, a changed parent link, or a
-mid-chain deletion/reordering when the affected hashes have not been
-recomputed. It does **not** provide any of these separate guarantees:
+walked. It detects an in-row journal mutation that changes the hash preimage, a
+changed parent link, or a mid-chain deletion/reordering when the affected hashes
+have not been recomputed. It does **not** provide any of these separate guarantees:
 
 - **Chain length / tail completeness.** Removing a self-consistent suffix leaves
   a valid prefix, so `verify_journal()` cannot know that newer entries once
@@ -467,11 +467,11 @@ but `JournalWriter` does not hold that lock itself. Appending directly through
 `store.journal` can still land inside another task's open transaction-deferral
 window and be rolled back with it. Let the store journal its own mutations.
 
-- **Accidental corruption inside the retained journal rows**: changed hashed
-  content or parent linkage makes verification fail.
-- **Naive journal tampering**: someone who edits, deletes from the middle, or
-  reorders a journal row *without* recomputing the affected chain: the break is
-  detected at the first inconsistent entry.
+- **Accidental corruption inside the retained journal rows**: a change to the hash
+  preimage or to parent linkage makes verification fail.
+- **Naive journal tampering**: someone who edits a hashed column in a way that changes
+  the hash preimage, deletes from the middle, or reorders a journal row *without*
+  recomputing the affected chain: the break is detected at the first inconsistent entry.
 
 **What it does NOT protect against (out of scope):**
 

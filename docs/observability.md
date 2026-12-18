@@ -10,9 +10,9 @@ storage footprint, and a rolling-window search-latency histogram.
 - `edges`: counts by edge type
 - `storage`: on-disk footprint for the main SQLite database and WAL
 - `search_latency`: rolling-window p50/p95/p99 search latency
-- `embeddings`: how many thoughts own a vector (`eligible`, `embedded`,
-  `missing`) and the model and vector width the store recorded (`model_name`,
-  `dimension`); `None` when the store has no embedding provider and holds no
+- `embeddings`: how many of the thoughts that should own a vector do (`eligible`,
+  `embedded`, `missing`) and the model and vector width the store recorded
+  (`model_name`, `dimension`); `None` when the store has no embedding provider and holds no
   embedding row, and in an unmeasured snapshot. See
   [Embeddings](guides/embeddings.md#finding-and-closing-the-gap).
 - `measured`: `True` only when this snapshot came from actually querying the

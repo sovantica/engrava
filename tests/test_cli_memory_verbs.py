@@ -32,6 +32,7 @@ from click.testing import CliRunner
 
 from engrava import EdgeRecord, EdgeType, SqliteEngravaCore
 from engrava.cli.main import cli
+from tests._recall_note_text import N1_LINE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -61,7 +62,8 @@ def _stored_thought_row(db_path: Path, thought_id: str) -> sqlite3.Row:
     finally:
         conn.close()
     assert row is not None, f"thought {thought_id!r} not found in {db_path}"
-    return row
+    found: sqlite3.Row = row
+    return found
 
 
 def _stored_edge_rows(db_path: Path) -> list[sqlite3.Row]:
@@ -87,7 +89,8 @@ class TestRememberRecallRoundTrip:
 
         recall_result = runner.invoke(cli, ["--db", str(db), "recall", "launch schedule", "--json"])
         assert recall_result.exit_code == 0, recall_result.output
-        payload = json.loads(_last_line(recall_result.output))
+        payload = json.loads(recall_result.stdout)
+        assert recall_result.stderr == N1_LINE + "\n"
         assert payload["schema"] == "engrava.cli.recall.v1"
         returned_ids = {r["thought_id"] for r in payload["results"]}
         assert thought_id in returned_ids
@@ -129,14 +132,14 @@ class TestRememberRecallRoundTrip:
             ["--db", str(db), "remember", "beta note about finance", "--meta", "topic=finance"],
         )
 
-        unfiltered = json.loads(
-            runner.invoke(cli, ["--db", str(db), "recall", "note", "--json"]).output
+        unfiltered_result = runner.invoke(cli, ["--db", str(db), "recall", "note", "--json"])
+        filtered_result = runner.invoke(
+            cli, ["--db", str(db), "recall", "note", "--filter", "topic=weather", "--json"]
         )
-        filtered = json.loads(
-            runner.invoke(
-                cli, ["--db", str(db), "recall", "note", "--filter", "topic=weather", "--json"]
-            ).output
-        )
+        assert unfiltered_result.stderr == N1_LINE + "\n"
+        assert filtered_result.stderr == N1_LINE + "\n"
+        unfiltered = json.loads(unfiltered_result.stdout)
+        filtered = json.loads(filtered_result.stdout)
 
         assert len(filtered["results"]) < len(unfiltered["results"])
         assert len(filtered["results"]) >= 1
@@ -178,11 +181,11 @@ class TestRememberRecallRoundTrip:
         finally:
             conn.close()
 
-        result = json.loads(
-            runner.invoke(
-                cli, ["--db", str(db), "recall", "needle", "--filter", "a.b=x", "--json"]
-            ).output
+        recall_result = runner.invoke(
+            cli, ["--db", str(db), "recall", "needle", "--filter", "a.b=x", "--json"]
         )
+        assert recall_result.stderr == N1_LINE + "\n"
+        result = json.loads(recall_result.stdout)
         returned_ids = {row["thought_id"] for row in result["results"]}
         assert nested_id in returned_ids
         assert flat_id not in returned_ids
@@ -445,7 +448,8 @@ class TestMalformedOptions:
             cli, ["--db", str(db), "recall", "seed", "--filter", "not-a-pair", "--json"]
         )
         assert result.exit_code == 2
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert "not-a-pair" in payload["message"]
 
@@ -467,7 +471,8 @@ class TestMalformedOptions:
             cli, ["--db", str(db), "recall", "seed", "--filter", "bad[=x", "--json"]
         )
         assert result.exit_code == 2
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "malformed_filter"
         assert "bad[=x" in payload["message"]
@@ -492,7 +497,8 @@ class TestMalformedOptions:
             cli, ["--db", str(db), "recall", "seed", "--filter", "a..b=y", "--json"]
         )
         assert result.exit_code == 2
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "malformed_filter"
         assert "a..b=y" in payload["message"]
@@ -550,7 +556,8 @@ class TestJsonSchemas:
         runner.invoke(cli, ["--db", str(db), "remember", "a thought to find"])
         result = runner.invoke(cli, ["--db", str(db), "recall", "thought", "--json"])
         assert result.exit_code == 0, result.output
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(result.stdout)
+        assert result.stderr == N1_LINE + "\n"
         assert payload["schema"] == "engrava.cli.recall.v1"
         assert set(payload) == {"schema", "query", "top_k", "backends_used", "results"}
         assert set(payload["results"][0]) == {"thought_id", "score", "essence"}
@@ -725,7 +732,8 @@ class TestNumericValidation:
             cli, ["--db", str(db), "recall", "anything", "--top-k", "-1", "--json"]
         )
         assert result.exit_code == 2
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "invalid_top_k"
         assert "-1" in payload["message"]

@@ -15,6 +15,17 @@ works.
 > `auto_embed=True` (new thoughts are embedded on write) gives semantic
 > retrieval without supplying vectors yourself; otherwise store vectors
 > yourself with `store_embedding`.
+>
+> A plain install says so: with no provider, a text search through
+> `search_hybrid()` / `recall()` (vector weight above `0`, the default is
+> `0.55`) raises one `UserWarning` per process saying the vector arm was
+> skipped, and `engrava recall` prints a note line on stderr. Silence it by
+> setting `search.default_vector_weight` to `0` (or passing `vector_weight=0`
+> to `search_hybrid()`), or configure a provider below. With a provider
+> configured but nothing embedded yet (`auto_embed` off and no
+> `store_embedding()` or `backfill_embeddings()` yet), a search that finds
+> nothing raises a second one-time warning, because the store has no embedding
+> rows to compare against. See [Hybrid search](../search.md#graceful-degradation).
 
 ## Two things a provider gives you
 
@@ -180,7 +191,7 @@ print(len(result.embedded), result.failed, result.remaining)
 ```
 
 The run is idempotent: a thought that has a vector is never embedded again, so a
-second run with a working provider finds nothing to do. It builds each text and
+second run does not repeat what the first embedded. It builds each text and
 sends it the way auto-embed does, and each vector goes through `store_embedding`, so the model identity
 lock and the width check apply. A failed provider call fails the thoughts of that
 batch and the run continues; a vector the store refuses fails that thought only,
@@ -200,12 +211,15 @@ reference](../api-reference.md#embedding-operations) for the details.
 all-or-nothing when it owns that transaction outright (nested inside a
 caller's own `suspend_auto_commit()`, a caught failure can still commit the
 batch's already-inserted rows; see the [API reference](../api-reference.md))
-and, when `auto_embed` is on, embeds the rows it inserted, if any, in **one** batch provider
-call (using the role-aware `embed_document_batch` when the provider implements `RoleAwareEmbeddingProvider`,
-else `embed_batch`). Whether that call saves round trips depends on the provider:
+and, when `auto_embed` is on, embeds the records whose returned id was not already stored before the batch
+(or returned earlier in it) in **one** batch provider call, once the insert loop has completed (using the
+role-aware `embed_document_batch` when the provider implements `RoleAwareEmbeddingProvider`, else
+`embed_batch`); with none to embed, or after an error in the loop, there is no call. Whether that call saves
+round trips depends on the provider:
 `OllamaProvider` sends the whole batch in one request and retries it when it
-fails transiently, `OpenAICompatibleProvider` sends it in as few requests as the
-API's limits allow (see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
+fails transiently, `OpenAICompatibleProvider` packs the texts in input order into requests,
+counting a text's UTF-8 bytes as tokens, which can be more requests than the API itself needs
+(see [its batch limits](#openaicompatibleprovider-openai-or-any-openai-compatible-api))
 and retries a request that fails transiently, and
 `SentenceTransformerProvider` encodes it in a single model call, but
 `HuggingFaceProvider` and `CallbackProvider` implement the batch as a loop that
@@ -247,7 +261,7 @@ async def batch_ingest(provider: object, texts: list[str]) -> None:
             )
             for i, t in enumerate(texts)
         ]
-        # One transaction, one commit, one embed_batch call for the whole list.
+        # One transaction, one commit, and one batch embedding call for the rows it embeds.
         await store.bulk_store(thoughts)
 ```
 
@@ -261,17 +275,17 @@ model to run.
 configuration, and only that one. A provider you construct and pass in is yours to
 close: the three remote providers (`OpenAICompatibleProvider`, `OllamaProvider`
 and `HuggingFaceProvider`) have an idempotent `await provider.aclose()` that releases
-the client they built. The first two close their HTTP client; the Hugging Face
-hub shares one HTTP session per process, so `HuggingFaceProvider` has no
-connection of its own to close. The provider can be used again afterwards: it
+the client they built. The first two close their HTTP client; `HuggingFaceProvider`
+has no connection of its own to close. The provider can be used again afterwards: it
 builds a new client when it next needs one. See
 [Deployment: Graceful shutdown](../deployment.md#graceful-shutdown).
 
-**Timeouts are phase timeouts.** The `timeout` argument of the remote providers is
-an `httpx` timeout that applies to each phase of a request on its own (connect,
+**Timeouts.** The `timeout` argument of `OpenAICompatibleProvider` and `OllamaProvider`
+is an `httpx` timeout that applies to each phase of a request on its own (connect,
 read, write and pool), and the read timeout restarts with every chunk received.
 It is not a deadline for a whole call, so a response that keeps trickling in is not
-cut off by it. The defaults are `60.0` seconds for `OpenAICompatibleProvider`, `120.0` for
+cut off by it. `HuggingFaceProvider` passes `timeout` to `InferenceClient`. The defaults
+are `60.0` seconds for `OpenAICompatibleProvider`, `120.0` for
 `OllamaProvider` and `120.0` for `HuggingFaceProvider`; `None` waits without a bound.
 These are Python arguments, not `engrava.yaml` keys, like `max_attempts`.
 
@@ -393,7 +407,7 @@ and `base_retry_delay_s` (default `1.0`). A server that is down therefore fails
 after the two delays, about 3 seconds, instead of at once, and a transport
 failure that persists across every attempt is a `RuntimeError` chained to the
 `httpx` exception rather than the `httpx` exception itself. The `timeout` argument
-(default `120.0` seconds) is a phase timeout, as described under
+(default `120.0` seconds) is an `httpx` phase timeout, as described under
 [Providers](#providers).
 
 ### `HuggingFaceProvider`: HuggingFace Inference API
@@ -417,14 +431,12 @@ provider = HuggingFaceProvider(
 
 `api_key` defaults to the `HF_TOKEN` environment variable when omitted.
 
-The inference request has a `120.0` second phase timeout (`timeout=`; `None` for no
-bound), as described under [Providers](#providers); a request that times out raises
-`huggingface_hub`'s `InferenceTimeoutError`. This provider does not retry. For a
-model named by id, `huggingface_hub` first looks the model up through its own
-process-wide HTTP session, which has no timeout and is shared with other code in
-the process; Engrava does not reconfigure it, so that lookup is not bounded by
-`timeout`. Pass an endpoint URL as `model_name` to skip the lookup. See
-[Known limitations](../known-limitations.md#huggingface-model-lookup-has-no-timeout).
+`timeout` is passed to `InferenceClient` and defaults to 120 seconds (`timeout=`; `None`
+for no bound). If the inference request times out, `HuggingFaceProvider` propagates the
+exception raised by `huggingface_hub`. This provider does not retry. For a
+model named by id, `huggingface_hub` may look the model up first; Engrava does not
+pass `timeout` to that lookup. Pass an endpoint URL as `model_name` to skip the lookup. See
+[Known limitations](../known-limitations.md#huggingface-timeout-and-the-model-lookup).
 
 ### `CallbackProvider`: bring your own embedding function
 

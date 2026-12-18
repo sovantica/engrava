@@ -245,9 +245,8 @@ resolved from `config.embeddings` (through `from_config`, `open_store` or
 `close()` awaits its `aclose()` after the connection is closed, also when that
 close failed or quarantined the store, and the same happens when an open fails
 after the provider was resolved. The remote providers release the client they
-built and stay usable, since each builds a new one when it next needs one (the Hugging Face hub
-shares one HTTP session per process, so `HuggingFaceProvider` has no connection of
-its own to close). A provider you pass
+built and stay usable, since each builds a new one when it next needs one (`HuggingFaceProvider` has no
+connection of its own to close). A provider you pass
 in (to the constructor, to `open_store(embedding_provider=...)`, or from a
 manager's `embedding_provider_factory`, which may return one object for several
 services) is yours: the store never closes it, so call `await provider.aclose()`
@@ -308,7 +307,7 @@ consequence if either one expires:**
   pending, it waits out its own bound on that same close and raises
   `ConnectionQuarantinedError` too, but once that close finishes, a later
   `close()` call returns normally instead; every other operation on the
-  store still raises.
+  store that reaches the database still raises.
 
 **A background flush is part of the flush wait.** When the access buffer reached three
 quarters of its cap, a background flush may be in flight. The flush wait is one deadline

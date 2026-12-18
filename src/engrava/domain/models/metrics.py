@@ -56,7 +56,7 @@ class StorageFootprint:
 
 @dataclass(frozen=True)
 class EmbeddingCoverage:
-    """How many thoughts that should own a vector do, and which model made them.
+    """How many thoughts that should own a vector do, and the model recorded for them.
 
     A thought is *eligible* when it is expected to own a vector: every thought
     except a REFLECTION whose ``source_type`` is ``DREAMING`` or that has an

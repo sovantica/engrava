@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
 from engrava.domain.exceptions import CorruptRecordError
+from engrava.infrastructure.exception_text import _exception_text_guarded
 from engrava.mindql.mutation import refuse_reserved_extension_names
 from engrava.mindql.parser import (
     MUTATION_COMMANDS,
@@ -25,6 +26,7 @@ from engrava.mindql.parser import (
     MindQLParseError,
     TemporalPredicate,
     TemporalPredicateKind,
+    check_where_limits,
 )
 
 if TYPE_CHECKING:
@@ -70,11 +72,24 @@ def _driver_decode_label(exc: sqlite3.OperationalError) -> str | None:
         label this parser can read; ``None`` for any other error.
 
     """
-    text = str(exc)
+    text = _exception_text_guarded(exc)
     if not text.startswith("Could not decode to UTF-8 column "):
         return None
     match = _DRIVER_DECODE_FAILURE.match(text)
     return "" if match is None else match.group("label")
+
+
+#: The two messages SQLite gives when it refuses to prepare a statement that is
+#: too large for the connection's own limits (``SQLITE_LIMIT_EXPR_DEPTH`` and
+#: ``SQLITE_LIMIT_VARIABLE_NUMBER``).
+_TOO_LARGE_DEPTH_PREFIX = "Expression tree is too large"
+_TOO_LARGE_VARIABLES = "too many SQL variables"
+
+
+def _is_query_too_large(exc: sqlite3.OperationalError) -> bool:
+    """Return whether ``exc`` is SQLite refusing a statement as too large."""
+    message = str(exc)
+    return message.startswith(_TOO_LARGE_DEPTH_PREFIX) or message == _TOO_LARGE_VARIABLES
 
 
 def _corrupt_value_error(query: MindQLQuery, label: str) -> CorruptRecordError:
@@ -184,9 +199,10 @@ _ALLOWED_TABLES: dict[str, str] = {name: name for name in _ALLOWED_COLUMNS}
 
 # Each table's primary-key column. A FIND ends its ORDER BY with this column (unless
 # the query names it already), descending unless _TIEBREAK_FOLLOWS says otherwise,
-# so that rows tied on every sort key still come back in a fixed order and
-# consecutive LIMIT/OFFSET pages partition a result that does not change between
-# them. Every value must also be in the table's column allowlist.
+# so that rows tied on every sort key still come back in a fixed order (for a
+# non-NULL id: the schema accepts several NULL ids) and consecutive LIMIT/OFFSET
+# pages partition the selected rows while those rows and their order do not
+# change between calls. Every value must also be in the table's column allowlist.
 _ID_COLUMNS: dict[str, str] = {
     "thought": "thought_id",
     "edge": "edge_id",
@@ -972,11 +988,42 @@ class MindQLExecutor:
         table = _guard_table(query.table)
         sql, params = self._build_select_sql(table, query)
 
-        cursor = await self._db.execute(sql, params)
+        cursor = await self._execute_built(sql, params)
         raw_rows = await cursor.fetchall()
         keys = [desc[0] for desc in cursor.description] if cursor.description else []
         rows = [dict(zip(keys, row, strict=True)) for row in raw_rows]
         return MindQLResult(columns=keys, rows=rows, command="FIND")
+
+    async def _execute_built(self, sql: str, params: list[object]) -> aiosqlite.Cursor:
+        """Run a compiled FIND or COUNT statement, translating a too-large refusal.
+
+        SQLite can refuse a statement whose expression tree or bound-variable
+        count exceeds the connection's own limits, which a caller or a build may
+        have set below the clause caps. Exactly those two refusals become a
+        :class:`MindQLParseError`; every other error propagates unchanged.
+
+        Args:
+            sql: The compiled statement.
+            params: Its bound parameters.
+
+        Returns:
+            The cursor of the executed statement.
+
+        Raises:
+            MindQLParseError: If SQLite refuses the statement as too large for
+                this connection.
+
+        """
+        refusal: str
+        try:
+            return await self._db.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            if not _is_query_too_large(exc):
+                raise
+            refusal = str(exc)
+        # Raised after the handler so the driver's error is neither cause nor context.
+        msg = f"query is too large for this database connection ({refusal})"
+        raise MindQLParseError(msg)
 
     async def _execute_count(self, query: MindQLQuery) -> MindQLResult:
         """Execute a COUNT query.
@@ -998,7 +1045,7 @@ class MindQLExecutor:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT COUNT(*) AS cnt FROM {table}{where}"  # noqa: S608 -- table guarded above
 
-        cursor = await self._db.execute(sql, params)
+        cursor = await self._execute_built(sql, params)
         row = await cursor.fetchone()
         count = int(row[0]) if row else 0
         return MindQLResult(
@@ -1096,8 +1143,9 @@ class MindQLExecutor:
         identifier checked against the table allowlist, and the direction is a
         keyword checked against ``ASC``/``DESC``.
 
-        The table's id column is appended as the last sort key, so a FIND never
-        leaves the order of tied rows to SQLite. It is descending, except on the
+        The table's id column is appended as the last sort key, so a FIND does not
+        leave the order of tied rows to SQLite (rows with a NULL id, which the
+        schema accepts, still tie). It is descending, except on the
         ``thought`` table when the query's last sort key is ``updated_cycle``: the
         id then takes that key's direction, so ``updated_cycle ASC`` ends with
         ``thought_id ASC``. The index on ``updated_cycle`` and ``thought_id`` holds
@@ -1159,13 +1207,19 @@ class MindQLExecutor:
         Raises:
             MindQLParseError: If a condition references a disallowed column,
                 a boolean joiner is neither ``AND`` nor ``OR``, or a temporal
-                predicate targets a table without valid-time columns.
+                predicate targets a table without valid-time columns. Also,
+                before any SQL runs, if the clause holds more than 256
+                conditions or more than 10,000 ``IN`` values, nests deeper than
+                the parser allows, or has an ``AND`` / ``OR`` node with fewer
+                than two operands.
 
         """
         if query.where is not None:
+            check_where_limits((), (), query.where)
             fragment, params = self._compile_where_node(table, query.where)
             return [fragment], params
 
+        check_where_limits(query.conditions, query.temporal_predicates, None)
         clauses: list[str] = []
         params = []
 
@@ -1177,7 +1231,7 @@ class MindQLExecutor:
 
         for predicate in query.temporal_predicates:
             fragment, frag_params = self._build_temporal_clause(table, predicate)
-            clauses.append(fragment)
+            clauses.append(f"({fragment})")
             params.extend(frag_params)
 
         return clauses, params

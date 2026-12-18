@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "engrava"
-version = "0.8.0"
+version = "0.8.1"
 description = "A queryable memory graph with bi-temporal valid-time predicates - in an in-process Python library over one SQLite file, with no generative-model call in the core write path."
 readme = "README.md"
 license = "MIT"
@@ -66,7 +66,7 @@ dev = [
     # line of this project changing. Bump deliberately: run
     # ``ruff check --select ALL``, dispose of every new finding, then move
     # the pin.
-    "ruff==0.17.2",
+    "ruff==0.17.6",
     "types-PyYAML>=6.0",
     # Synthetic benchmark suite needs a real embedding provider in CI
     # to exercise the OFF/ON evaluator path.  Pinned to the same
@@ -88,6 +88,13 @@ dev = [
     # extras above declare it for users). Same floor as those two extras.
     "httpx>=0.27.0",
 ]
+# Lints the files in ``.github/workflows/`` (``make workflow-lint``, also run by
+# the ``lint`` job in CI). Kept out of ``dev`` on purpose: the package is
+# published only as an sdist, and building it downloads the platform's
+# actionlint binary from GitHub (checksummed), so every install of ``dev``
+# would otherwise build it and reach GitHub. Pinned exactly, like ``ruff``
+# above, so the local gate and CI run the same actionlint. Bump deliberately.
+workflow-lint = ["actionlint-py==1.7.12.25"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

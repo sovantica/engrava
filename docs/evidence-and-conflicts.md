@@ -31,8 +31,8 @@ the stored SHA-256 `content_hash`. `update_thought()` never rewrites that
 column, so editing a thought's `content` leaves its stored hash pointing at
 the superseded text: a later deduplication hit on that row's hash does not
 guarantee the row's *current* content is byte-identical to what you are
-deduplicating against. A match returns the existing thought and increments
-its `confirmation_count`; it does not compare meaning. Likewise,
+deduplicating against. A match returns the existing thought and records a
+confirmation on it; it does not compare meaning. Likewise,
 `upsert_by_hash()` only updates a row with the same content hash. Engrava never
 uses either operation to overwrite a semantic conflict.
 

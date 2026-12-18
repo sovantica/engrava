@@ -38,6 +38,10 @@ import click
 from engrava.domain.models._temporal import canonical_timestamp_or_none
 from engrava.domain.models.edge import EDGE_TIMESTAMP_FIELDS
 from engrava.domain.models.thought import THOUGHT_TIMESTAMP_FIELDS
+from engrava.infrastructure.sqlite.engrava_core import (
+    _EDGE_METADATA_ADAPTER,
+    _read_stored_payloads,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -258,6 +262,43 @@ class InvalidEmbeddingBlobError(SnapshotRestoreError):
         )
 
 
+def _first_damaged_payload_column(table: CoreTable, data: Mapping[str, object]) -> str | None:
+    """Return the first payload column a snapshot or export would refuse, or ``None``.
+
+    A thought's ``metadata_json`` and ``provenance`` and an edge's ``metadata_json``
+    are judged by the check ``snapshot`` and ``export`` make on a stored row, so a
+    row restore accepts does not block the next snapshot under the same
+    integer-string limit. The snapshot's values are
+    text already (the column kinds were checked), so no codec is needed. Other
+    tables carry no such payload.
+
+    Args:
+        table: The table the record belongs to.
+        data: The record's ``data`` mapping, already past the scalar checks.
+
+    Returns:
+        The name of the first damaged column, or ``None``.
+
+    """
+    if table is CoreTable.THOUGHT:
+        payloads = _read_stored_payloads(
+            cast("str | None", data.get("metadata_json")),
+            cast("str | None", data.get("provenance")),
+            codec=None,
+        )
+    elif table is CoreTable.EDGE:
+        payloads = _read_stored_payloads(
+            cast("str | None", data.get("metadata_json")),
+            None,
+            codec=None,
+            adapter=_EDGE_METADATA_ADAPTER,
+            has_provenance=False,
+        )
+    else:
+        return None
+    return payloads.columns[0] if payloads.columns else None
+
+
 @dataclass(frozen=True, slots=True)
 class TableSpec:
     """The immutable restore contract for one core table.
@@ -313,6 +354,9 @@ class TableSpec:
             # columns were already proven non-null above.
             if value is not None and not _value_matches_kind(value, self.column_types[column]):
                 raise InvalidColumnValueError(self.table, column, line_number)
+        damaged = _first_damaged_payload_column(self.table, data)
+        if damaged is not None:
+            raise InvalidColumnValueError(self.table, damaged, line_number)
 
     def canonicalise_timestamps(
         self, data: Mapping[str, SnapshotScalar]
@@ -322,10 +366,11 @@ class TableSpec:
         A snapshot can carry a timestamp in any form an older release stored —
         naive, space-separated, basic format, a week date. Written as it is, it
         would compare wrongly against every canonical value, so each value in
-        :attr:`timestamp_columns` that names an ISO-8601 instant is rewritten
-        into the form the domain validator stores (a value without an offset is
-        read as UTC). A value that does not is left exactly as the snapshot has
-        it, the same rule the schema upgrade applies to stored rows.
+        :attr:`timestamp_columns` that names an ISO-8601 instant with a UTC form is
+        rewritten into the form the domain validator stores (a value without an
+        offset is read as UTC). A value that does not (not ISO-8601, or an aware
+        value whose UTC instant is out of range) is left exactly as the snapshot
+        has it, the same rule the schema upgrade applies to stored rows.
 
         Args:
             data: A record mapping already accepted by :meth:`validate`.
@@ -642,8 +687,9 @@ def parse_snapshot_record(raw_line: str, *, line_number: int) -> SnapshotRecord:
     Supports both the ``{_type, data}`` form and the ``{table, data}``
     form. A core-table record is validated against its
     :class:`TableSpec` before it is returned, so a returned :class:`TableRecord`
-    is always safe to insert via fixed SQL, and its timestamp columns are put
-    into the canonical UTC form (:meth:`TableSpec.canonicalise_timestamps`). A metadata header and a
+    is always safe to insert via fixed SQL, and a thought's or an edge's timestamp value
+    that has a UTC form is put into it (:meth:`TableSpec.canonicalise_timestamps`). A
+    metadata header and a
     non-core-table record are returned as their own typed variants and are never
     inserted.
 

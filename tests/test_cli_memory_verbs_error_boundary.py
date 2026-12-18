@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path as _Path
 from typing import TYPE_CHECKING, NoReturn
 
@@ -32,6 +33,7 @@ from click.testing import CliRunner
 
 from engrava import ConfigError, ReferentialIntegrityError, SqliteEngravaCore
 from engrava.cli import memory_commands
+from engrava.cli.exception_reporting import _describe_exception, _frame_only_stack
 from engrava.cli.main import cli
 
 if TYPE_CHECKING:
@@ -53,7 +55,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         result = runner.invoke(cli, ["--db", str(target), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert str(target) in payload["message"]
 
@@ -65,7 +68,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         result = runner.invoke(cli, ["--db", str(db), "recall", "x", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         # Stronger than "mentions the word database": that would pass for a
         # message that does not name *which* database, which an operator
@@ -81,7 +85,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         result = runner.invoke(cli, ["--db", str(db), "recall", "x", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert str(db) in payload["message"]
 
@@ -93,7 +98,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         result = runner.invoke(cli, ["--config", str(config_dir), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert str(config_dir) in payload["message"]
 
@@ -110,7 +116,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
 
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
 
     def test_non_utf8_config_is_the_documented_object(self, tmp_path: Path) -> None:
@@ -121,7 +128,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         result = runner.invoke(cli, ["--config", str(config_path), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert "UnicodeDecodeError" in payload["message"]
 
@@ -135,7 +143,8 @@ class TestUnexpectedFailuresProduceTheDocumentedObject:
         )
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert str(db) in payload["message"]
 
@@ -164,14 +173,15 @@ class TestGenericPathCoversAnyException:
     def test_remember_converts_an_arbitrary_unanticipated_exception(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unanticipated)
+        monkeypatch.setattr(uuid, "uuid4", _raise_unanticipated)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
         result = runner.invoke(cli, ["--db", str(db), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "unexpected_error"
         assert "_NobodyAnticipatedError" in payload["message"]
@@ -180,7 +190,7 @@ class TestGenericPathCoversAnyException:
     def test_link_converts_an_arbitrary_unanticipated_exception(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unanticipated)
+        monkeypatch.setattr(uuid, "uuid4", _raise_unanticipated)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -189,7 +199,8 @@ class TestGenericPathCoversAnyException:
         )
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert "_NobodyAnticipatedError" in payload["message"]
 
@@ -204,7 +215,8 @@ class TestGenericPathCoversAnyException:
         result = runner.invoke(cli, ["--db", str(db), "recall", "seed", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["error"] == "unexpected_error"
         assert "_NobodyAnticipatedError" in payload["message"]
 
@@ -504,14 +516,15 @@ class TestBoundaryFormattingSurvivesABrokenException:
     def test_remember_survives_an_exception_whose_str_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_broken_str)
+        monkeypatch.setattr(uuid, "uuid4", _raise_broken_str)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
         result = runner.invoke(cli, ["--db", str(db), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "unexpected_error"
         assert "_BrokenStrError" in payload["message"]
@@ -521,7 +534,7 @@ class _RaisingNameMeta(type):
     """A metaclass whose ``__name__`` read raises instead of returning a string."""
 
     @property
-    def __name__(cls) -> str:
+    def __name__(cls) -> str:  # type: ignore[override]
         message = "type name unavailable"
         raise RuntimeError(message)
 
@@ -550,14 +563,15 @@ class TestBoundarySurvivesAnExceptionWhoseTypeNameRaises:
     def test_remember_survives_an_exception_whose_type_name_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unnameable)
+        monkeypatch.setattr(uuid, "uuid4", _raise_unnameable)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
         result = runner.invoke(cli, ["--db", str(db), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "unexpected_error"
         assert "boom" in payload["message"]
@@ -619,7 +633,7 @@ class TestDescribeExceptionNormalizesEveryValueToAnExactStr:
     def test_describe_exception_returns_an_exact_str_for_a_compound_hostile_value(self) -> None:
         exc = _CompoundHostileError("irrelevant ctor argument")
 
-        result = memory_commands._describe_exception(exc)
+        result = _describe_exception(exc)
 
         assert type(result) is str
         assert result == (
@@ -629,14 +643,15 @@ class TestDescribeExceptionNormalizesEveryValueToAnExactStr:
     def test_remember_survives_a_compound_hostile_value(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_compound_hostile)
+        monkeypatch.setattr(uuid, "uuid4", _raise_compound_hostile)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
         result = runner.invoke(cli, ["--db", str(db), "remember", "hi", "--json"])
         assert "Traceback" not in result.output
         assert result.exit_code == 1
-        payload = json.loads(_last_line(result.output))
+        payload = json.loads(_last_line(result.stderr))
+        assert result.stdout_bytes == b""
         assert payload["schema"] == "engrava.cli.error.v1"
         assert payload["error"] == "unexpected_error"
         assert "_CompoundHostileError" in payload["message"]
@@ -682,7 +697,7 @@ class TestDescribeExceptionDoesNotWalkAHostileIterator:
     def test_describe_exception_length_tracks_the_underlying_buffer(self) -> None:
         exc = _ExpandingIteratorError("irrelevant ctor argument")
 
-        result = memory_commands._describe_exception(exc)
+        result = _describe_exception(exc)
 
         assert type(result) is str
         text = result.split(": ", 1)[1]
@@ -1089,8 +1104,11 @@ class TestErrorJsonEscapesUnicodeLineSeparators:
 
         result = runner.invoke(cli, ["--db", str(db), "recall", "anything", "--json"])
         assert result.exit_code == 3, result.output
+        # The error object is written to stderr only: a copy on stdout, with a
+        # literal separator or without one, fails here.
+        assert result.stdout_bytes == b""
 
-        raw = result.output
+        raw = result.stderr
         assert chr(0x2028) not in raw, "the raw U+2028 byte must not survive into the JSON"
 
         strict_lines = [line for line in raw.split("\n") if line]
@@ -1113,7 +1131,7 @@ class TestAdvertisedProtectionsAreAssertedDirectly:
     def test_unexpected_error_message_is_prefixed_with_the_command_name(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unanticipated)
+        monkeypatch.setattr(uuid, "uuid4", _raise_unanticipated)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -1140,7 +1158,7 @@ class TestAdvertisedProtectionsAreAssertedDirectly:
         exception was actually raised is present, and that the record does
         not carry stdlib ``exc_info``.
         """
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unanticipated)
+        monkeypatch.setattr(uuid, "uuid4", _raise_unanticipated)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -1210,7 +1228,7 @@ class _KeyboardInterruptNameMeta(type):
     """A metaclass whose ``__name__`` read raises ``KeyboardInterrupt``, not just ``str()``."""
 
     @property
-    def __name__(cls) -> str:
+    def __name__(cls) -> str:  # type: ignore[override]
         raise KeyboardInterrupt
 
 
@@ -1249,24 +1267,24 @@ class TestDescribeExceptionReraisesControlFlowSignals:
         exc = _KeyboardInterruptOnStrError("irrelevant")
 
         with pytest.raises(KeyboardInterrupt):
-            memory_commands._describe_exception(exc)
+            _describe_exception(exc)
 
     def test_describe_exception_reraises_a_system_exit_from_str(self) -> None:
         exc = _SystemExitOnStrError("irrelevant")
 
         with pytest.raises(SystemExit):
-            memory_commands._describe_exception(exc)
+            _describe_exception(exc)
 
     def test_describe_exception_reraises_a_keyboard_interrupt_from_type_name(self) -> None:
         exc = _KeyboardInterruptOnTypeNameError("irrelevant")
 
         with pytest.raises(KeyboardInterrupt):
-            memory_commands._describe_exception(exc)
+            _describe_exception(exc)
 
     def test_describe_exception_still_converts_an_ordinary_exception_from_str(self) -> None:
         exc = _OrdinaryRuntimeErrorOnStrError("irrelevant")
 
-        result = memory_commands._describe_exception(exc)
+        result = _describe_exception(exc)
 
         assert result == "_OrdinaryRuntimeErrorOnStrError: <str() raised>"
 
@@ -1286,7 +1304,7 @@ class TestDescribeExceptionReraisesControlFlowSignals:
         name and ``<str() raised>`` placeholder baked into ``message`` as if
         it had been safely diagnosed.
         """
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_keyboard_interrupt_on_str)
+        monkeypatch.setattr(uuid, "uuid4", _raise_keyboard_interrupt_on_str)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -1308,6 +1326,7 @@ _VERBOSE_REAL_SIGINT_SCRIPT = """
 import os
 import signal
 import time
+import uuid
 
 import engrava.cli.memory_commands as memory_commands
 
@@ -1449,7 +1468,7 @@ class TestVerboseCallsNoFormatterMoreThanOnceTotal:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _FORMATTER_CALL_LOG.clear()
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_chained_recording_error)
+        monkeypatch.setattr(uuid, "uuid4", _raise_chained_recording_error)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -1467,7 +1486,7 @@ class TestVerboseCallsNoFormatterMoreThanOnceTotal:
         happens, not something ``--verbose`` triggers.
         """
         _FORMATTER_CALL_LOG.clear()
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_chained_recording_error)
+        monkeypatch.setattr(uuid, "uuid4", _raise_chained_recording_error)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -1864,6 +1883,7 @@ main()
 # tiers; only which callable gets monkeypatched differs between them.
 _REAL_SIGINT_DURING_CLOSE_DESCRIPTION_SCRIPT_TEMPLATE = """
 import time
+import uuid
 import engrava.cli.memory_commands as memory_commands
 {close_patch_imports}
 
@@ -2306,7 +2326,7 @@ class TestFrameOnlyStackReadsTheTracebackThroughTheDescriptor:
         try:
             _raise_watched_traceback_read("direct")
         except _WatchedTracebackReadError as exc:
-            memory_commands._frame_only_stack(exc)
+            _frame_only_stack(exc)
 
         assert _TRACEBACK_READ_COUNTS.get("direct", 0) == 0
         # The plain attribute form this helper deliberately avoids: shown
@@ -2322,7 +2342,7 @@ class TestFrameOnlyStackReadsTheTracebackThroughTheDescriptor:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         _TRACEBACK_READ_COUNTS.clear()
-        monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_watched_boundary)
+        monkeypatch.setattr(uuid, "uuid4", _raise_watched_boundary)
         db = tmp_path / "m.db"
         runner = CliRunner()
 
@@ -2348,7 +2368,7 @@ class TestFrameOnlyStackReadsTheTracebackThroughTheDescriptor:
 
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setattr(SqliteEngravaCore, "close", _raise_watched_close)
-            monkeypatch.setattr(memory_commands.uuid, "uuid4", _raise_unanticipated)
+            monkeypatch.setattr(uuid, "uuid4", _raise_unanticipated)
             result = runner.invoke(
                 cli,
                 ["--config", str(config_path), "remember", "hi", "--json"],

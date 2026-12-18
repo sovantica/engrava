@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import contextvars
 import datetime
+import enum
 import functools
 import hashlib
 import inspect
@@ -89,6 +90,7 @@ from engrava.domain.exceptions import (
     EmbeddingProviderContractError,
     EmbeddingQueryPrefixMismatchError,
     EngineOwnedFieldError,
+    EngravaError,
     InvalidRevisionTokenError,
     JournalIntegrityError,
     ReferentialIntegrityError,
@@ -146,6 +148,7 @@ from engrava.infrastructure.exception_text import (
 from engrava.infrastructure.sqlite.aiosqlite_connect import (
     connect,
     read_only_uri,
+    read_write_existing_uri,
     read_write_target,
 )
 from engrava.infrastructure.sqlite.connection_revocation import ConnectionRevocationToken
@@ -406,7 +409,8 @@ def _warn_once_per_candidate(
 ) -> Callable[_Params, Coroutine[Any, Any, _Result]]:
     """Give each call of a by-hash writer its own record of the candidates it has named.
 
-    The by-hash lookup skips a damaged candidate with one WARNING. A write that
+    The by-hash lookup skips a damaged candidate and names one whose metadata is valid
+    JSON in one WARNING. A write that
     looks twice (``get_or_create`` and ``upsert_by_hash`` probe before and after
     the pre-insert seam; ``bulk_store`` looks once per item) would name the same
     damaged row on every look, so the call remembers the ids it has named and
@@ -454,8 +458,7 @@ class _DerivationOutcome:
     Attributes:
         created: Children newly inserted this dispatch.
         reused: Children that already existed and were reused (conflict-as-reuse).
-        skipped: Children whose persistence failed under ``on_error="log"`` and
-            were left for a later re-run.
+        skipped: Children whose persistence failed under ``on_error="log"``.
 
     """
 
@@ -1731,7 +1734,8 @@ class SqliteEngravaCore:
             It stays the caller's: :meth:`close` never closes a provider passed
             here, so the caller closes it (``await provider.aclose()`` on the
             remote providers) when it is done with it.
-        auto_embed: Whether to auto-embed on ``create_thought``/``update_thought``.
+        auto_embed: Whether to auto-embed on ``create_thought``, and on
+            ``update_thought`` when ``essence`` or ``content`` changes.
             Governs writes only: with a provider configured and ``auto_embed``
             off, a non-blank search query is still sent to the provider whenever
             the vector weight is above 0 and no query vector is supplied.
@@ -1846,6 +1850,38 @@ class SqliteEngravaCore:
 
     #: Longest pause between two attempts of a ``revision``-guarded ``UPDATE``.
     _GUARDED_RETRY_MAX_SECONDS: ClassVar[float] = 0.05
+
+    class _DerivedRowOutcome(enum.Enum):
+        """What one derived child's row insert came to.
+
+        ``VETOED`` is a child a ``BEFORE INSERT`` trigger on ``thought`` skipped:
+        nothing of it was stored and it is in no tally.
+
+        Attributes:
+            INSERTED: A new row was stored.
+            REUSED: The content-addressed identity already existed (conflict-as-reuse).
+            VETOED: A trigger skipped the insert and the unit unwound.
+
+        """
+
+        INSERTED = "inserted"
+        REUSED = "reused"
+        VETOED = "vetoed"
+
+    class _SavepointDisposition:
+        """What became of a savepoint unit's write, for a caller that must clean up after it.
+
+        Filled in by :meth:`_write_readback_savepoint`. ``released`` is ``True`` once the
+        unit's ``RELEASE`` completed: the write then belongs to the enclosing transaction
+        and a failure after that point does not undo it. It stays ``False`` when the unit
+        was unwound (``ROLLBACK TO`` and ``RELEASE``) or never opened its savepoint, so
+        nothing of the unit is pending.
+        """
+
+        __slots__ = ("released",)
+
+        def __init__(self) -> None:
+            self.released = False
 
     class _WriteUnit(NamedTuple):
         """What a guarded update needs to re-enter its own failure-atomic unit.
@@ -1996,8 +2032,8 @@ class SqliteEngravaCore:
         self._auto_embed: bool = auto_embed and embedding_provider is not None
         self._require_embedding: bool = require_embedding
         # Scoped to a single ``bulk_store`` call: suppresses ``create_thought``'s
-        # per-thought auto-embed so the batch path can embed all rows in one
-        # provider call after the insert loop. False for every other caller.
+        # per-thought auto-embed so the batch path can embed the collected records
+        # in one provider call after the insert loop. False for every other caller.
         self._suppress_auto_embed: bool = False
         # Scoped to a single ``bulk_store`` call: the ``embedding`` rowids that
         # one lookup found for the ids of the chunk being inserted (an id with
@@ -2275,7 +2311,8 @@ class SqliteEngravaCore:
         truncated *tail* (the newest entries removed, or a crash before the
         final flush), because the remaining prefix stays internally consistent.
         Detecting a missing tail needs an external high-water-mark and is out of
-        scope here. Mid-chain tampering, deletion, and reordering are all caught.
+        scope here. An edit that changes the hash preimage, a deletion in the
+        middle and a reordering are caught.
 
         An entry written by 0.8.0 or later (the second hash format) is bound in every
         column: ``entry_id`` and ``created_at`` included, the field boundaries
@@ -2458,6 +2495,10 @@ class SqliteEngravaCore:
         cycle_provider: CycleProvider | None,
         write_lock_acquire_timeout_seconds: float,
         close_timeout_seconds: float,
+        prepare_vector_index: bool = True,
+        manifests: Sequence[ExtensionManifest] | None = None,
+        must_exist: bool = False,
+        preflight: Callable[[aiosqlite.Connection], Awaitable[None]] | None = None,
     ) -> Self:
         """Open *db_path* and wire every setting *config* carries.
 
@@ -2472,7 +2513,7 @@ class SqliteEngravaCore:
         that does it, in one fixed order, so a setting added here reaches
         every caller instead of only the one someone remembered to update.
 
-        The two callers differ only in what they pass in: ``from_config``
+        Two of its callers pass different things in: ``from_config``
         always resolves its own embedding provider from ``config.embeddings``
         and never skips the schema migration; the manager resolves a
         possibly per-service ``embeddings`` override, may substitute a
@@ -2534,6 +2575,23 @@ class SqliteEngravaCore:
                 constructor.
             close_timeout_seconds: Forwarded verbatim to the constructor and
                 to :meth:`close`.
+            prepare_vector_index: ``False`` leaves the sqlite-vec index uncreated
+                and unfilled (see :meth:`_configure_vector_backend_without_index`); the caller
+                prepares it. The provider and configuration checks above are not
+                affected.
+            manifests: The extension manifests to wire. ``None`` resolves them
+                from *config*, as :meth:`from_config` does. A sequence, an empty
+                one included, is used as given and no factory is called again,
+                so a caller that has already resolved them (to check them before
+                opening) builds the store from the very same objects.
+            must_exist: ``True`` opens *db_path* with a read-write URI
+                (``mode=rw``), so a file that is not there is an error and is
+                never created.
+            preflight: An async callable run on the new connection right after
+                its busy timeout is set and before any statement that can write
+                (the WAL switch, the schema, the vector index). Whatever it
+                raises fails the open: the connection, and a provider this open
+                resolved, are closed as for any failed open.
 
         Returns:
             A configured ``SqliteEngravaCore``, with its schema applied
@@ -2565,6 +2623,9 @@ class SqliteEngravaCore:
             # ``mode=ro`` without ``immutable``: a reader still takes SQLite's
             # locks, so a writer that appears later is read consistently.
             db = await connect(read_only_uri(db_path), uri=True)
+        elif must_exist:
+            # ``mode=rw`` opens the file as it is and never creates it.
+            db = await connect(read_write_existing_uri(db_path), uri=True)
         else:
             # An absolute name, so no SQLite build reads a ``file:`` prefix as a URI.
             db = await connect(read_write_target(db_path))
@@ -2586,6 +2647,9 @@ class SqliteEngravaCore:
                 # refuses any statement that would write.
                 await db.execute("PRAGMA query_only=ON")
             db.row_factory = aiosqlite.Row
+
+            if preflight is not None:
+                await preflight(db)
 
             if read_only:
                 await cls._require_head_schema_for_read_only(db)
@@ -2621,7 +2685,7 @@ class SqliteEngravaCore:
             if config.wal_mode and not read_only:
                 await cls._run_setup_statement(db, "PRAGMA journal_mode=WAL", budget)
 
-            manifests = cls._resolve_manifests(config)
+            wired_manifests = cls._resolve_manifests(config) if manifests is None else manifests
 
             # Access tracking feeds the dreaming ``frequency`` signal. It is on
             # only when dreaming is enabled AND its ``access_tracking_enabled``
@@ -2647,7 +2711,7 @@ class SqliteEngravaCore:
                 ttl_check_every_n=0 if read_only else config.ttl.check_every_n_operations,
                 ttl_default_seconds=config.ttl.default_ttl_seconds,
                 metrics_config=config.metrics,
-                manifests=manifests,
+                manifests=wired_manifests,
                 access_tracking_enabled=access_tracking_enabled,
                 hygiene_policy=config.hygiene_policy,
                 derive_gates=config.derive,
@@ -2709,18 +2773,23 @@ class SqliteEngravaCore:
                         db_path,
                     )
 
-            await (
-                store._configure_read_only_vector_backend(
+            if read_only:
+                await store._configure_read_only_vector_backend(
                     configured=config.vector_backend,
                     embedding_dimension=config.embedding_dimension,
                 )
-                if read_only
-                else store._configure_vector_backend(
+            elif prepare_vector_index:
+                await store._configure_vector_backend(
                     backend_name=config.vector_backend,
                     embedding_dimension=config.embedding_dimension,
                     budget=budget,
                 )
-            )
+            else:
+                await store._configure_vector_backend_without_index(
+                    backend_name=config.vector_backend,
+                    embedding_dimension=config.embedding_dimension,
+                    budget=budget,
+                )
         except BaseException:
             # Not ``except Exception``: ``asyncio.CancelledError`` derives
             # from ``BaseException``, and a cancellation during any await
@@ -3658,6 +3727,58 @@ class SqliteEngravaCore:
             await waiting.restore()
         self._vector_backend = backend
 
+    async def _configure_vector_backend_without_index(
+        self,
+        *,
+        backend_name: str,
+        embedding_dimension: int,
+        budget: ContentionBudget | None = None,
+    ) -> None:
+        """Configure the vector backend and leave its sqlite-vec index uncreated and unfilled.
+
+        Used only by ``engrava restore --clear --re-embed`` on a service, which creates and
+        fills the index itself from the replacement corpus inside its restore transaction:
+        the old corpus may have another width, and building the index from it at open would
+        fail before the replacement is written. Every other open goes through
+        :meth:`_configure_vector_backend`. The NumPy backend has no index and is configured
+        as there. When sqlite-vec cannot be loaded the backend stays ``None``, as there.
+
+        Args:
+            backend_name: Backend identifier from config.
+            embedding_dimension: Expected embedding vector dimension.
+            budget: The open's contention budget, for the read that tells whether the
+                database counts index currency.
+
+        Raises:
+            ConfigError: When *backend_name* is not a string.
+            WriteContentionError: When a peer holds the database busy past the budget.
+
+        """
+        if not isinstance(backend_name, str):
+            msg = "vector_backend must be a string"
+            raise ConfigError(msg)
+        if own_str(backend_name) != "sqlite-vec":
+            await self._configure_vector_backend(
+                backend_name=backend_name, embedding_dimension=embedding_dimension, budget=budget
+            )
+            return
+        from engrava.infrastructure.sqlite.vector_sqlite_vec import (  # noqa: PLC0415
+            SqliteVecSearchBackend,
+            load_sqlite_vec,
+        )
+
+        if not await load_sqlite_vec(self._db):
+            logger.warning("sqlite-vec requested but unavailable — using numpy fallback")
+            self._vector_backend = None
+            return
+        waiting = budget if budget is not None else ContentionBudget()
+        try:
+            self._vector_backend = SqliteVecSearchBackend(
+                embedding_dimension, tracked=await self._tracks_vector_index_currency(waiting)
+            )
+        finally:
+            await waiting.restore()
+
     async def _tracks_vector_index_currency(self, budget: ContentionBudget | None = None) -> bool:
         """Say whether the vector backend of this store counts and checks index currency.
 
@@ -4403,7 +4524,11 @@ class SqliteEngravaCore:
 
     @contextlib.asynccontextmanager
     async def _write_readback_savepoint(
-        self, name: str, *, begin: Literal["DEFERRED", "IMMEDIATE"]
+        self,
+        name: str,
+        *,
+        begin: Literal["DEFERRED", "IMMEDIATE"],
+        disposition: SqliteEngravaCore._SavepointDisposition | None = None,
     ) -> AsyncIterator[None]:
         """Make a journaled write one failure-atomic unit, with its journal entry.
 
@@ -4549,6 +4674,10 @@ class SqliteEngravaCore:
             begin: ``"IMMEDIATE"`` or ``"DEFERRED"`` — see above. Required,
                 with no default, so every call site states its own contract
                 rather than inheriting one.
+            disposition: Optional record the unit fills in: ``released`` becomes ``True``
+                once the unit's ``RELEASE`` completed, so a caller that cleans up after
+                a failure can tell a write that joined the enclosing transaction from
+                one the unit unwound.
 
         Yields:
             None. The caller performs its write, read-back, and journal
@@ -4591,6 +4720,8 @@ class SqliteEngravaCore:
             # reaches the unwind below.
             settled = await recovery[0].settle(lambda: self._db.execute(f"RELEASE {name}"))
             released = settled.completed
+            if disposition is not None:
+                disposition.released = released
             await self._conclude_statement(settled, unit=name, what="RELEASE")
         except BaseException as exc:
             await self._unwind_savepoint(
@@ -5928,6 +6059,49 @@ class SqliteEngravaCore:
         "?, ?, ?)"
     )
 
+    async def _execute_thought_insert(self, thought: ThoughtRecord) -> bool:
+        """Run the single-row thought ``INSERT`` and say whether a row was stored.
+
+        A ``BEFORE INSERT`` trigger that ends in ``RAISE(IGNORE)`` skips the row
+        without an error, and the statement then reports no changed row. The answer
+        is the statement's own cursor, read here, before anything else runs on the
+        connection: ``changes()`` is displaced by the next statement, and
+        ``total_changes`` moves for a trigger's own audit insert even when the row
+        was skipped. A connection with ``PRAGMA count_changes=ON`` hands the count
+        back as a result row and reports ``rowcount`` 0 until that row is consumed,
+        so the cursor is drained first. Every package-owned thought insert is one
+        ``execute`` of one row; this is never an ``executemany``.
+
+        Args:
+            thought: The record to insert.
+
+        Returns:
+            ``True`` when the row was stored, ``False`` when a trigger skipped it.
+
+        """
+        cursor = await self._db.execute(
+            self._CORE_INSERT_SQL, self._thought_to_core_params(thought)
+        )
+        await cursor.fetchall()
+        return cursor.rowcount != 0
+
+    @staticmethod
+    def _vetoed_insert_error(thought_id: str) -> EngravaError:
+        """Build the error for a thought insert that a ``BEFORE INSERT`` trigger skipped.
+
+        Args:
+            thought_id: The id of the thought that was not stored.
+
+        Returns:
+            The error to raise from inside the insert's own savepoint, so that the
+            unwind removes whatever the trigger wrote.
+
+        """
+        return EngravaError(
+            "create_thought: a BEFORE INSERT trigger on thought skipped the insert of "
+            f"{thought_id}; nothing was stored."
+        )
+
     def _thought_to_core_params(self, thought: ThoughtRecord) -> tuple[object, ...]:
         """Extract core SQL parameters from a ThoughtRecord.
 
@@ -5984,7 +6158,8 @@ class SqliteEngravaCore:
 
     #: Guard clause every core thought UPDATE carries: the row identity plus the
     #: ``revision`` this call read. The engine itself increments ``revision`` by
-    #: one on every guarded write (``revision = revision + 1`` in the same
+    #: one on every guarded write, while the result fits a signed 64-bit integer
+    #: (``revision = revision + 1`` in the same
     #: statement that checks it — see :func:`_build_update_sql`'s
     #: ``bump_column``), so a write is rejected whenever *any* other guarded
     #: write landed since this call's own read, or the row was deleted — the two
@@ -6384,7 +6559,7 @@ class SqliteEngravaCore:
         self,
         existing: ThoughtRecord,
     ) -> ThoughtRecord:
-        """Bump ``confirmation_count`` for an existing thought.
+        """Record a confirmation in ``confirmation_count`` for an existing thought.
 
         **Write-lock classification: under the lock via callers, not its own
         body.** Called only from ``_create_thought_with_dedup``,
@@ -6425,7 +6600,7 @@ class SqliteEngravaCore:
             existing: The thought already in the database.
 
         Returns:
-            The stored thought, with the incremented ``confirmation_count``.
+            The stored thought, read back after the bump.
 
         Raises:
             ThoughtNotFoundError: If the row disappeared between the
@@ -6784,23 +6959,30 @@ class SqliteEngravaCore:
         expires_after_seconds: int | None,
         opened_transaction: bool,
     ) -> ThoughtRecord:
-        """Insert a new row in a dedup probe window, closing its own transaction on a refusal.
+        """Insert a new row in a dedup probe window, closing its own transaction on a failure.
 
         The insert half of the three dedup entry points' miss branch
         (:meth:`_create_thought_with_dedup`, :meth:`get_or_create`,
-        :meth:`upsert_by_hash`). A ``ValueError`` out of
-        :meth:`_insert_new_thought_row` is a refusal before anything was written:
-        a repeated id, or an ``expires_after_seconds`` whose expiry, counted from the
-        insert's own clock, falls outside the ``datetime`` range. Outside a
+        :meth:`upsert_by_hash`). A failure of :meth:`_insert_new_thought_row` that left
+        nothing of the insert pending closes the transaction this window's probe opened,
+        here, while both locks are held, through
+        :meth:`_rollback_self_opened_transaction`: a refusal before anything was written (a
+        repeated id, or an ``expires_after_seconds`` whose expiry, counted from the
+        insert's own clock, falls outside the ``datetime`` range), a vetoed insert
+        (``EngravaError``), a failed journal append, and a cancellation delivered while the
+        INSERT or the savepoint's ``ROLLBACK TO`` was awaited. A rollback that itself
+        fails quarantines the connection, and the original error propagates chained to
+        that failure. This is by ownership, not by what the failure wrote: outside a
         ``suspend_auto_commit`` window :meth:`_serialize_dedup_probe`'s exception path
-        rolls the probe's ``BEGIN IMMEDIATE`` back. Inside one it does too for a failure
-        that wrote nothing, but leaves the transaction to the caller's block when the
-        store replaces ``update_thought``, and when the failure moved ``total_changes``
-        (see that method's docstring). This closes the probe's own transaction in every
-        case, so a caller that catches the refusal in an otherwise empty window is not
-        left holding a write lock a peer connection cannot get past, and leaves a
-        transaction the caller already had open untouched (see
-        :meth:`_end_exploratory_probe` for the ownership test).
+        would roll back too, but inside one a vetoing trigger's own audit insert moves
+        ``total_changes`` and would leave the empty write reservation held until the
+        window exits. A transaction the caller already held is left untouched.
+
+        When the insert's savepoint was released before the failure (a cancellation that
+        landed while ``RELEASE`` was awaited, say), the accepted write belongs to the
+        enclosing transaction: this window leaves it as it was found, so outside a window
+        :meth:`_serialize_dedup_probe` rolls it back and inside one it stays for the
+        window's exit, the documented cancellation contract.
 
         Args:
             thought: The prepared record to insert.
@@ -6815,21 +6997,35 @@ class SqliteEngravaCore:
             ValueError: As :meth:`_insert_new_thought_row` raises it; the window's own
                 transaction is already closed when it propagates, unless the failure
                 quarantined the connection, which is left to the quarantine.
+            EngravaError: A ``BEFORE INSERT`` trigger skipped the insert; the same rule.
 
         """
+        disposition = self._SavepointDisposition()
         try:
             return await self._insert_new_thought_row(
-                thought, expires_after_seconds=expires_after_seconds
+                thought, expires_after_seconds=expires_after_seconds, disposition=disposition
             )
-        except ValueError:
-            # A ValueError can also come out of the journal append. If that unit's own
-            # unwind then failed, the connection is quarantined and ``self._db`` is a
-            # terminal proxy: touching it would replace this error with
-            # ConnectionQuarantinedError. Re-raise it as it is (the same guard
-            # :meth:`_serialize_dedup_probe` applies).
+        except BaseException as exc:
+            # A failure that left the connection quarantined is the quarantine's: touching
+            # ``self._db`` would replace this error with ConnectionQuarantinedError (the
+            # guard :meth:`_serialize_dedup_probe` applies too).
             if self._connection_quarantined:
                 raise
-            await self._end_exploratory_probe(opened_transaction=opened_transaction)
+            if not disposition.released:
+                # Nothing of the insert is pending: it was refused before the savepoint, or
+                # the savepoint unwound (a vetoed insert, a failed journal append, a
+                # cancellation while the INSERT or the ``ROLLBACK TO`` was awaited). The
+                # probe finalizes the transaction it opened, here, while both locks are
+                # held, and a failing rollback quarantines and chains to ``exc``. Left to
+                # :meth:`_serialize_dedup_probe`, an empty ``suspend_auto_commit`` window
+                # would keep the write reservation, because a trigger's own audit insert
+                # moved ``total_changes``. A transaction the caller held is left alone.
+                await self._rollback_self_opened_transaction(
+                    opened_transaction=opened_transaction, exc=exc
+                )
+            # After a completed ``RELEASE`` the accepted write belongs to the enclosing
+            # transaction, as it did before this window existed: outside a window the probe's
+            # exception path rolls it back, inside one it stays for the window's exit.
             raise
 
     async def prepare_thought_for_insert(self, thought: ThoughtRecord) -> ThoughtRecord:
@@ -6855,8 +7051,8 @@ class SqliteEngravaCore:
 
         * :meth:`create_thought` — once per call that passes its initial
           metadata and provenance validation, *before* the dedup branch:
-          whether the call goes on to insert, to bump
-          an existing row's ``confirmation_count`` (``deduplicate=True`` hit),
+          whether the call goes on to insert, to record
+          a confirmation on an existing row (``deduplicate=True`` hit),
           or (``deduplicate=False``) always inserts. A direct call has no way
           to know in advance which of those it will be, so it runs once
           either way.
@@ -7012,9 +7208,8 @@ class SqliteEngravaCore:
         directly via
         :meth:`_insert_new_thought_row` (not by recursing into
         ``create_thought``) so only the probe and the insert run inside the
-        window; when the content has been seen, ``confirmation_count`` is
-        bumped and the existing record returned without any additional
-        INSERT.
+        window; when the content has been seen, a confirmation is recorded
+        and the existing record returned.
 
         **The write lock is released, and the row made durable, before
         auto-embed / ``on_store`` run — unless this call is itself nested in
@@ -7093,8 +7288,8 @@ class SqliteEngravaCore:
         Content-hash deduplication is opt-in via ``deduplicate=True``:
         when an existing thought with the same SHA-256 hash of
         ``content`` **in the same scope** (``metadata["scope"]``; an absent
-        key and ``null`` are the default scope) is found, its
-        ``confirmation_count`` is incremented and the existing record is
+        key and ``null`` are the default scope) is found, a confirmation
+        is recorded on it and the existing record is
         returned instead of creating a duplicate.  Identical content in two
         scopes is two rows.  The default ``deduplicate=False`` stores identical
         content again as a new row.
@@ -7112,7 +7307,7 @@ class SqliteEngravaCore:
             deduplicate: When True, check for an existing thought of the same
                 scope with identical ``content`` (via the indexed SHA-256
                 ``content_hash`` column).  If a match is found, that
-                thought's ``confirmation_count`` is incremented (its
+                thought gets a confirmation recorded (its
                 ``updated_at`` and ``revision`` are left alone) and the
                 updated record is returned without inserting a new row.
                 When False (default) a new thought is always inserted.
@@ -7120,8 +7315,8 @@ class SqliteEngravaCore:
         Returns:
             The persisted thought record (with timestamps populated).
             When ``deduplicate=True`` collides with an existing thought,
-            returns the existing record with bumped
-            ``confirmation_count`` and its own ``expires_at``.
+            records a confirmation and returns the existing record with its
+            own ``expires_at``.
 
         Provenance capture (opt-in, untrusted hint):
             When ``thought.provenance`` is set, its typed, bounded fields are
@@ -7136,6 +7331,11 @@ class SqliteEngravaCore:
             thought with ``provenance=None`` (the default) writes a NULL column.
 
         Raises:
+            EngravaError: If a ``BEFORE INSERT`` trigger on ``thought`` skipped the insert
+                (``RAISE(IGNORE)``). The insert unit is undone: no row, journal entry or
+                write the trigger made, and no embedding, ``on_store`` call or derived
+                child follows. A write a ``prepare_thought_for_insert`` override made before
+                the insert savepoint opened is not part of that unit and can survive.
             ValueError: If a thought with the same ID already exists, if
                 ``thought.metadata`` violates the metadata-shape or size
                 invariants enforced by :func:`_validate_metadata`, if its
@@ -7262,6 +7462,7 @@ class SqliteEngravaCore:
         thought: ThoughtRecord,
         *,
         expires_after_seconds: int | None,
+        disposition: SqliteEngravaCore._SavepointDisposition | None = None,
     ) -> ThoughtRecord:
         """Insert-only half of ``create_thought``: row, journal, commit.
 
@@ -7299,14 +7500,26 @@ class SqliteEngravaCore:
             thought: The thought record to create.
             expires_after_seconds: Optional relative TTL in seconds; overrides
                 the store-level default when given.
+            disposition: Optional record of what became of the insert's savepoint
+                (see :meth:`_write_readback_savepoint`), for the dedup probe window.
 
         Returns:
             The persisted thought record, with timestamps and expiry resolved
             — the value the create paths pass on to
             :meth:`_finish_create_thought`.
 
+        **A vetoed insert raises.** A ``BEFORE INSERT`` trigger on ``thought`` that skips
+        the row with ``RAISE(IGNORE)`` raises no error of its own, and the statement then
+        reports no changed row. That is read from the insert's own cursor
+        (:meth:`_execute_thought_insert`) inside the savepoint, before the residue purge
+        and the journal append, and raised as :class:`EngravaError`; the savepoint unwind
+        removes whatever the trigger wrote, so no journal entry, embedding, ``on_store``
+        call or derived child follows.
+
         Raises:
             ValueError: If a thought with the same ID already exists.
+            EngravaError: If a ``BEFORE INSERT`` trigger skipped the insert; nothing of
+                this call was stored.
 
         """
         self._ensure_connection_usable()
@@ -7339,8 +7552,11 @@ class SqliteEngravaCore:
                     {**thought.model_dump(), **updates},
                 )
 
-            async with self._write_readback_savepoint("insert_new_thought_row", begin="IMMEDIATE"):
-                await self._db.execute(self._CORE_INSERT_SQL, self._thought_to_core_params(thought))
+            async with self._write_readback_savepoint(
+                "insert_new_thought_row", begin="IMMEDIATE", disposition=disposition
+            ):
+                if not await self._execute_thought_insert(thought):
+                    raise self._vetoed_insert_error(thought.thought_id)
                 await self._purge_embedding_residue(thought.thought_id)
 
                 if self._journal is not None:
@@ -7568,7 +7784,7 @@ class SqliteEngravaCore:
 
         * **Hit** — a thought with that hash already exists: it is returned
           with ``created=False``. No new row is inserted; its
-          ``confirmation_count`` is bumped and ``updated_at`` is left alone,
+          confirmation is recorded and ``updated_at`` is left alone,
           identical to ``create_thought(deduplicate=True)`` so the two APIs
           stay consistent. **The pre-insert seam
           (:meth:`prepare_thought_for_insert`) does not run on this branch**
@@ -7616,6 +7832,12 @@ class SqliteEngravaCore:
             row was inserted, ``False`` when an existing thought was returned.
 
         Raises:
+            EngravaError: If a ``BEFORE INSERT`` trigger skipped the insert on the miss path.
+                The dedup insert's own savepoint is the rollback boundary: its row, journal
+                entry and any write the trigger made are undone, and a reservation the
+                probe opened itself is released. A write a ``prepare_thought_for_insert``
+                override made before that savepoint opened is not part of it and can
+                survive.
             ValueError: If ``thought.metadata`` violates the metadata-shape or
                 size invariants, or names a ``scope`` outside the scope grammar
                 (validated up front on both the hit and miss
@@ -7626,7 +7848,7 @@ class SqliteEngravaCore:
                 :meth:`prepare_thought_for_insert` returns a record that
                 fails that same revalidation on a miss.
             ThoughtNotFoundError: If a matched thought was deleted before its
-                ``confirmation_count`` could be bumped — the sighting was not
+                ``confirmation_count`` could be written — the sighting was not
                 recorded, so no record is returned for it.
             WriteContentionError: The cross-connection write lock could not be
                 acquired after retrying (see :meth:`_begin_dedup_write_lock`).
@@ -7730,7 +7952,7 @@ class SqliteEngravaCore:
 
         * ``create_thought(deduplicate=True)`` treats a hash hit as a *sighting*
           of already-known content — it returns the stored record unchanged
-          apart from bumping ``confirmation_count``, and
+          apart from recording a confirmation, and
           discards the incoming record's other fields.
         * ``upsert_by_hash`` treats a hash hit as a *newer version of the same
           content* — it overwrites the stored row's mutable fields
@@ -7835,6 +8057,12 @@ class SqliteEngravaCore:
             the updated existing row on a hit.
 
         Raises:
+            EngravaError: If a ``BEFORE INSERT`` trigger skipped the insert on the miss path.
+                The dedup insert's own savepoint is the rollback boundary: its row, journal
+                entry and any write the trigger made are undone, and a reservation the
+                probe opened itself is released. A write a ``prepare_thought_for_insert``
+                override made before that savepoint opened is not part of it and can
+                survive.
             ValueError: If ``thought.metadata`` violates the metadata-shape or
                 size invariants, or names a ``scope`` outside the scope grammar
                 (validated up front on both the hit and miss
@@ -8111,17 +8339,24 @@ class SqliteEngravaCore:
           the existing record that ``thoughts[i]`` collapsed onto).
 
         When auto-embed is active, the per-thought embed is suppressed during
-        the insert loop and the newly inserted thoughts are embedded in **one**
-        batch provider
-        call afterwards (role-aware ``embed_document_batch`` when the provider
-        exposes it, else ``embed_batch``; dispatched exactly like the
-        single-item path), still inside the same transaction. A
-        deduplication hit is not re-embedded (its content is unchanged), so only
-        the genuinely-inserted thoughts are batch-embedded. "Genuinely inserted"
-        is decided by row existence (a snapshot of the stored ids taken before
-        the batch, plus the ids inserted earlier in the same batch), so a dedup
-        hit is skipped even when the submitted record reuses an existing row's
-        id.
+        the insert loop. After the loop has completed, the collected records are
+        embedded in **one** batch provider call (role-aware
+        ``embed_document_batch`` when the provider implements
+        :class:`RoleAwareEmbeddingProvider`, else
+        ``embed_batch``; dispatched exactly like the single-item path), still
+        inside the same transaction; an error in the loop means no call, and an
+        empty collection makes none. A record is collected when its returned id
+        was not stored before the batch (a snapshot taken before the loop) and
+        was not returned earlier in it.
+
+        **A vetoed row fails the batch.** A row whose insert a ``BEFORE INSERT`` trigger on
+        ``thought`` skipped (``RAISE(IGNORE)``) raises :class:`EngravaError`, like any
+        other failing row. The rollback covers the writes owned by the unit that raised:
+        the row's insert savepoint, and the whole batch when this call owns the outermost
+        :meth:`suspend_auto_commit` window (which also owns a raw transaction opened
+        before entry). It does not cover writes a ``prepare_thought_for_insert`` override
+        made before that unit, nor effects of hooks outside the database; and a nested
+        batch whose caller catches the error can commit its successful prefix.
 
         When the derived-records seam is active, derivation is dispatched
         **locally once the batch window has exited**, for each returned record
@@ -8145,7 +8380,7 @@ class SqliteEngravaCore:
                 no-op returning ``[]`` (no transaction is opened).
             deduplicate: Applied per row exactly like
                 ``create_thought(deduplicate=True)`` — a row whose ``content``
-                hash already exists bumps that record's ``confirmation_count``
+                hash already exists records a confirmation on that record
                 and yields the existing record instead of inserting.
 
         Returns:
@@ -8162,6 +8397,8 @@ class SqliteEngravaCore:
             EmbeddingGenerationError: If batch auto-embed fails and
                 ``require_embedding`` is ``True``. Same outermost-window
                 caveat as above.
+            EngravaError: If a ``BEFORE INSERT`` trigger skipped a row's insert.
+                Same outermost-window caveat as above.
             ConnectionQuarantinedError: When the connection has been quarantined.
 
         """
@@ -8286,23 +8523,25 @@ class SqliteEngravaCore:
         newly_created: list[ThoughtRecord] = []
         async with self.suspend_auto_commit():
             # Phase 2 -- ``_write_lock`` held for this whole window. Snapshot
-            # the ids that already exist so genuine inserts can be told apart
-            # from dedup hits deterministically — by *row existence*, never
-            # by instance identity. (Instance identity is unreliable:
-            # ``create_thought`` rebuilds the record to populate timestamps,
-            # and a dedup hit can return a row whose id coincides with the
-            # submitted one.) Taken here, inside this ``suspend_auto_commit``
+            # the ids that already exist, to compare each record's returned id
+            # with them, never by instance identity. (Instance identity is
+            # unreliable: ``create_thought`` rebuilds the record to populate
+            # timestamps.) Taken here, inside this ``suspend_auto_commit``
             # window — which holds ``_write_lock`` for its whole duration —
             # so no concurrent task's insert can land between this read and
-            # the loop below that relies on it. Only rows whose id is absent
-            # here — and not yet inserted earlier in this same batch — are
-            # freshly inserted, and thus the ones that need embedding and are
-            # eligible for derivation. Taken whenever embedding OR the
+            # the loop below that relies on it. Only a record whose returned id is
+            # absent here — and was not returned earlier in this same batch — is
+            # collected for embedding and for derivation. Taken whenever embedding OR the
             # derived-records seam is active, so a returned id that existed
             # before the batch does not derive, even with auto-embed off.
             pre_existing_ids: set[str] = set()
             if embed_active or derivation_active:
                 pre_existing_ids = await self._existing_thought_ids()
+            # Saved here, inside the locked window and next to the residue snapshot, and
+            # restored below: a batch started from inside this one (an ``on_store``
+            # hook may do that) must not re-enable per-row auto-embed for the outer
+            # batch when it ends or fails.
+            outer_suppress_auto_embed = self._suppress_auto_embed
             self._suppress_auto_embed = embed_active
             # Leftover vector rows of a reused id are looked up once per chunk
             # of ids (see _snapshot_embedding_residue); each genuine insert then
@@ -8350,7 +8589,7 @@ class SqliteEngravaCore:
                 if embed_active and inserted:
                     await self._batch_embed_thoughts(inserted)
             finally:
-                self._suppress_auto_embed = False
+                self._suppress_auto_embed = outer_suppress_auto_embed
                 self._residue_snapshot = outer_residue_snapshot
         # The batch window has exited: dispatch derivation locally, off the
         # transaction, for each returned record whose id the batch had not seen;
@@ -8362,9 +8601,9 @@ class SqliteEngravaCore:
     async def _existing_thought_ids(self) -> set[str]:
         """Return the set of ``thought_id`` values currently in the table.
 
-        Used by :meth:`bulk_store` to snapshot row existence before a batch so
-        genuine inserts are distinguished from dedup hits by whether the row
-        already existed, independent of Pydantic instance identity.
+        Used by :meth:`bulk_store` to snapshot the stored ids before a batch, so
+        each record's returned id can be compared with them, independent of
+        Pydantic instance identity.
 
         Returns:
             Every ``thought_id`` currently stored.
@@ -8398,8 +8637,11 @@ class SqliteEngravaCore:
         entry points (``create_thought`` / ``bulk_store`` / ``get_or_create`` /
         ``upsert_by_hash``) and again here, so a producer that keyed its output off
         ``origin`` would already diverge between two on-store writes — this is the
-        seam contract, not a limitation specific to backfill. Re-running it
-        is idempotent — already-present children are reused, missing ones filled.
+        seam contract, not a limitation specific to backfill. ``derive_existing`` can
+        retry eligible sources.
+        A child a ``BEFORE INSERT`` trigger on ``thought`` vetoes is not "already present":
+        the veto fires before the identity conflict, so the child is stored nowhere and is
+        in none of the three tallies (reused included), even when its identity exists.
 
         Gating (independent of ``DeriveGates.enabled``): this runs whenever a
         producer capability is present, honouring ``DeriveGates.on_error`` and
@@ -8587,7 +8829,7 @@ class SqliteEngravaCore:
             # asked of the current task only (see `_current_auto_commit_window`),
             # so another task's open window never trips this. Do not dispatch
             # and do not buffer; bulk_store dispatches locally after its window, and
-            # a caller-held transaction triggers derivation via explicit backfill.
+            # a caller writing inside a window triggers derivation via explicit backfill.
             return
         if not isinstance(self._hooks, DerivedRecordProducerProtocol):
             return
@@ -8692,12 +8934,11 @@ class SqliteEngravaCore:
         # error, not a producer error, so it is raised whatever ``on_error`` says
         # and is never counted as a skipped child.
         await self._refuse_damaged_thoughts(self._reused_child_ids(source, records))
-        created = 0
-        reused = 0
+        row_outcomes = dict.fromkeys(self._DerivedRowOutcome, 0)
         skipped = 0
         for record in records:
             try:
-                inserted = await self._persist_derived_child(source, record, ctx)
+                outcome = await self._persist_derived_child(source, record, ctx)
             except (asyncio.CancelledError, CorruptRecordError):
                 # A damaged stored record is a store-integrity error, not a
                 # failure of this child: it is never skipped or logged away.
@@ -8732,11 +8973,13 @@ class SqliteEngravaCore:
                 )
                 skipped += 1
             else:
-                if inserted:
-                    created += 1
-                else:
-                    reused += 1
-        return _DerivationOutcome(created=created, reused=reused, skipped=skipped)
+                # A vetoed child is in none of the three tallies.
+                row_outcomes[outcome] += 1
+        return _DerivationOutcome(
+            created=row_outcomes[self._DerivedRowOutcome.INSERTED],
+            reused=row_outcomes[self._DerivedRowOutcome.REUSED],
+            skipped=skipped,
+        )
 
     @staticmethod
     def _reused_child_ids(source: ThoughtRecord, records: Sequence[DerivedRecord]) -> list[str]:
@@ -8829,7 +9072,7 @@ class SqliteEngravaCore:
         source: ThoughtRecord,
         record: DerivedRecord,
         ctx: DeriveContext,
-    ) -> bool:
+    ) -> SqliteEngravaCore._DerivedRowOutcome:
         """Persist a single derived record as an ordinary thought, per-child.
 
         Runs the same lifecycle an ordinary thought gets — insert →
@@ -8852,11 +9095,11 @@ class SqliteEngravaCore:
         the embedding is computed from the re-read stored row — a producer-content
         vector is never attached to a row whose content differs.
 
-        Per-child transaction isolation: outside a caller's open transaction, a
+        Per-child transaction isolation: outside a ``suspend_auto_commit`` window, a
         child's **row** commits as its own durable unit; its enrichment
         (any embedding, and the ``DERIVED_FROM`` edge if the record asks for it) completes
         afterward, so a child may be durably present yet not-yet-enriched — a
-        recoverable partial state, not atomic enrichment. Core attempts to roll a
+        partial state, not atomic enrichment. Core attempts to roll a
         failed step back to its own savepoint unit while that savepoint exists, in
         a caller's
         ``suspend_auto_commit`` window or raw ``BEGIN`` too. The row
@@ -8875,10 +9118,14 @@ class SqliteEngravaCore:
             ctx: The derivation context.
 
         Returns:
-            ``True`` when the child's row was newly inserted (created), ``False``
-            when an existing row with the same content-addressed identity was
-            reused (conflict-as-reuse). A skipped child never returns — it raises
-            (surfaced per ``on_error`` by the caller).
+            ``INSERTED`` when the child's row was newly inserted (created),
+            ``REUSED`` when an existing row with the same content-addressed identity
+            was reused (conflict-as-reuse), ``VETOED`` when a ``BEFORE INSERT``
+            trigger on ``thought`` skipped the insert. A vetoed child is stored
+            nowhere (no row, no journal entry, no embedding, no provenance edge)
+            and is in no tally, not even skipped: derivation goes on with the next
+            child under either ``on_error`` policy. A skipped child never returns —
+            it raises (surfaced per ``on_error`` by the caller).
 
         **Scope.** A child takes its **source's** scope, and its identity includes
         it (see :func:`_derived_child_id`): the default scope keeps the plain
@@ -8926,7 +9173,11 @@ class SqliteEngravaCore:
         # `store_embedding` each take it themselves too), so a failing step's
         # own unwind always runs under the same lock hold its write did.
         async with self._write_lock:
-            inserted = await self._insert_derived_row(child)
+            row_outcome = await self._insert_derived_row(child)
+        if row_outcome is self._DerivedRowOutcome.VETOED:
+            # Nothing of the child exists: no enrichment, no edge, no tally.
+            return row_outcome
+        inserted = row_outcome is self._DerivedRowOutcome.INSERTED
         async with self._write_lock:
             # Re-read the stored row once: it is both the enrichment
             # target (its own content, never the producer's) and the
@@ -8987,7 +9238,7 @@ class SqliteEngravaCore:
             # ``_run_derivation`` applies ``on_error`` (log→skip this child /
             # raise→abort remaining), exactly like the source-id collision.
             raise DerivedRecordError(source.thought_id, collision)
-        return inserted
+        return row_outcome
 
     def _build_derived_thought(
         self,
@@ -9038,7 +9289,9 @@ class SqliteEngravaCore:
             updated_at=now_iso,
         )
 
-    async def _insert_derived_row(self, child: ThoughtRecord) -> bool:
+    async def _insert_derived_row(  # noqa: C901 -- one unit with its three outcomes
+        self, child: ThoughtRecord
+    ) -> SqliteEngravaCore._DerivedRowOutcome:
         """Insert a derived child row conflict-safely (conflict-as-reuse).
 
         A child whose deterministic identity already exists (a pre-existing row
@@ -9069,16 +9322,28 @@ class SqliteEngravaCore:
         :meth:`_purge_embedding_residue`): a conflict-as-reuse exit leaves the
         reused child's own ``embedding`` and ``embedding_vec`` rows alone.
 
+        **A vetoed insert is a third outcome, not an error.** A ``BEFORE INSERT``
+        trigger on ``thought`` that skips the row with ``RAISE(IGNORE)`` leaves the
+        insert's cursor at zero changed rows. That is recognised inside the unit, which
+        unwinds (whatever the trigger wrote goes with it, also inside a caller's
+        transaction); only after the unwind succeeded does it become ``VETOED``, with no
+        residue purge, journal entry or commit. When the unwind itself failed, the
+        connection is quarantined and the error propagates, so no further child is
+        attempted.
+
         Args:
             child: The derived thought to persist.
 
         Returns:
-            ``True`` when a new row was inserted, ``False`` when an existing row
-            with the same content-addressed identity was reused (conflict-as-
-            reuse). The caller uses this to tally created vs reused children.
+            ``INSERTED`` when a new row was inserted, ``REUSED`` when an existing row
+            with the same content-addressed identity was reused (conflict-as-reuse),
+            ``VETOED`` when a trigger skipped the insert. The caller tallies created and
+            reused children from this; a vetoed child is in no tally.
 
         Raises:
             ConnectionQuarantinedError: When the connection has been quarantined.
+            CorruptRecordError: When a damaged stored record is met; it is never
+                taken for a veto.
 
         """
         async with self._write_lock:
@@ -9088,32 +9353,48 @@ class SqliteEngravaCore:
             # exit below.
             opened_transaction = not self._db.in_transaction
             inserted = True
-            async with self._write_readback_savepoint("insert_derived_row", begin="IMMEDIATE"):
-                try:
-                    await self._db.execute(
-                        self._CORE_INSERT_SQL,
-                        self._thought_to_core_params(child),
-                    )
-                except aiosqlite.IntegrityError as exc:
-                    if not _is_unique_violation(exc):
-                        raise
-                    inserted = False
-                if inserted:
-                    # Only a row this call really inserted proves its id is
-                    # new; a conflict-as-reuse hit keeps the reused child's
-                    # own vector rows.
-                    await self._purge_embedding_residue(child.thought_id)
-                if inserted and self._journal is not None:
-                    await self._journal.append(
-                        mutation_type="INSERT_THOUGHT",
-                        target_id=child.thought_id,
-                        delta={"before": None, "after": child.model_dump(mode="json")},
-                    )
-            # Conflict-as-reuse leaves `inserted` False: nothing was written.
+            veto: EngravaError | None = None
+            try:
+                async with self._write_readback_savepoint("insert_derived_row", begin="IMMEDIATE"):
+                    try:
+                        inserted = await self._execute_thought_insert(child)
+                    except aiosqlite.IntegrityError as exc:
+                        if not _is_unique_violation(exc):
+                            raise
+                        inserted = False
+                    else:
+                        if not inserted:
+                            veto = self._vetoed_insert_error(child.thought_id)
+                            raise veto
+                    if inserted:
+                        # Only a row this call really inserted proves its id is
+                        # new; a conflict-as-reuse hit keeps the reused child's
+                        # own vector rows.
+                        await self._purge_embedding_residue(child.thought_id)
+                    if inserted and self._journal is not None:
+                        await self._journal.append(
+                            mutation_type="INSERT_THOUGHT",
+                            target_id=child.thought_id,
+                            delta={"before": None, "after": child.model_dump(mode="json")},
+                        )
+            except CorruptRecordError:
+                # A damaged record is never a veto, whatever an override of
+                # `_vetoed_insert_error` returns: it reaches the caller.
+                raise
+            except EngravaError as exc:
+                # The veto is recognised by identity, and counts as an outcome only once
+                # the unit unwound: a quarantined connection means the unwind failed
+                # (the veto is then re-raised chained from that failure).
+                if exc is not veto or self._connection_quarantined:
+                    raise
+                inserted = False
+            # Conflict-as-reuse and a veto leave `inserted` False: nothing was written.
             await self._commit_if_written(
                 wrote_anything=inserted, opened_transaction=opened_transaction
             )
-            return inserted
+            if veto is not None:
+                return self._DerivedRowOutcome.VETOED
+            return self._DerivedRowOutcome.INSERTED if inserted else self._DerivedRowOutcome.REUSED
 
     async def _insert_derived_edge(
         self,
@@ -9213,16 +9494,16 @@ class SqliteEngravaCore:
             )
 
     async def _batch_embed_thoughts(self, inserted: list[ThoughtRecord]) -> None:
-        """Embed the freshly-inserted thoughts of a batch in one provider call.
+        """Embed the collected records of a batch in one provider call.
 
-        Called from :meth:`bulk_store` after the insert loop, inside the same
-        transaction, with exactly the rows that were genuinely inserted (dedup
-        hits — which keep their stored embedding — are already excluded by the
-        caller's row-existence check).
+        Called from :meth:`bulk_store` after the insert loop has completed,
+        inside the same transaction, with the records the caller collected: those
+        whose returned id was not stored before the batch and not returned earlier
+        in it.
 
         The embed payloads are built with :func:`_build_embed_input` (same as
         the single-item path) and encoded with :func:`_embed_documents_batch`
-        (one round trip, role-aware when the provider supports it). A provider
+        (one provider call, role-aware when the provider supports it). A provider
         failure is routed through :meth:`_on_auto_embed_failure` so it is logged
         and either re-raised or converted to :class:`EmbeddingGenerationError`
         under ``require_embedding=True``. A returned vector the store refuses
@@ -9239,7 +9520,7 @@ class SqliteEngravaCore:
         clean exit commits the batch's successful prefix instead.
 
         Args:
-            inserted: The freshly-inserted records to embed, in input order.
+            inserted: The collected records to embed, in input order.
 
         """
         provider = self._embedding_provider
@@ -9255,7 +9536,7 @@ class SqliteEngravaCore:
             # is a store-integrity error, never a provider failure.
             raise
         except Exception as exc:  # noqa: BLE001 -- provider may raise any type; re-raised in handler
-            # Attribute the whole-batch failure to the first inserted id — a
+            # Attribute the whole-batch failure to the first collected id — a
             # representative, valid lookup key, not a promise that the row
             # is gone. The raise rolls the entire batch back only when this
             # call's own suspend_auto_commit window is outermost; nested in
@@ -9283,11 +9564,11 @@ class SqliteEngravaCore:
     ) -> EmbeddingBackfillResult:
         """Embed the thoughts that have no vector, oldest first, in bounded batches.
 
-        When auto-embed fails (a provider outage, a rate limit), the thought is
-        already committed and stays without a vector, so semantic search misses
-        it. ``metrics().embeddings`` counts those thoughts; this method embeds
-        them. It is idempotent: a thought that has a vector is never embedded
-        again, so a second run with a working provider has nothing to do.
+        When auto-embed fails (a provider outage, a rate limit), an eligible thought
+        can be left without a vector, and semantic search misses it.
+        ``metrics().embeddings`` counts the eligible thoughts without one; this
+        method embeds them. It is idempotent: a thought that has a vector is never embedded
+        again, so a second run does not repeat what the first embedded.
 
         **Which thoughts.** Every thought that owns no ``embedding`` row with
         ``owner_type = 'THOUGHT'``, except a REFLECTION whose ``source_type`` is
@@ -9315,7 +9596,7 @@ class SqliteEngravaCore:
         the provider's; a different name raises
         :class:`~engrava.domain.exceptions.EmbeddingModelMismatchError` with no
         provider call and nothing written. A store with no recorded identity is
-        not checked, and the check does not read the provider's ``dimension``,
+        not checked, and the check does not need the provider's ``dimension``,
         which a lazy provider cannot answer before its first embedding.
 
         **Outcomes are per item: a failed provider call or store call is
@@ -9463,8 +9744,8 @@ class SqliteEngravaCore:
                 current = await read_if_still_missing(self._db, candidate.thought_id)
                 if current != (candidate.essence, candidate.content):
                     logger.debug(
-                        "Skipping backfill of %s: it was edited, deleted or embedded since "
-                        "it was read.",
+                        "Skipping backfill of %s: its text changed since it was read, or it no "
+                        "longer qualifies for backfill.",
                         candidate.thought_id,
                     )
                     continue
@@ -9527,8 +9808,8 @@ class SqliteEngravaCore:
             metadata: Optional structured attributes (e.g. ``speaker``,
                 ``lang``, ``session_id``). Defaults to an empty mapping.
             deduplicate: When ``True`` and a thought with byte-identical
-                ``content`` already exists, its ``confirmation_count`` is
-                incremented and the existing record is returned instead of
+                ``content`` already exists, a confirmation is recorded in its
+                ``confirmation_count`` and the existing record is returned instead of
                 inserting a duplicate (forwarded to
                 ``create_thought(deduplicate=True)``). The stored row is not
                 changed otherwise: the type, priority, status, source and
@@ -9536,8 +9817,8 @@ class SqliteEngravaCore:
                 inserts a new row on every call.
 
         Returns:
-            The persisted thought record (or the existing record with a bumped
-            ``confirmation_count`` when deduplication hits).
+            The persisted thought record (or the existing record with a
+            confirmation recorded when deduplication hits).
 
         Raises:
             pydantic.ValidationError: If ``thought_type``, ``priority``,
@@ -9749,7 +10030,7 @@ class SqliteEngravaCore:
           collection. The library has no call that reclaims TTL-archived rows
           (their ``NULL`` markers keep them out of hygiene garbage collection);
           the CLI ``gc`` command is the bulk reclaim. This write also bumps
-          ``revision`` -- unconditionally,
+          ``revision`` (while the result fits a signed 64-bit integer) -- unconditionally,
           not enforced against a caller's read — for the same reason
           :meth:`_hygiene_archive` does: the lifecycle just changed underneath
           any caller-held token, so that token must not survive it.
@@ -9857,8 +10138,8 @@ class SqliteEngravaCore:
         Raises:
             ConnectionQuarantinedError: When the connection has been quarantined.
             CorruptRecordError: If the stored ``metadata_json`` or ``provenance`` cannot become the
-                record (a damaged file). The error names the thought and the column, never the
-                stored text; no access is staged for it.
+                record (for example a damaged file). The error names the thought and the column,
+                never the stored text; no access is staged for it.
 
         """
         self._ensure_connection_usable()
@@ -9942,7 +10223,7 @@ class SqliteEngravaCore:
                 element is not a ``str``. The message names the first offending
                 position. Nothing is read.
             CorruptRecordError: If a stored ``metadata_json`` or ``provenance``
-                cannot become the record (a damaged file). The error names the
+                cannot become the record (for example a damaged file). The error names the
                 first damaged thought in input order and the column, never the
                 stored text; no access is staged and no hook runs.
 
@@ -10126,7 +10407,8 @@ class SqliteEngravaCore:
         **What the version guard does and does not catch.** The write carries a
         guard on ``revision`` as read at the start of the call, and the engine
         itself increments ``revision`` by one on every guarded write to this
-        row — atomically, in the same ``UPDATE`` that checks it — so no caller
+        row while the result fits a signed 64-bit integer — atomically, in the same ``UPDATE``
+        that checks it — so no caller
         action is needed to arm it. Without ``expected_revision``,
         ``StaleDataError`` therefore means the guarded ``UPDATE`` matched no
         row, which happens when **any** other guarded write landed on this row
@@ -10308,6 +10590,9 @@ class SqliteEngravaCore:
                     (*columns.values(), *guard_params),
                     operation="update_thought",
                 )
+                # Drained before the count is read: a connection with
+                # ``PRAGMA count_changes=ON`` reports 0 until its result row is consumed.
+                await cursor.fetchall()
                 if cursor.rowcount == 0:
                     raise StaleDataError(
                         entity_type="ThoughtRecord",
@@ -10344,10 +10629,11 @@ class SqliteEngravaCore:
             and (persisted.essence != current.essence or persisted.content != current.content)
         ):
             await self._auto_embed_thought(persisted)
-            # The member's vector moved, so any REFLECTION that summarizes it
-            # must re-bind to the current cluster instead of scoring on a
-            # frozen centroid. Strictly on the essence/content path — a
-            # metadata-only edit never reaches here, so it cannot re-bind.
+            # The member's vector moved (unless a stale embed completion
+            # installed none), so any REFLECTION that summarizes it must
+            # re-bind to the current cluster instead of scoring on a frozen
+            # centroid. Strictly on the essence/content path — a metadata-only
+            # edit never reaches here, so it cannot re-bind.
             await self._rebind_after_write(thought_id)
 
         await self._maybe_auto_cleanup(exclude_id=thought_id)
@@ -10597,6 +10883,11 @@ class SqliteEngravaCore:
             :meth:`create_thought` would return) and the lineage edge.
 
         Raises:
+            EngravaError: If a ``BEFORE INSERT`` trigger skipped the successor's insert.
+                The supersession savepoint is the rollback boundary: the predecessor's
+                close, the lineage and the journal entries are undone and unchanged. A write
+                a ``prepare_thought_for_insert`` override made before that savepoint opened
+                is not part of it and can survive.
             InvalidRevisionTokenError: If ``expected_revision`` is malformed,
                 has an unknown version prefix, or was issued for another entity
                 type or another id. Raised before anything is read.
@@ -10837,17 +11128,22 @@ class SqliteEngravaCore:
                 ``ValidTime.within`` or ``ValidTime.between`` and meaning what the
                 MindQL predicate of that name means. ``None`` leaves the result
                 unchanged. Applied in the ``WHERE`` clause, before
-                ``ORDER BY``/``LIMIT``/``OFFSET``, so on an unchanged, decodable
-                result ``count_thoughts(valid_time=...)`` equals the
-                rows over all pages.
+                ``ORDER BY``/``LIMIT``/``OFFSET``, so
+                ``count_thoughts(valid_time=...)`` counts the rows the listing
+                pages over.
             order_by: What the listing is ordered by, newest first.
                 ``"updated_cycle"`` (the default) orders by the cognitive
                 cycle of the last update; ``"updated_at"`` and ``"created_at"``
                 order by wall time. Every order ends with ``thought_id``
-                descending, so rows that tie on the order key come back in a
-                fixed order and consecutive ``limit``/``offset`` pages
-                partition the filtered set with no gap or overlap while its rows
-                and their order do not change between them. A row whose
+                descending, so, given non-``NULL`` ids, rows that tie on the
+                order key come back in a fixed order and consecutive
+                ``limit``/``offset`` pages partition the selected rows with no
+                gap or overlap while those
+                rows and their order do not change between calls (rows, not
+                returned records: a page that holds an unreadable row raises, an
+                ``on_retrieve`` hook can return the same id twice, and without
+                ``include_expired`` a row that expires in between leaves the
+                set). A row whose
                 ``updated_at`` or ``created_at`` is ``NULL`` (a legacy row)
                 sorts after every row that has one. The default
                 ``updated_cycle`` order is read through an index that holds
@@ -10873,8 +11169,8 @@ class SqliteEngravaCore:
                 three values above, or ``visibility`` or ``exclude_visibility``
                 is neither a ``ThoughtVisibility`` nor one of its string values
                 (``"private"``, ``"selective"``, ``"public"``). Nothing is read first.
-            CorruptRecordError: If a thought on the page cannot be decoded (a damaged file). The
-                error names it; nothing is skipped.
+            CorruptRecordError: If a payload of a thought on the page cannot be decoded (for
+                example a damaged file). The error names it; nothing is skipped.
 
         """
         visibility_value = _resolve_thought_visibility(visibility, argument="visibility")
@@ -11002,19 +11298,21 @@ class SqliteEngravaCore:
             filters: Optional
                 :class:`~engrava.domain.models.filters.MetadataFilter` — the
                 same metadata predicate ``list_thoughts(filters=...)`` takes.
-                ``None`` (or an empty filter) leaves the count unchanged, so
-                ``count_thoughts(filters=f, ...)`` equals, on an unchanged,
-                decodable result, the total number of matching rows across every page
-                ``list_thoughts(filters=f, ...)`` would return under the same
-                filter, not just one page's length. Only ``filters``,
+                ``None`` (or an empty filter) leaves the count unchanged.
+                ``count_thoughts(filters=f, ...)`` counts the matching rows across
+                every page of ``list_thoughts(filters=f, ...)``, not just one page's
+                length; for the same supported filters it equals the sum of the page
+                lengths when the matching rows do not change, the whole listing
+                succeeds and an ``on_retrieve`` hook returns one record per row. Only
+                ``filters``,
                 ``valid_time``, ``visibility`` and ``exclude_visibility`` are
                 accepted here; parity with ``list_thoughts``'s other keyword
                 arguments (``min_cycle``, ``max_cycle``, ``provenance_filter``)
                 is out of scope.
             valid_time: Optional :class:`~engrava.domain.models.filters.ValidTime`:
                 the same valid-time predicate ``list_thoughts(valid_time=...)``
-                takes, so on an unchanged, decodable result the count equals the
-                rows over every page of that listing. ``None`` leaves the count
+                takes: the count covers the rows that listing pages over.
+                ``None`` leaves the count
                 unchanged.
 
         Returns:
@@ -11188,9 +11486,10 @@ class SqliteEngravaCore:
         atomic unit, after the thought's row is removed, every unprotected
         ``ACTIVE`` REFLECTION with a ``CONSOLIDATED_FROM`` edge to it (any scope,
         whoever created it) is archived: ``lifecycle_status`` becomes ``ARCHIVED``,
-        ``updated_at`` is restamped, ``revision`` rises by one, and with
-        journaling on an ``UPDATE_THOUGHT`` entry is appended, its ``after``
-        image read back from the row. A REFLECTION whose stored ``pinned`` is
+        ``updated_at`` is restamped, ``revision`` rises by one (while the
+        result fits a signed 64-bit integer), and with journaling on an
+        ``UPDATE_THOUGHT`` entry is appended, its ``after`` image read back
+        from the row. A REFLECTION whose stored ``pinned`` is
         set, or whose stored ``priority`` is protected (the store's
         ``hygiene_policy``, or its defaults), is left ``ACTIVE``. No hook fires.
         This is retirement, not erasure: the REFLECTION's content, excerpts and
@@ -11455,10 +11754,11 @@ class SqliteEngravaCore:
                             referenced_id=referenced,
                         ) from exc
                     if _is_unique_violation(exc):
-                        # Confirm the collision is the directed-endpoint + type
-                        # identity (the conflict-as-reuse case) rather than another
-                        # UNIQUE constraint, such as a caller-supplied duplicate
-                        # ``edge_id``, which keeps its own contract and propagates.
+                        # Confirm that a row with this directed-endpoint + type
+                        # identity exists (the conflict-as-reuse case). A UNIQUE
+                        # failure without one, such as a caller-supplied duplicate
+                        # ``edge_id`` on new endpoints, keeps its own contract and
+                        # propagates.
                         duplicate_cursor = await self._db.execute(
                             "SELECT 1 FROM edge "
                             "WHERE from_thought_id = ? AND to_thought_id = ? AND edge_type = ? "
@@ -11515,7 +11815,7 @@ class SqliteEngravaCore:
 
         **The write (when there is one) carries a ``revision`` guard**, exactly
         like :meth:`update_thought`'s: the row's ``revision`` at the start of
-        this call is checked and incremented atomically by the same ``UPDATE``,
+        this call is checked by the same ``UPDATE`` that assigns ``revision + 1``,
         so any other guarded write that landed on this row since it was read
         here — or a delete — makes the ``UPDATE`` match no row, and this call
         raises ``StaleDataError`` rather than silently overwriting. An edit
@@ -12023,8 +12323,9 @@ class SqliteEngravaCore:
             direction: 'IN', 'OUT', or 'BOTH'.
             limit: If given, bound the result to this many edges at the SQL
                 layer, keeping the highest-``weight`` ones first; edges of
-                equal weight are ordered by ``edge_id`` descending, so which
-                of them survive the bound is the same on every call. Must be
+                equal weight are ordered by ``edge_id`` descending, so, given
+                non-``NULL`` ids, which of them survive the bound is the same on
+                every call. Must be
                 an ``int`` that is ``>= 0`` (not a ``bool``); ``0`` returns an
                 empty list.
                 ``None`` (the default) returns every matching edge, unordered;
@@ -12457,9 +12758,9 @@ class SqliteEngravaCore:
 
         Returns:
             List of matching edge records, ordered by ``created_cycle`` DESC,
-            then ``edge_id`` DESC (so consecutive pages partition the
-            filtered set with no gap or overlap while it does not change
-            between them).
+            then ``edge_id`` DESC (given non-``NULL`` edge ids, consecutive
+            pages partition the filtered edges with no gap or overlap while
+            they and their order do not change between calls).
 
         Raises:
             TypeError: If ``limit`` or ``offset`` is a ``bool`` or not an
@@ -12585,9 +12886,9 @@ class SqliteEngravaCore:
 
         Resolves the ``CONSOLIDATED_FROM`` edges leaving ``reflection_id``
         and returns the ``lifecycle_status`` of each source thought, using a
-        single indexed join rather than a per-edge lookup. The result is the
-        liveness picture an orphan sweep needs: a REFLECTION is orphaned when
-        this list is non-empty and contains no ``ACTIVE`` entry.
+        single indexed join rather than a per-edge lookup. A REFLECTION has no
+        ``ACTIVE`` source when this list is non-empty and contains none; the orphan
+        sweep also treats a source in another scope as not live.
 
         Args:
             reflection_id: UUID of the REFLECTION whose sources to inspect.
@@ -12927,13 +13228,10 @@ class SqliteEngravaCore:
         current auto-embed, or (if it did not, e.g. a metadata-only write)
         the vector already in place is the one that write left there, which
         is correct for its content. Comparing content rather than a revision
-        counter also covers thought-id reuse after a delete: a revision
-        counter restarts at zero on the recreated row, which could
-        coincidentally equal a revision captured before the deletion, but
-        the *content* only matches when it is genuinely the same content —
-        installing in that case is correct, not stale, because the vector
-        this call computed is valid for whatever row currently holds that
-        content.
+        counter also covers thought-id reuse after a delete: the *content*
+        only matches when it is genuinely the same content — installing in
+        that case is correct, not stale, because the vector this call computed
+        is valid for whatever row currently holds that content.
 
         Args:
             thought: The thought to embed.
@@ -12988,13 +13286,13 @@ class SqliteEngravaCore:
 
         The follow-up of :meth:`update_thought`, like the cadence auto-cleanup: the call it
         rides on has stored its write, so a rebind that meets a damaged REFLECTION or member
-        (it wrote no centroid) is reported as one WARNING naming the record, instead of
+        is reported as one WARNING naming the record, instead of
         raised. The text is the error's fixed message (kind, id, columns, cause types), with
         no stored text and no ``exc_info``. :meth:`_rebind_consolidated_reflections`, called
         as a unit of its own, raises.
 
         Args:
-            source_id: UUID of the member that was just re-embedded.
+            source_id: UUID of the member whose re-embed step ran.
 
         """
         try:
@@ -13005,13 +13303,14 @@ class SqliteEngravaCore:
     async def _rebind_consolidated_reflections(self, source_id: str) -> int:
         """Recompute the centroids of REFLECTIONs that summarize a source.
 
-        Called after a source thought is re-embedded (essence/content
-        evolve). A REFLECTION is a synthesis bound to the live state of its
-        cluster, so when a member's vector changes the REFLECTION's centroid
-        must be recomputed from the current member vectors rather than stay
-        frozen at its creation-time value. The recompute reuses the same
+        Called after a source thought's essence or content changed and its
+        re-embed step ran (a stale completion installs no vector). A REFLECTION is a synthesis
+        bound to the live state of its cluster, so when a member's vector changes the
+        REFLECTION's centroid must be recomputed from the current member vectors rather
+        than stay frozen at its creation-time value. The recompute reuses the same
         deterministic rule as REFLECTION creation (:func:`compute_centroid`: the
-        unit-length mean of the unit-normalized member vectors) and overwrites
+        mean of the unit-normalized member vectors, scaled to unit length unless it is
+        zero) and overwrites
         the centroid in place via
         the ``store_embedding`` upsert — no schema change, no model call.
 
@@ -13565,7 +13864,8 @@ class SqliteEngravaCore:
         is no longer ``ACTIVE`` or that is pinned or of a protected priority
         now (the columns of the row, not a mapped record). It then flips the
         row ``ACTIVE -> ARCHIVED`` in SQL: ``updated_at`` is restamped,
-        ``revision`` rises by one, and, when journaling is on, an
+        ``revision`` rises by one (while the result fits a signed 64-bit integer), and,
+        when journaling is on, an
         ``UPDATE_THOUGHT`` entry is appended with the ``before`` image read
         before the flip and the ``after`` image read back from the row. Nothing
         is committed, no hook fires, and the REFLECTION's content, excerpts,
@@ -14975,11 +15275,12 @@ class SqliteEngravaCore:
                 ``include_archived=True``.
 
         Returns:
-            ``HybridSearchResult`` with ranked results and diagnostics. Tied
-            scores are ordered by canonical ``thought_id`` ascending, giving
-            a deterministic total order regardless of ``filters`` — so equal
-            recency scores (identical timestamps, or future-dated rows both
-            clamped to age ``0``) resolve deterministically.
+            ``HybridSearchResult`` with ranked results and diagnostics. When the
+            keyword or the vector arm ran, tied scores are ordered by canonical
+            ``thought_id`` ascending, giving a deterministic total order regardless
+            of ``filters``, so equal recency scores (identical timestamps, or
+            future-dated rows both clamped to age ``0``) resolve deterministically.
+            With neither arm, the order of equal scores is not specified.
 
         Raises:
             RecencyModeConflictError: If both an **explicit** ``current_cycle``
@@ -15139,9 +15440,9 @@ class SqliteEngravaCore:
     async def confirm_thought(self, thought_id: str) -> ThoughtRecord:
         """Record one confirmation of a thought.
 
-        Increments ``confirmation_count`` by 1 and returns the stored record,
-        read back after the write. This is exactly what a deduplication hit
-        records (``create_thought(deduplicate=True)``, ``remember``,
+        Records one confirmation and returns the stored record, read back
+        after the write. This is exactly what a deduplication hit records
+        (``create_thought(deduplicate=True)``, ``remember``,
         ``get_or_create``, ``bulk_store``), made callable on its own: the
         replacement for passing ``confirmation_count`` to
         :meth:`update_thought`, which refuses it. One call records one
@@ -15163,7 +15464,7 @@ class SqliteEngravaCore:
         before it reads the row, so the journal ``before`` image is read inside
         the transaction that writes the ``UPDATE``. When journaling is
         enabled, one ``UPDATE_THOUGHT`` entry is appended whose ``before`` and
-        ``after`` images differ only in ``confirmation_count``. Inside
+        ``after`` images differ at most in ``confirmation_count``. Inside
         :meth:`suspend_auto_commit` nothing is committed here and the window's
         exit decides.
 
@@ -15171,8 +15472,7 @@ class SqliteEngravaCore:
             thought_id: UUID of the thought to confirm.
 
         Returns:
-            The stored thought record, with the incremented
-            ``confirmation_count``.
+            The stored thought record, read back after the write.
 
         Raises:
             ThoughtNotFoundError: If the thought does not exist, at the read or
@@ -15446,7 +15746,7 @@ class SqliteEngravaCore:
           :meth:`delete_thought` does; a trigger that refuses such a retirement
           keeps the thought, and ``gc_count`` does not count it. This is separate
           from the orphan-REFLECTION sweep that runs before the deletes: the sweep
-          retires a REFLECTION none of whose sources is live, whether or not a
+          retires an orphan REFLECTION (see :meth:`retire_orphan_reflections`), whether or not a
           delete follows, and its retirements stay even when every delete is
           vetoed.
         * **Two restore windows.** GC requires a hygiene-archived thought to
@@ -15567,22 +15867,22 @@ class SqliteEngravaCore:
         synthesis kept forever pins it or raises its priority into the
         protected set.
 
-        **Full coverage.** The sweep inspects *every* ACTIVE REFLECTION, not just
-        the first page. ``list_thoughts`` orders by ``updated_cycle DESC`` and is
-        capped per call, so a long-untouched orphan (low ``updated_cycle``) can
-        fall beyond a single capped page and never be seen. To honour the
-        "for each ACTIVE REFLECTION" contract regardless of how many REFLECTIONs
-        exist, the candidate set is collected by walking successive pages
-        (``limit`` / ``offset``) until a short page is returned.
+        **Paging.** The sweep pages through the unexpired ACTIVE REFLECTIONs
+        that ``list_thoughts`` returns, not just the first page, and checks the ids
+        of the records it gets back. ``list_thoughts`` orders by ``updated_cycle DESC``
+        and is capped per call, so a long-untouched orphan (low ``updated_cycle``) can
+        fall beyond a single capped page and never be seen. The candidate set is
+        therefore collected by walking successive pages
+        (``limit`` / ``offset``) until the first short page.
 
         **Collect-then-retire ordering.** All candidate ids are gathered into a
         list *first*, and only then retired in a second pass. Retiring flips a
         REFLECTION ``ACTIVE -> ARCHIVED``, which drops it out of the
         ``lifecycle_status="ACTIVE"`` filter; mutating during pagination would
-        shift every later page's offset and silently skip rows. Collecting the
-        full set against a stable filter before any mutation avoids that offset
-        drift. Ids are de-duplicated defensively against ties in the non-total
-        ``updated_cycle`` ordering crossing a page boundary.
+        shift every later page's offset and silently skip rows. Collecting before
+        any retirement keeps the sweep's own writes from doing that. Ids are
+        de-duplicated defensively: a write by another task between two pages can
+        move a row onto a page already read.
 
         Guards:
 
@@ -15834,8 +16134,8 @@ class SqliteEngravaCore:
         while the status stays terminal). The transition is validated against the
         record *this* call read. On a real change the write carries a
         ``revision`` guard exactly like :meth:`update_thought`'s: the row's
-        ``revision`` at the start of this call is checked and incremented
-        atomically by the same ``UPDATE``. A no-op (below) issues no ``UPDATE``
+        ``revision`` at the start of this call is checked by the same ``UPDATE``
+        that assigns ``revision + 1``. A no-op (below) issues no ``UPDATE``
         at all, so, without ``expected_revision``, it cannot go stale. The
         read, the transition check, and the write share the same
         task-reentrant :attr:`_write_lock` critical section every other guarded
@@ -16448,8 +16748,9 @@ def _encode_provenance(value: ProvenanceContext | None) -> str | None:
     return value.model_dump_json()
 
 
-#: The two columns of a ``thought`` row that hold JSON payloads decoded on
-#: hydration. In a UTF-8 database the by-hash lookup selects them as bytes (see
+#: The two columns of a ``thought`` row whose JSON payloads are checked before
+#: hydration (``consolidated_from`` is not one of them). In a UTF-8 database the
+#: by-hash lookup selects them as bytes (see
 #: :meth:`SqliteEngravaCore._candidate_select_list`).
 _STORED_PAYLOAD_COLUMNS: Final = frozenset({"metadata_json", "provenance"})
 

@@ -207,8 +207,8 @@ Recovery](backup-and-recovery.md) for the supported boundary and procedures.
 
 The optional journal is a keyless SHA-256 hash chain stored in the same SQLite
 file as the records it describes. It can detect accidental corruption and an
-edit to a retained entry, or to the linkage between retained entries, that
-does not recompute the chain from that point forward. It cannot detect the
+edit to the hash preimage of a retained entry, or to the linkage between retained
+entries, that does not recompute the chain from that point forward. It cannot detect the
 deletion of a self-consistent suffix (including every entry) since nothing
 in the store proves how long the chain should be; that requires an externally
 captured high-water mark (see

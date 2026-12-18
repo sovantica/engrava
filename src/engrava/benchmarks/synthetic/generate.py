@@ -24,7 +24,7 @@ Scenario weighting
 ------------------
 
 When ``scenario_mix`` is ``None`` (the default) the generator picks
-scenarios uniformly at random, then truncates to ``n_conversations``.
+each conversation's scenario uniformly at random.
 The generator relies on that uniform draw to give roughly
 proportional representation; the resulting mix is recorded in
 ``EvaluationResult.per_scenario`` so any drift across

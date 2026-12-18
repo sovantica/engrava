@@ -22,6 +22,7 @@ import click
 import pytest
 
 from tests._async_support import gather_structured
+from tests._recall_note_text import N1_LINE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1134,7 +1135,8 @@ def _assert_recall_never_returns_a_mismatch(runner: CliRunner, db_path: Path, te
     """
     recall_result = runner.invoke(cli, ["--db", str(db_path), "recall", term, "--json"])
     assert recall_result.exit_code == 0, recall_result.output
-    payload = json.loads(recall_result.output)
+    payload = json.loads(recall_result.stdout)
+    assert recall_result.stderr == N1_LINE + "\n"
     term_lower = term.lower()
     conn = sqlite3.connect(db_path)
     try:
@@ -1695,7 +1697,7 @@ def _fail_publication(monkeypatch: pytest.MonkeyPatch, exc: OSError) -> None:
     def _raise(*_args: object, **_kwargs: object) -> None:
         raise exc
 
-    monkeypatch.setattr(cli_main.os, "replace", _raise)
+    monkeypatch.setattr(os, "replace", _raise)
 
 
 def _spy_on_publication(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
@@ -1705,8 +1707,8 @@ def _spy_on_publication(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     bytes into ``out``) would never call this -- the spy's call count is
     what tells the two apart.
     """
-    spy = mock.Mock(wraps=cli_main.os.replace)
-    monkeypatch.setattr(cli_main.os, "replace", spy)
+    spy = mock.Mock(wraps=os.replace)
+    monkeypatch.setattr(os, "replace", spy)
     return spy
 
 
@@ -2168,6 +2170,7 @@ class TestSnapshotAtomicReplace:
                 "SELECT COUNT(*) FROM thought WHERE thought_id = ?", ("t-uncommitted",)
             )
             row = await cursor.fetchone()
+            assert row is not None
             assert row[0] == 1
             assert _atomic_temp_debris_in(out.parent) == []
         finally:
@@ -2316,7 +2319,7 @@ class TestSnapshotAtomicReplace:
             msg = "simulated fdopen failure"
             raise OSError(msg)
 
-        monkeypatch.setattr(cli_main.os, "fdopen", _raise_fdopen)
+        monkeypatch.setattr(os, "fdopen", _raise_fdopen)
 
         result = runner.invoke(cli, ["--db", str(populated_db), "snapshot", "-o", str(out)])
 
@@ -4349,7 +4352,7 @@ class TestGc:
         original_before_snapshots = cli_main._gc_archived_before_snapshots
 
         async def _racing_before_snapshots(
-            conn: object, archived_filter: str, protect_params: list[object]
+            conn: aiosqlite.Connection, archived_filter: str, protect_params: list[object]
         ) -> dict[str, dict[str, object]]:
             # The snapshot read runs first, unaffected -- then the race is
             # injected in the window right after it: a second connection
@@ -4455,6 +4458,7 @@ class TestGc:
                     "SELECT COUNT(*) FROM thought WHERE thought_id = 't-doomed'"
                 )
                 count_row = await cursor.fetchone()
+                assert count_row is not None
                 assert count_row[0] == 1  # still there -- the delete was rolled back
             finally:
                 await conn.close()
@@ -4517,6 +4521,7 @@ class TestGc:
                     "SELECT COUNT(*) FROM thought WHERE thought_id = 't-kept'"
                 )
                 count_row = await cursor.fetchone()
+                assert count_row is not None
                 assert count_row[0] == 1
             finally:
                 await conn.close()
@@ -5184,7 +5189,7 @@ class TestExportAtomicReplace:
             msg = "simulated fdopen failure"
             raise OSError(msg)
 
-        monkeypatch.setattr(cli_main.os, "fdopen", _raise_fdopen)
+        monkeypatch.setattr(os, "fdopen", _raise_fdopen)
 
         result = runner.invoke(cli, ["--db", str(populated_db), "export", "-o", str(out)])
 

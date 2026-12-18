@@ -54,9 +54,15 @@ from engrava.config import (
     ServicesConfig,
     resolve_embedding_provider,
 )
-from engrava.config_validation import ConfigError
+from engrava.config_validation import ConfigError, own_str
 from engrava.domain.dreaming import CENTROID_MODEL_NAME
-from engrava.domain.exceptions import CorruptRecordError
+from engrava.domain.exceptions import (
+    CorruptRecordError,
+    EmbeddingProviderContractError,
+    InvalidRevisionTokenError,
+    ThoughtNotFoundError,
+    VectorDimensionMismatchError,
+)
 from engrava.domain.protocols.hooks import MindQLExtension
 from engrava.infrastructure.sqlite.contention import CONNECTION_SETUP_STEP, ContentionBudget
 from engrava.infrastructure.sqlite.core._cleanup import (
@@ -94,6 +100,7 @@ if TYPE_CHECKING:
 
     from engrava.cli.store_resolution import ResolvedStore
     from engrava.domain.protocols.embedding_provider import EmbeddingProviderProtocol
+    from engrava.infrastructure.sqlite.vector_sqlite_vec import SqliteVecSearchBackend
     from engrava.mindql.parser import MindQLQuery
 
 logger = logging.getLogger(__name__)
@@ -778,6 +785,7 @@ class _ExtensionAwareGroup(click.Group):
     """
 
     _extension_commands_loaded = False
+    _extension_discovery_in_progress = False
     _extension_command_names: frozenset[str] = frozenset()
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
@@ -798,12 +806,39 @@ class _ExtensionAwareGroup(click.Group):
         )
 
     def _register_extension_commands(self) -> None:
-        """Discover and register installed extension commands once."""
-        if self._extension_commands_loaded:
+        """Discover and register installed extension commands once.
+
+        A scan that fails publishes nothing and leaves the group not completed, so the
+        next lookup or listing scans again. A call made while a scan is running (an
+        entry point that lists the group while it loads) returns at once.
+        """
+        if self._extension_commands_loaded or self._extension_discovery_in_progress:
             return
 
-        self._extension_commands_loaded = True
-        loaded_names: set[str] = set()
+        self._extension_discovery_in_progress = True
+        try:
+            staged = self._stage_extension_commands()
+            if staged:
+                # Publication calls no extension code: the staged names are exact ``str``
+                # read once while staging. A name registered while the scan ran keeps its
+                # command. The group's own mapping is updated in place, so a mapping the
+                # caller supplied, or shares with another group, stays the registry.
+                additions = {
+                    name: command for name, command in staged.items() if name not in self.commands
+                }
+                names = frozenset(additions)
+                self.commands.update(additions)
+                self._extension_command_names = names
+            self._extension_commands_loaded = True
+        finally:
+            self._extension_discovery_in_progress = False
+
+    def _stage_extension_commands(self) -> dict[str, click.Command]:
+        """Scan the entry points and return the commands to publish, keyed by their name.
+
+        Nothing is registered here. A built-in name, or a name an earlier extension
+        already took, is skipped, so the first claimant keeps it.
+        """
         try:
             discovered = _discover_extension_commands()
         except CorruptRecordError as exc:
@@ -812,20 +847,44 @@ class _ExtensionAwareGroup(click.Group):
             # the same kind and exit code.
             msg = f"{_CORRUPT_RECORD_KIND}: {_terminal_exception_text(exc)}"
             raise click.ClickException(msg) from None
+        staged: dict[str, click.Command] = {}
+        # Each command object's name is read once per scan, even when discovery returns the
+        # same object more than once. Keyed by identity, so no extension object is hashed or
+        # compared; ``discovered`` keeps every object alive, so no identity is reused.
+        names_read: dict[int, str | None] = {}
         for command in discovered:
-            command_name = command.name
+            identity = id(command)
+            if identity in names_read:
+                command_name = names_read[identity]
+            else:
+                raw_name = command.name
+                command_name = None if raw_name is None else own_str(raw_name)
+                names_read[identity] = command_name
             if command_name is None:
                 logger.warning("Ignoring unnamed CLI extension command")
                 continue
-            if command_name in self.commands:
+            if command_name in self.commands or command_name in staged:
                 logger.warning(
                     "Ignoring CLI extension command %r because the name is already registered",
                     command_name,
                 )
                 continue
-            self.add_command(command)
-            loaded_names.add(command_name)
-        self._extension_command_names = frozenset(loaded_names)
+            self._check_extension_not_nested_in_chain(command_name, command)
+            staged[command_name] = command
+        return staged
+
+    def _check_extension_not_nested_in_chain(self, name: str, command: click.Command) -> None:
+        """Refuse a group under a chain-mode group, as Click's ``add_command`` does.
+
+        The check takes the name read once while staging; Click's ``add_command`` would
+        read the command's name again when that name is empty.
+        """
+        if self.chain and isinstance(command, click.Group):
+            msg = (
+                f"It is not possible to add the group {name!r} to another"
+                f" group {self.name!r} that is in chain mode."
+            )
+            raise RuntimeError(msg)
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         """List built-ins and, unless disabled, discovered extension commands."""
@@ -1118,27 +1177,37 @@ def info(ctx: click.Context) -> None:
 # verify
 # ------------------------------------------------------------------
 
+#: Said after a valid chain with no entries: why there is nothing to verify, and how to change it.
+_EMPTY_JOURNAL_NOTE = (
+    " Journal recording is opt-in: set journal.enabled: true in engrava.yaml to record "
+    "thought and edge mutations and action state transitions made through that configuration."
+)
+
 
 @cli.command()
 @click.pass_context
 def verify(ctx: click.Context) -> None:
     """Verify the audit journal's hash chain for the current database.
 
-    Walks every recorded ``journal_entry`` in sequence order, recomputes
-    each SHA-256 hash, and checks the parent-hash linkage. The chain is
-    verified regardless of whether journaling is currently enabled, so a
-    journal recorded in an earlier session is still auditable.
+    Walks every recorded journal entry in sequence order, recomputes each
+    SHA-256 hash, and checks the link to the entry before it. The chain is
+    verified whether or not journaling is enabled now, so a journal recorded
+    in an earlier session is still auditable.
 
     Entries written before 0.8.0 use the first hash format and verify as
-    before, but their field boundaries, ``entry_id`` and ``created_at`` are
-    not bound by the hash. When there are any, the output names how many
-    (``legacy_entries`` in the JSON output). A row that cannot be read
-    (invalid text, a BLOB, a ``delta`` that is not JSON) is a failed
-    verification, not an error.
+    before, but their field boundaries, entry_id and created_at are not bound
+    by the hash. When there are any, the output names how many
+    (legacy_entries in the JSON output). A row that cannot be read (invalid
+    text, a BLOB, or a delta that is not JSON) is a failed verification, not
+    an error.
 
-    Exit code is ``0`` when the chain verifies and ``1`` when it does not
-    (or when the database is missing).
-    """
+    Exits 0 when the chain verifies and 1 when it does not (or when the
+    database is missing).
+
+    \f
+    The check is ``SqliteEngravaCore.verify_journal()``, run after the
+    read-side schema gate (``_apply_read_schema_gate``).
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _verify() -> None:
@@ -1154,7 +1223,10 @@ def verify(ctx: click.Context) -> None:
             if cfg.output_format == "json":
                 click.echo(json.dumps(asdict(result), indent=2))
             elif result.valid and not result.legacy_entries:
-                click.echo(f"Journal integrity OK — {result.entries_checked} entries verified.")
+                summary = f"Journal integrity OK — {result.entries_checked} entries verified."
+                if result.entries_checked == 0:
+                    summary += _EMPTY_JOURNAL_NOTE
+                click.echo(summary)
             elif result.valid:
                 click.echo(
                     f"Journal integrity OK - {result.entries_checked} entries verified, "
@@ -1222,7 +1294,7 @@ async def _execute_and_print(
 
     try:
         result = await store.execute_mindql(parsed, extensions=extensions)
-    except MindQLParseError as exc:
+    except (MindQLParseError, ThoughtNotFoundError, InvalidRevisionTokenError) as exc:
         click.echo(f"Query error: {_exception_text(exc)}", err=True)
         sys.exit(1)
     click.echo(_format_rows(result.rows, output_format, columns=result.columns))
@@ -1237,18 +1309,23 @@ def query(ctx: click.Context, mql: str) -> None:
     Accepts FIND, COUNT, SELECT, registered extension commands, and the four
     mutations CREATE, UPDATE, DELETE and INVALIDATE, each of which names one
     thought, edge or action by id and prints one outcome row. The database is
-    resolved as ``remember`` and ``recall`` resolve theirs: a non-empty ``--db``
-    or ``ENGRAVA_DB`` first, then the ``database.path`` of ``--config``, then
-    ``./engrava.db``. A mutation needs a database at the current schema version
-    and, under ``--config``, runs through the store that file configures.
+    chosen as remember and recall choose theirs: a non-empty --db or
+    ENGRAVA_DB first, then the database.path of --config, then ./engrava.db.
+    A mutation needs a database at the current schema version and, under
+    --config, runs through the store that file configures.
 
-    Examples::
+    For example:
 
+    \b
         engrava query "FIND thoughts WHERE lifecycle_status = 'ACTIVE'"
         engrava query "COUNT thoughts WHERE priority = 'P1'"
         engrava query "SELECT thought_id, essence FROM thought LIMIT 5"
         engrava query "UPDATE THOUGHT 't1' SET priority = P1 EXPECT REVISION 'rv1.abc'"
-    """
+
+    \f
+    The target is resolved by ``_resolve_query_target`` and the parsed query
+    runs through ``execute_mindql()``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     db_explicit: bool = bool(ctx.obj.get("db_explicit", False))
 
@@ -1911,11 +1988,17 @@ async def _run_export_then_discard_on_failure(
 def snapshot(ctx: click.Context, output_path: str | None, service_name: str | None) -> None:
     """Export the entire database to a JSONL snapshot file.
 
-    Each line is a JSON object with ``{_type, ...}`` (metadata header)
-    or ``{_type, data}`` (thought/edge/embedding/action records).
+    Each line is one JSON object with a _type key: a metadata header line, or
+    a record line holding one thought, edge, embedding or action under data.
 
-    In multi-service mode, use ``--service`` to target a specific service.
-    """
+    In multi-service mode, --service names the service to export. Without it,
+    the default service from the configuration is used if there is one;
+    otherwise the single database is exported.
+
+    \f
+    The export is written to a temporary file that ``_discard_atomic_temp``
+    removes when the export fails.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     services_cfg: ServicesConfig | None = ctx.obj.get("services_config")
     full_config: EngravaConfig | None = ctx.obj.get("full_config")
@@ -2698,16 +2781,33 @@ async def _reembed_thoughts(
     conn: aiosqlite.Connection,
     thought_ids: list[str],
     embedding_provider: EmbeddingProviderProtocol,
+    *,
+    vector_width: int | None = None,
 ) -> int:
     """Re-embed a batch of imported thoughts via the target provider.
+
+    The whole batch goes to the provider in one call (role-aware when the
+    provider has the capability), each input being the thought's
+    ``essence`` and ``content`` joined by a newline, as stored when the batch is read. A repeated id
+    is embedded once per occurrence, in order, and stored once per occurrence. Each
+    returned vector is checked before it is inserted: against ``vector_width`` first,
+    when the target's vector index has a configured width, so its mismatch names the thought,
+    and then against the provider's own declared dimension, which the identity stamped
+    afterwards declares.
 
     Args:
         conn: Open aiosqlite connection.
         thought_ids: IDs of thoughts to re-embed (a single bounded batch).
         embedding_provider: Async embedding provider.
+        vector_width: The width the target's sqlite-vec index is configured for, or
+            ``None`` when the target has no such index.
 
     Returns:
         Number of embeddings created.
+
+    Raises:
+        click.ClickException: When the provider returns a vector count that differs
+            from the batch, or a vector whose width is not the one the target takes.
 
     """
     import datetime  # noqa: PLC0415
@@ -2715,10 +2815,11 @@ async def _reembed_thoughts(
     import uuid as _uuid  # noqa: PLC0415
 
     from engrava.infrastructure.sqlite.engrava_core import (  # noqa: PLC0415
-        _embed_document,
+        _embed_documents_batch,
     )
 
-    count = 0
+    owners: list[str] = []
+    texts: list[str] = []
     for tid in thought_ids:
         cursor = await conn.execute(
             "SELECT essence, content FROM thought WHERE thought_id = ?", (tid,)
@@ -2726,8 +2827,26 @@ async def _reembed_thoughts(
         row = await cursor.fetchone()
         if not row:
             continue
-        text = f"{row[0]}\n{row[1]}"
-        vector = await _embed_document(embedding_provider, text)
+        owners.append(tid)
+        texts.append(f"{row[0]}\n{row[1]}")
+    if not texts:
+        return 0
+    try:
+        vectors = await _embed_documents_batch(embedding_provider, texts)
+    except EmbeddingProviderContractError as exc:
+        raise click.ClickException(_exception_text(exc)) from exc
+
+    for tid, vector in zip(owners, vectors, strict=True):
+        # The configured width first, so its mismatch names the thought; then the provider's
+        # own (by now learned) dimension, which is what the identity stamped below declares.
+        if vector_width is not None and len(vector) != vector_width:
+            raise click.ClickException(
+                str(
+                    VectorDimensionMismatchError(
+                        expected=vector_width, actual=len(vector), thought_id=tid
+                    )
+                )
+            )
         if len(vector) != embedding_provider.dimension:
             msg = (
                 f"Embedding provider {embedding_provider.model_name!r} returned "
@@ -2746,13 +2865,12 @@ async def _reembed_thoughts(
                 "THOUGHT",
                 tid,
                 embedding_provider.model_name,
-                embedding_provider.dimension,
+                len(vector),
                 blob,
                 now,
             ),
         )
-        count += 1
-    return count
+    return len(owners)
 
 
 async def _delete_embedding_identity_metadata(conn: aiosqlite.Connection) -> None:
@@ -3067,8 +3185,8 @@ async def _rebuild_fts_index_for_restore(conn: aiosqlite.Connection) -> None:
 
     Args:
         conn: Restore connection with an active transaction. Must run before
-            the transaction commits, so a failed restore still rolls the
-            rebuild back with everything else.
+            the transaction commits, so a rollback undoes the rebuild with
+            everything else.
 
     """
     if not await _has_fts_index(conn):
@@ -3088,6 +3206,12 @@ async def _insert_record(
     :class:`~engrava.cli.snapshot_records.TableSpec`; no identifier is derived
     from snapshot data, and every value travels as a bound parameter.
 
+    A thought a ``BEFORE INSERT`` trigger skips (``RAISE(IGNORE)``) is not stored and the
+    statement raises nothing; for a ``thought`` record the cursor's ``rowcount`` tells, and a
+    skipped one fails the restore, whose rollback then undoes the whole transaction. The
+    cursor is drained first, since a connection with ``PRAGMA count_changes=ON`` reports 0
+    until its result row is consumed.
+
     Args:
         conn: Open aiosqlite connection.
         record: A validated core-table record.
@@ -3100,10 +3224,20 @@ async def _insert_record(
         sqlite3.IntegrityError: If ``plain_insert`` is set and the record
             collides with an existing row. The caller (:func:`_stream_insert`)
             translates this into a ``click.ClickException``.
+        click.ClickException: If a trigger skipped the insert of a ``thought`` record.
 
     """
     sql, values = record.to_insert(plain_insert=plain_insert)
-    await conn.execute(sql, values)
+    cursor = await conn.execute(sql, values)
+    if record.spec.table is not CoreTable.THOUGHT:
+        return
+    await cursor.fetchall()
+    if cursor.rowcount == 0:
+        msg = (
+            f"Restore failed: a BEFORE INSERT trigger on thought skipped snapshot line "
+            f"{record.line_number} (thought {record.data['thought_id']}); nothing was restored."
+        )
+        raise click.ClickException(msg)
 
 
 def _reembed_id(
@@ -3248,8 +3382,10 @@ async def _insert_record_above_revision_floor(
 
     The stored revision can be higher still. The ``AFTER INSERT`` trigger of each
     of the three tables moves a row whose revision is at or below the database-wide
-    ``revision_floor`` in ``_metadata`` (raised by every delete, the deletes of
-    ``--clear`` included) to one above that value. So the revision a restored row
+    ``revision_floor`` in ``_metadata`` (set to the revision of a deleted row when
+    that is higher, the deletes of ``--clear`` included) to one above that value, while
+    the floor and the revisions stay within the signed 64-bit range. So the
+    revision a restored row
     ends with is the highest of three values: the snapshot's, one above the
     revision the target held for that id, and one above the target's
     ``revision_floor`` when the snapshot's is at or below it. The row is read back
@@ -3354,6 +3490,7 @@ async def _stream_insert(
     re_embed: bool,
     embedding_provider: EmbeddingProviderProtocol | None,
     plain_insert: bool,
+    vector_width: int | None = None,
 ) -> StreamInsertResult:
     """Stream a snapshot once, validating and inserting each record in order.
 
@@ -3395,6 +3532,8 @@ async def _stream_insert(
             collision gate computed once by :func:`_import_records_to_db`), so
             a colliding primary key or ``UNIQUE`` constraint is refused rather
             than silently replacing (or cascade-deleting) the existing row.
+        vector_width: The width the target's sqlite-vec index is configured for,
+            or ``None`` when it has none; every re-embedded vector must have it.
 
     Returns:
         The total records written, the ``embedding`` rowids this pass
@@ -3451,13 +3590,17 @@ async def _stream_insert(
         if tid is not None and embedding_provider is not None:
             reembed_batch.append(tid)
             if len(reembed_batch) >= _REEMBED_BATCH_SIZE:
-                batch_count = await _reembed_thoughts(conn, reembed_batch, embedding_provider)
+                batch_count = await _reembed_thoughts(
+                    conn, reembed_batch, embedding_provider, vector_width=vector_width
+                )
                 total += batch_count
                 reembedded += batch_count
                 reembed_batch.clear()
 
     if reembed_batch and embedding_provider is not None:
-        batch_count = await _reembed_thoughts(conn, reembed_batch, embedding_provider)
+        batch_count = await _reembed_thoughts(
+            conn, reembed_batch, embedding_provider, vector_width=vector_width
+        )
         total += batch_count
         reembedded += batch_count
     if re_embed and embedding_provider is not None:
@@ -3521,6 +3664,8 @@ async def _import_records_to_db(
     re_embed: bool = False,
     embedding_provider: EmbeddingProviderProtocol | None = None,
     orphan_journal_entries: bool = False,
+    vector_width: int | None = None,
+    deferred_vector_index: SqliteVecSearchBackend | None = None,
 ) -> RestoreImportResult:
     """Import JSONL records into a database connection atomically.
 
@@ -3581,20 +3726,22 @@ async def _import_records_to_db(
     gate decides the collision policy only; the revision rule below applies on
     every path.
 
-    Every restore also advances the **restore epoch** (``_metadata`` key
-    ``restore_epoch``) inside this same transaction, to one above both the
-    target's epoch (read right after ``BEGIN``) and the epoch the snapshot
-    header records, so it never moves backwards. The epoch write is not
-    journalled, and a restore that fails anywhere -- a malformed stored epoch
-    included -- writes none.
+    The **restore epoch** (``_metadata`` key ``restore_epoch``) advances inside
+    this same transaction, so a restore that commits raises it to one above both
+    the target's epoch (read right after ``BEGIN``) and the epoch the snapshot
+    header records, and it never moves backwards. The epoch write is not
+    journalled, and an import that rolls back -- a malformed stored epoch
+    included -- leaves it alone.
 
-    A thought, edge or action the target held when the restore began comes back
-    with a revision above the one it had, whatever path the restore takes (see
-    :func:`_capture_revision_floor` and :func:`_insert_record_above_revision_floor`).
+    An incoming thought, edge or action whose id the target held when the restore
+    began comes back with a revision above the one it had, whatever path the restore takes, while
+    that revision is below ``2^63 - 1`` (see :func:`_capture_revision_floor` and
+    :func:`_insert_record_above_revision_floor`).
     Any restored row whose revision is at or below the target's ``revision_floor``
-    (the highest revision any deleted row held, ``--clear`` included) is given one
-    above it, so a row the target never held can come back above the snapshot's
-    revision too.
+    (the highest revision recorded when a ``DELETE`` removed a row, ``--clear``
+    included) is given one above it, within the same signed 64-bit range, so a row the
+    target never held can come back
+    above the snapshot's revision too.
 
     Args:
         conn: Open aiosqlite connection with schema applied.
@@ -3614,6 +3761,12 @@ async def _import_records_to_db(
         orphan_journal_entries: Opt out of the journalled-merge collision gate
             described above, restoring the unconditional ``INSERT OR REPLACE``
             merge even when the target's journal is non-empty.
+        vector_width: The width the target's sqlite-vec index is configured for,
+            or ``None`` when it has none; every re-embedded vector must have it.
+        deferred_vector_index: The sqlite-vec backend of a store opened without its
+            index (see :func:`_restore_service_snapshot`). Its index is created and
+            filled from the replacement corpus inside this transaction, which the
+            preparation does not commit, so a failure there rolls the restore back.
 
     Returns:
         The total records imported and how many journal entries ``--clear``
@@ -3674,6 +3827,7 @@ async def _import_records_to_db(
             re_embed=re_embed,
             embedding_provider=embedding_provider,
             plain_insert=plain_insert,
+            vector_width=vector_width,
         )
         total = stream_result.total_records
         # Ordinary merge never drops the vec0 index the way clear/re_embed do
@@ -3681,6 +3835,8 @@ async def _import_records_to_db(
         # have replaced embedding rows whose freed rowid a later insert in
         # this same pass reused -- refresh exactly those before committing.
         await _refresh_sqlite_vec_for_replaced_rows(conn, stream_result.replaced_embedding_rowids)
+        if deferred_vector_index is not None:
+            await deferred_vector_index.settle_in_transaction(conn)
         # On every restore path -- merge or --clear -- so a stale thought_fts
         # entry (see _rebuild_fts_index_for_restore) can never survive a
         # restore, including one that inherits damage already present in the
@@ -3745,6 +3901,55 @@ def _require_valid_cli_service_name(service_name: str) -> None:
         raise click.ClickException(msg) from exc
 
 
+def _configured_vector_width(config: EngravaConfig | None) -> int | None:
+    """Return the width a restore must enforce on re-embedded vectors, or ``None``.
+
+    The configured ``extensions.vector.dimension`` binds only with the sqlite-vec
+    backend; the NumPy backend ignores it, and a vector there is checked against
+    the provider's own declared width instead.
+
+    Args:
+        config: The parsed configuration restore loaded, or ``None`` without one.
+
+    Returns:
+        The configured sqlite-vec width, or ``None``.
+
+    """
+    if config is None or config.vector_backend != "sqlite-vec":
+        return None
+    return config.embedding_dimension
+
+
+def _refuse_provider_width_before_restore(
+    config: EngravaConfig | None, provider: EmbeddingProviderProtocol
+) -> None:
+    """Refuse a provider that already declares a width other than the configured one.
+
+    Runs before the restore touches the target, with the check and the text the
+    store's open uses. A provider that learns its width on its first call declares
+    none; its vectors are checked one by one as they arrive.
+
+    Args:
+        config: The parsed configuration restore loaded, or ``None`` without one.
+        provider: The provider ``--re-embed`` will call.
+
+    Raises:
+        click.ClickException: When the configured sqlite-vec width differs from the
+            provider's declared one; the message names both.
+
+    """
+    if config is None:
+        return
+    try:
+        SqliteEngravaCore._require_provider_to_match_vector_dimension(  # noqa: SLF001
+            backend_name=config.vector_backend,
+            embedding_dimension=config.embedding_dimension,
+            provider=provider,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(_exception_text(exc)) from exc
+
+
 async def _restore_service_snapshot(
     *,
     effective_service: str,
@@ -3783,6 +3988,11 @@ async def _restore_service_snapshot(
         services_config=services_cfg,
         base_config=base_config,
     )
+    vector_width = _configured_vector_width(base_config) if re_embed else None
+    # A cleared service is rebuilt from the replacement corpus: opening it must not
+    # build the vector index from the old one, whose width may differ.
+    defer_vector_index = clear and vector_width is not None
+    manager._defer_vector_index = defer_vector_index  # noqa: SLF001
     try:
         # restore is destructive (an existing target can be cleared, and is
         # always rewritten), and no CLI command migrates a database
@@ -3800,6 +4010,15 @@ async def _restore_service_snapshot(
                 f"embedding provider: {_exception_text(exc)}"
             )
             raise click.ClickException(msg) from exc
+        if defer_vector_index and store._vector_backend is None:  # noqa: SLF001
+            # Checked before the import clears anything: without a backend there is no index
+            # to build, and the restore would replace the corpus and leave none.
+            msg = (
+                "--clear --re-embed on a service with the sqlite-vec backend needs sqlite-vec "
+                "to build the replacement index, but it could not be loaded. "
+                "Install 'engrava[vec]' and retry."
+            )
+            raise click.ClickException(msg)
         emb_provider = None
         if re_embed:
             emb_provider = store._embedding_provider  # noqa: SLF001
@@ -3820,6 +4039,8 @@ async def _restore_service_snapshot(
             re_embed=re_embed,
             embedding_provider=emb_provider,
             orphan_journal_entries=orphan_journal_entries,
+            vector_width=vector_width,
+            deferred_vector_index=store._vector_backend if defer_vector_index else None,  # noqa: SLF001
         )
         click.echo(
             f"Restored {result.total_records} records to service {effective_service!r} "
@@ -3841,12 +4062,14 @@ async def _restore_single_db(
     orphan_journal_entries: bool,
     cfg: EngravaCLIConfig,
     default_embeddings: EmbeddingConfig | None,
+    full_config: EngravaConfig | None,
 ) -> None:
     """Restore a JSONL snapshot into the single-file database.
 
     Raises:
-        click.ClickException: On an embedding-provider initialisation failure or
-            a missing ``--re-embed`` provider.
+        click.ClickException: On an embedding-provider initialisation failure, a
+            missing ``--re-embed`` provider, or a provider that declares a width
+            other than the configured sqlite-vec one.
 
     """
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore  # noqa: PLC0415
@@ -3869,6 +4092,10 @@ async def _restore_single_db(
     # The provider above is the CLI's own: no store holds it, so this call closes it, on
     # success, on failure and on interrupt, after the connection.
     try:
+        vector_width = _configured_vector_width(full_config) if re_embed else None
+        if emb_provider is not None:
+            # Before the target is opened, let alone cleared, and before any embedding call.
+            _refuse_provider_width_before_restore(full_config, emb_provider)
         # restore is destructive, and no CLI command migrates a database
         # implicitly. Checked *before* connecting opens (and therefore creates)
         # the file, so a target that does not exist yet is unambiguously a fresh
@@ -3900,6 +4127,7 @@ async def _restore_single_db(
                 re_embed=re_embed,
                 embedding_provider=emb_provider,
                 orphan_journal_entries=orphan_journal_entries,
+                vector_width=vector_width,
             )
             click.echo(f"Restored {result.total_records} records from {input_path}")
             if clear:
@@ -3917,8 +4145,8 @@ async def _restore_single_db(
     help=(
         "Also clear the target's stored embedding identity (model name, "
         "dimension, and prefix metadata) while clearing. Requires --clear. "
-        "Use this to recover a target whose stored embedding_dimension is "
-        "corrupt -- plain --clear alone preserves an existing identity, "
+        "Use this to recover a target whose stored embedding dimension is "
+        "corrupt; plain --clear alone preserves an existing identity, "
         "corrupt or not."
     ),
 )
@@ -3937,7 +4165,7 @@ async def _restore_single_db(
     is_flag=True,
     help=(
         "Allow a merge restore (no --clear) to replace rows in a target whose "
-        "journal_entry table is not empty, even though the journal will then "
+        "journal is not empty, even though the journal will then "
         "describe data the merge discarded. Without this flag, such a "
         "collision is refused."
     ),
@@ -3960,16 +4188,25 @@ def restore(
     orphan_journal_entries: bool,
     service_name: str | None,
 ) -> None:
-    """Restore database from a JSONL snapshot file.
+    """Restore a database from a JSONL snapshot file.
 
-    Supports model-mismatch handling via ``--re-embed`` (re-generate
-    embeddings) or ``--skip-embeddings`` (import without vectors).
+    A snapshot made with a different embedding model can be restored with
+    --re-embed (regenerate the embeddings) or --skip-embeddings (import
+    without vectors).
 
-    A merge restore (no ``--clear``) into a target whose ``journal_entry``
-    table is not empty refuses any record that collides with an existing row,
-    to keep the audit trail from silently describing data the merge replaced
-    or removed. Pass ``--orphan-journal-entries`` to allow that merge anyway.
-    """
+    A merge restore (without --clear) into a database whose journal is not
+    empty refuses any record that collides with an existing row, so the audit
+    trail never silently describes data the merge replaced or removed. Pass
+    --orphan-journal-entries to allow that merge anyway.
+
+    In multi-service mode, --service names the service to restore into.
+    Without it, the default service from the configuration is used if there
+    is one; otherwise the single database is restored.
+
+    \f
+    A service restore runs through ``_restore_service_snapshot``; the
+    embedding provider it opens is closed by ``_close_provider_for_restore``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
     services_cfg: ServicesConfig | None = ctx.obj.get("services_config")
     default_embeddings: EmbeddingConfig | None = ctx.obj.get("default_embeddings")
@@ -4020,6 +4257,7 @@ def restore(
                 orphan_journal_entries=orphan_journal_entries,
                 cfg=cfg,
                 default_embeddings=default_embeddings,
+                full_config=full_config,
             )
 
     _run_command(
@@ -4050,11 +4288,10 @@ async def _prepare_vector_index_purge(conn: aiosqlite.Connection) -> bool:
     which is the state the purge exists to prevent. A pass that deletes nothing
     cannot strand a vector, and a dry run, an archiving expiry sweep and an
     archived pass with no eligible row are not refused for want of the module.
-    A delete-strategy expiry pass whose expired rows are all pinned also
-    deletes nothing, but it still checks for the index first, so it is
-    refused when an index exists and the module cannot load. Loading twice on one
-    connection is harmless, so the two passes ask independently rather than
-    sharing a resolution neither of them owns.
+    A delete-strategy expiry pass whose expired rows are all pinned deletes
+    nothing either, and is not refused. Loading twice on one connection is
+    harmless, so the two passes ask independently rather than sharing a
+    resolution neither of them owns.
 
     Args:
         conn: The command's open connection.
@@ -4135,8 +4372,11 @@ async def _gc_expired(
 
     A pinned row past its TTL is never archived or deleted here — it is kept
     and reported separately, matching ``cleanup_expired()``'s own behaviour
-    (see its docstring). When the loaded config enables the journal, the
-    store built below journals this pass's archive/delete the way
+    (see its docstring).  Under the ``delete`` strategy a pass that counted only
+    pinned expired rows reports that and returns before it prepares the vector
+    purge or sweeps, so it does not need sqlite-vec; the archived pass that
+    follows still runs.  When the loaded config enables the journal, the store
+    built below journals this pass's archive/delete the way
     ``cleanup_expired()`` journals its own.
     """
     from engrava.config import (  # noqa: PLC0415
@@ -4195,6 +4435,13 @@ async def _gc_expired(
 
     purge_vectors = False
     if ttl_cfg.strategy == CleanupStrategy.DELETE:
+        if exp_count == 0:
+            # Every expired row is pinned, so the sweep would delete nothing: it
+            # strands no vector and needs no access to the index. A row that
+            # crosses its expiry after the count is collected by the next run.
+            click.echo(f"Cleaned up 0 expired thoughts (strategy: {ttl_cfg.strategy}).")
+            click.echo(f"Kept {pinned_count} pinned thoughts with an expired TTL.")
+            return False
         purge_vectors = await _prepare_vector_index_purge(conn)
 
     async with store.suspend_auto_commit():
@@ -4674,14 +4921,18 @@ async def _gc_archived(
 def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool) -> None:
     """Garbage-collect archived thoughts, their edges, embeddings, and actions.
 
-    With ``--expired``, also clean up expired TTL thoughts first (archived
-    or deleted per the configured ``ttl.strategy``).
+    With --expired, expired TTL thoughts are cleaned up first (archived or
+    deleted, per the configured ttl.strategy).
 
-    Pinned and protected-priority (``P1`` unless ``--config`` names an
-    ``engrava.yaml`` with a different ``hygiene_policy.protected_priorities``)
-    archived thoughts are kept by default. Pass ``--include-pinned`` to delete
-    them too.
-    """
+    Pinned and protected-priority archived thoughts are kept by default. The
+    protected priority is P1 unless --config names an engrava.yaml with a
+    different hygiene_policy.protected_priorities. Pass --include-pinned to
+    delete them too.
+
+    \f
+    gc deletes, so it first applies ``_apply_destructive_schema_gate``; the
+    work is done by ``_gc_archived``.
+    """  # noqa: D301 -- the form feed is click's cut of the help page
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _gc() -> None:
@@ -4717,7 +4968,11 @@ def gc(ctx: click.Context, *, dry_run: bool, expired: bool, include_pinned: bool
 @cli.command()
 @click.pass_context
 def migrate(ctx: click.Context) -> None:
-    """Run pending schema migrations (ensure core tables exist)."""
+    """Run pending schema migrations (ensure core tables exist).
+
+    Prints "Schema upgraded: <path> (<from> -> <to>)" when this invocation applied
+    a migration and "Schema up to date: <path>" otherwise, a fresh database included.
+    """
     cfg: EngravaCLIConfig = ctx.obj["config"]
 
     async def _migrate() -> None:
@@ -4752,7 +5007,14 @@ def migrate(ctx: click.Context) -> None:
             except SchemaVersionError as exc:
                 click.echo(_exception_text(exc), err=True)
                 sys.exit(1)
-        click.echo(f"Schema up to date: {cfg.db_path}")
+            # What this invocation's migrator committed, decided under the write lock:
+            # a peer that upgraded the database first leaves this one with nothing to report.
+            upgraded = store._migrator.upgraded_ranges  # noqa: SLF001
+        if upgraded:
+            steps = ", ".join(f"{start} -> {end}" for start, end in upgraded)
+            click.echo(f"Schema upgraded: {cfg.db_path} ({steps})")
+        else:
+            click.echo(f"Schema up to date: {cfg.db_path}")
 
     _run_command(_migrate(), command="migrate", db_path=cfg.db_path)
 

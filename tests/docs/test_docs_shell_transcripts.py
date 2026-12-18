@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -49,6 +49,7 @@ from tests.docs._docs_transcripts import (
     parse_transcript,
 )
 from tests.docs._md_blocks import CodeBlock
+from tests.docs.test_docs_shell_examples import block_invocation_errors
 from tests.docs.test_docs_shell_examples_run import BLOCKS
 
 if TYPE_CHECKING:
@@ -72,13 +73,13 @@ TRANSCRIPTS = [block for block in BLOCKS if is_transcript(block)]
 
 #: The transcripts at the tip: ``docs/cli.md`` and ``docs/quickstart.md``.
 EXPECTED_TRANSCRIPTS = (
-    "docs/cli.md:143",
-    "docs/cli.md:179",
-    "docs/cli.md:352",
-    "docs/cli.md:362",
-    "docs/cli.md:605",
-    "docs/quickstart.md:344",
-    "docs/quickstart.md:365",
+    "docs/cli.md:173",
+    "docs/cli.md:212",
+    "docs/cli.md:396",
+    "docs/cli.md:406",
+    "docs/cli.md:682",
+    "docs/quickstart.md:343",
+    "docs/quickstart.md:367",
 )
 
 _FIRST = "091aa106-fcc0-45a3-a19b-d335ad05ea45"
@@ -378,7 +379,7 @@ def _edited_transcript(block: CodeBlock, old: str, new: str) -> str:
 
 
 def test_one_changed_character_of_an_output_line_fails(docs_executor: BlockExecutor) -> None:
-    """Control: a copy of ``docs/quickstart.md:344`` with one character changed fails there."""
+    """Control: a copy of ``docs/quickstart.md:343`` with one character changed fails there."""
     block = locate(BLOCKS, "docs/quickstart.md", '"User prefers concise answers"')
     run = docs_executor.execute(block).run
     compare_transcript(block.location, block.body, run)
@@ -391,6 +392,89 @@ def test_one_changed_character_of_an_output_line_fails(docs_executor: BlockExecu
         compare_transcript(block.location, edited, run)
     assert block.location in str(caught.value)
     assert "recall" in str(caught.value)
+
+
+def _assert_every_reader_refuses(
+    docs_executor: BlockExecutor, block: CodeBlock, edited: str, refusal: str
+) -> None:
+    """The real block passes; the edited copy is refused by the checker, the run and the compare."""
+    run = docs_executor.execute(block).run
+    compare_transcript(block.location, block.body, run)
+    copy = replace(block, body=edited)
+    assert [error.message for error in block_invocation_errors(copy)] == [refusal]
+    with pytest.raises(AssertionError, match=re.escape(refusal)):
+        line_texts(copy)
+    with pytest.raises(AssertionError, match=re.escape(refusal)):
+        compare_transcript(block.location, edited, run)
+
+
+@pytest.mark.parametrize(
+    ("lead", "refusal"),
+    [
+        pytest.param("\u00a0$ engrava nosuchcommand", "output before the first prompt", id="nbsp"),
+        pytest.param(
+            "\u2028$ engrava nosuchcommand",
+            "a line boundary other than a newline ('\\u2028')",
+            id="line-separator",
+        ),
+        pytest.param("some text", "output before the first prompt", id="text"),
+    ],
+)
+def test_a_line_before_the_first_prompt_is_refused(
+    docs_executor: BlockExecutor, lead: str, refusal: str
+) -> None:
+    """Control: a line above ``docs/cli.md``'s first prompt is refused, not skipped.
+
+    No command printed it, so neither the command reader nor the transcript reader may drop it.
+    """
+    block = locate(BLOCKS, "docs/cli.md", "missing.db recall")
+    edited = f"{lead}\n{block.body}"
+    _assert_every_reader_refuses(docs_executor, block, edited, refusal)
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"],
+    ids=["CR", "VT", "FF", "FS", "GS", "RS", "NEL", "LS", "PS"],
+)
+@pytest.mark.parametrize(
+    "line", ["Created database: new.db", '$ engrava --db new.db remember "first thought"']
+)
+def test_a_line_boundary_other_than_a_newline_is_refused(
+    docs_executor: BlockExecutor, line: str, boundary: str
+) -> None:
+    """Control: a boundary ``str.splitlines`` knows, before a newline of ``docs/cli.md:396``.
+
+    The captured output is split by ``str.splitlines``, the page on newlines only: such a
+    character would split the two sides differently, in an output line or in a command line.
+    """
+    block = locate(BLOCKS, "docs/cli.md", '"first thought"')
+    edited = _edited_transcript(block, f"{line}\n", f"{line}{boundary}\n")
+    refusal = f"a line boundary other than a newline ({boundary!a})"
+    _assert_every_reader_refuses(docs_executor, block, edited, refusal)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("$ echo $?\n3", "$ echo $?\n3\n\u00a0$ engrava nosuch", id="after-the-last"),
+        pytest.param(
+            "missing.db\n$ echo", "missing.db\n\u00a0$ engrava nosuch\n$ echo", id="between"
+        ),
+    ],
+)
+def test_a_prompt_behind_a_no_break_space_is_refused(
+    docs_executor: BlockExecutor, old: str, new: str
+) -> None:
+    """Control: ``\\u00a0$ ...`` in ``docs/cli.md:406`` is refused by every reader.
+
+    A no-break space is no Bash blank, so the line is no prompt; a reader of the page still sees
+    one, so it may be neither run nor compared as output.
+    """
+    block = locate(BLOCKS, "docs/cli.md", "missing.db recall")
+    edited = _edited_transcript(block, old, new)
+    refusal = "a prompt behind a character that is no Bash blank"
+    _assert_every_reader_refuses(docs_executor, block, edited, refusal)
 
 
 def test_a_second_distinct_uuid_published_as_the_first_fails(docs_executor: BlockExecutor) -> None:
@@ -579,7 +663,7 @@ def test_the_edge_lookup_checks_the_edge_and_not_just_an_id(
 
 
 def test_the_thought_lookup_checks_the_content(docs_template: Path, tmp_path: Path) -> None:
-    """Control: ``docs/cli.md:351``'s shape, printing the id of a thought with other content, fails.
+    """Control: ``docs/cli.md:396``'s shape, printing the id of a thought with other content, fails.
 
     The same transcript, printing a thought that says ``first thought``, passes.
     """

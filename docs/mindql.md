@@ -59,9 +59,9 @@ Filterable `thought` columns include `thought_type`, `lifecycle_status`,
 `priority`, `essence`, `content`, `source`, `confidence`, `visibility`,
 `confirmation_count`, `created_cycle`, `updated_cycle`, `created_at`,
 `updated_at`, and `thought_id`. `created_at` and `updated_at` are compared as
-text; they are stored in one canonical UTC form (`2026-04-12T15:00:00+00:00`),
-so their text order is their time order, and a filter value should be written
-in that form too.
+text; values in the canonical UTC form (`2026-04-12T15:00:00+00:00`)
+sort as text in time order, so a filter value should be written in that
+form too.
 A column outside the per-table allowlist raises `MindQLParseError`.
 
 **No metadata predicate yet.** `FIND`'s `WHERE` has no way to reach into the
@@ -116,8 +116,10 @@ its order with the table's id column (`thought_id`, `edge_id`, `embedding_id` or
 on `thought`, when your last sort key is `updated_cycle`, the id takes that key's
 direction, so `ORDER BY updated_cycle ASC` ends with `thought_id ASC` and
 `ORDER BY updated_cycle DESC` with `thought_id DESC`. Rows that tie on every key
-you named therefore come back in a fixed order, and `LIMIT`/`OFFSET` pages
-partition the result while it does not change between them. If your `ORDER BY`
+you named therefore come back in a fixed order (given non-`NULL` ids: the schema
+accepts several `NULL` ones, which tie on the id), and `LIMIT`/`OFFSET` pages
+partition the selected rows while those rows and their order do not change
+between calls. If your `ORDER BY`
 already names the id column, nothing is appended and your direction stands:
 `FIND thoughts ORDER BY thought_id ASC` runs in ascending id order. A `FIND` with
 no `ORDER BY` at all returns its first rows by id descending.
@@ -139,10 +141,9 @@ FIND thoughts ORDER BY created_cycle DESC LIMIT 20 OFFSET 40
 
 SQLite requires a `LIMIT` for `OFFSET`, so an `OFFSET` with no explicit `LIMIT`
 applies the [default row cap](#find) as the limit. `OFFSET` is rejected on
-`COUNT` and the `SELECT` passthrough. Pages of one `FIND` come back in a fixed
-order because the order of every `FIND` includes the table's id column (see
-[the id tiebreak](#order-by)); pair `OFFSET` with an `ORDER BY` to choose which
-rows come first.
+`COUNT` and the `SELECT` passthrough. The order of every `FIND` includes the table's
+id column (see [the id tiebreak](#order-by)); pair `OFFSET` with an `ORDER BY` to
+choose which rows come first.
 
 ### WHERE operators
 
@@ -158,7 +159,11 @@ FIND thoughts WHERE created_cycle IN (1, 2, 3)
 Each value follows the same quoting rule as a comparison value: single-quoted
 stays a **verbatim string**, unquoted is coerced to `int`/`float`. An empty
 `IN ()` is a parse error. Every value is bound as a `?` placeholder (never
-interpolated), and the field must be in the per-table allowlist.
+interpolated), and the field must be in the per-table allowlist. The `IN` lists
+of one query may hold **10,000** values in total; more raises `MindQLParseError`.
+A connection whose SQLite limits are lower (a build, or a caller, can lower the
+bound-variable limit) refuses a smaller query with the same error: `query is too
+large for this database connection (too many SQL variables)`.
 
 #### Boolean expressions: AND, OR, parentheses
 
@@ -180,7 +185,18 @@ parentheses, no `IN`) is read as a flat list of conditions joined by `AND`; a
 leading, trailing, or doubled `AND` raises `MindQLParseError`.
 
 Parenthesised grouping may nest up to **256** levels deep; nesting deeper than
-that raises `MindQLParseError`.
+that raises `MindQLParseError`. A `WHERE` may also hold at most **256**
+conditions (comparisons, `IN` conditions and valid-time predicates, counted over
+the whole clause), and more raises `MindQLParseError`. The limits apply to
+`FIND`, `COUNT` and `EXPLAIN` of them, and to a `MindQLQuery` built by hand. A
+`FIND` or `COUNT` whose `WHERE` is within them either runs or raises
+`MindQLParseError`, for the number of conditions, the number of `IN` values,
+expression depth and bind count: a connection whose SQLite expression-depth or
+variable limit is lower than the library's refuses the query with
+`query is too large for this database connection (...)`. Other SQLite or driver
+limits are outside that guarantee and raise as before, for example
+`too many terms in ORDER BY clause` for thousands of repeated sort keys, or the
+driver's `OverflowError` for an integer above 2^63 - 1 in an `IN` list.
 
 ### COUNT
 

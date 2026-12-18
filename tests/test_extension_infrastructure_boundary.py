@@ -33,6 +33,7 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
+import logging
 import re
 import sys
 from collections import deque
@@ -628,6 +629,46 @@ def test_vector_sqlite_vec_monkeypatch_via_old_path_is_observed_through_new_path
         assert new.purge_orphan_vectors is sentinel
         assert importlib.import_module(_NEW_VECTOR_MODULE_NAME).purge_orphan_vectors is sentinel
     assert new.purge_orphan_vectors is original
+
+
+@pytest.mark.filterwarnings("ignore:engrava.extensions.vector_sqlite_vec is deprecated")
+async def test_vector_backend_logs_under_its_new_module_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The vector backend's records carry the new module name, not the deprecated one.
+
+    The deprecated path replaces itself with the new module, so the module's
+    logger is named after the new path: a deployment filtering on the new
+    logger name sees the backend's warnings, and a handler on the old name sees
+    nothing.  The "sqlite-vec not installed" path returns before it touches the
+    connection, so no database is opened.
+    """
+    new = importlib.import_module(_NEW_VECTOR_MODULE_NAME)
+    importlib.import_module(_OLD_VECTOR_MODULE_NAME)
+
+    received_on_old_name: list[logging.LogRecord] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            received_on_old_name.append(record)
+
+    old_name_logger = logging.getLogger(_OLD_VECTOR_MODULE_NAME)
+    collector = _Collector(level=logging.DEBUG)
+    old_name_logger.addHandler(collector)
+    try:
+        monkeypatch.setitem(sys.modules, "sqlite_vec", None)
+        with caplog.at_level(logging.WARNING):
+            loaded = await new.load_sqlite_vec(None)
+    finally:
+        old_name_logger.removeHandler(collector)
+
+    assert loaded is False
+    assert len(caplog.records) == 1
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "sqlite-vec not installed" in record.getMessage()
+    assert record.name == _NEW_VECTOR_MODULE_NAME
+    assert received_on_old_name == []
 
 
 # ------------------------------------------------------------------

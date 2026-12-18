@@ -277,6 +277,39 @@ def _exception_text(exc: BaseException) -> str:
         return _STR_RAISED
 
 
+def _exception_text_guarded(exc: BaseException) -> str:
+    """Return ``str(exc)`` as exact text, converting only an ordinary rendering failure.
+
+    Narrower than :func:`_exception_text` for a caller whose own handler sits above
+    code it does not own and must let that code's control flow through. The text is
+    normalized with :func:`~engrava.config_validation.own_str` inside the guarded
+    read, so a ``str`` subclass is never used directly, and a failure of that
+    normalization counts as a rendering failure. Only an ordinary ``Exception`` is
+    converted, to the fixed placeholder. A ``CorruptRecordError`` and every
+    ``BaseException`` that is not an ``Exception`` (``asyncio.CancelledError``,
+    ``KeyboardInterrupt``, ``SystemExit``, ``GeneratorExit``) propagate unchanged.
+
+    Args:
+        exc: The exception whose text to read.
+
+    Returns:
+        The text of ``exc``, or the fixed placeholder when reading it raised an
+        ordinary exception.
+
+    Raises:
+        CorruptRecordError: If reading the text raises one.
+        BaseException: Any exception that is not an ``Exception``, if reading the
+            text raises it.
+
+    """
+    try:
+        return own_str(str(exc))
+    except CorruptRecordError:
+        raise
+    except Exception:  # noqa: BLE001 -- an ordinary rendering failure; control flow is not caught
+        return _STR_RAISED
+
+
 def _terminal_exception_text(exc: BaseException) -> str:
     """Return :func:`_exception_text`, with a fixed placeholder for a corrupt-record failure.
 

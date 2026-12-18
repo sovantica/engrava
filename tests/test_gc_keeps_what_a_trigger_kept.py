@@ -32,7 +32,9 @@ from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 from tests._vector_index_support import (
     AXIS_X,
     AXIS_Y,
+    AXIS_Z,
     MODEL,
+    needs_sqlite_vec,
     open_core,
     thought,
 )
@@ -65,6 +67,8 @@ def raw_rowids(db_path: Path, table: str) -> list[int]:
 PAST = "2000-01-01T00:00:00+00:00"
 KEPT_BY_TRIGGER = "Kept 1 archived thoughts because a trigger refused the delete."
 PROTECTED_LINE = "because they are protected"
+CLEANED_UP_TWO_BY_DELETE = "Cleaned up 2 expired thoughts (strategy: delete)."
+KEPT_EXPIRED_BY_TRIGGER = "Kept 1 expired thoughts because a trigger refused the delete."
 
 
 def veto_delete(*thought_ids: str) -> str:
@@ -415,8 +419,8 @@ class TestGcExpiredReportsWhatChanged:
         result = await run_gc(db_path, config, "--expired")
 
         assert result.exit_code == 0, result.output
-        assert result.output.startswith("Cleaned up 2 expired thoughts (strategy: delete).\n")
-        assert "Kept 1 expired thoughts because a trigger refused the delete." in result.output
+        assert result.output.startswith(CLEANED_UP_TWO_BY_DELETE + "\n")
+        assert KEPT_EXPIRED_BY_TRIGGER in result.output
         assert query(db_path, "SELECT thought_id FROM thought") == [("t0",)]
 
     async def test_a_refused_archive_is_reported_apart(self, tmp_path: Path) -> None:
@@ -466,6 +470,83 @@ class TestGcExpiredReportsWhatChanged:
         assert result.exit_code == 0, result.output
         assert result.output == "Cleaned up 3 expired thoughts (strategy: delete).\n"
         assert "refused" not in result.output
+
+
+async def seed_expired_with_vectors(db_path: Path) -> int:
+    """Seed three expired ACTIVE thoughts, each with a vector, journaling on.
+
+    Returns the rowid of ``t0``'s embedding, read by its owner before any run: the same
+    rowid addresses its vector in the ``embedding_vec`` index.
+    """
+    store = await open_core(db_path, journal_enabled=True, ttl_strategy="delete")
+    try:
+        for thought_id, axis in (("t0", AXIS_X), ("t1", AXIS_Y), ("t2", AXIS_Z)):
+            await store.create_thought(
+                thought(thought_id, lifecycle_status=LifecycleStatus.ACTIVE, expires_at=PAST)
+            )
+            await store.store_embedding(thought_id, axis, model_name=MODEL)
+        await store._db.commit()
+        cursor = await store._db.execute("SELECT rowid FROM embedding WHERE owner_id = 't0'")
+        row = await cursor.fetchone()
+        assert row is not None
+        return int(row[0])
+    finally:
+        await store.close()
+
+
+def deleted_thought_ids(db_path: Path) -> list[object]:
+    """The ids the journal recorded as deleted, in order."""
+    rows = query(
+        db_path,
+        "SELECT target_id FROM journal_entry WHERE mutation_type = 'DELETE_THOUGHT' ORDER BY 1",
+    )
+    return [row[0] for row in rows]
+
+
+@needs_sqlite_vec
+class TestAVetoedExpiredThoughtKeepsItsVector:
+    """A delete a trigger refused keeps the thought's vector and leaves no journal entry."""
+
+    async def test_gc_expired_keeps_the_vector_and_journals_only_the_deletions(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v.db"
+        config = write_config(tmp_path, db_path, strategy="delete", journal=True)
+        vetoed_rowid = await seed_expired_with_vectors(db_path)
+        run_sql(db_path, veto_delete("t0"))
+
+        result = await run_gc(db_path, config, "--expired")
+
+        assert result.exit_code == 0, result.output
+        assert result.output.startswith(CLEANED_UP_TWO_BY_DELETE + "\n")
+        assert KEPT_EXPIRED_BY_TRIGGER in result.output
+        assert query(db_path, "SELECT thought_id FROM thought") == [("t0",)]
+        assert query(db_path, "SELECT owner_id FROM embedding") == [("t0",)]
+        assert raw_rowids(db_path, "embedding_vec") == [vetoed_rowid]
+        assert deleted_thought_ids(db_path) == ["t1", "t2"]
+
+    async def test_cleanup_expired_keeps_the_vector_and_journals_only_the_deletions(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v.db"
+        vetoed_rowid = await seed_expired_with_vectors(db_path)
+        run_sql(db_path, veto_delete("t0"))
+        store = await open_core(db_path, journal_enabled=True, ttl_strategy="delete")
+        try:
+            result = await store.cleanup_expired()
+            # The index's own search, not the store's: the store's search filters expired
+            # rows, so it would return nothing for a thought that is still stored.
+            assert store._vector_backend is not None
+            hits = await store._vector_backend.search(store._db, AXIS_X, top_k=3)
+        finally:
+            await store.close()
+
+        assert (result.expired_count, result.applied_count, result.vetoed_count) == (3, 2, 1)
+        assert hits is not None
+        assert [thought_id for thought_id, _ in hits] == ["t0"]
+        # Read before any other configured open, which could repair the index.
+        assert raw_rowids(db_path, "embedding_vec") == [vetoed_rowid]
+        assert deleted_thought_ids(db_path) == ["t1", "t2"]
 
 
 def test_cleanup_result_public_shape() -> None:

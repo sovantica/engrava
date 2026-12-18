@@ -5,6 +5,22 @@ All notable changes to engrava will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1](https://github.com/sovantica/engrava/compare/v0.8.0...v0.8.1) (2026-12-18)
+
+### Fixed
+
+* **cli:** configured recall refuses pending extension migrations instead of applying them ([0d848ab](https://github.com/sovantica/engrava/commit/0d848abf4cdbdbf189f5fd837d5e78a6901d5da5))
+* **cli:** restore refuses unreadable payloads and keeps the configured vector width ([b29d38d](https://github.com/sovantica/engrava/commit/b29d38d402c463db54ddb638f3b2ee475a657636))
+* **cli:** retry a failed extension scan and read handler error text safely ([d706072](https://github.com/sovantica/engrava/commit/d706072d85f03c374653fe3933525fefe3534b41))
+* **cli:** say when a search skipped vector similarity, and clean up the help pages ([5e8c403](https://github.com/sovantica/engrava/commit/5e8c403680623764f3204b8b5b9f1418c0f3e952))
+* **cli:** shorten the note recall prints when no embedding provider is configured ([89659d6](https://github.com/sovantica/engrava/commit/89659d6a006de759d30386617abb7e9c8f702d74))
+* **core:** guard tests follow the merged 0.8.1 changes ([1a280e7](https://github.com/sovantica/engrava/commit/1a280e75f5490191f0306de74cd4811e4b466670))
+* **core:** raise when a BEFORE INSERT trigger vetoes a thought insert ([a4dca87](https://github.com/sovantica/engrava/commit/a4dca8711a9b0dc83003413893caa64b1b42ba66))
+* **core:** show shielded waits in Python 3.14 call graphs ([255f970](https://github.com/sovantica/engrava/commit/255f9706791ec867066a0eccb638a3a0698a25eb))
+* **dreaming:** stable label propagation; gc --expired needs no sqlite-vec for pinned rows ([2504d22](https://github.com/sovantica/engrava/commit/2504d22ce80f192926380fce15b93c39073878e0))
+* **mindql:** cap WHERE size and raise a typed error for a query the connection refuses ([99d63e1](https://github.com/sovantica/engrava/commit/99d63e15414425d80ae23d4b9e512be19448d3b6))
+* **search:** expert keyword queries keep their meaning ([d79baac](https://github.com/sovantica/engrava/commit/d79baac2a417d9c14f9977c7565a21883c0e51c3))
+
 ## [0.8.0](https://github.com/sovantica/engrava/compare/v0.7.2...v0.8.0) (2026-12-04)
 
 ### Added

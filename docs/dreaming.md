@@ -22,7 +22,7 @@ clustering/creation and an orphan sweep, in order.
     |
     v
   confirm       the same fact is re-encountered over time, so its  (write path)
-    |           confirmation_count grows (e.g. via deduplicate=True)
+    |           confirmation_count records it (e.g. via deduplicate=True)
     |
     v  run_consolidation(current_cycle=N)   -- manual --
     |
@@ -47,9 +47,9 @@ Walking the journey:
 
 1. **Ingest.** You store memories as thoughts (typically `OBSERVATION`s) on the
    normal write path. Dreaming does nothing yet.
-2. **Confirm.** As the same knowledge recurs, its `confirmation_count` rises:
+2. **Confirm.** As the same knowledge recurs, a confirmation is recorded in `confirmation_count`:
    automatically when you write with `deduplicate=True` (identical content in one scope
-   collapses and bumps the count), or via `confirm_thought()`. This is *evidence the
+   collapses and records a confirmation), or via `confirm_thought()`. This is *evidence the
    memory matters*, and it feeds dreaming's confirmation signal. (Distinct from
    `confidence`, the static belief-strength you set: see
    [Core Concepts](concepts.md#reliability-confidence-vs-confirmation_count).)
@@ -141,10 +141,12 @@ its effects. The orphan sweep decodes the scope of each REFLECTION and of each m
 way, and raises for a damaged one before it writes anything. The centroid rebind that follows
 an `update_thought()` that re-embeds a member makes the same check, but it rides on a write that
 has already succeeded, so it writes no centroid and logs one `WARNING` naming the record instead
-of raising. These guarantees cover damage present when the unit's first read runs. Damage that
-appears afterwards is still raised, naming the record; the dream-edge and reflection stages roll
-back in their window, while promotions and sweep retirements already made stay, each a complete
-effect with its journal entry. Centroid writes already made stay too; a centroid is not journaled.
+of raising. These guarantees cover damage present when the unit's first read runs. In a consolidation run,
+damage that appears afterwards is still raised, naming the record; the dream-edge and reflection
+stages roll back in their window, while promotions and sweep retirements already made stay, each a
+complete effect with its journal entry. In the rebind, damage that appears afterwards ends the
+rebind with one `WARNING` per `update_thought()` call instead of raising; the centroids it already
+replaced stay, and a centroid is not journaled.
 
 **The result.** `ConsolidationResult.partitions` holds one `PartitionOutcome` per
 partition that ran (the type is in `engrava.domain.dreaming`), with the partition's
@@ -491,7 +493,7 @@ between its two thoughts. Superseding a REFLECTION moves none of its
 `CONSOLIDATED_FROM` memberships to its successor: they stay with the replaced
 REFLECTION, and a successor REFLECTION that has none is judged by the
 [orphan sweep](#orphan-sweep) like any other REFLECTION without memberships (it
-is retired only if dreaming created it and it is not protected).
+is retired only if its `source_type` is `DREAMING` and it is not protected).
 
 ### Edge weight formula
 
@@ -648,7 +650,7 @@ higher-order abstraction over a cluster of related thoughts:
 | Field | Value |
 |-------|-------|
 | `thought_type` | `REFLECTION` |
-| `embedding` | Centroid of member embeddings: the unit-length mean of the members scaled to unit length |
+| `embedding` | Centroid of member embeddings: the mean of the members scaled to unit length, normalised to unit length unless it is zero |
 | `content` | Structural JSON schema v2 (fields below) |
 | `priority` | `reflection_default_priority` (`P2` by default) |
 | `source` | `"dreaming:<cluster_hash>"` (hex-16) |
@@ -701,11 +703,15 @@ it could). Two algorithms are available via `DreamingGates.cluster_algorithm`:
   5,000, older edges of the partition may have been left out of clustering, and one `WARNING`
   per partition and run (logger `engrava.extensions.dreaming`) names the partition and the
   limit. The clusters, and so the reflections, are the same with or without the warning.
-- Shuffles with a seeded PRNG (`seed=42` by default) and breaks label ties by the
-  smallest label, but the order it shuffles starts from follows the order the
-  edges are read in, and the edges a run creates get random ids. Two runs on
-  identical stores can therefore cluster differently.
-- O(E * iterations), no external dependencies.
+- Starts from the thought ids in sorted order, shuffles them with a seeded PRNG
+  (`seed=42` by default) and breaks label ties by the smallest label, so for the
+  edges it was given the clusters depend only on the thought ids and the seed, not
+  on the order the edges were read in. The clusters come back ordered by their
+  smallest member. Below the 5,000-edge limit the edges given are the whole graph,
+  so the same store contents and seed give the same clusters. Above it, which
+  edges are read can still depend on edge ids when a creation-cycle tie straddles
+  the limit, and the order of `list_edges` is not changed.
+- O(V log V + E * iterations) for V thoughts and E edges, no external dependencies.
 - Works when the graph is dense enough to form communities.
 
 **`"agglomerative"`: cosine-similarity single-linkage**
@@ -802,8 +808,8 @@ the default scope), so it counts for members of that scope. A legacy REFLECTION
 created over members of a named scope carries no `scope` key, and counts for
 members of the default scope only.
 
-When the REFLECTION is retired (every source left `ACTIVE`, or it is archived),
-the exclusion ends, but the idempotence hash above still finds the retired
+When the REFLECTION is retired or archived, the exclusion ends, but the
+idempotence hash above still finds the retired
 REFLECTION: an unchanged member set is not consolidated again, and a changed
 one is. The rule holds whatever `cluster_allowed_types` is, and it never
 changes a member's lifecycle status. It costs one edge read per eligible cluster
@@ -825,7 +831,8 @@ no thought carrying the cluster's hash remains, so the next pass processes
 the cluster as new; with journaling enabled, the journal still holds both
 the insert and the deletion.
 
-A failed write of the centroid vector is handled the same way. A REFLECTION
+A failed write of the centroid vector is handled the same way, except that a `CorruptRecordError`
+propagates. A REFLECTION
 without the centroid its ranking and staleness checks expect is not kept: the
 extension deletes the reflection thought (it never rolls back the enclosing
 transaction, which would also undo earlier clusters and the caller's own
@@ -862,7 +869,7 @@ first:
 every unprotected `ACTIVE` REFLECTION with a `CONSOLIDATED_FROM` edge to it is retired in the same
 atomic step as the delete, in any scope and whoever created it, even while the cluster's
 other members are still live: a summary must not keep ranking for text that was deleted.
-The retirement bumps the REFLECTION's `revision` and, with the journal on, appends an
+The retirement bumps the REFLECTION's `revision` (within the signed 64-bit range) and, with the journal on, appends an
 `UPDATE_THOUGHT` entry. A pinned REFLECTION, or one at a priority in `protected_priorities`,
 stays `ACTIVE` and keeps the deleted member's text; pin a summary only when you want that.
 The next consolidation run can form a new REFLECTION from the members that remain.
@@ -968,12 +975,12 @@ store that uses only the default scope is one partition and the result is its ow
 | `candidates_evaluated` | Number of ACTIVE candidates in the bounded promotion pools, summed over the partitions |
 | `promoted_count` / `promoted_ids` | Promotions written and their thought IDs; the IDs run in partition order (the default scope first, then the scope names in name order) |
 | `skipped_gate_count` | Candidates rejected by age/confirmation gates |
-| `scores` | Computed score for every candidate in the pool, so `len(scores) == candidates_evaluated`. Every candidate is scored before its gate, metadata and threshold checks run, and scoring continues past the `max_promoted_per_run` cap: once the cap is reached the loop stops promoting, not scoring |
+| `scores` | Computed score for every candidate in the pool, so `len(scores) == candidates_evaluated` when no two candidates share an id. Every candidate is scored before its gate, metadata and threshold checks run, and scoring continues past the `max_promoted_per_run` cap: once the cap is reached the loop stops promoting, not scoring |
 | `edges_created` | New dream-created ASSOCIATED edges |
 | `reflections_created` | New REFLECTION thoughts |
 | `promotion_capped` | Whether the P1 fraction of any partition prevented a promotion |
 | `p1_fraction_after` | P1 share after the run's promotions, over the unexpired thoughts counted when the run began (REFLECTIONs the run creates are not counted) |
-| `orphans_retired` | ACTIVE REFLECTIONs archived by the [orphan sweep](#orphan-sweep) (no live source in their scope, or all sources were hard-deleted), excluding protected ones |
+| `orphans_retired` | Unprotected ACTIVE REFLECTIONs archived by the [orphan sweep](#orphan-sweep) |
 | `active_signal_weights` | Effective weights after flat-signal redistribution: the partition's own when exactly one partition ran, empty when several ran (each outcome in `partitions` has its own) |
 | `flat_signals` | Configured signals dropped as inactive for this run (see [Signals](#signals)): the partition's own when exactly one partition ran, empty when several ran |
 | `partitions` | One `PartitionOutcome` per partition that ran, in run order: `scope` (`None` for the default scope), `candidates_evaluated`, `promoted_ids`, `promotion_capped`, its own `p1_fraction_after` (the partition's P1 share after its promotions, over its unexpired thoughts counted before them), `active_signal_weights` and `flat_signals`. Empty for a run that found no candidate |

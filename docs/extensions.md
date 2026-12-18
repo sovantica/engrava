@@ -407,13 +407,33 @@ Runner behavior at startup:
 | History covers every current file | No-op after drift verification |
 | Recorded count exceeds the current file count | Raise `ExtensionMigrationError` (downgrade detected) |
 | History is non-contiguous or disagrees with the summary | Raise `ExtensionMigrationError` (bookkeeping corruption) |
+| A history filename or checksum is stored as a BLOB, not TEXT, and the manifest declares migration files | Raise `ExtensionMigrationError`: `Corrupt migration bookkeeping: <field> is stored as <class>, not TEXT.` (since 0.8.1; 0.8.0 reported it as drift) |
 | Applied filename, order, or checksum changed | Raise `ExtensionMigrationError` before pending SQL runs |
+
+When the runner loads an extension's history, which it does for a manifest that
+declares at least one migration file, it reads each row's `migration_file` and
+`checksum` in `extension_schema_migrations` together with its SQLite storage
+class. A value stored as a BLOB is corrupt bookkeeping even when its bytes spell
+the right text: the error names the column as `<field>` and the class as
+`typeof()` reports it (`blob`), so a damaged stored value is not mistaken for an
+edited or renamed migration file. A manifest that declares no migration files
+does not load the history; it counts the recorded migrations, and any recorded
+migration is a downgrade. Other text columns, such as the history's
+`extension_version` and the summary's `migration_file`, are not checked for
+their storage class, except the legacy summary's `extension_version` below.
 
 Databases created by older Engrava versions may have only the summary row. On
 the first run with checksum history, the runner adopts the first recorded
 number of current files as the baseline and stores their current checksums.
 Because no older checksum exists, this cannot detect edits made before adoption;
-drift detection for those files is prospective from that point onward.
+drift detection for those files is prospective from that point onward. When the
+runner would adopt that prefix (the summary records at least one applied
+migration and no more than the manifest declares), a summary row whose
+`extension_version` is stored as a BLOB is refused with the same
+`Corrupt migration bookkeeping` error for `extension_version`; 0.8.0 adopted it
+and recorded the text `b'...'` in the history. A row it would not adopt is
+handled as before: a recorded count of zero leaves every declared file pending,
+and a count above the declared files is a downgrade.
 
 Every pending file is read, split into complete semicolon-terminated SQLite
 statements, checksummed, and checked for forbidden transaction-control commands

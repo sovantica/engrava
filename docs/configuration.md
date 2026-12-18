@@ -17,7 +17,7 @@ Pick one **before** your first `pip install`, not after:
 
 | Profile | Install | Semantic search | Model runs where | One-time cost |
 |---|---|---|---|---|
-| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert**: no vector arm runs at all | nowhere: no provider configured | none |
+| [`lexical`](../examples/profile-lexical.yaml) | `pip install engrava` (base only) | **Inert** for a text query: no vector arm runs, and the search says so | nowhere: no provider configured | none |
 | [`network`](../examples/profile-network-ollama.yaml) | `pip install 'engrava[embeddings-ollama]'` | Works | out of process, in a separately-running Ollama server | none locally; needs Ollama running and the model pulled into it |
 | [`local`](../examples/profile-local.yaml) | `pip install 'engrava[embeddings-local]'` | Works, offline after warm-up | in this process | a large one-time dependency + model download (see below) |
 
@@ -32,11 +32,16 @@ database:
 No `embeddings:` section at all: that is the whole profile. FTS5/BM25
 keyword search, the edge graph, and MindQL all work exactly as usual, and the
 journal is available (off by default, same as every profile). **Semantic
-search is inert, not degraded**: with no provider configured,
-`search_hybrid()` / `recall()` never run a vector arm: verified against a
-live store: `HybridSearchResult.backends_used` comes back as
-`{'fts5', 'priority'}`, never containing `"vector"`, and a query that only a
-vector arm could answer returns nothing, silently, rather than raising. No
+search is inert, not degraded**: with no provider configured, a text query
+through `search_hybrid()` / `recall()` never runs a vector arm: verified
+against a live store: `HybridSearchResult.backends_used` comes back as
+`{'fts5', 'priority'}`, never containing `"vector"`. A query that only a
+vector arm could answer finds nothing, and the search says so rather than
+raising: with the shipped vector weight of 0.55, a library call gets one
+`UserWarning` per process, and `engrava recall` prints one note line on
+stderr (see [CLI](cli.md)). Set `search.default_vector_weight` to `0` to
+silence both. (`search_hybrid()` also accepts a caller-supplied
+`query_vector` without a provider; that call does run the vector arm.) No
 embeddings dependency is installed and no model is ever downloaded: the
 store-open cost is exactly the base install's, not claimed to be zero or
 "instant".
@@ -384,9 +389,10 @@ behaviour.
   deleting anything and exits `1` (`Install 'engrava[vec]' and retry`), because
   removing the rows without removing their vectors would strand those vectors in
   the index. `--dry-run` is never refused, and neither is a pass that finds no
-  expired rows or no archived rows to collect, but a real `delete`-strategy expiry pass
-  checks for the index as soon as it finds an expired row, even when every one is pinned, so it
-  can be refused too.
+  expired rows, no archived rows to collect, or (under the `delete` strategy) an expiry pass
+  whose expired rows are all pinned, which it keeps without loading the module. The archived
+  pass that follows an expiry pass is judged on its own: with an archived row it can collect, it still
+  needs the module and is refused.
   Note also that `gc --expired` under the default `ttl.strategy: archive`
   stops after archiving only when it actually archived something, and with no
   expired rows falls through to the archived-collection pass, which *is* refused
@@ -402,10 +408,10 @@ vector dimension lives under `extensions.vector.dimension`, not here.
 |-----|------|---------|-------------|
 | `provider` | `str` | `null` | Provider type: `"sentence-transformer"`, `"openai-compatible"`, `"ollama"`, `"huggingface"` |
 | `model` | `str` | `null` | Model name or identifier |
-| `auto_embed` | `bool` | `false` | Auto-embed on `create_thought` / `update_thought`. Governs writes only: with a provider configured and `auto_embed` off, a non-blank search query is still sent to the provider whenever the vector weight is above `0` and no query vector is supplied |
+| `auto_embed` | `bool` | `false` | Auto-embed on `create_thought`, and on `update_thought` when `essence` or `content` changes. Governs writes only: with a provider configured and `auto_embed` off, a non-blank search query is still sent to the provider whenever the vector weight is above `0` and no query vector is supplied |
 | `require_embedding` | `bool` | `false` | Turn a failure of the provider's embed call into a hard error. With the default `false`, a failure logs a `WARNING` naming the thought and re-raises the provider's own error (see [Embeddings](guides/embeddings.md#when-auto-embed-fails-the-honest-boundary) for what that covers). If the call does not own the outermost transaction (nested inside the caller's own `suspend_auto_commit()` window), nothing is durable yet, on any path: that window's exit decides. If the call does own it, the path decides: `create_thought` and `update_thought` have already committed by the time embedding runs, so the failure cannot undo them; a standalone `bulk_store` has not: its inserts and the single trailing embed call share one transaction, so the failure rolls the whole batch back. What is left behind is path-specific: `create_thought` leaves no embedding row at all, so the row stays unfindable by vector search; `update_thought` leaves any embedding the row already had in place: if the update committed, that embedding is now stale and the row stays findable by vector search against it, but if the row had no embedding before, it still has none and remains unfindable; a rolled-back standalone `bulk_store` leaves nothing behind. Set `true` to instead raise a typed `EmbeddingGenerationError`, the explicit fail-fast an operator opts into. No effect unless `auto_embed` is on. A derived child's own embedding failure is a separate path: under the default derivation `on_error="log"` gate it is logged and derivation continues instead of raising here |
 | `device` | `str` | `"cpu"` | Compute device for local providers (`"cpu"`, `"cuda"`) |
-| `batch_size` | `int` | `32` | Batch encoding size for local providers |
+| `batch_size` | `int` | `32` | Batch encoding size for the `sentence-transformer` provider; the other providers ignore it |
 | `base_url` | `str` | `null` | Base URL for remote providers |
 | `api_key` | `str` | `null` | API key for remote providers (supports `${ENV_VAR}`) |
 | `query_prefix` | `str` | `null` | Instruction prefix prepended to a search query before embedding (e.g. `"query: "`). Applies only to `sentence-transformer` / `ollama` / `huggingface`; `openai-compatible` ignores it. Empty/`null` is a literal passthrough: byte-identical to no prefixing |
@@ -660,7 +666,7 @@ Ingest-layer behaviour (content-hash deduplication).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `deduplication_enabled` | `bool` | `true` | Whether ingest pipelines should pass `deduplicate=True` so identical `content` collapses into one thought (bumping `confirmation_count`) instead of a duplicate row |
+| `deduplication_enabled` | `bool` | `true` | Whether ingest pipelines should pass `deduplicate=True` so identical `content` collapses into one thought (recording a confirmation) instead of a duplicate row |
 
 > Note: this flag advises ingest-layer callers; the persistence-layer
 > `create_thought` still defaults to `deduplicate=False`: see

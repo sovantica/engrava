@@ -822,6 +822,10 @@ class ExemptionReason(Enum):
     #: checking the whole block as one document can only ever report that,
     #: never validate either form on its own.
     DUPLICATE_KEY_ALTERNATE_FORMS = "duplicate-key-alternate-forms"
+    #: A client-configuration fragment a person pastes into an MCP client's file. It is
+    #: input to the client, not output of a command, and a test parses it and compares it
+    #: with what the server takes.
+    CLIENT_CONFIGURATION_INPUT = "client-configuration-input"
 
 
 class CompileOnlyReason(Enum):

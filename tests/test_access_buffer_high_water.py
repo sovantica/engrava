@@ -19,8 +19,9 @@ import contextvars
 import datetime
 import logging
 import types
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+import aiosqlite
 import pytest
 
 from engrava import SqliteEngravaCore
@@ -29,13 +30,12 @@ from engrava.infrastructure.sqlite import engrava_core
 from engrava.infrastructure.sqlite.core import _task_flags
 from engrava.infrastructure.sqlite.engrava_core import _AccessBuffer
 from engrava.mindql.executor import mindql_now
+from tests._aiosqlite_worker import stop_worker, wait_for_worker_exit, worker_is_alive
 from tests._cancel_unit_support import durable_rows, open_store, thought
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
-
-    import aiosqlite
 
 _WATCHDOG_SECONDS = 60.0
 _LOGGER = "engrava.infrastructure.sqlite.engrava_core"
@@ -493,6 +493,22 @@ class TestACallersTransactionIsNeverTouched:
 _COUNTS = "SELECT COALESCE(SUM(access_count), 0) FROM thought"
 
 
+async def _open_store_closing_on_failure(
+    path: Path,
+    **kwargs: Any,  # noqa: ANN401 -- forwarded to the store
+) -> tuple[aiosqlite.Connection, SqliteEngravaCore]:
+    """Open a file-backed store with its schema; a setup that fails closes its connection."""
+    conn = await aiosqlite.connect(str(path))
+    try:
+        conn.row_factory = aiosqlite.Row
+        store = SqliteEngravaCore(conn, embedding_provider=None, auto_embed=False, **kwargs)
+        await store.ensure_schema()
+    except BaseException:
+        await conn.close()
+        raise
+    return conn, store
+
+
 class TestClose:
     async def test_close_waits_for_a_flush_in_flight_and_the_counts_are_kept(
         self, tmp_path: Path
@@ -582,6 +598,70 @@ class TestClose:
         finally:
             never.set()
             await _settle_close(closing, conn)
+
+    async def test_a_close_that_cannot_take_the_write_lock_gives_up_and_writes_no_counts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another task holds the write lock, so the bounded flush on close gives up.
+
+        The timeouts are ordered close deadline < watchdog < write-lock acquisition
+        timeout, so a close that stopped bounding its flush would fail on the watchdog,
+        not end because the lock's own timeout ran out first.
+        """
+        path = tmp_path / "locked.db"
+        conn, store = await _open_store_closing_on_failure(
+            path,
+            access_tracking_enabled=True,
+            close_timeout_seconds=0.3,
+            write_lock_acquire_timeout_seconds=30.0,
+        )
+        store._owns_connection = True
+        try:
+            held = asyncio.Event()
+            release = asyncio.Event()
+            holder: asyncio.Task[None] | None = None
+            closing: asyncio.Task[None] | None = None
+            try:
+                (seeded,) = await _seed(store, 1)
+                store._buffer_accesses([seeded])
+                before = store._access_buffer.snapshot()
+                assert set(before) == {seeded}
+                assert before[seeded][0] == 1
+
+                async def _hold_the_lock() -> None:
+                    async with store._write_lock:
+                        held.set()
+                        await release.wait()
+
+                holder = asyncio.create_task(_hold_the_lock())
+                await asyncio.wait_for(held.wait(), 10)
+                requested = asyncio.Event()
+                real_acquire = store._write_lock.acquire
+
+                async def _signal_then_acquire() -> None:
+                    requested.set()
+                    await real_acquire()
+
+                monkeypatch.setattr(store._write_lock, "acquire", _signal_then_acquire)
+
+                closing = asyncio.create_task(store.close())
+                await _close_returns_within(closing, 5.0)
+                assert requested.is_set(), "the close never reached the write lock"
+            finally:
+                release.set()
+                if holder is not None:
+                    await asyncio.wait({holder}, timeout=10)
+                await _settle_close(closing, conn)
+
+            assert durable_rows(path, _COUNTS) == [(0,)]
+            assert store._access_buffer.snapshot() == before
+            assert await wait_for_worker_exit(conn) is True
+        finally:
+            if worker_is_alive(conn):
+                # The close under test left the connection open: close it, boundedly.
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(conn.close(), timeout=10)
+                await stop_worker(conn, wait_seconds=10)
 
 
 class _LoopErrors:

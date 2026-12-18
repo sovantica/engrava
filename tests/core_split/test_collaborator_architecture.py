@@ -8,8 +8,8 @@ checked. "Collaborator module" means every ``*.py`` file directly under
 ``engrava/infrastructure/sqlite/core/`` except ``__init__.py`` and the shared
 helpers -- ``_logging.py``, ``_clock.py``, ``_cleanup.py``,
 ``schema_constants.py``, ``fts_query.py``, ``scoring.py``, ``collapse.py``,
-``embedding_roles.py``, ``embedding_coverage.py``, ``_task_flags.py`` and
-``update_sql.py`` -- which every collaborator may import.
+``embedding_roles.py``, ``embedding_coverage.py``, ``_task_flags.py``,
+``_search_notices.py`` and ``update_sql.py`` -- which every collaborator may import.
 
 Eight rules are enforced:
 
@@ -105,6 +105,7 @@ _HELPER_STEMS = frozenset(
         "embedding_roles",
         "embedding_coverage",
         "_task_flags",
+        "_search_notices",
         "update_sql",
     }
 )
@@ -118,6 +119,8 @@ _FACADE_REFERENCE_ATTR = "_core"
 #: reads or writes. Empty for any class not listed here.
 _OWNED_STATE: dict[str, frozenset[str]] = {
     "MetricsCollector": frozenset({"_latency_buffer"}),
+    # What the last ``ensure_core`` call ran and committed, for ``engrava migrate`` to report.
+    "CoreSchemaMigrator": frozenset({"_committed_steps", "_step_found_version"}),
 }
 
 #: Qualified names (``<module stem>.<Class>.<method>`` or
@@ -379,9 +382,10 @@ def _import_from_targets(module_stem: str, node: ast.ImportFrom) -> set[str]:
     ``from engrava.infrastructure.sqlite import engrava_core`` names the
     module as an imported attribute rather than as ``node.module`` itself.
     """
+    target: str | None
     if node.level:
         base = _CORE_PACKAGE_PREFIX
-        target = f"{base}.{node.module}" if node.module else base
+        target: str | None = f"{base}.{node.module}" if node.module else base
     else:
         target = node.module
     if target is None:
@@ -710,6 +714,7 @@ def test_collaborator_modules_are_discovered() -> None:
     assert "embedding_roles" not in stems
     assert "embedding_coverage" not in stems
     assert "_task_flags" not in stems
+    assert "_search_notices" not in stems
     # The guarded-UPDATE builder is read by the facade and by the lifecycle
     # collaborator, so it is a helper, not a collaborator.
     assert "update_sql" not in stems

@@ -117,9 +117,12 @@ import math
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from engrava.domain.models._temporal import canonical_timestamp, validate_iso8601_nullable
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
 
 
 class MindQLCommand(StrEnum):
@@ -711,6 +714,8 @@ def _parse_clauses(text: str, *, command: MindQLCommand) -> _ParsedClauses:
         msg = f"Expected WHERE, ORDER BY, LIMIT, or OFFSET, got: {where_text.strip()!r}"
         raise MindQLParseError(msg)
 
+    check_where_limits(conditions, temporal_predicates, where)
+
     return _ParsedClauses(
         conditions=conditions,
         temporal_predicates=temporal_predicates,
@@ -1130,6 +1135,86 @@ _BOOL_KEYWORD_RE = re.compile(r"\b(AND|OR)\b", re.IGNORECASE)
 # Maximum parenthesis nesting depth a WHERE boolean expression may use; deeper
 # nesting is rejected with a ``MindQLParseError`` by the explicit check below.
 _MAX_WHERE_NESTING_DEPTH = 256
+
+# Maximum number of leaf conditions (comparisons, ``IN`` conditions and
+# temporal predicates) one WHERE clause may hold, counted over the whole clause
+# on the flat and the tree path alike.
+_MAX_WHERE_CONDITIONS = 256
+
+# Maximum number of values across every ``IN`` list of one query.
+_MAX_IN_VALUES = 10_000
+
+# The fewest operands an ``AND`` / ``OR`` node may join.
+_MIN_BOOL_OPERANDS = 2
+
+
+def _refuse_over_caps(leaves: int, in_values: int) -> None:
+    """Raise if the leaf conditions or ``IN`` values counted so far exceed their cap."""
+    if leaves > _MAX_WHERE_CONDITIONS:
+        msg = f"WHERE clause has too many conditions (limit {_MAX_WHERE_CONDITIONS})"
+        raise MindQLParseError(msg)
+    if in_values > _MAX_IN_VALUES:
+        msg = f"IN lists have too many values (limit {_MAX_IN_VALUES} in total)"
+        raise MindQLParseError(msg)
+
+
+def check_where_limits(
+    conditions: Sequence[Condition],
+    temporal_predicates: Sequence[TemporalPredicate],
+    where: WhereNode | None,
+) -> None:
+    """Refuse a WHERE clause that is too large or malformed for the executor.
+
+    The parser calls this once the clause is built and the executor calls it
+    again before it runs any SQL, because a :class:`MindQLQuery` can be built
+    by hand. The tree is walked with an explicit stack, never recursively, so a
+    hand-built tree thousands of levels deep is refused without a
+    ``RecursionError``.
+
+    Args:
+        conditions: The flat comparisons of the pure-``AND`` path.
+        temporal_predicates: The flat temporal predicates of that path.
+        where: The boolean-expression tree, or ``None`` on the flat path.
+
+    Raises:
+        MindQLParseError: If the tree nests deeper than
+            :data:`_MAX_WHERE_NESTING_DEPTH`, a boolean node has fewer than two
+            operands, the clause holds more than :data:`_MAX_WHERE_CONDITIONS`
+            leaf conditions, or its ``IN`` lists hold more than
+            :data:`_MAX_IN_VALUES` values in total.
+
+    """
+    leaves = len(conditions) + len(temporal_predicates)
+    in_values = 0
+    # Each frame is an operand iterator and the number of boolean groups above it.
+    # Operands are read lazily and the walk stops at the first proof that a cap
+    # is exceeded, so a tree that shares one subtree between operands (a small
+    # object that expands to astronomically many leaves) is refused after at
+    # most a few hundred nodes, and a group is never expanded into a list.
+    stack: list[tuple[Iterator[WhereNode], int]] = []
+    if where is not None:
+        stack.append((iter((where,)), 0))
+    while True:
+        _refuse_over_caps(leaves, in_values)
+        if not stack:
+            return
+        operands, groups = stack[-1]
+        node = next(operands, None)
+        if node is None:
+            stack.pop()
+        elif isinstance(node, BoolExpr):
+            groups += 1
+            if groups > _MAX_WHERE_NESTING_DEPTH:
+                msg = f"WHERE clause nested too deeply (limit {_MAX_WHERE_NESTING_DEPTH})"
+                raise MindQLParseError(msg)
+            if len(node.operands) < _MIN_BOOL_OPERANDS:
+                msg = "AND/OR needs at least two operands"
+                raise MindQLParseError(msg)
+            stack.append((iter(node.operands), groups))
+        else:
+            leaves += 1
+            if isinstance(node, InCondition):
+                in_values += len(node.values)
 
 
 class _WhereTokenizer:

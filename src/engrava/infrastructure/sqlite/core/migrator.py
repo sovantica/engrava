@@ -111,8 +111,8 @@ _REVISION_FLOOR_TABLES = (
 )
 
 #: The ``_metadata`` key that holds the revision floor, and the value it is seeded
-#: with: -1 means that no delete has been recorded, so a store that never deletes
-#: a row keeps creating rows at revision 0.
+#: with: -1 means that no delete has been recorded, so an insert at revision 0
+#: or above is left as it is.
 _REVISION_FLOOR_KEY = "revision_floor"
 _REVISION_FLOOR_SEED = "-1"
 
@@ -157,6 +157,30 @@ class CoreSchemaMigrator:
 
     def __init__(self, core: SqliteEngravaCore) -> None:
         self._core = core
+        # The version a step found when it ran under the write lock, set by
+        # ``_apply_core_step`` and read by the loop once that step has committed.
+        self._step_found_version: int | None = None
+        # The ``(found, target)`` pair of every step this migrator ran and committed
+        # in its last ``ensure_core`` call, in order. A step a peer applied is not
+        # in it.
+        self._committed_steps: list[tuple[int, int]] = []
+
+    @property
+    def upgraded_ranges(self) -> tuple[tuple[int, int], ...]:
+        """The version ranges the last ``ensure_core`` call itself committed.
+
+        Each pair is ``(from, to)``; steps that follow one another are one range,
+        and a step a peer committed in between ends the range. Empty when the call
+        applied nothing (the database was at head, a peer upgraded it first, or it
+        was bootstrapped fresh).
+        """
+        ranges: list[tuple[int, int]] = []
+        for found, target in self._committed_steps:
+            if ranges and ranges[-1][1] == found:
+                ranges[-1] = (ranges[-1][0], target)
+            else:
+                ranges.append((found, target))
+        return tuple(ranges)
 
     async def ensure_core(self) -> None:
         """Create the core schema on a fresh database, or upgrade an existing one.
@@ -191,6 +215,7 @@ class CoreSchemaMigrator:
                 contention budget; the open holds no transaction then.
 
         """
+        self._committed_steps = []
         open_budget = self._core._open_budget
         if open_budget is not None:
             await self._ensure_core_under(open_budget)
@@ -440,6 +465,7 @@ class CoreSchemaMigrator:
         for target_version, migrate in self._core_migration_steps():
             if target_version <= current_version:
                 continue
+            self._step_found_version = None
             if target_version == _FK_RECREATE_TARGET_VERSION:
                 found = await self._run_foreign_key_step(target_version, migrate, budget)
             else:
@@ -448,6 +474,10 @@ class CoreSchemaMigrator:
                     _step_name(target_version),
                     partial(self._apply_core_step, target_version, migrate),
                 )
+            # The step committed. Whether this call ran it was decided under the write
+            # lock, from the version found there, not from the one read before it.
+            if self._step_found_version is not None:
+                self._committed_steps.append((self._step_found_version, target_version))
             current_version = max(current_version, found)
 
     async def _apply_core_step(
@@ -482,6 +512,7 @@ class CoreSchemaMigrator:
             return found
         await migrate()
         await self._core._db.execute(f"PRAGMA user_version = {target_version}")
+        self._step_found_version = found
         return target_version
 
     async def _has_any_core_table(self) -> bool:
@@ -1697,8 +1728,8 @@ class CoreSchemaMigrator:
 
         This column is the enforcement primitive the guarded ``UPDATE``
         statements on ``update_thought`` / ``restore_thought`` / ``update_edge``
-        / ``update_action`` compare and increment atomically (``revision =
-        revision + 1 WHERE id = ? AND revision = ?``) — it replaces
+        / ``update_action`` check and assign ``revision + 1`` in one statement
+        (``revision = revision + 1 WHERE id = ? AND revision = ?``) — it replaces
         ``updated_cycle`` as the guard column, since ``updated_cycle`` is a
         cognitive-recency signal nothing in this store advances on its own and
         is not safe to overload as a write counter.
@@ -1816,12 +1847,14 @@ class CoreSchemaMigrator:
         skipped.
 
         **Revision floor.** Creates the two triggers on each of ``thought``,
-        ``edge`` and ``action`` that keep a row created again under the id of a
-        deleted one above every revision a deleted row held, and seeds the
+        ``edge`` and ``action`` that keep a row with a non-NULL id created again under the
+        id of a deleted one above the highest revision the delete triggers recorded, while
+        the floor's history and arithmetic stay within the signed 64-bit range, and seeds the
         ``revision_floor`` value in ``_metadata`` with -1 when it is absent. A
         table that is missing gets no triggers, so a thought-only partial
-        bootstrap gets the ``thought`` pair and the seed. Deletes made before
-        the step are not recorded.
+        bootstrap gets the ``thought`` pair and the seed; a database without
+        ``_metadata`` gets neither. Deletes made before the step are not
+        recorded.
 
         Raises:
             CoreMigrationError: If a new index or trigger is missing after the
@@ -1957,8 +1990,9 @@ class CoreSchemaMigrator:
 
         The delete trigger raises the floor to the revision of the row it
         removes, when that is higher. The insert trigger runs when the new row's
-        revision is at or below the floor, and sets it to one above the floor,
-        keyed by the primary key, so the one ``UPDATE`` it runs names
+        revision is at or below the floor, and sets it to one above the floor
+        (within the signed 64-bit range), keyed by the primary key (a row whose key is
+        NULL is not found, so it is left as it is), so the one ``UPDATE`` it runs names
         ``revision`` alone.
         """
         if not await self._table_exists("_metadata"):

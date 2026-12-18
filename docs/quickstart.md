@@ -76,9 +76,8 @@ interactions the engine reviews the thoughts that have proven
 durable (confirmed and revisited over time) and groups related
 memories into **REFLECTION** nodes: structural summaries that record which
 observations were grouped and the
-keywords distilled from them. It uses no language model and
-touches no network. Dreaming is deliberately conservative: a
-brand-new store of one-off facts has nothing to consolidate yet;
+keywords distilled from them. Its built-in steps use no language model. Dreaming is
+deliberately conservative: a brand-new store of one-off facts has nothing to consolidate yet;
 REFLECTIONs emerge as memories accumulate and repeat over an
 agent's lifetime.
 
@@ -352,8 +351,11 @@ $ engrava --db my_thoughts.db recall "concise answers"
 thought_id                            score               essence
 ------------------------------------  ------------------  ----------------------------
 091aa106-fcc0-45a3-a19b-d335ad05ea45  0.5142857142857143  User prefers concise answers
+Note: recall did not use vector search because no embedding provider is configured. To search by meaning, see https://docs.engrava.ai/guides/embeddings/
 ```
 
+The last line is a note on stderr: a plain install has no embedding provider, so
+`recall` skipped vector search and says so (see [CLI reference](cli.md#notes-on-stderr)).
 A broader query such as `"what does the user prefer?"` also matches the
 second, unrelated thought through the shared word "user": hybrid search
 ranks by relevance, it does not require every query word to appear.

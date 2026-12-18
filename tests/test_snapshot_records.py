@@ -43,6 +43,7 @@ from engrava.cli.snapshot_records import (
     MalformedSnapshotRecordError,
     MetadataRecord,
     MissingRequiredColumnError,
+    SnapshotBindValue,
     TableRecord,
     UnknownSnapshotColumnError,
     parse_snapshot_record,
@@ -221,7 +222,7 @@ class TestFixedSql:
     def test_identifiers_only_from_spec_in_canonical_order(self) -> None:
         spec = table_spec(CoreTable.THOUGHT)
         # Supply the columns out of order and as a partial subset.
-        data: dict[str, object] = {
+        data: dict[str, SnapshotBindValue] = {
             "content": "c",
             "thought_id": "t-1",
             "priority": "P2",
@@ -239,7 +240,7 @@ class TestFixedSql:
 
     def test_full_column_insert_binds_every_column(self) -> None:
         spec = table_spec(CoreTable.EDGE)
-        data: dict[str, object] = dict.fromkeys(spec.columns, "x")
+        data: dict[str, SnapshotBindValue] = dict.fromkeys(spec.columns, "x")
         sql, values = spec.build_insert(data)
         column_list = ", ".join(spec.columns)
         placeholders = ", ".join("?" for _ in spec.columns)
@@ -254,7 +255,7 @@ class TestFixedSql:
         # overwriting (or cascade-deleting) the existing row.
         spec = table_spec(CoreTable.THOUGHT)
         data = _minimal_thought_data()
-        sql, _values = spec.build_insert(data, plain_insert=True)
+        sql, _values = spec.build_insert(data, plain_insert=True)  # type: ignore[arg-type]
         assert sql.startswith("INSERT INTO thought ")
         assert "OR REPLACE" not in sql
 
@@ -264,7 +265,7 @@ class TestFixedSql:
         # having to say so.
         spec = table_spec(CoreTable.THOUGHT)
         data = _minimal_thought_data()
-        sql, _values = spec.build_insert(data)
+        sql, _values = spec.build_insert(data)  # type: ignore[arg-type]
         assert sql.startswith("INSERT OR REPLACE INTO thought ")
 
     def test_injection_shaped_key_is_rejected_not_interpolated(self) -> None:
@@ -465,7 +466,7 @@ class TestValueValidation:
         # rejected by ``to_insert`` rather than binding a non-blob value.
         record = TableRecord(
             spec=table_spec(CoreTable.EMBEDDING),
-            data={**_embedding_data(b""), "vector_blob": 12345},
+            data={**_embedding_data(b""), "vector_blob": 12345},  # type: ignore[dict-item]
             line_number=4,
         )
         with pytest.raises(InvalidEmbeddingBlobError):
@@ -508,8 +509,8 @@ class TestStreamingIterator:
             def __enter__(self) -> Self:
                 return self
 
-            def __exit__(self, *_exc_info: object) -> bool:
-                return False
+            def __exit__(self, *_exc_info: object) -> None:
+                return None
 
             def __iter__(self) -> Self:
                 return self
@@ -990,7 +991,9 @@ class TestBatchedReembed:
 
         observed_batches: list[int] = []
 
-        async def _fake_reembed(_conn: object, thought_ids: list[str], _provider: object) -> int:
+        async def _fake_reembed(
+            _conn: object, thought_ids: list[str], _provider: object, **_: object
+        ) -> int:
             observed_batches.append(len(thought_ids))
             return len(thought_ids)
 
@@ -1038,7 +1041,9 @@ class TestBatchedReembed:
             encoding="utf-8",
         )
 
-        async def _fake_reembed(_conn: object, thought_ids: list[str], _provider: object) -> int:
+        async def _fake_reembed(
+            _conn: object, thought_ids: list[str], _provider: object, **_: object
+        ) -> int:
             return len(thought_ids)
 
         monkeypatch.setattr(cli_main, "_reembed_thoughts", _fake_reembed)
@@ -1183,7 +1188,9 @@ class TestEmbeddingIdentityInvariant:
 
         monkeypatch.setattr(cli_main, "resolve_embedding_provider", lambda _config: _FakeProvider())
 
-        async def _fake_reembed(_conn: object, thought_ids: list[str], _provider: object) -> int:
+        async def _fake_reembed(
+            _conn: object, thought_ids: list[str], _provider: object, **_: object
+        ) -> int:
             return len(thought_ids)
 
         monkeypatch.setattr(cli_main, "_reembed_thoughts", _fake_reembed)

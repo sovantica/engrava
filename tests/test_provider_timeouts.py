@@ -1,8 +1,9 @@
-"""The remote providers build their clients with a phase timeout, and say how long.
+"""The remote providers pass their configured timeout to their clients.
 
-``timeout`` is an ``httpx`` phase timeout (connect, read, write and pool each; the read timeout
-restarts with every chunk), not a deadline for a whole call. Ollama defaults to 120 s,
-OpenAI-compatible to 60 s and HuggingFace to 120 s; ``None`` keeps an unbounded wait. Every client
+For the Ollama and OpenAI-compatible providers ``timeout`` is an ``httpx`` phase timeout (connect,
+read, write and pool each; the read timeout restarts with every chunk), not a deadline for a whole
+call. Ollama defaults to 120 s, OpenAI-compatible to 60 s and HuggingFace to 120 s (passed to
+``InferenceClient``); ``None`` keeps an unbounded wait. Every client
 here talks to a mock transport, and the hub's own session is replaced by one.
 """
 
@@ -219,7 +220,7 @@ class TestWhatTheHubTransportSees:
         assert hub.posts == [{"connect": None, "read": None, "write": None, "pool": None}]
 
     async def test_the_model_lookup_for_a_named_model_carries_no_timeout(self, hub: _Hub) -> None:
-        """The documented limit: the hub's shared session does the lookup and engrava leaves it."""
+        """With the configured mock session, the model lookup carries no timeout."""
         provider = HuggingFaceProvider(model_name=NAMED_MODEL, api_key="hf-test", dimension=2)
 
         await provider.embed("hello")
@@ -228,3 +229,48 @@ class TestWhatTheHubTransportSees:
         assert any("/api/models/" in path for path in hub.lookup_paths)
         assert all(timeouts == unbounded for timeouts in hub.lookups)
         assert hub.posts == [{"connect": 120.0, "read": 120.0, "write": 120.0, "pool": 120.0}]
+
+
+class TestATimedOutRequestPropagatesTheHubsException:
+    async def test_the_exception_the_hub_raises_reaches_the_caller_unchanged(
+        self, hub: _Hub, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No exception type is named: whatever the installed hub raises is what the caller gets."""
+        import huggingface_hub
+        from huggingface_hub import set_client_factory
+
+        library = hub.library
+
+        inference_posts: list[str] = []
+
+        def _times_out(request: Any) -> Any:  # noqa: ANN401
+            if request.method != "POST":
+                return hub.answer(request)
+            inference_posts.append(str(request.url))
+            message = "read timed out"
+            raise library.ReadTimeout(message, request=request)
+
+        set_client_factory(
+            lambda: library.Client(
+                transport=library.MockTransport(_times_out), follow_redirects=True, timeout=None
+            )
+        )
+        raised: list[BaseException] = []
+        original = huggingface_hub.InferenceClient.feature_extraction
+
+        def _recording(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            try:
+                return original(self, *args, **kwargs)
+            except BaseException as exc:
+                raised.append(exc)
+                raise
+
+        monkeypatch.setattr(huggingface_hub.InferenceClient, "feature_extraction", _recording)
+        provider = HuggingFaceProvider(model_name=ENDPOINT, api_key="hf-test", dimension=2)
+
+        with pytest.raises(BaseException) as excinfo:
+            await provider.embed("hello")
+
+        assert inference_posts == [ENDPOINT]
+        assert len(raised) == 1
+        assert excinfo.value is raised[0]

@@ -5,7 +5,7 @@ URL-safe base64 of a compact JSON object ``{"e": epoch, "t": entity, "i": id,
 "r": revision}``:
 
 * ``e`` is the database's restore epoch when the token was issued, so a
-  restore invalidates every token held from before it;
+  restore that commits invalidates every token held from before it;
 * ``t`` is the entity type (``thought``, ``edge`` or ``action``);
 * ``i`` is the entity's id, so a token cannot be replayed against another row;
 * ``r`` is the row's ``revision`` when the token was issued.

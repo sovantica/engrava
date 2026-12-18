@@ -11,8 +11,11 @@ agree, since two silent lexical-only routes would agree with each other too.
 Uses the real ``sentence-transformer`` provider, with the package's own
 default model (``all-MiniLM-L12-v2``, see
 ``SentenceTransformerProvider``'s default) rather than a mock, because the
-point is that the CLI reaches the *actual* configured provider through
-``from_config()`` — a mock would only prove the CLI can call a mock. CI warms
+point is that the CLI reaches the *actual* configured provider through the
+parsed configuration it hands the shared builder
+(``SqliteEngravaCore._build_configured_store``, with ``migrate=False``; ``remember``
+and ``link`` use ``from_config()``) — a mock would only prove the CLI can call a
+mock. CI warms
 this model into the HuggingFace cache alongside ``all-MiniLM-L6-v2`` before
 this file's job runs (see ``warm-hf-cache`` in ``.github/workflows/ci.yml``).
 Skipped when the package or its cached weights are not available -- e.g. a
@@ -26,18 +29,30 @@ test error.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from click.testing import CliRunner
 
 from engrava.cli.main import cli
+from tests._recall_note_text import N1_LINE
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _extract_json_object(output: str) -> dict:
+@pytest.fixture(autouse=True)
+def _no_configuration_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the caller's ``ENGRAVA_DB`` and ``ENGRAVA_CONFIG`` out of every command run here.
+
+    ``ENGRAVA_DB`` beats the ``database.path`` of a ``--config``, so a caller's value would send
+    the configured ``remember`` and ``recall`` to another file, and the recall down the bare path.
+    """
+    monkeypatch.delenv("ENGRAVA_DB", raising=False)
+    monkeypatch.delenv("ENGRAVA_CONFIG", raising=False)
+
+
+def _extract_json_object(output: str) -> dict[str, Any]:
     """Pull the one JSON object out of output that also carries a tqdm progress bar.
 
     Loading the sentence-transformer model writes a ``\\r``-updated progress
@@ -53,7 +68,8 @@ def _extract_json_object(output: str) -> dict:
     if idx == -1:
         msg = f"no JSON object found in output: {output!r}"
         raise AssertionError(msg)
-    return json.loads(output[idx:].strip())
+    payload: dict[str, Any] = json.loads(output[idx:].strip())
+    return payload
 
 
 sentence_transformers = pytest.importorskip(
@@ -218,7 +234,12 @@ class TestConfigDrivenEmbeddingArm:
             cli, ["--config", str(config_path), "recall", "fox jumping", "--json"]
         )
         assert recall_result.exit_code == 0, recall_result.output
-        payload = _extract_json_object(recall_result.output)
+        payload = _extract_json_object(recall_result.stdout)
+        # Nothing follows the object on either stream, as when one output was read.
+        assert _extract_json_object(recall_result.output) == payload
+        # The extraction starts at the last object, so a copy on stderr would pass it unseen.
+        # Model progress output on stderr is allowed; the payload is not.
+        assert '{"schema": "engrava.cli.recall.v1"' not in recall_result.stderr
         assert "vector" in payload["backends_used"]
 
     def test_bare_recall_with_no_config_never_reports_vector(self, tmp_path: Path) -> None:
@@ -237,5 +258,6 @@ class TestConfigDrivenEmbeddingArm:
 
         recall_result = runner.invoke(cli, ["--db", str(db), "recall", "fox jumping", "--json"])
         assert recall_result.exit_code == 0, recall_result.output
-        payload = _extract_json_object(recall_result.output)
+        payload = _extract_json_object(recall_result.stdout)
+        assert recall_result.stderr == N1_LINE + "\n"
         assert "vector" not in payload["backends_used"]

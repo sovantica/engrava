@@ -109,7 +109,7 @@ back the whole batch when an error escapes the block** (a failed rollback and a
 cancellation during the final commit are the exceptions: see
 [Transaction context behavior](../error-handling.md#transaction-context-behavior)).
 Pair it with `deduplicate=True` so repeated
-`content` collapses into one thought (bumping `confirmation_count`) instead of
+`content` collapses into one thought (recording a confirmation) instead of
 inserting duplicate rows.
 
 The following is a complete, runnable example (it uses an in-memory store and a
@@ -173,9 +173,9 @@ says so. The transaction suppresses derivation for the rows it inserts, and a
 deduplication *hit* never dispatches it at all:
 
 - Inside a `suspend_auto_commit()` block the source thought is not yet durable,
-  so the on-store derivation trigger returns without dispatching: a caller-held
-  transaction is expected to derive through an explicit backfill instead.
-- A `deduplicate=True` hit bumps `confirmation_count` on the existing row and
+  so the on-store derivation trigger returns without dispatching; derive through an explicit backfill
+  instead.
+- A `deduplicate=True` hit records a confirmation on the existing row and
   returns it. No new thought is stored, so nothing is derived for it either.
 
 So the import dispatches no derivation at all: not for the rows it inserts, and
@@ -284,7 +284,7 @@ When you need keyword/metadata-scoped recall without over-fetching, query the
 `metadata_json` column you can index into with SQLite's `json_extract`:
 
 ```sql
--- thoughts for one user, most recent first
+-- thoughts for one user, highest updated_cycle first
 SELECT thought_id, essence
 FROM thought
 WHERE json_extract(metadata_json, '$.user_id') = :user_id

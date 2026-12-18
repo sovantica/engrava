@@ -35,6 +35,19 @@ _ASCII_LOWERCASE_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowe
 #: Standalone uppercase boolean operators that switch a query into expert mode.
 #: Lowercase ``and``/``or``/``not`` are ordinary words, not operators.
 _FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
+#: A balanced phrase: ``"`` and characters with any inner quote doubled, then ``"``. A
+#: NUL (SQLite rejects it inside a ``MATCH`` string) and a surrogate code point (it
+#: cannot be bound) keep a query off the repairs below.
+_FTS_PHRASE = r'"(?:[^"\x00\ud800-\udfff]|"")*"'
+#: Whitespace FTS5 itself accepts between tokens; form feed and vertical tab are not.
+_FTS_SPACE = " \t\n\r"
+#: A balanced phrase, an uppercase operator touching its opening parenthesis, one ASCII
+#: bareword, and the closing parenthesis: the whole query (see :func:`_repair_expert_query`).
+_FTS_PHRASE_OPERATOR_GROUP_RE = re.compile(
+    rf"(?P<phrase>{_FTS_PHRASE})[ \t\n\r]+(?P<operator>AND|OR|NOT)\((?P<word>[A-Za-z0-9_]+)\)"
+)
+#: A balanced phrase and a detached ``*``: the whole query.
+_FTS_PHRASE_DETACHED_STAR_RE = re.compile(rf"(?P<phrase>{_FTS_PHRASE})[ \t\n\r]+\*")
 
 
 def _query_is_expert_syntax(query: str) -> bool:
@@ -147,10 +160,46 @@ def _normalize_fts_query(query: str) -> str:
     """
     if not _query_is_expert_syntax(query):
         return _bare_fts_expressions(query)[0]
+    repaired = _repair_expert_query(query)
+    if repaired is not None:
+        return repaired
     terms: list[str] = []
     for token in query.split():
         terms.extend(_normalize_fts_token(token, expert=True))
     return " ".join(terms)
+
+
+def _repair_expert_query(query: str) -> str | None:
+    """Return the expression for the two whole-query shapes token-wise normalization breaks.
+
+    FTS5 accepts both shapes, and normalizing them token by token changes their
+    meaning: ``"well-architected" AND(x)`` becomes ``"well-architected" AND x)``,
+    which FTS5 rejects (the search then runs the bare retry and loses the boolean),
+    and ``"alpha" *`` loses its star, so the prefix query becomes an exact one. Each
+    rule matches the *entire* query, after its leading and trailing space, tab, line
+    feed and carriage return are stripped, so a query holding anything else keeps the
+    token-wise result.
+
+    * A balanced phrase, an uppercase ``AND``/``OR``/``NOT`` touching an opening
+      parenthesis, one ASCII bareword (not itself an operator) and a closing
+      parenthesis: the operator is separated from the parenthesis.
+    * A balanced phrase and a detached ``*``: the star is attached to the phrase.
+
+    Args:
+        query: A raw query already classified as expert syntax.
+
+    Returns:
+        The repaired expression, or ``None`` when the query is neither shape.
+
+    """
+    stripped = query.strip(_FTS_SPACE)
+    grouped = _FTS_PHRASE_OPERATOR_GROUP_RE.fullmatch(stripped)
+    if grouped is not None and grouped["word"] not in _FTS_BOOLEAN_OPERATORS:
+        return f"{grouped['phrase']} {grouped['operator']} ({grouped['word']})"
+    starred = _FTS_PHRASE_DETACHED_STAR_RE.fullmatch(stripped)
+    if starred is not None:
+        return f"{starred['phrase']}*"
+    return None
 
 
 def _fts_exact_expression(query: str) -> str | None:
