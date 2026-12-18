@@ -1,10 +1,10 @@
 """A cancelled wait on a shared creation leaves no ``asyncio`` record, on every Python.
 
 ``get_store``, ``delete_service`` and ``close_all`` wait on a creation another call
-registered. On Python 3.14 an ``asyncio.shield`` checks whether the shielded future is done at
-the moment its own done callback runs. When the waiter was cancelled and the future is still
-pending then, the shield logs the exception the future later ends with through the loop's
-exception handler, even when the code retrieves it afterwards. The creation's failure, or its
+registered. On Python 3.14.0 to 3.14.8 an ``asyncio.shield`` checks whether the shielded future
+is done at the moment its own done callback runs. When the waiter was cancelled and the future
+is still pending then, the shield logs the exception the future later ends with through the
+loop's exception handler, even when the code retrieves it afterwards. The creation's failure, or its
 abandonment (a fresh ``_CreationAbandonedError``), would then be logged as an ``asyncio`` error
 for a waiter that had already gone. The waits go through the private shield
 (``_quiet_shield``), which does what ``asyncio.shield`` does on 3.11 to 3.13 and logs nothing.

@@ -66,7 +66,9 @@ be tokenised as if it were). A block is recognised as this form, as a whole,
 by containing any ``$ ``-prefixed line -- see ``_is_session_transcript`` and
 ``_command_line_candidates``. Only its ``$ ``-prefixed lines are checked;
 every other line is treated as output and skipped entirely, never
-tokenised, regardless of content. A block with no ``$ `` line keeps the
+tokenised, regardless of content -- except that a line the page and the
+captured output would split or read differently is refused (see
+``_transcript_refusals``). A block with no ``$ `` line keeps the
 ordinary behaviour: every line is a command.
 
 A ``bash`` block this module cannot check is registered in
@@ -105,7 +107,29 @@ from tests.docs._md_blocks import (
     markdown_files,
 )
 
-_PROMPT_RE = re.compile(r"^\$\s*")
+#: The characters Bash splits a command line into words on (its blanks): space and tab only.
+#: A no-break space or any other Unicode whitespace is part of a word.
+BASH_BLANKS = " \t"
+
+
+def fence_lines(body: str) -> list[str]:
+    """Split a fence body into its physical lines, on ``\\n`` only, as Bash reads a script.
+
+    ``str.splitlines`` also breaks at U+2028, U+0085 and other separators that Bash keeps
+    inside a line.
+    """
+    return body.split("\n")
+
+
+def prompt_command(raw: str) -> str | None:
+    """Return what a transcript's prompt line types, or ``None`` for a line that is no prompt.
+
+    A prompt line is ``$ `` after any spaces and tabs (Bash's blanks); a no-break space or any
+    other character before the ``$`` makes the line program output.
+    """
+    rest = raw.lstrip(BASH_BLANKS)
+    return rest[len("$ ") :] if rest.startswith("$ ") else None
+
 
 # A whole token that is an env-var assignment, e.g. "ENGRAVA_DB=x.db" --
 # checked against a real token once a line tokenises.
@@ -140,14 +164,7 @@ EXEMPT_BASH_BLOCKS: tuple[tuple[str, str, ExemptionReason, str], ...] = (
         ExemptionReason.NOT_AN_ENGRAVA_INVOCATION,
         "5402b543a860c012",
     ),
-    (
-        "README.md",
-        "pip install 'engrava[vec]'",
-        ExemptionReason.NOT_AN_ENGRAVA_INVOCATION,
-        "2c31b4fce4174f49",
-    ),
-    ("README.md", "uvx engrava-mcp", ExemptionReason.NOT_AN_ENGRAVA_INVOCATION, "c78476e34cb67f22"),
-    ("README.md", "make install", ExemptionReason.NOT_AN_ENGRAVA_INVOCATION, "c0230d95890ff568"),
+    ("README.md", "uvx engrava-mcp", ExemptionReason.NOT_AN_ENGRAVA_INVOCATION, "a776483c10776c4a"),
     (
         "docs/backup-and-recovery.md",
         "VACUUM INTO 'engrava-backup.db'",
@@ -288,13 +305,17 @@ def _anchor_matches(anchor: str, body: str) -> bool:
     return re.search(re.escape(anchor) + r"(?![\w-])", body) is not None
 
 
-def _unique_block(rel: str, anchor: str) -> CodeBlock:
-    """Return the single bash block in ``rel`` whose body contains ``anchor``."""
+def _unique_block(rel: str, anchor: str, *, registry: str = "EXEMPT_BASH_BLOCKS") -> CodeBlock:
+    """Return the single bash block in ``rel`` whose body contains ``anchor``.
+
+    ``registry`` names the table whose row holds the anchor, for the message when it matches
+    no block or several.
+    """
     matches = [b for b in _ALL_BASH_BLOCKS if b.rel == rel and _anchor_matches(anchor, b.body)]
     if len(matches) != 1:
         pytest.fail(
-            f"anchor {anchor!r} matched {len(matches)} bash blocks in {rel} (want "
-            f"exactly 1); update EXEMPT_BASH_BLOCKS in {__file__}.",
+            f"{rel}: anchor {anchor!r} matched {len(matches)} bash blocks, want exactly 1; "
+            f"update its row in {registry}.",
         )
     return matches[0]
 
@@ -326,6 +347,30 @@ def _exempt_locations() -> dict[str, ExemptionReason]:
 # ---------------------------------------------------------------------------
 
 
+#: The one launcher form that starts the package under test: ``uvx --from engrava engrava``.
+#: Nothing else ``uvx`` can do is an engrava invocation.
+_UVX_ENGRAVA_PREFIX = ("uvx", "--from", "engrava", "engrava")
+
+
+def _invocation_word_index(tokens: list[_Token], start: int) -> int | None:
+    """Return the index of the ``engrava`` word that starts an invocation at ``start``.
+
+    A segment's command word is ``engrava`` itself, or the fourth token of the exact
+    sequence ``uvx --from engrava engrava``, which runs the same command line. Any other
+    ``uvx`` form (``uvx engrava-mcp``, ``uvx --from other engrava``) is not an invocation.
+    Returns ``None`` when the segment does not start one.
+    """
+    if start < len(tokens) and tokens[start].text == "engrava" and not tokens[start].is_operator:
+        return start
+    window = tokens[start : start + len(_UVX_ENGRAVA_PREFIX)]
+    if len(window) == len(_UVX_ENGRAVA_PREFIX) and all(
+        token.text == word and not token.is_operator
+        for token, word in zip(window, _UVX_ENGRAVA_PREFIX, strict=True)
+    ):
+        return start + len(_UVX_ENGRAVA_PREFIX) - 1
+    return None
+
+
 def _line_has_invocation_word(tokens: list[_Token]) -> bool:
     """Whether some ``engrava`` word begins a fresh segment anywhere in a tokenised line.
 
@@ -345,7 +390,7 @@ def _line_has_invocation_word(tokens: list[_Token]) -> bool:
                 j += 1
             while j < n and _ENV_ASSIGNMENT_TOKEN_RE.match(tokens[j].text):
                 j += 1
-            if j < n and tokens[j].text == "engrava" and not tokens[j].is_operator:
+            if _invocation_word_index(tokens, j) is not None:
                 return True
             at_segment_start = False
             i = j
@@ -425,7 +470,7 @@ def _tokenize_shell_line(text: str) -> list[_Token]:  # noqa: C901, PLR0915
             continue
         if ch == "#" and at_word_start:
             break  # Comment: the rest of the line is ignored.
-        if ch.isspace():
+        if ch in BASH_BLANKS:
             flush()
             at_word_start = True
             i += 1
@@ -683,8 +728,9 @@ def _scan_tokens_for_invocations(tokens: list[_Token]) -> list[InvocationError]:
                 j += 1
             while j < n and _ENV_ASSIGNMENT_TOKEN_RE.match(tokens[j].text):
                 j += 1
-            if j < n and tokens[j].text == "engrava" and not tokens[j].is_operator:
-                end, error = _walk_one_invocation(tokens, j)
+            word = _invocation_word_index(tokens, j)
+            if word is not None:
+                end, error = _walk_one_invocation(tokens, word)
                 if error is not None:
                     errors.append(error)
                 i = end
@@ -709,7 +755,7 @@ def _is_session_transcript(body: str) -> bool:
     joining -- so a trailing backslash on an output line can never hide
     (or fabricate) this decision.
     """
-    return any(raw.strip().startswith("$ ") for raw in body.splitlines())
+    return any(prompt_command(raw) is not None for raw in fence_lines(body))
 
 
 def _unquoted_comment_start(text: str) -> int | None:
@@ -738,7 +784,7 @@ def _unquoted_comment_start(text: str) -> int | None:
             continue
         if ch == "#" and at_word_start:
             return index
-        if ch.isspace() or ch in _OPERATOR_CHARS:
+        if ch in BASH_BLANKS or ch in _OPERATOR_CHARS:
             at_word_start = True
             continue
         at_word_start = False
@@ -820,15 +866,49 @@ def _continuation_decision(text: str, *, has_next_line: bool) -> str:
 class _CommandCandidate:
     """One command's display text and either its checkable text or a refusal reason.
 
-    ``text`` is ``None`` exactly when ``refusal`` names why this command's
-    trailing backslash could not be reconstructed (see
-    ``_continuation_decision``) -- the caller reports ``refusal`` as a
-    violation instead of tokenising anything.
+    ``text`` is ``None`` exactly when ``refusal`` names why the line is not
+    read at all: a trailing backslash that cannot be reconstructed (see
+    ``_continuation_decision``), a prompt with no command, or a transcript
+    line that ``_transcript_refusals`` refuses (a line boundary other than
+    ``\\n``, output before the first prompt, or a ``$ `` behind a character
+    that is no Bash blank). The caller reports ``refusal`` as a violation
+    instead of tokenising anything.
     """
 
     display: str
     text: str | None
     refusal: str | None = None
+
+
+# What ``str.splitlines`` ends a line at besides ``\n``. The captured output is split that way,
+# a documented transcript on ``\n`` only: one of these in a transcript would split the two sides
+# differently.
+_OTHER_LINE_BOUNDARIES = "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def _transcript_refusals(raw_lines: list[str]) -> list[_CommandCandidate]:
+    """Return a refusal for each transcript line a reader of the page could read apart from Bash.
+
+    Refused are: a line holding a line boundary other than ``\\n`` (see
+    ``_OTHER_LINE_BOUNDARIES``); a nonblank line before the first prompt, which no command
+    printed; and a line that is no prompt (see :func:`prompt_command`) yet shows ``$ `` once all
+    leading whitespace is removed, a no-break space say. Blank means spaces and tabs only.
+    """
+    refusals: list[_CommandCandidate] = []
+    seen_prompt = False
+    for raw in raw_lines:
+        is_prompt = prompt_command(raw) is not None
+        boundaries = sorted({char for char in raw if char in _OTHER_LINE_BOUNDARIES})
+        if boundaries:
+            reason = f"a line boundary other than a newline ({', '.join(map(ascii, boundaries))})"
+            refusals.append(_CommandCandidate(raw, None, reason))
+        elif not seen_prompt and not is_prompt and raw.strip(BASH_BLANKS):
+            refusals.append(_CommandCandidate(raw, None, "output before the first prompt"))
+        elif not is_prompt and raw.lstrip().startswith("$ "):
+            reason = "a prompt behind a character that is no Bash blank"
+            refusals.append(_CommandCandidate(raw, None, reason))
+        seen_prompt = seen_prompt or is_prompt
+    return refusals
 
 
 def _command_line_candidates(body: str) -> list[_CommandCandidate]:
@@ -856,7 +936,7 @@ def _command_line_candidates(body: str) -> list[_CommandCandidate]:
     line ending in ``engra`` followed by a continuation starting ``va
     reindex`` becomes ``engrava reindex``, not ``engra va reindex``. Inside
     a transcript, a continuation's own physical line is never a fresh
-    prompt: a leading ``$ `` there (with any leading whitespace) is stripped
+    prompt: a leading ``$ `` there (after any spaces and tabs) is stripped
     before concatenation, the same as on any command's first line, rather
     than treated as literal content or as an error. A trailing backslash
     this checker cannot safely reconstruct (escaped, or inside an
@@ -864,26 +944,29 @@ def _command_line_candidates(body: str) -> list[_CommandCandidate]:
     ``_continuation_decision``'s ``"refused"`` outcome.
     """
     transcript = _is_session_transcript(body)
-    raw_lines = body.splitlines()
+    raw_lines = fence_lines(body)
     n = len(raw_lines)
-    candidates: list[_CommandCandidate] = []
+    candidates = _transcript_refusals(raw_lines) if transcript else []
     i = 0
     while i < n:
         raw = raw_lines[i]
-        lstripped = raw.lstrip()
-        stripped = raw.strip()
-        is_command_start = (
-            lstripped.startswith("$ ") if transcript else not stripped.startswith("#")
-        )
+        lstripped = raw.lstrip(BASH_BLANKS)
+        typed = prompt_command(raw)
+        is_command_start = typed is not None if transcript else not lstripped.startswith("#")
         if not is_command_start:
             i += 1
             continue  # Program output (transcript) or a comment (ordinary): never joins.
         # Only the leading prompt/indent is stripped here -- trailing
         # whitespace is kept exactly as written, since a trailing backslash
         # is a continuation marker only when it is the line's literal last
-        # character (see _continuation_decision).
-        text = lstripped[len("$ ") :] if transcript else _PROMPT_RE.sub("", lstripped)
+        # character (see _continuation_decision). An ordinary block has no
+        # prompt: a ``$`` there is part of the command, as Bash reads it.
+        text = typed if typed is not None and transcript else lstripped
         display_lines = [raw]
+        if transcript and not text.strip(BASH_BLANKS):
+            candidates.append(_CommandCandidate(raw, None, "a prompt with no command"))
+            i += 1
+            continue
         while True:
             decision = _continuation_decision(text, has_next_line=i + 1 < n)
             if decision == "refused":
@@ -902,10 +985,9 @@ def _command_line_candidates(body: str) -> list[_CommandCandidate]:
             # decision == "continue": a following physical line exists.
             i += 1
             continuation = raw_lines[i]
-            if transcript:
-                lstripped_continuation = continuation.lstrip()
-                if lstripped_continuation.startswith("$ "):
-                    continuation = lstripped_continuation[len("$ ") :]
+            typed_continuation = prompt_command(continuation) if transcript else None
+            if typed_continuation is not None:
+                continuation = typed_continuation
             text = text[:-1] + continuation
             display_lines.append(raw_lines[i])
         i += 1
@@ -1204,6 +1286,97 @@ def test_checker_finds_an_invocation_that_is_not_the_lines_first_word() -> None:
     errors = block_invocation_errors(block)
     assert len(errors) == 1
     assert "reindex" in errors[0].message
+
+
+def test_checker_checks_the_arguments_of_a_uvx_engrava_line() -> None:
+    """``uvx --from engrava engrava ARGS`` is checked like a line that starts with ``engrava``.
+
+    A command that does not exist, and an option that does not exist on a real command, are
+    reported through the launcher form exactly as they are without it.
+    """
+    unknown_command = block_invocation_errors(
+        _synthetic_block("uvx --from engrava engrava --db x.db nosuchcommand")
+    )
+    assert len(unknown_command) == 1
+    assert "nosuchcommand" in unknown_command[0].message
+    assert "is not a known engrava command" in unknown_command[0].message
+    unknown_option = block_invocation_errors(
+        _synthetic_block("uvx --from engrava engrava --db x.db recall --nosuchoption q")
+    )
+    assert len(unknown_option) == 1
+    assert "--nosuchoption" in unknown_option[0].message
+    assert "'recall'" in unknown_option[0].message
+
+
+def test_checker_accepts_the_two_readme_uvx_lines() -> None:
+    """The two blocks of the README's first section are engrava invocations and pass.
+
+    The blocks are the page's own, found by the anchors of their run registry rows, so the
+    lines checked are the ones a reader sees.
+    """
+    # Imported here: the run module imports this one.
+    from tests.docs.test_docs_shell_examples_run import (
+        README,
+        README_RECALL_ANCHOR,
+        README_REMEMBER_ANCHOR,
+    )
+
+    for anchor in (README_REMEMBER_ANCHOR, README_RECALL_ANCHOR):
+        block = _unique_block(README, anchor, registry="SPECS of test_docs_shell_examples_run.py")
+        assert block.body.startswith("uvx --from engrava engrava "), block.location
+        assert block_has_invocation(block), block.location
+        assert block_invocation_errors(block) == [], block.location
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "uvx engrava-mcp",
+        "uvx --from engrava-mcp engrava-mcp",
+        "uvx --from other engrava --db x.db nosuchcommand",
+        "uvx --from engrava other-exe --db x.db nosuchcommand",
+        "uvx engrava --db x.db nosuchcommand",
+    ],
+)
+def test_checker_does_not_read_any_other_uvx_form_as_an_invocation(line: str) -> None:
+    """Only the exact sequence ``uvx --from engrava engrava`` starts an invocation."""
+    block = _synthetic_block(line)
+    assert not block_has_invocation(block)
+    assert block_invocation_errors(block) == []
+
+
+def test_checker_reads_a_unicode_line_separator_as_part_of_the_line() -> None:
+    """U+2028 does not end a line for Bash, so what follows it is checked, not dropped.
+
+    ``str.splitlines`` would start a new line there and read ``# --nosuchoption`` as a
+    comment; Bash passes ``--nosuchoption`` to ``recall``. Nor does a ``$ `` after U+2028 make
+    the block a transcript.
+    """
+    line = 'uvx --from engrava engrava --db demo.db recall "dark theme"\u2028# --nosuchoption'
+    assert [c.text for c in _command_line_candidates(line)] == [line]
+    errors = block_invocation_errors(_synthetic_block(line))
+    assert len(errors) == 1
+    assert "--nosuchoption" in errors[0].message
+    assert not _is_session_transcript("engrava info\u2028$ engrava info")
+
+
+def test_checker_reads_a_hash_after_a_no_break_space_as_part_of_a_word() -> None:
+    """A ``#`` after a no-break space does not start a comment, since that space is no blank.
+
+    Bash reads ``info\u00a0#`` as one word, so the command is unknown and the rest is checked.
+    """
+    errors = block_invocation_errors(_synthetic_block("engrava info\u00a0# nosuchcommand"))
+    assert len(errors) == 1
+    assert "is not a known engrava command" in errors[0].message
+
+
+def test_checker_finds_a_uvx_engrava_line_after_a_boundary() -> None:
+    """The launcher form is recognised at every segment start, not only at the line's start."""
+    errors = block_invocation_errors(
+        _synthetic_block("true && uvx --from engrava engrava nosuchcommand")
+    )
+    assert len(errors) == 1
+    assert "nosuchcommand" in errors[0].message
 
 
 def test_checker_rejects_an_unknown_option_after_help() -> None:

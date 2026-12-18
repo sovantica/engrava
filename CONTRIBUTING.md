@@ -47,7 +47,7 @@ python -m pip install --no-deps torch --index-url https://download.pytorch.org/w
 # (https://pytorch.org/get-started/locally/) before the next step.
 
 # Install in editable mode with dev dependencies
-pip install -e ".[dev]"
+pip install -e ".[dev,workflow-lint]"
 ```
 
 ## Quality Standards
@@ -85,10 +85,14 @@ pytest --cov --cov-fail-under=90
 - New features require corresponding tests.
 
 `make gate` runs everything above except the test suite (lint, format check,
-type check, and the generated-goldens drift check), the same static checks
-CI runs, plus a check that the local git hooks are still wired. Measured at
-~70 seconds on a reference machine, dominated by `mypy --strict`. `make
-check` runs the full set, tests included.
+type check, the workflow lint, and the generated-goldens drift check), the
+same static checks CI runs, plus a check that the local git hooks are still
+wired. The workflow lint is actionlint over `.github/workflows/`, pinned
+through the `workflow-lint` extra: the setup command above installs it, and
+in an environment that already has the `dev` extra,
+`pip install -e ".[dev,workflow-lint]"` adds it. Measured at ~70 seconds on a
+reference machine, dominated by `mypy --strict`. `make check` runs the full
+set, tests included.
 
 ### Minimum dependency versions
 

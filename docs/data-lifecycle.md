@@ -93,8 +93,8 @@ a `datetime`; `0`, a negative number or an oversized value raises `ValueError`
 naming the argument, before anything is looked up or written. The same check
 applies to `create_thought(..., deduplicate=True)`, `get_or_create()` and
 `upsert_by_hash()`, on a content-hash hit in the same scope as on a miss. A hit returns the
-existing row with its own `expires_at` unchanged (the confirmation count is still
-bumped by `create_thought(..., deduplicate=True)` and `get_or_create()`); to put a
+existing row with its own `expires_at` unchanged (a confirmation is still
+recorded by `create_thought(..., deduplicate=True)` and `get_or_create()`); to put a
 TTL on that row, update it.
 
 `expires_at` is stored in one canonical UTC form (`2026-07-01T00:00:00+00:00`),
@@ -173,7 +173,7 @@ candidate that another connection removed after the candidate read is in neither
 `expired_count` is those rows.
 
 **An archived row keeps its markers.** Under `archive`, a row that is already `ARCHIVED` and then gets an
-`expires_at` is not archived a second time: cleanup clears its `expires_at`, bumps its `revision`, journals the change
+`expires_at` is not archived a second time: cleanup clears its `expires_at`, bumps its `revision` (within the signed 64-bit range), journals the change
 as an `UPDATE_THOUGHT`, and leaves `archived_at_cycle` and `archived_at` as they were, so [Memory
 Hygiene](memory-hygiene.md)'s garbage collection can still collect a row it archived. A row that was not archived is
 archived with those two markers `NULL`, which keeps it out of hygiene garbage collection; the library has no call
@@ -262,9 +262,10 @@ refused thought delete or TTL row exits `0`; a refused REFLECTION retirement in 
 > Removing the rows without removing their vectors would strand those vectors in
 > an index nothing can then reach them through. Only *deleting* passes are
 > refused: `--dry-run` is never refused, and neither is a pass that finds no
-> expired rows or no archived rows to collect. A real `delete`-strategy expiry pass
-> checks for the index as soon as it finds an expired row, even when every one is pinned and
-> would be kept, so it can be refused too. Read the archive strategy carefully, though: `gc --expired` under the
+> expired rows, no archived rows to collect, or (under the `delete` strategy) an expiry pass
+> whose expired rows are all pinned, which it keeps without loading the module. The archived
+> pass that follows an expiry pass is judged on its own: with an archived row it can collect, it still
+> needs the module and is refused. Read the archive strategy carefully, though: `gc --expired` under the
 > default `ttl.strategy: archive` stops after archiving **only when it actually
 > archived something**. With no expired rows to archive it falls through to the
 > archived-collection pass, which *is* refused when there are archived rows to

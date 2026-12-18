@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from tests.docs._docs_checks import BlockSpec, recorders_for
+from tests.docs._docs_checks import PAGE_ID, BlockSpec, effect_line, recorders_for
 from tests.docs._docs_lines import BlockRun, prepare_lines, run_lines
-from tests.docs._docs_pages import fenced_blocks
+from tests.docs._docs_pages import docs_root, fenced_blocks
 from tests.docs._docs_sandbox import (
     DEFAULT_TIMEOUT,
     Sandbox,
@@ -25,8 +26,14 @@ from tests.docs._docs_sandbox import (
     write_launchers,
 )
 from tests.docs._docs_template import populate_sandbox, seed_records
-from tests.docs._docs_transcripts import Bindings, compare_transcript
-from tests.docs._md_blocks import CodeBlock, block_digest, exemption_digest_problems
+from tests.docs._docs_transcripts import Bindings, bind_thought_id, compare_transcript
+from tests.docs._md_blocks import (
+    CodeBlock,
+    block_digest,
+    exemption_digest_problems,
+    extract_all_fenced_blocks,
+    markdown_lines,
+)
 from tests.docs.test_docs_shell_examples import (
     EXEMPT_BASH_BLOCKS,
     _anchor_matches,
@@ -116,6 +123,60 @@ def line_texts(block: CodeBlock) -> list[str]:
     return texts
 
 
+def following_output_block(block: CodeBlock) -> CodeBlock:
+    """Return the bare fence that directly follows a block on its page: its documented output.
+
+    The page is read where the block is (a control reads its own copy), when this is called.
+
+    Raises:
+        AssertionError: When no fence follows the block, the next fence has a language, or
+            anything but blank lines lies between the two.
+
+    """
+    root = block.path.parents[len(PurePosixPath(block.rel).parts) - 1]
+    with docs_root(root):
+        fences = extract_all_fenced_blocks(block.path)
+    positions = [i for i, (_, fence) in enumerate(fences) if fence.start_line == block.start_line]
+    assert len(positions) == 1, f"{block.location}: the block is not a fence of its own page"
+    following = fences[positions[0] + 1 :][:1]
+    assert following, f"{block.location}: no fence follows the block"
+    info, output = following[0]
+    assert info == "", f"{block.location}: the fence that follows is {info!r}, not a bare fence"
+    # The output fence must sit directly below the block: only blank lines may separate them.
+    # Blank means spaces and tabs only, as in Markdown: a line holding any other whitespace
+    # (a no-break space, say) is a paragraph.
+    lines = markdown_lines(block.path.read_text(encoding="utf-8"))
+    closing = block.start_line + block.body.count("\n") + 1
+    between = [line for line in lines[closing : output.start_line - 2] if line.strip(" \t")]
+    assert not between, (
+        f"{block.location}: the next fence is not directly below the block; "
+        f"{between!r} lies between them"
+    )
+    return output
+
+
+def chain_order_problems(blocks: Sequence[CodeBlock], specs: Mapping[str, BlockSpec]) -> list[str]:
+    """Name every row that chains from a block which does not come before it on its page.
+
+    A reader of the page types the blocks in page order, so a block can start from the end
+    state of an earlier block only. The rows find their source by anchor, not by position,
+    which is why the order is checked here.
+    """
+    problems: list[str] = []
+    by_location = {block.location: block for block in blocks}
+    for location, spec in specs.items():
+        if spec.chain_from is None:
+            continue
+        source = locate(blocks, *spec.chain_from)
+        block = by_location[location]
+        if source.rel == block.rel and source.start_line >= block.start_line:
+            problems.append(
+                f"{location}: starts from {source.location}, which does not come before it "
+                "on the page"
+            )
+    return problems
+
+
 def is_transcript(block: CodeBlock) -> bool:
     """Whether the block is a session transcript."""
     return _is_session_transcript(block.body)
@@ -176,6 +237,8 @@ class BlockExecutor:
             for spec in self._specs.values()
             if spec.chain_from is not None
         }
+        problems = chain_order_problems(self._blocks, self._specs)
+        assert not problems, "a chained block must come after its source: " + "; ".join(problems)
 
     def spec_of(self, block: CodeBlock) -> BlockSpec:
         """Return the block's registry row, or the default row of a block with none."""
@@ -213,7 +276,25 @@ class BlockExecutor:
         )
         if is_transcript(block):
             compare_transcript(block.location, block.body, execution.run, bindings)
+        self._bind_page_ids(execution, bindings)
         return bindings
+
+    def _bind_page_ids(self, execution: Execution, bindings: Bindings) -> None:
+        """Bind the id the page shows for a line to the id that same execution printed.
+
+        Only a ``bound-thought`` effect whose documented id is ``PAGE_ID`` asks for it. The
+        page's id is the last line of the output block that follows the bash block, and the
+        printed id is the last line of what the line printed in this run.
+        """
+        for effect in execution.spec.effects:
+            if effect.kind != "bound-thought" or effect.arg[:1] != (PAGE_ID,):
+                continue
+            index = effect_line(effect, execution.texts, execution.block.location)
+            printed = execution.run.lines[index].output.rstrip("\n").rsplit("\n", 1)[-1]
+            documented = following_output_block(execution.block).body.rstrip("\n")
+            bind_thought_id(
+                execution.block.location, documented.rsplit("\n", 1)[-1], printed, bindings
+            )
 
     def fresh_start(self, block: CodeBlock) -> tuple[Sandbox, Bindings, BlockSpec]:
         """Build the block's start state in a new sandbox, as its registry row says.

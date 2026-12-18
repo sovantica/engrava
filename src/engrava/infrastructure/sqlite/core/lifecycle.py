@@ -54,10 +54,10 @@ if TYPE_CHECKING:
     from engrava.infrastructure.sqlite.engrava_core import SqliteEngravaCore
 
 
-#: Page size for the full-table paginated scans that must inspect *every*
-#: matching row rather than relying on a single capped page: the
-#: orphan-REFLECTION sweep (:meth:`SqliteEngravaCore.retire_orphan_reflections`,
-#: contract "for each ACTIVE REFLECTION") and the Memory Hygiene candidate scan
+#: Page size for the full-table paginated scans that walk successive pages
+#: rather than relying on a single capped page: the
+#: orphan-REFLECTION sweep (:meth:`SqliteEngravaCore.retire_orphan_reflections`)
+#: and the Memory Hygiene candidate scan
 #: (:meth:`LifecycleService._hygiene_candidates`, which must score the whole
 #: ACTIVE/CREATED pool so the coldest thoughts — not an arbitrary page — are the
 #: ones selected under the per-run cap). Exposed as a module constant so tests
@@ -869,7 +869,7 @@ class LifecycleService:
         )
 
     async def _hygiene_candidates(self) -> list[ThoughtRecord]:
-        """Collect the eviction candidate pool: every ACTIVE and CREATED thought.
+        """Collect the eviction candidate pool: the ACTIVE and CREATED thoughts a listing returns.
 
         Already-ARCHIVED and DONE thoughts are outside the candidate set (they
         are not re-processed). The per-run cap bounds the *archived* set, not
@@ -1082,7 +1082,8 @@ class LifecycleService:
         raw :meth:`update_thought`; that low-level path does not manage them, so
         prefer :meth:`restore_thought` / the hygiene and TTL flows.
 
-        **The write also bumps ``revision``, but does not enforce it.** Hygiene
+        **The write also bumps ``revision`` (while the result fits a signed
+        64-bit integer), but does not enforce it.** Hygiene
         must not be defeated by a caller holding a stale read — it archives
         unconditionally (subject only to the predicate guard above, which is
         about *protection*, not staleness) — but a caller's own token for this
@@ -1246,11 +1247,11 @@ class LifecycleService:
         ordered ``archived_at_cycle ASC, thought_id ASC`` (oldest-archived first)
         and truncated to ``max_evictions_per_run``.
 
-        Deletion order per thought is **orphan-reflection sweep -> cascade delete
-        -> vec0 vector purge**: the sweep retires any REFLECTION whose entire
-        source cluster would become non-live so no dangling ``CONSOLIDATED_FROM``
-        synthesis is left, the cascade drops FK-reachable edges / embeddings /
-        actions, and the vec0 vector (outside the FK) is purged explicitly. The
+        The stage runs the **orphan-reflection sweep** once before any delete, then
+        per thought the **cascade delete -> vec0 vector purge**: the sweep retires
+        unprotected orphan REFLECTIONs (see ``retire_orphan_reflections``), the cascade drops
+        FK-reachable edges / embeddings / actions, and the vec0 vector (outside the
+        FK) is purged explicitly. The
         delete is recorded as an ordinary ``DELETE_THOUGHT`` journal entry with a
         full ``before`` snapshot — GC reclaims the live working set, it does not
         erase the content from the append-only journal.
@@ -1285,8 +1286,8 @@ class LifecycleService:
         if not eligible:
             return _HygieneGcOutcome(gc_count=0, retired_count=0, wrote_anything=False)
 
-        # Retire orphan REFLECTIONs *before* any delete so a synthesis never
-        # outlives its whole source cluster with a dangling edge.
+        # Retire orphan REFLECTIONs *before* any delete so an unprotected synthesis
+        # never outlives its whole source cluster with a dangling edge.
         retired_count = await self._core.retire_orphan_reflections()
 
         gc_count = 0
@@ -1455,9 +1456,10 @@ class LifecycleService:
 
             policy = _HygienePolicyConfig()
 
-        # Phase 1 — collect EVERY ACTIVE REFLECTION id by paginating the full
-        # set. Done before any mutation so the ACTIVE filter stays stable and
-        # offsets do not drift (see the collect-then-retire note above).
+        # Phase 1 — collect the id of each record ``list_thoughts`` returns for the
+        # unexpired ACTIVE REFLECTIONs, page by page. Collected before any retirement
+        # so the sweep's own writes do not shift later pages (see the
+        # collect-then-retire note above).
         candidate_ids: list[str] = []
         seen: set[str] = set()
         offset = 0
@@ -1473,7 +1475,7 @@ class LifecycleService:
                     seen.add(reflection.thought_id)
                     candidate_ids.append(reflection.thought_id)
             if len(page) < _ORPHAN_SWEEP_PAGE_SIZE:
-                # Short (or empty) page -> the full set has been read.
+                # Stop at the first short page.
                 break
             offset += _ORPHAN_SWEEP_PAGE_SIZE
 

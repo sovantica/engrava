@@ -88,6 +88,13 @@ dev = [
     # extras above declare it for users). Same floor as those two extras.
     "httpx>=0.27.0",
 ]
+# Lints the files in ``.github/workflows/`` (``make workflow-lint``, also run by
+# the ``lint`` job in CI). Kept out of ``dev`` on purpose: the package is
+# published only as an sdist, and building it downloads the platform's
+# actionlint binary from GitHub (checksummed), so every install of ``dev``
+# would otherwise build it and reach GitHub. Pinned exactly, like ``ruff``
+# above, so the local gate and CI run the same actionlint. Bump deliberately.
+workflow-lint = ["actionlint-py==1.7.12.25"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

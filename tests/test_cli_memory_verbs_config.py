@@ -2,9 +2,12 @@
 
 :mod:`engrava.cli.store_resolution` exists specifically so a ``--config``
 file's ``search`` and ``journal`` sections travel with the database it names
-— ``_opened_full_store`` (see :mod:`engrava.cli.memory_commands`) dispatches
-the ``config`` tier through ``SqliteEngravaCore.from_config()`` rather than a
-bare connection precisely so those sections are not silently dropped. Both
+— ``_opened_full_store`` (see :mod:`engrava.cli.memory_commands`) opens the
+``config`` tier as a configured store rather than a bare connection precisely
+so those sections are not silently dropped: ``remember`` and ``link`` through
+``SqliteEngravaCore.from_config()``, ``recall`` by passing the parsed
+configuration to the shared builder ``SqliteEngravaCore._build_configured_store``
+with ``migrate=False``. Both
 tests here need that positively demonstrated, not merely "a bare and a
 configured call happen to agree" (two routes that both ignore the config
 would agree with each other too):
@@ -37,6 +40,7 @@ import pytest
 from click.testing import CliRunner
 
 from engrava.cli.main import cli
+from tests._recall_note_text import N1_LINE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -121,7 +125,8 @@ class TestConfiguredSearchWeightsReachRecall:
             cli, ["--config", str(config_path), "recall", "printer jam", "--json"]
         )
         assert configured.exit_code == 0, configured.output
-        configured_payload = json.loads(configured.output.strip().splitlines()[-1])
+        configured_payload = json.loads(configured.stdout)
+        assert configured.stderr == N1_LINE + "\n"
         assert configured_payload["results"][0]["essence"] == "printer maintenance schedule", (
             "the configured, priority-dominant weights did not reach recall() -- "
             f"got: {configured_payload}"
@@ -133,7 +138,8 @@ class TestConfiguredSearchWeightsReachRecall:
         # the config's weights were honoured.
         bare = runner.invoke(cli, ["--db", str(db), "recall", "printer jam", "--json"])
         assert bare.exit_code == 0, bare.output
-        bare_payload = json.loads(bare.output.strip().splitlines()[-1])
+        bare_payload = json.loads(bare.stdout)
+        assert bare.stderr == N1_LINE + "\n"
         assert (
             bare_payload["results"][0]["essence"]
             == "printer jam printer jam recurring issue printer"

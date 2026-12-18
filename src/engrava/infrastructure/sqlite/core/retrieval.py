@@ -33,6 +33,7 @@ from engrava.domain.exceptions import (
     VectorDimensionMismatchError,
 )
 from engrava.domain.models.filters import compile_effective_predicate, compile_path_read
+from engrava.infrastructure.sqlite.core import _search_notices
 from engrava.infrastructure.sqlite.core._logging import CORE_LOGGER_NAME
 from engrava.infrastructure.sqlite.core._task_flags import _SUPPRESS_SEARCH_METRICS
 from engrava.infrastructure.sqlite.core.collapse import (
@@ -2411,8 +2412,8 @@ class RetrievalEngine:
                 # (built by ``_sort_scored_descending`` at the call site
                 # below), so filtering it reproduces exactly what the re-sort
                 # produced. The query-less fallback's ``ranked`` carries a
-                # different order — recency- or priority-ranked, ties broken
-                # by the DB's own pre-order — which a ``(score, id)`` re-sort
+                # different order — recency- or priority-ranked, with no id
+                # tiebreak — which a ``(score, id)`` re-sort
                 # would silently discard in favour of id order. Filtering
                 # ``ranked`` in place keeps whichever order it already
                 # carries, for either caller.
@@ -2465,312 +2466,489 @@ class RetrievalEngine:
         include_archived: bool = False,
     ) -> HybridSearchResult:
         """Body of :meth:`SqliteEngravaCore.search_hybrid`; see its docstring."""
-        require_non_negative_bound("top_k", top_k)
-        require_non_negative_bound("fts_top_k", fts_top_k)
-        require_non_negative_bound("vector_top_k", vector_top_k)
+        with _search_notices.taking_collector() as notice_sink:
+            require_non_negative_bound("top_k", top_k)
+            require_non_negative_bound("fts_top_k", fts_top_k)
+            require_non_negative_bound("vector_top_k", vector_top_k)
 
-        import time as _time  # noqa: PLC0415
+            import time as _time  # noqa: PLC0415
 
-        from engrava.domain.models.search import HybridSearchResult  # noqa: PLC0415
+            from engrava.domain.models.search import HybridSearchResult  # noqa: PLC0415
 
-        _t_start = _time.perf_counter()
+            _t_start = _time.perf_counter()
 
-        # The ARCHIVED escape hatch, checked at argument time before any
-        # query -- see _validate_archived_lifecycle_filter's docstring.
-        _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
+            # The ARCHIVED escape hatch, checked at argument time before any
+            # query -- see _validate_archived_lifecycle_filter's docstring.
+            _validate_archived_lifecycle_filter(lifecycle_status, include_archived=include_archived)
 
-        # The visibility-column strings, validated at argument time too: an unknown
-        # one is a caller error, not a predicate that quietly matches nothing.
-        thought_visibility_value = _resolve_thought_visibility(
-            thought_visibility, argument="thought_visibility"
-        )
-        exclude_thought_visibility_value = _resolve_thought_visibility(
-            exclude_thought_visibility, argument="exclude_thought_visibility"
-        )
-
-        # One source for every fallback below: a store with no SearchConfig resolves
-        # exactly SearchConfig()'s own field defaults, never a literal that could
-        # drift from them (the same idiom as _resolve_hybrid_defaults).
-        from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
-            SearchConfig as _SearchConfig,
-        )
-
-        search_config = self._core._search_config or _SearchConfig()
-
-        # --- Recency axis selection (cognitive cycle XOR transaction time) ---
-        # Two separately-typed recency references; a query selects exactly one.
-        # Precedence is explicit-wins, and a configured cycle_provider is PASSIVE:
-        #   * explicit recency_now  -> transaction-time recency; the provider is
-        #     NOT consulted and current_cycle stays None;
-        #   * explicit current_cycle -> cognitive-cycle recency;
-        #   * neither explicit reference -> a configured provider supplies the
-        #     cycle (else None, recency off).
-        # Supplying BOTH explicit references is a conflicting request rejected
-        # with a stable typed error — the axes measure age against incomparable
-        # clocks and are never silently combined. The conflict is checked on the
-        # RAW arguments (before provider resolution), so a store that configures a
-        # provider can still opt into transaction recency by passing recency_now.
-        if current_cycle is not None and recency_now is not None:
-            conflict = (
-                "pass current_cycle for cognitive-cycle recency or recency_now for "
-                "transaction-time recency, never both"
+            # The visibility-column strings, validated at argument time too: an unknown
+            # one is a caller error, not a predicate that quietly matches nothing.
+            thought_visibility_value = _resolve_thought_visibility(
+                thought_visibility, argument="thought_visibility"
             )
-            raise RecencyModeConflictError(conflict)
-        transaction_now: datetime.datetime | None = None
-        resolved_recency_now_half_life = 0.0
-        if recency_now is not None:
-            # Transaction recency wins; the passive cycle_provider is NOT consulted
-            # (current_cycle stays None). Parse + UTC-normalise the caller's "now"
-            # at the boundary (naive => UTC; host tz never read); a malformed value
-            # is a bad API argument — the store never invents a clock for this axis.
-            transaction_now = _parse_recency_now(recency_now)
-            resolved_recency_now_half_life = float(
-                recency_now_half_life
-                if recency_now_half_life is not None
-                else search_config.recency_now_half_life_seconds
+            exclude_thought_visibility_value = _resolve_thought_visibility(
+                exclude_thought_visibility, argument="exclude_thought_visibility"
             )
-            if resolved_recency_now_half_life <= 0.0:
-                msg = "recency_now_half_life must be a positive number of seconds"
-                raise InvalidRecencyArgumentError(msg)
-        else:
-            # No transaction reference: resolve the cognitive cycle once (an
-            # explicit current_cycle wins even at 0; else a configured provider;
-            # else None). Reassigning the local here means every downstream
-            # consumer (_resolve_hybrid_state, _fallback_hybrid_results,
-            # _load_recency_scores) sees the resolved value.
-            current_cycle = self._core._resolve_current_cycle(current_cycle)
 
-        # One instant for every ``expires_at`` filter of this call (the FTS and
-        # vector arms, the query-less window and the graph expansion), fixed here
-        # before any await: the caller's ``recency_now`` when it is given, whatever
-        # the recency weight, else one host-clock read. No filter reads the clock
-        # on its own a moment later. Edge validity (``valid_until``) is the
-        # valid-time axis and keeps its own instant below.
-        expiry_now = (
-            transaction_now.isoformat()
-            if transaction_now is not None
-            else datetime.datetime.now(datetime.UTC).isoformat()
-        )
+            # One source for every fallback below: a store with no SearchConfig resolves
+            # exactly SearchConfig()'s own field defaults, never a literal that could
+            # drift from them (the same idiom as _resolve_hybrid_defaults).
+            from engrava.config import (  # noqa: PLC0415 -- deferred: the config module imports this one
+                SearchConfig as _SearchConfig,
+            )
 
-        # Compile the effective metadata predicate once per column alias:
-        # the arms join ``thought t`` (t.metadata_json); the expansion stage
-        # queries ``thought`` unaliased (metadata_json). ``None`` when neither
-        # argument constrains anything, so the unfiltered query path has
-        # no extra predicate.
-        # thought_type / lifecycle_status / priority compile to a column
-        # predicate combined into the SAME tuple -- see
-        # ``_compile_scoped_search_predicate`` -- so every site below that
-        # already consumes ``filter_clause_t`` / ``filter_clause_plain``
-        # applies the three column filters with no further change. The
-        # visibility-column filters and the valid-time predicate ride in the
-        # same tuple, so they reach every one of those sites too.
-        filter_clause_t = _compile_scoped_search_predicate(
-            filters,
-            visibility,
-            thought_type=thought_type,
-            lifecycle_status=lifecycle_status,
-            priority=priority,
-            metadata_column="t.metadata_json",
-            enum_column_prefix="t.",
-            thought_visibility=thought_visibility_value,
-            exclude_thought_visibility=exclude_thought_visibility_value,
-            valid_time=valid_time,
-        )
-        filter_clause_plain = _compile_scoped_search_predicate(
-            filters,
-            visibility,
-            thought_type=thought_type,
-            lifecycle_status=lifecycle_status,
-            priority=priority,
-            metadata_column="metadata_json",
-            enum_column_prefix="",
-            thought_visibility=thought_visibility_value,
-            exclude_thought_visibility=exclude_thought_visibility_value,
-            valid_time=valid_time,
-        )
+            search_config = self._core._search_config or _SearchConfig()
 
-        # Validate the intra-unit retention depth at argument time (never
-        # mid-query), mirroring the collapse-key path-validation contract. A
-        # value below 1 has no meaning as a retention count, so reject it with a
-        # typed error. ``None`` keeps the single-keeper behaviour. The param is
-        # inert unless ``collapse_key`` is also set (no unit to retain-by), so
-        # it does not perturb the ``collapse_key=None`` byte-identical path.
-        if collapse_max_per_unit is not None and collapse_max_per_unit < 1:
-            from engrava.domain.exceptions import InvalidFilterError  # noqa: PLC0415
+            # --- Recency axis selection (cognitive cycle XOR transaction time) ---
+            # Two separately-typed recency references; a query selects exactly one.
+            # Precedence is explicit-wins, and a configured cycle_provider is PASSIVE:
+            #   * explicit recency_now  -> transaction-time recency; the provider is
+            #     NOT consulted and current_cycle stays None;
+            #   * explicit current_cycle -> cognitive-cycle recency;
+            #   * neither explicit reference -> a configured provider supplies the
+            #     cycle (else None, recency off).
+            # Supplying BOTH explicit references is a conflicting request rejected
+            # with a stable typed error — the axes measure age against incomparable
+            # clocks and are never silently combined. The conflict is checked on the
+            # RAW arguments (before provider resolution), so a store that configures a
+            # provider can still opt into transaction recency by passing recency_now.
+            if current_cycle is not None and recency_now is not None:
+                conflict = (
+                    "pass current_cycle for cognitive-cycle recency or recency_now for "
+                    "transaction-time recency, never both"
+                )
+                raise RecencyModeConflictError(conflict)
+            transaction_now: datetime.datetime | None = None
+            resolved_recency_now_half_life = 0.0
+            if recency_now is not None:
+                # Transaction recency wins; the passive cycle_provider is NOT consulted
+                # (current_cycle stays None). Parse + UTC-normalise the caller's "now"
+                # at the boundary (naive => UTC; host tz never read); a malformed value
+                # is a bad API argument — the store never invents a clock for this axis.
+                transaction_now = _parse_recency_now(recency_now)
+                resolved_recency_now_half_life = float(
+                    recency_now_half_life
+                    if recency_now_half_life is not None
+                    else search_config.recency_now_half_life_seconds
+                )
+                if resolved_recency_now_half_life <= 0.0:
+                    msg = "recency_now_half_life must be a positive number of seconds"
+                    raise InvalidRecencyArgumentError(msg)
+            else:
+                # No transaction reference: resolve the cognitive cycle once (an
+                # explicit current_cycle wins even at 0; else a configured provider;
+                # else None). Reassigning the local here means every downstream
+                # consumer (_resolve_hybrid_state, _fallback_hybrid_results,
+                # _load_recency_scores) sees the resolved value.
+                current_cycle = self._core._resolve_current_cycle(current_cycle)
 
-            msg = f"collapse_max_per_unit must be >= 1, got {collapse_max_per_unit}"
-            raise InvalidFilterError(msg)
+            # One instant for every ``expires_at`` filter of this call (the FTS and
+            # vector arms, the query-less window and the graph expansion), fixed here
+            # before any await: the caller's ``recency_now`` when it is given, whatever
+            # the recency weight, else one host-clock read. No filter reads the clock
+            # on its own a moment later. Edge validity (``valid_until``) is the
+            # valid-time axis and keeps its own instant below.
+            expiry_now = (
+                transaction_now.isoformat()
+                if transaction_now is not None
+                else datetime.datetime.now(datetime.UTC).isoformat()
+            )
 
-        # Per-arm floor: each arm's candidate pool is at least ``top_k``, so a
-        # ``top_k`` above the default (or caller-supplied) pool size does not
-        # silently cap the merged result below what actually matches. Applied
-        # here, before any collapse-pool widening below — that widening then
-        # multiplies the already-floored value, same as it multiplies a
-        # caller-supplied pool larger than ``top_k``. A ``top_k`` at or below
-        # the pool leaves both ``max()`` calls a no-op.
-        fts_top_k = max(fts_top_k, top_k)
-        vector_top_k = max(vector_top_k, top_k)
+            # Compile the effective metadata predicate once per column alias:
+            # the arms join ``thought t`` (t.metadata_json); the expansion stage
+            # queries ``thought`` unaliased (metadata_json). ``None`` when neither
+            # argument constrains anything, so the unfiltered query path has
+            # no extra predicate.
+            # thought_type / lifecycle_status / priority compile to a column
+            # predicate combined into the SAME tuple -- see
+            # ``_compile_scoped_search_predicate`` -- so every site below that
+            # already consumes ``filter_clause_t`` / ``filter_clause_plain``
+            # applies the three column filters with no further change. The
+            # visibility-column filters and the valid-time predicate ride in the
+            # same tuple, so they reach every one of those sites too.
+            filter_clause_t = _compile_scoped_search_predicate(
+                filters,
+                visibility,
+                thought_type=thought_type,
+                lifecycle_status=lifecycle_status,
+                priority=priority,
+                metadata_column="t.metadata_json",
+                enum_column_prefix="t.",
+                thought_visibility=thought_visibility_value,
+                exclude_thought_visibility=exclude_thought_visibility_value,
+                valid_time=valid_time,
+            )
+            filter_clause_plain = _compile_scoped_search_predicate(
+                filters,
+                visibility,
+                thought_type=thought_type,
+                lifecycle_status=lifecycle_status,
+                priority=priority,
+                metadata_column="metadata_json",
+                enum_column_prefix="",
+                thought_visibility=thought_visibility_value,
+                exclude_thought_visibility=exclude_thought_visibility_value,
+                valid_time=valid_time,
+            )
 
-        # Validate the de-fragmentation unit key (if any) at argument time —
-        # never mid-query (reuses the shared metadata path grammar). ``None``
-        # takes the plain candidate/score/order path.
-        collapse_paths: tuple[str, ...] | None = None
-        collapse_pool_factor = search_config.collapse_pool_factor
-        pool_before_collapse: int | None = None
-        if collapse_key is not None:
-            collapse_paths = _normalize_collapse_key(collapse_key)
-            # Bounded candidate-pool widening: when collapsing, fragments of
-            # few units can dominate the per-arm budgets, so widen each arm by
-            # a small, config-backed factor to give backfill a deeper distinct
-            # -unit pool. Bounded (small int) — never unbounded over-fetch.
-            pool_before_collapse = vector_top_k
-            fts_top_k = fts_top_k * collapse_pool_factor
-            vector_top_k = vector_top_k * collapse_pool_factor
+            # Validate the intra-unit retention depth at argument time (never
+            # mid-query), mirroring the collapse-key path-validation contract. A
+            # value below 1 has no meaning as a retention count, so reject it with a
+            # typed error. ``None`` keeps the single-keeper behaviour. The param is
+            # inert unless ``collapse_key`` is also set (no unit to retain-by), so
+            # it does not perturb the ``collapse_key=None`` byte-identical path.
+            if collapse_max_per_unit is not None and collapse_max_per_unit < 1:
+                from engrava.domain.exceptions import InvalidFilterError  # noqa: PLC0415
 
-        # Resolve the REFLECTION cap/boost once, up front, so the query-less
-        # fallback below can size its own row window with the same backfill
-        # headroom the FTS/vector arms already get for free from their much
-        # larger ``fts_top_k`` / ``vector_top_k`` defaults.
-        resolved_reflection_boost = (
-            reflection_boost if reflection_boost is not None else search_config.reflection_boost
-        )
-        resolved_reflection_topk_cap = search_config.reflection_topk_cap
-        needs_reflection_ids = (
-            not include_reflections
-            or resolved_reflection_boost != 1.0
-            or resolved_reflection_topk_cap < 1.0
-        )
+                msg = f"collapse_max_per_unit must be >= 1, got {collapse_max_per_unit}"
+                raise InvalidFilterError(msg)
 
-        # The query-less fallback has no arm to over-fetch from, so give its
-        # own row window the same bounded, config-backed headroom that
-        # collapse-by-unit backfill and reflection_topk_cap eviction-backfill
-        # both need — both draw replacement candidates from beyond ``top_k``.
-        # Only widen when finalization can actually use the extra depth: with
-        # ``collapse_key=None`` and the cap disabled (``>= 1.0``) the fallback
-        # fetches exactly ``top_k`` rows.
-        fallback_fetch_top_k = top_k
-        if collapse_paths is not None or resolved_reflection_topk_cap < 1.0:
-            fallback_fetch_top_k = top_k * collapse_pool_factor
+            # Per-arm floor: each arm's candidate pool is at least ``top_k``, so a
+            # ``top_k`` above the default (or caller-supplied) pool size does not
+            # silently cap the merged result below what actually matches. Applied
+            # here, before any collapse-pool widening below — that widening then
+            # multiplies the already-floored value, same as it multiplies a
+            # caller-supplied pool larger than ``top_k``. A ``top_k`` at or below
+            # the pool leaves both ``max()`` calls a no-op.
+            fts_top_k = max(fts_top_k, top_k)
+            vector_top_k = max(vector_top_k, top_k)
 
-        backends_used: set[str] = set()
-        (
-            resolved_fts_weight,
-            resolved_vector_weight,
-            resolved_recency_weight,
-            resolved_recency_half_life,
-            resolved_priority_weight,
-            resolved_graph_weight,
-        ) = self._resolve_hybrid_defaults(
-            fts_weight=fts_weight,
-            vector_weight=vector_weight,
-            recency_weight=recency_weight,
-            recency_half_life=recency_half_life,
-            priority_weight=priority_weight,
-            graph_weight=graph_weight,
-        )
+            # Validate the de-fragmentation unit key (if any) at argument time —
+            # never mid-query (reuses the shared metadata path grammar). ``None``
+            # takes the plain candidate/score/order path.
+            collapse_paths: tuple[str, ...] | None = None
+            collapse_pool_factor = search_config.collapse_pool_factor
+            pool_before_collapse: int | None = None
+            if collapse_key is not None:
+                collapse_paths = _normalize_collapse_key(collapse_key)
+                # Bounded candidate-pool widening: when collapsing, fragments of
+                # few units can dominate the per-arm budgets, so widen each arm by
+                # a small, config-backed factor to give backfill a deeper distinct
+                # -unit pool. Bounded (small int) — never unbounded over-fetch.
+                pool_before_collapse = vector_top_k
+                fts_top_k = fts_top_k * collapse_pool_factor
+                vector_top_k = vector_top_k * collapse_pool_factor
 
-        resolved_graph_edge_decay = (
-            graph_edge_decay if graph_edge_decay is not None else search_config.graph_edge_decay
-        )
-        resolved_max_neighbors = search_config.max_neighbors_per_candidate
+            # Resolve the REFLECTION cap/boost once, up front, so the query-less
+            # fallback below can size its own row window with the same backfill
+            # headroom the FTS/vector arms already get for free from their much
+            # larger ``fts_top_k`` / ``vector_top_k`` defaults.
+            resolved_reflection_boost = (
+                reflection_boost if reflection_boost is not None else search_config.reflection_boost
+            )
+            resolved_reflection_topk_cap = search_config.reflection_topk_cap
+            needs_reflection_ids = (
+                not include_reflections
+                or resolved_reflection_boost != 1.0
+                or resolved_reflection_topk_cap < 1.0
+            )
 
-        # --- Determine active signals and redistribute weights ---
-        fts_active, effective_vector, recency_active = await self._resolve_hybrid_state(
-            query_text=query_text,
-            query_vector=query_vector,
-            current_cycle=current_cycle,
-            transaction_now=transaction_now,
-            recency_weight=resolved_recency_weight,
-            fts_weight=resolved_fts_weight,
-            vector_weight=resolved_vector_weight,
-        )
-        vector_active = effective_vector is not None
-        priority_active = resolved_priority_weight > 0.0
-        graph_active = resolved_graph_weight > 0.0
+            # The query-less fallback has no arm to over-fetch from, so give its
+            # own row window the same bounded, config-backed headroom that
+            # collapse-by-unit backfill and reflection_topk_cap eviction-backfill
+            # both need — both draw replacement candidates from beyond ``top_k``.
+            # Only widen when finalization can actually use the extra depth: with
+            # ``collapse_key=None`` and the cap disabled (``>= 1.0``) the fallback
+            # fetches exactly ``top_k`` rows.
+            fallback_fetch_top_k = top_k
+            if collapse_paths is not None or resolved_reflection_topk_cap < 1.0:
+                fallback_fetch_top_k = top_k * collapse_pool_factor
 
-        (
-            eff_fts_w,
-            eff_vec_w,
-            eff_rec_w,
-            eff_pri_w,
-            eff_gra_w,
-        ) = self._redistribute_hybrid_weights(
-            fts_active=fts_active,
-            vector_active=vector_active,
-            recency_active=recency_active,
-            priority_active=priority_active,
-            graph_active=graph_active,
-            fts_weight=resolved_fts_weight,
-            vector_weight=resolved_vector_weight,
-            recency_weight=resolved_recency_weight,
-            priority_weight=resolved_priority_weight,
-            graph_weight=resolved_graph_weight,
-        )
+            backends_used: set[str] = set()
+            (
+                resolved_fts_weight,
+                resolved_vector_weight,
+                resolved_recency_weight,
+                resolved_recency_half_life,
+                resolved_priority_weight,
+                resolved_graph_weight,
+            ) = self._resolve_hybrid_defaults(
+                fts_weight=fts_weight,
+                vector_weight=vector_weight,
+                recency_weight=recency_weight,
+                recency_half_life=recency_half_life,
+                priority_weight=priority_weight,
+                graph_weight=graph_weight,
+            )
 
-        if not fts_active and not vector_active:
-            # The widened window is bound to a statement as it is, so it gets the
-            # same bound as ``top_k`` itself. Checked here, not where it is
-            # computed: the arms below never use it.
-            require_non_negative_bound("top_k", fallback_fetch_top_k)
+            resolved_graph_edge_decay = (
+                graph_edge_decay if graph_edge_decay is not None else search_config.graph_edge_decay
+            )
+            resolved_max_neighbors = search_config.max_neighbors_per_candidate
+
+            # --- Determine active signals and redistribute weights ---
+            fts_active, effective_vector, recency_active = await self._resolve_hybrid_state(
+                query_text=query_text,
+                query_vector=query_vector,
+                current_cycle=current_cycle,
+                transaction_now=transaction_now,
+                recency_weight=resolved_recency_weight,
+                fts_weight=resolved_fts_weight,
+                vector_weight=resolved_vector_weight,
+            )
+            vector_active = effective_vector is not None
+            if (
+                resolved_vector_weight > 0.0
+                and query_vector is None
+                and query_text.strip()
+                and self._core._embedding_provider is None
+            ):
+                _search_notices.announce_provider_missing(notice_sink)
+            priority_active = resolved_priority_weight > 0.0
+            graph_active = resolved_graph_weight > 0.0
+
+            (
+                eff_fts_w,
+                eff_vec_w,
+                eff_rec_w,
+                eff_pri_w,
+                eff_gra_w,
+            ) = self._redistribute_hybrid_weights(
+                fts_active=fts_active,
+                vector_active=vector_active,
+                recency_active=recency_active,
+                priority_active=priority_active,
+                graph_active=graph_active,
+                fts_weight=resolved_fts_weight,
+                vector_weight=resolved_vector_weight,
+                recency_weight=resolved_recency_weight,
+                priority_weight=resolved_priority_weight,
+                graph_weight=resolved_graph_weight,
+            )
+
+            if not fts_active and not vector_active:
+                # The widened window is bound to a statement as it is, so it gets the
+                # same bound as ``top_k`` itself. Checked here, not where it is
+                # computed: the arms below never use it.
+                require_non_negative_bound("top_k", fallback_fetch_top_k)
+                if recency_active:
+                    backends_used.add("recency")
+                # Gate BOTH recency references on ``recency_active`` so a weight-0
+                # reference stays inert on this query-less path too, on either
+                # axis: passing ``current_cycle=None`` / ``transaction_now=None``
+                # when recency is inactive falls the fallback through to its
+                # neutral (flat-score, updated_cycle-ordered) branch, byte-identical
+                # to a query with no recency reference.
+                fallback = await self._fallback_hybrid_results(
+                    top_k=fallback_fetch_top_k,
+                    current_cycle=current_cycle if recency_active else None,
+                    recency_half_life=resolved_recency_half_life,
+                    transaction_now=transaction_now if recency_active else None,
+                    transaction_half_life_seconds=resolved_recency_now_half_life,
+                    filter_clause=filter_clause_plain,
+                    include_archived=include_archived,
+                    include_reflections=include_reflections,
+                    expiry_now=expiry_now,
+                )
+                if recency_active:
+                    # Weigh this query-less window's recency term by the same
+                    # redistributed weight the main path applies to its recency
+                    # signal, before priority is added -- so a candidate here
+                    # scores what a main-path candidate with no arm contribution
+                    # and no graph boost would score, not the raw decay alone.
+                    fallback = [(tid, score * eff_rec_w) for tid, score in fallback]
+                if priority_active and fallback:
+                    backends_used.add("priority")
+                    priority_scores = await self._load_priority_scores(
+                        thought_ids={tid for tid, _ in fallback},
+                    )
+                    fallback = [
+                        (tid, score + priority_scores.get(tid, 0.0) * eff_pri_w)
+                        for tid, score in fallback
+                    ]
+                    fallback.sort(key=lambda x: x[1], reverse=True)
+
+                # Route the fallback's raw (tid, score) pairs through the same
+                # REFLECTION filter/boost, collapse-by-unit, and
+                # reflection_topk_cap finalization the FTS/vector-active path
+                # applies below — a fallback result is still a result, and this
+                # path enforces the same per-call limits.
+                fallback_combined = dict(fallback)
+                reflection_ids = await self._apply_reflection_filter_boost(
+                    combined=fallback_combined,
+                    include_reflections=include_reflections,
+                    resolved_reflection_boost=resolved_reflection_boost,
+                    needs_reflection_ids=needs_reflection_ids,
+                )
+                # Preserve the fallback's own order (recency- and
+                # priority-scored) instead of re-deriving
+                # one from dict/scan order — only the filter/boost step above
+                # needed dict semantics. A stable sort by score alone keeps that
+                # relative order for every tie the boost left untouched, and only
+                # re-positions ids whose score the boost actually changed.
+                ranked = sorted(
+                    (
+                        (tid, fallback_combined[tid])
+                        for tid, _ in fallback
+                        if tid in fallback_combined
+                    ),
+                    key=lambda item: -item[1],
+                )
+                final, reflections_evicted = await self._apply_collapse_and_topk_cap(
+                    ranked=ranked,
+                    collapse_paths=collapse_paths,
+                    collapse_max_per_unit=collapse_max_per_unit,
+                    reflection_ids=reflection_ids,
+                    resolved_reflection_topk_cap=resolved_reflection_topk_cap,
+                    include_reflections=include_reflections,
+                    top_k=top_k,
+                )
+
+                await self._core._metrics.record_search_latency(
+                    (_time.perf_counter() - _t_start) * 1000
+                )
+
+                self._core._buffer_accesses([tid for tid, _ in final])
+                return HybridSearchResult(
+                    results=final,
+                    backends_used=frozenset(backends_used),
+                    reflections_evicted=reflections_evicted,
+                )
+
+            token = _SUPPRESS_SEARCH_METRICS.set(True)
+            try:
+                # --- Gather FTS results ---
+                if fts_active:
+                    backends_used.add("fts5")
+                    fts_results = await self._core.search_fts(
+                        query_text,
+                        top_k=fts_top_k,
+                        include_archived=include_archived,
+                        _filter_clause=filter_clause_t,
+                        _expiry_now=expiry_now,
+                    )
+                else:
+                    fts_results = []
+
+                # --- Gather vector results ---
+                vec_results: list[tuple[str, float]] = []
+                if effective_vector is not None:
+                    vec_results = await self._core.search_similar(
+                        effective_vector,
+                        top_k=vector_top_k,
+                        include_archived=include_archived,
+                        _filter_clause=filter_clause_t,
+                        _pool_before_collapse=pool_before_collapse,
+                        _expiry_now=expiry_now,
+                    )
+                    backends_used.add("vector")
+            finally:
+                _SUPPRESS_SEARCH_METRICS.reset(token)
+
+            # A vector arm that ran with a usable vector and found nothing, on a store
+            # that holds no vector at all, looks like a miss and is not one. A
+            # degenerate vector is the degradation counter's own case.
+            if (
+                effective_vector is not None
+                and not vec_results
+                and not _query_vector_is_degenerate(effective_vector)
+            ):
+                await _search_notices.announce_no_embeddings(self._core._db, notice_sink)
+
+            # --- Fuse scores ---
+            # Intentional, accepted arm-scale asymmetry: the FTS arm is min-max
+            # normalized to [0, 1] per query, while the vector arm is blended at its
+            # raw cosine scale (naturally [0, 1] with a non-negative threshold). The
+            # arms are deliberately NOT put on a common scale here: min-maxing the
+            # vector arm too would be a per-query re-scale that destroys the
+            # cross-query comparability of cosine (a strong 0.92 and a weak 0.40
+            # would both stretch to span [0, 1] within their own result set).
+            # Symmetric re-scaling is therefore not done here.
+            fts_normalized = _normalize_min_max(fts_results)
+
+            # Semantic-only base scores for graph signal (max(fts, vector))
+            semantic_base: dict[str, float] = {}
+            for tid, score in fts_normalized:
+                semantic_base[tid] = max(semantic_base.get(tid, 0.0), score)
+            for tid, score in vec_results:
+                semantic_base[tid] = max(semantic_base.get(tid, 0.0), score)
+
+            combined: dict[str, float] = {}
+            for tid, score in fts_normalized:
+                combined[tid] = combined.get(tid, 0.0) + score * eff_fts_w
+            for tid, score in vec_results:
+                combined[tid] = combined.get(tid, 0.0) + score * eff_vec_w
+
+            # --- Recency signal (the one active axis: transaction time or cycle) ---
             if recency_active:
                 backends_used.add("recency")
-            # Gate BOTH recency references on ``recency_active`` so a weight-0
-            # reference stays inert on this query-less path too, on either
-            # axis: passing ``current_cycle=None`` / ``transaction_now=None``
-            # when recency is inactive falls the fallback through to its
-            # neutral (flat-score, updated_cycle-ordered) branch, byte-identical
-            # to a query with no recency reference.
-            fallback = await self._fallback_hybrid_results(
-                top_k=fallback_fetch_top_k,
-                current_cycle=current_cycle if recency_active else None,
-                recency_half_life=resolved_recency_half_life,
-                transaction_now=transaction_now if recency_active else None,
-                transaction_half_life_seconds=resolved_recency_now_half_life,
-                filter_clause=filter_clause_plain,
-                include_archived=include_archived,
-                include_reflections=include_reflections,
-                expiry_now=expiry_now,
-            )
-            if recency_active:
-                # Weigh this query-less window's recency term by the same
-                # redistributed weight the main path applies to its recency
-                # signal, before priority is added -- so a candidate here
-                # scores what a main-path candidate with no arm contribution
-                # and no graph boost would score, not the raw decay alone.
-                fallback = [(tid, score * eff_rec_w) for tid, score in fallback]
-            if priority_active and fallback:
+                if transaction_now is not None:
+                    recency_scores = await self._load_transaction_recency_scores(
+                        thought_ids=set(combined.keys()),
+                        now=transaction_now,
+                        half_life_seconds=resolved_recency_now_half_life,
+                    )
+                else:
+                    recency_scores = await self._load_recency_scores(
+                        thought_ids=set(combined.keys()),
+                        current_cycle=current_cycle if current_cycle is not None else 0,
+                        recency_half_life=resolved_recency_half_life,
+                    )
+                for thought_id, recency_score in recency_scores.items():
+                    combined[thought_id] = combined.get(thought_id, 0.0) + recency_score * eff_rec_w
+
+            # --- Priority signal ---
+            if priority_active and combined:
                 backends_used.add("priority")
                 priority_scores = await self._load_priority_scores(
-                    thought_ids={tid for tid, _ in fallback},
+                    thought_ids=set(combined.keys()),
                 )
-                fallback = [
-                    (tid, score + priority_scores.get(tid, 0.0) * eff_pri_w)
-                    for tid, score in fallback
-                ]
-                fallback.sort(key=lambda x: x[1], reverse=True)
+                for thought_id, priority_score in priority_scores.items():
+                    combined[thought_id] = (
+                        combined.get(thought_id, 0.0) + priority_score * eff_pri_w
+                    )
 
-            # Route the fallback's raw (tid, score) pairs through the same
-            # REFLECTION filter/boost, collapse-by-unit, and
-            # reflection_topk_cap finalization the FTS/vector-active path
-            # applies below — a fallback result is still a result, and this
-            # path enforces the same per-call limits.
-            fallback_combined = dict(fallback)
+            # One instant for the graph signal and the expansion below, so an edge
+            # is judged valid or ended the same way by the boost, the ceiling count
+            # and the traversal.
+            edge_validity_now = datetime.datetime.now(datetime.UTC).isoformat()
+
+            # --- Graph signal (1-hop-weighted, semantic base only) ---
+            if graph_active and combined:
+                graph_boosts = await self._load_graph_signal(
+                    candidate_scores=semantic_base,
+                    graph_edge_decay=resolved_graph_edge_decay,
+                    max_neighbors=resolved_max_neighbors,
+                    now_iso=edge_validity_now,
+                    _filter_clause=filter_clause_plain,
+                )
+                if graph_boosts:
+                    backends_used.add("graph")
+                    for thought_id, graph_boost in graph_boosts.items():
+                        combined[thought_id] = (
+                            combined.get(thought_id, 0.0) + graph_boost * eff_gra_w
+                        )
+
+            # --- Candidate expansion via CONSOLIDATED_FROM ---
+            if search_config.graph_expansion_enabled and combined:
+                _added = await self._expand_via_consolidated_from(
+                    combined=combined,
+                    expansion_top_n=search_config.graph_expansion_top_n,
+                    propagation_factor=search_config.graph_expansion_propagation_factor,
+                    max_sources_per_reflection=search_config.graph_expansion_max_sources_per_reflection,
+                    reflection_source_ceiling=search_config.graph_expansion_reflection_source_ceiling,
+                    expansion_sources=None,
+                    include_archived=include_archived,
+                    now_iso=edge_validity_now,
+                    _filter_clause=filter_clause_plain,
+                    _expiry_now=expiry_now,
+                )
+                if _added > 0:
+                    backends_used.add("graph_expansion")
+
+            # --- REFLECTION filter + boost + collapse-by-unit + top-K cap ---
+            # Shared with the query-less fallback path above, so both paths
+            # enforce the same per-call limits regardless of which arms produced
+            # ``combined``.
             reflection_ids = await self._apply_reflection_filter_boost(
-                combined=fallback_combined,
+                combined=combined,
                 include_reflections=include_reflections,
                 resolved_reflection_boost=resolved_reflection_boost,
                 needs_reflection_ids=needs_reflection_ids,
             )
-            # Preserve the fallback's own deterministic order (recency- and
-            # priority-scored, DB pre-order on ties) instead of re-deriving
-            # one from dict/scan order — only the filter/boost step above
-            # needed dict semantics. A stable sort by score alone keeps that
-            # relative order for every tie the boost left untouched, and only
-            # re-positions ids whose score the boost actually changed.
-            ranked = sorted(
-                ((tid, fallback_combined[tid]) for tid, _ in fallback if tid in fallback_combined),
-                key=lambda item: -item[1],
-            )
+            # Deterministic total order: score descending, canonical thought_id
+            # ascending — invariant to dict/scan order.
+            ranked = _sort_scored_descending(list(combined.items()))
             final, reflections_evicted = await self._apply_collapse_and_topk_cap(
                 ranked=ranked,
                 collapse_paths=collapse_paths,
@@ -2791,155 +2969,6 @@ class RetrievalEngine:
                 backends_used=frozenset(backends_used),
                 reflections_evicted=reflections_evicted,
             )
-
-        token = _SUPPRESS_SEARCH_METRICS.set(True)
-        try:
-            # --- Gather FTS results ---
-            if fts_active:
-                backends_used.add("fts5")
-                fts_results = await self._core.search_fts(
-                    query_text,
-                    top_k=fts_top_k,
-                    include_archived=include_archived,
-                    _filter_clause=filter_clause_t,
-                    _expiry_now=expiry_now,
-                )
-            else:
-                fts_results = []
-
-            # --- Gather vector results ---
-            vec_results: list[tuple[str, float]] = []
-            if effective_vector is not None:
-                vec_results = await self._core.search_similar(
-                    effective_vector,
-                    top_k=vector_top_k,
-                    include_archived=include_archived,
-                    _filter_clause=filter_clause_t,
-                    _pool_before_collapse=pool_before_collapse,
-                    _expiry_now=expiry_now,
-                )
-                backends_used.add("vector")
-        finally:
-            _SUPPRESS_SEARCH_METRICS.reset(token)
-
-        # --- Fuse scores ---
-        # Intentional, accepted arm-scale asymmetry: the FTS arm is min-max
-        # normalized to [0, 1] per query, while the vector arm is blended at its
-        # raw cosine scale (naturally [0, 1] with a non-negative threshold). The
-        # arms are deliberately NOT put on a common scale here: min-maxing the
-        # vector arm too would be a per-query re-scale that destroys the
-        # cross-query comparability of cosine (a strong 0.92 and a weak 0.40
-        # would both stretch to span [0, 1] within their own result set).
-        # Symmetric re-scaling is therefore not done here.
-        fts_normalized = _normalize_min_max(fts_results)
-
-        # Semantic-only base scores for graph signal (max(fts, vector))
-        semantic_base: dict[str, float] = {}
-        for tid, score in fts_normalized:
-            semantic_base[tid] = max(semantic_base.get(tid, 0.0), score)
-        for tid, score in vec_results:
-            semantic_base[tid] = max(semantic_base.get(tid, 0.0), score)
-
-        combined: dict[str, float] = {}
-        for tid, score in fts_normalized:
-            combined[tid] = combined.get(tid, 0.0) + score * eff_fts_w
-        for tid, score in vec_results:
-            combined[tid] = combined.get(tid, 0.0) + score * eff_vec_w
-
-        # --- Recency signal (the one active axis: transaction time or cycle) ---
-        if recency_active:
-            backends_used.add("recency")
-            if transaction_now is not None:
-                recency_scores = await self._load_transaction_recency_scores(
-                    thought_ids=set(combined.keys()),
-                    now=transaction_now,
-                    half_life_seconds=resolved_recency_now_half_life,
-                )
-            else:
-                recency_scores = await self._load_recency_scores(
-                    thought_ids=set(combined.keys()),
-                    current_cycle=current_cycle if current_cycle is not None else 0,
-                    recency_half_life=resolved_recency_half_life,
-                )
-            for thought_id, recency_score in recency_scores.items():
-                combined[thought_id] = combined.get(thought_id, 0.0) + recency_score * eff_rec_w
-
-        # --- Priority signal ---
-        if priority_active and combined:
-            backends_used.add("priority")
-            priority_scores = await self._load_priority_scores(
-                thought_ids=set(combined.keys()),
-            )
-            for thought_id, priority_score in priority_scores.items():
-                combined[thought_id] = combined.get(thought_id, 0.0) + priority_score * eff_pri_w
-
-        # One instant for the graph signal and the expansion below, so an edge
-        # is judged valid or ended the same way by the boost, the ceiling count
-        # and the traversal.
-        edge_validity_now = datetime.datetime.now(datetime.UTC).isoformat()
-
-        # --- Graph signal (1-hop-weighted, semantic base only) ---
-        if graph_active and combined:
-            graph_boosts = await self._load_graph_signal(
-                candidate_scores=semantic_base,
-                graph_edge_decay=resolved_graph_edge_decay,
-                max_neighbors=resolved_max_neighbors,
-                now_iso=edge_validity_now,
-                _filter_clause=filter_clause_plain,
-            )
-            if graph_boosts:
-                backends_used.add("graph")
-                for thought_id, graph_boost in graph_boosts.items():
-                    combined[thought_id] = combined.get(thought_id, 0.0) + graph_boost * eff_gra_w
-
-        # --- Candidate expansion via CONSOLIDATED_FROM ---
-        if search_config.graph_expansion_enabled and combined:
-            _added = await self._expand_via_consolidated_from(
-                combined=combined,
-                expansion_top_n=search_config.graph_expansion_top_n,
-                propagation_factor=search_config.graph_expansion_propagation_factor,
-                max_sources_per_reflection=search_config.graph_expansion_max_sources_per_reflection,
-                reflection_source_ceiling=search_config.graph_expansion_reflection_source_ceiling,
-                expansion_sources=None,
-                include_archived=include_archived,
-                now_iso=edge_validity_now,
-                _filter_clause=filter_clause_plain,
-                _expiry_now=expiry_now,
-            )
-            if _added > 0:
-                backends_used.add("graph_expansion")
-
-        # --- REFLECTION filter + boost + collapse-by-unit + top-K cap ---
-        # Shared with the query-less fallback path above, so both paths
-        # enforce the same per-call limits regardless of which arms produced
-        # ``combined``.
-        reflection_ids = await self._apply_reflection_filter_boost(
-            combined=combined,
-            include_reflections=include_reflections,
-            resolved_reflection_boost=resolved_reflection_boost,
-            needs_reflection_ids=needs_reflection_ids,
-        )
-        # Deterministic total order: score descending, canonical thought_id
-        # ascending — invariant to dict/scan order.
-        ranked = _sort_scored_descending(list(combined.items()))
-        final, reflections_evicted = await self._apply_collapse_and_topk_cap(
-            ranked=ranked,
-            collapse_paths=collapse_paths,
-            collapse_max_per_unit=collapse_max_per_unit,
-            reflection_ids=reflection_ids,
-            resolved_reflection_topk_cap=resolved_reflection_topk_cap,
-            include_reflections=include_reflections,
-            top_k=top_k,
-        )
-
-        await self._core._metrics.record_search_latency((_time.perf_counter() - _t_start) * 1000)
-
-        self._core._buffer_accesses([tid for tid, _ in final])
-        return HybridSearchResult(
-            results=final,
-            backends_used=frozenset(backends_used),
-            reflections_evicted=reflections_evicted,
-        )
 
     async def _batch_fetch_embedding_blobs(
         self, thought_ids: list[str]

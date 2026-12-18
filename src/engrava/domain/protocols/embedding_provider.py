@@ -100,8 +100,8 @@ class RoleAwareEmbeddingProvider(Protocol):
     ``embed_batch``, so the text is embedded as given.
 
     Implementations must guarantee that an *empty* prefix is a literal
-    passthrough: with no configured prefix, the role methods produce output
-    byte-identical to ``embed`` / ``embed_batch`` (no separator, no
+    passthrough: with no configured prefix, the role methods pass each text on
+    exactly as ``embed`` / ``embed_batch`` receive it (no separator, no
     whitespace, no concatenation added).
 
     Attributes:

@@ -45,6 +45,11 @@ _INFO_THOUGHTS_RE = re.compile(r"^Thoughts: (\d+) \((\{.*\})\)$", re.MULTILINE)
 _VERIFY_RE = re.compile(r"^Journal integrity OK .+? (\d+) entries verified\.$", re.MULTILINE)
 
 
+#: The documented id of a ``bound-thought`` effect that the registry does not carry: the id is
+#: read from the page, from the last line of the output block that follows the bash block.
+PAGE_ID = "@page-id"
+
+
 class Reason(Enum):
     """Why a line is expected to fail; the failure cannot be seeded away."""
 
@@ -83,7 +88,9 @@ class Effect:
             ``bound-edge``.
         dbs: The databases to dump, relative to the sandbox.
         files: The snapshot or export file to read; it is removed before the line runs.
-        arg: What the kind needs: an expected text, a status filter or the documented ids.
+        arg: What the kind needs: an expected text, a status filter or the documented ids. For
+            ``bound-thought`` the first item may be ``PAGE_ID``: the id the page shows in the
+            output block that follows the bash block, read when the run is checked.
 
     """
 
@@ -446,10 +453,21 @@ def _bound(where: str, bindings: Bindings | None, documented: str) -> str:
 
 
 def _check_bound_thought(
-    where: str, state: dict[str, Any], effect: Effect, bindings: Bindings | None
+    where: str, state: dict[str, Any], effect: Effect, bindings: Bindings | None, output: str
 ) -> None:
-    """The id bound to a documented UUID is a thought with the documented content."""
-    actual = _bound(where, bindings, effect.arg[0])
+    """The id bound to a documented UUID is a thought with the documented content.
+
+    With ``PAGE_ID`` as the documented id, the id is the one this very line printed (the last
+    line of its output), which must have been bound to the id on the page's output block.
+    """
+    if effect.arg[0] == PAGE_ID:
+        actual = output.rstrip("\n").rsplit("\n", 1)[-1]
+        assert bindings is not None, f"{where}: no bindings were made for the page's id"
+        assert actual in bindings.backward, (
+            f"{where}: the printed id {actual!r} was never bound to an id on the page"
+        )
+    else:
+        actual = _bound(where, bindings, effect.arg[0])
     contents = {row[0]: row[3] for row in _database(state, effect.dbs[0], where)["thoughts"]}
     assert actual in contents, f"{where}: id lookup: {actual} is not a thought of the database"
     assert contents[actual] == effect.arg[1], (
@@ -511,7 +529,7 @@ def check_effect(
     elif kind == "remember":
         _check_remember(where, output, state, effect)
     elif kind == "bound-thought":
-        _check_bound_thought(where, state, effect, bindings)
+        _check_bound_thought(where, state, effect, bindings, output)
     elif kind == "bound-edge":
         _check_bound_edge(where, state, effect, bindings)
     elif kind == "gc-refused":

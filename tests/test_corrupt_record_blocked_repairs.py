@@ -16,6 +16,7 @@ running SQLite instead of naming a version.
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 from typing import TYPE_CHECKING, ClassVar
 
@@ -48,6 +49,17 @@ if TYPE_CHECKING:
     import aiosqlite
 
 _BAD_SESSION = "BAD-SESSION-0001"
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_engrava_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every test without the caller's ``ENGRAVA_*`` variables.
+
+    The CLI the tests invoke reads ``ENGRAVA_CONFIG``, ``ENGRAVA_DB`` and the rest of its
+    environment, so a developer's or a CI runner's own settings would change the result.
+    """
+    for name in [name for name in os.environ if name.startswith("ENGRAVA_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(params=[False, True], ids=["journal-off", "journal-on"])
@@ -91,13 +103,13 @@ class TestStoreCalls:
     @pytest.fixture
     async def damaged(
         self, tmp_path: Path, journaling: bool
-    ) -> tuple[Path, aiosqlite.Connection, SqliteEngravaCore]:
+    ) -> AsyncIterator[tuple[Path, aiosqlite.Connection, SqliteEngravaCore]]:
         path = tmp_path / "bad.db"
         await _build_with_one_unparseable(
             path, tmp_path / "before.jsonl", CliRunner(), journaling=journaling
         )
         conn, store = await _open(path, journaling=journaling)
-        yield path, conn, store  # type: ignore[misc]
+        yield path, conn, store
         await conn.close()
 
     async def test_a_read_names_it_as_any_damaged_payload(
@@ -225,7 +237,9 @@ def _index_expressions(sql: str) -> list[str]:
     """The top-level column expressions of ``CREATE INDEX ... ON table(<expressions>)``."""
     text = " ".join(sql.split())
     start = text.index("(", text.upper().index(" ON ")) + 1
-    depth, parts, current = 1, [], []
+    depth = 1
+    parts: list[str] = []
+    current: list[str] = []
     for char in text[start:]:
         if char == "(":
             depth += 1
@@ -446,6 +460,7 @@ class TestTheDocumentedRecovery:
             assert repaired.provenance is None
             assert (await store.get_thought("healthy")) is not None
             healthy = await store.get_thought("healthy")
+            assert healthy is not None
             assert getattr(healthy.provenance, "session_id", None) == "GOOD-SESSION-0001"
             assert indexed_expressions_evaluate(path, "bad")
             # The repaired row now takes every write that was blocked.
@@ -564,7 +579,7 @@ class TestTheCheckReadsTheTable:
 
         async def spy(sql: str, parameters: object = None) -> object:
             captured.append((sql, parameters))
-            return await original(sql, parameters)  # type: ignore[arg-type]
+            return await original(sql, parameters)
 
         try:
             conn.execute = spy  # type: ignore[method-assign,assignment]
@@ -585,7 +600,7 @@ class TestTheCheckReadsTheTable:
             for sql, parameters in evaluations:
                 plan_cursor = await original(
                     "EXPLAIN QUERY PLAN " + sql,
-                    parameters or [],  # type: ignore[arg-type]
+                    parameters or [],
                 )
                 plan = [row[3] for row in await plan_cursor.fetchall()]
                 assert any(

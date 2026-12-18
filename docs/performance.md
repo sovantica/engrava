@@ -343,8 +343,8 @@ async def bulk_load(store, items):
     return await store.count_thoughts()
 ```
 
-- **`deduplicate=True`** collapses identical `content` in one scope into one thought (bumping
-  `confirmation_count`) instead of inserting duplicate rows: cheaper storage and
+- **`deduplicate=True`** collapses identical `content` in one scope into one thought (recording
+  a confirmation) instead of inserting duplicate rows: cheaper storage and
   fewer embeddings to compute. (Note the persistence default is
   `deduplicate=False`; opt in per call.)
 - **Keep each transaction short.** A long-running transaction blocks aiosqlite's

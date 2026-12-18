@@ -338,7 +338,7 @@ def write_launchers(
     cli_guard: bool = True,
     python_guard: bool = True,
 ) -> None:
-    """Generate the ``engrava`` and ``python`` launchers, and the guard files, into a sandbox.
+    """Generate the ``engrava``, ``python`` and ``uvx`` launchers and the guard files.
 
     Args:
         sandbox: The sandbox to write into.
@@ -374,6 +374,21 @@ def write_launchers(
         sandbox.bin_dir / "python",
         f"#!/bin/sh\nPYTHONPATH={python_path}\nexport PYTHONPATH\n"
         f'{required if python_guard else ""}exec {python} {bootstrap} "$@"\n',
+    )
+    # `uvx --from engrava engrava ARGS` is the README's launcher for the package under test.
+    # Only that exact form runs, and it runs the sandbox's own `engrava` launcher by its
+    # absolute path (never a PATH lookup); anything else is refused. No network, no real uvx.
+    engrava_launcher = shlex.quote(str(sandbox.bin_dir / "engrava"))
+    _write_executable(
+        sandbox.bin_dir / "uvx",
+        "#!/bin/sh\n"
+        'if [ "$#" -ge 3 ] && [ "$1" = "--from" ] && [ "$2" = "engrava" ] '
+        '&& [ "$3" = "engrava" ]; then\n'
+        "    shift 3\n"
+        f'    exec {engrava_launcher} "$@"\n'
+        "fi\n"
+        "echo 'uvx: refused: only uvx --from engrava engrava ARGS runs in the sandbox' >&2\n"
+        "exit 2\n",
     )
 
 

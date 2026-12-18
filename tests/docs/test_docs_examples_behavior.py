@@ -113,8 +113,8 @@ def _belief(essence: str = "SQLite is underrated") -> ThoughtRecord:
     )
 
 
-async def test_readme_and_quickstart_crud_and_edge() -> None:
-    """README 'Basic Usage' + quickstart 'Add Thoughts' / 'Link Thoughts'.
+async def test_quickstart_crud_and_edge() -> None:
+    """Quickstart 'Add Thoughts' / 'Link Thoughts with Edges'.
 
     create_thought takes a ThoughtRecord and returns it; create_edge takes an
     EdgeRecord; get_thought returns the record or None.
@@ -206,7 +206,7 @@ async def test_quickstart_remember_and_recall() -> None:
 
 
 async def test_quickstart_mindql_find_and_count() -> None:
-    """README + quickstart + mindql.md MindQL usage.
+    """Quickstart + mindql.md MindQL usage.
 
     MindQLExecutor runs against a connection; execute takes a parsed
     MindQLQuery; result.count carries the COUNT value.
@@ -749,7 +749,7 @@ async def test_dreaming_attach_dreaming_extension_wires_consolidate() -> None:
 
 
 def test_hooks_protocol_conformance() -> None:
-    """README + extensions + extension-hooks custom hooks satisfy the protocol.
+    """Extensions + extension-hooks custom hooks satisfy the protocol.
 
     A ``DefaultEngravaHooks`` subclass and an ``EngravaHooksProtocol``
     implementation both satisfy the runtime-checkable protocol; a custom

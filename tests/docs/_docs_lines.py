@@ -8,10 +8,12 @@ the write guard of ``_network_guard`` refuses a write outside the sandbox in eve
 process of the sandbox, and the script that :func:`run_lines` writes checks ``pwd -P`` after
 every ``cd``.
 
-The grammar, derived from the 85 lines of the 35 documented blocks, is, for one line:
+The grammar, derived from the 80 lines of the 36 documented blocks, is, for one line:
 
 * a comment (``#`` to the end) is dropped; a line of nothing else is accepted;
-* ``engrava`` with words after it, where each word is one of: a long option ``--name`` or
+* ``engrava`` with words after it, or the launcher form ``uvx --from engrava engrava`` with
+  words after it (the README's; it runs the same command, and no other ``uvx`` word sequence
+  is accepted), where each word is one of: a long option ``--name`` or
   ``--name=value`` (lower case, digits and ``-``); the short options ``-o`` and ``-i`` followed
   by a separate value (an attached value such as ``-oX``, any other short option, ``--`` and
   ``-1`` are refused); the single word ``-`` (standard input); or a value or positional word,
@@ -19,11 +21,12 @@ The grammar, derived from the 85 lines of the 35 documented blocks, is, for one 
   ``-o``, ``-i`` take a path, which must resolve inside the sandbox, as must any positional
   word that looks like a path. Without ``--db`` the database is ``ENGRAVA_DB`` or
   ``engrava.db``, and must resolve inside the sandbox too;
-* the same, preceded by exactly one assignment, ``ENGRAVA_DISABLE_EXTENSIONS=1`` (no other name,
-  no other value, no second assignment);
+* the same, in either form, preceded by exactly one assignment, ``ENGRAVA_DISABLE_EXTENSIONS=1``
+  (no other name, no other value, no second assignment);
 * ``export ENGRAVA_DB=<path>``, alone, with the path inside the sandbox;
 * ``echo $?`` alone;
-* ``echo WORD | engrava ...``, the one pipeline (``WORD`` is one word, not an option).
+* ``echo WORD | engrava ...``, the one pipeline (``WORD`` is one word, not an option; the
+  consumer may use the ``uvx`` launcher form).
 
 No other command word, no ``!``, no list of assignments, no ``;``, ``&&``, ``||`` or ``&``, no
 redirection of any kind (not even to ``/dev/null``, which the pages do not use), no command or
@@ -57,7 +60,7 @@ from tests.docs._docs_sandbox import (
     build_environment,
     run_process,
 )
-from tests.docs.test_docs_shell_examples import _Token, _tokenize_shell_line
+from tests.docs.test_docs_shell_examples import BASH_BLANKS, _Token, _tokenize_shell_line
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -65,8 +68,12 @@ if TYPE_CHECKING:
 #: A token no documentation page contains; a test checks that against every page.
 LINE_MARKER = "@@docs-line-end-5d1c9e@@"
 
-#: The command words a documented line may start a segment with: the three the pages use.
-ALLOWED_COMMANDS: frozenset[str] = frozenset({"engrava", "echo", "export"})
+#: The command words a documented line may start a segment with: the four the pages use.
+#: ``uvx`` is allowed only as the exact launcher form :data:`UVX_ENGRAVA_PREFIX`.
+ALLOWED_COMMANDS: frozenset[str] = frozenset({"engrava", "echo", "export", "uvx"})
+
+#: The one ``uvx`` form a line may use: it runs the package under test with the words after it.
+UVX_ENGRAVA_PREFIX: tuple[str, ...] = ("uvx", "--from", "engrava", "engrava")
 
 #: What a control may start a segment with: the documented words, and the few more that the
 #: carry-over of ``cd``, ``export`` and the exit status needs. No documented line uses them.
@@ -353,6 +360,37 @@ def _check_long_option(
     return position, False
 
 
+def engrava_arguments(words: Sequence[str]) -> list[str] | None:
+    """Return the words after the engrava command word, or ``None`` if the segment is not one.
+
+    A segment runs engrava when it starts with ``engrava``, or with the exact sequence
+    ``uvx --from engrava engrava`` (the launcher the README shows, which the sandbox maps to
+    its own ``engrava``). Every other ``uvx`` form returns ``None``.
+    """
+    if words and words[0] == "engrava":
+        return list(words[1:])
+    if list(words[: len(UVX_ENGRAVA_PREFIX)]) == list(UVX_ENGRAVA_PREFIX):
+        return list(words[len(UVX_ENGRAVA_PREFIX) :])
+    return None
+
+
+def line_invokes_engrava(text: str) -> bool:
+    """Whether some segment of a documented line runs engrava, by the rule the grammar uses.
+
+    A segment runs engrava when its command word (after any leading assignments) is ``engrava``
+    or the exact ``uvx --from engrava engrava`` sequence. A line that merely names engrava in a
+    path or an assignment value (``export ENGRAVA_DB=/data/engrava.db``) does not.
+    """
+    segments, _ = _split_segments(_tokenize_shell_line(text))
+    for words in segments:
+        position = 0
+        while position < len(words) and _ASSIGNMENT_RE.match(words[position]):
+            position += 1
+        if engrava_arguments(words[position:]) is not None:
+            return True
+    return False
+
+
 def _check_engrava(
     words: Sequence[str], sandbox: Sandbox, cwd: Path, exported_db: str | None
 ) -> None:
@@ -398,10 +436,11 @@ def _check_pipeline(
     if len(feeder) != 2 or feeder[0] != "echo" or feeder[1].startswith("-"):
         message = "a pipeline is only 'echo WORD | engrava ...'"
         raise BlockRejectedError(message)
-    if not consumer or consumer[0] != "engrava":
+    consumer_arguments = engrava_arguments(consumer)
+    if consumer_arguments is None:
         message = "a pipeline is only 'echo WORD | engrava ...'"
         raise BlockRejectedError(message)
-    _check_engrava(consumer[1:], sandbox, cwd, exported_db)
+    _check_engrava(consumer_arguments, sandbox, cwd, exported_db)
 
 
 def _check_synthetic(command: str, arguments: Sequence[str], sandbox: Sandbox, cwd: Path) -> None:
@@ -444,7 +483,7 @@ def _check_prefix_assignment(words: Sequence[str]) -> int:
 
 def _check_cd(text: str, sandbox: Sandbox, cwd: Path) -> Path:
     """Check a ``cd`` (one literal word, as the whole line); return the directory it names."""
-    form = _CD_RE.fullmatch(text.strip())
+    form = _CD_RE.fullmatch(text.strip(BASH_BLANKS))
     if form is None:
         message = (
             "cd takes exactly one literal word as the whole line (no quote, escape, "
@@ -466,14 +505,15 @@ def _check_segment(
     """Check the one segment of a line; return the working directory, database and ``cd``-ness."""
     position = _check_prefix_assignment(words)
     command, arguments = words[position], list(words[position + 1 :])
-    if command not in allowed:
+    runs_engrava = engrava_arguments(words[position:])
+    if command not in allowed or (command == "uvx" and runs_engrava is None):
         message = f"the command word {command!r} is not one a documented line may run"
         raise BlockRejectedError(message)
-    if position and command != "engrava":
+    if position and runs_engrava is None:
         message = f"an assignment before {command} is not one the pages use"
         raise BlockRejectedError(message)
-    if command == "engrava":
-        _check_engrava(arguments, sandbox, cwd, exported_db)
+    if runs_engrava is not None:
+        _check_engrava(runs_engrava, sandbox, cwd, exported_db)
     elif command == "export":
         if len(arguments) != 1 or "=" not in arguments[0]:
             message = "export takes exactly one NAME=value assignment"
@@ -647,7 +687,7 @@ def _rendered_words(text: str) -> list[tuple[str, bool]]:  # noqa: C901, PLR0912
             at_start = False
         elif char == "#" and at_start:
             break
-        elif char.isspace():
+        elif char in BASH_BLANKS:
             flush()
             at_start = True
         elif char in "<>":

@@ -74,15 +74,15 @@ async def open_core(
     wait, which a test that holds a lock for a moment makes much shorter than the default.
     """
     db = await aiosqlite.connect(str(path))
-    db.row_factory = aiosqlite.Row
-    if trace is not None:
-        await db.set_trace_callback(trace.append)
-    await db.execute("PRAGMA foreign_keys=ON")
-    if busy_timeout_ms is not None:
-        await db.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
-    store = store_class(db, **store_kwargs)  # type: ignore[arg-type]
-    store._owns_connection = True
     try:
+        db.row_factory = aiosqlite.Row
+        if trace is not None:
+            await db.set_trace_callback(trace.append)
+        await db.execute("PRAGMA foreign_keys=ON")
+        if busy_timeout_ms is not None:
+            await db.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+        store = store_class(db, **store_kwargs)  # type: ignore[arg-type]
+        store._owns_connection = True
         if ensure_schema:
             await store.ensure_schema()
         await store._configure_vector_backend(backend_name=backend, embedding_dimension=dimension)

@@ -337,6 +337,26 @@ class SqliteVecSearchBackend:
             if budget is None:
                 await waiting.restore()
 
+    async def settle_in_transaction(self, db: aiosqlite.Connection) -> None:
+        """Create the index if it is missing and make it current, inside the caller's transaction.
+
+        Unlike :meth:`prepare_index`, this commits nothing, and does not commit a
+        transaction the caller has open first: the caller holds the write lock
+        already and the index follows its fate, so a failure here lets the caller
+        roll its whole unit back. Used by ``engrava restore`` to build the index
+        from the replacement corpus before the restore commits.
+
+        Args:
+            db: Active connection with sqlite-vec loaded, inside the caller's write
+                transaction.
+
+        """
+        if self._tracked:
+            await self._settle(db)
+            return
+        await db.execute(self._create_table_sql())
+        await self._add_missing_rows_and_prune(db)
+
     async def _settle(self, db: aiosqlite.Connection) -> None:
         """Create the index if it is missing and make it current, in the caller's write unit.
 

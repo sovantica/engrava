@@ -146,8 +146,8 @@ engrava --db my-data.db migrate
   build, an OS error, a SQLite error, not only a missing extra. Reinstall as
   `pip install 'engrava[vec]'` and retry. `--dry-run` is never refused, and
   neither is a pass that finds no expired rows or no archived rows to collect;
-  a real `delete`-strategy expiry pass checks for the index as soon as it finds an expired row,
-  even when every one is pinned, so it can be refused too; and `gc --expired` under the default
+  a `delete`-strategy expiry pass whose expired rows are all pinned deletes nothing, keeps them
+  and is not refused; and `gc --expired` under the default
   `ttl.strategy: archive` stops after archiving only when it actually archived
   something, and with no expired rows falls through to the archived-collection
   pass, which *is* refused when there are archived rows to collect. See
@@ -173,12 +173,20 @@ if needed, but keep the SQL error and schema version details intact.
 Downgrades are not supported for `0.x` releases. Migrations are forward-only.
 
 If you must move data into an older version, use an export/import flow instead
-of opening the upgraded database file directly:
+of opening the upgraded database file directly. Take the snapshot **before**
+you upgrade, with the version that wrote the database, and restore it with the
+version it came from:
 
 ```bash
 engrava --db my-data.db snapshot -o backup.snapshot.jsonl
 engrava --db new-old-version.db restore -i backup.snapshot.jsonl
 ```
+
+Do not rely on an older release to refuse an upgraded database. A 0.7.x build
+refuses a schema-22 database with `SchemaVersionError`, but a 0.6.x build reads
+the schema version and still permits a database newer than its own head: it
+opens a schema-22 database and writes to it, with nothing marking the file as
+one it does not understand.
 
 > **Note:** a snapshot exports thoughts, edges, embeddings, and actions, but
 > **not** the audit journal (`journal_entry`). `new-old-version.db` above is a
@@ -209,10 +217,10 @@ engrava --db new-old-version.db restore -i backup.snapshot.jsonl
 | 0.3.x | 0.4.0 | Yes | **Schema-changing** minor upgrade: adds the valid-time columns (additive, zero data loss). Back up first and follow the [rolling-upgrades](#rolling-upgrades-multiple-workers) note |
 | 0.4.x | 0.5.0 | Yes | **Schema-changing** minor upgrade (`user_version` 14 -> 18), although the library API is drop-in. **Breaking for MCP-server users only:** the `engrava[mcp]` extra and the in-engrava `engrava-mcp` command are removed: the server moved to the standalone [`engrava-mcp`](https://github.com/sovantica/engrava-mcp) package (see the 0.4 -> 0.5 note) |
 | 0.5.0 | 0.6.0 | Yes | **Schema-changing** minor upgrade (`user_version` 18 -> 20), with two additive columns. Default retrieval now excludes archived thoughts, and wrong-dimension query vectors raise a typed error. An edge `decay_multiplier` of `0.0` no longer reads back as `1.0`, and a later update no longer rewrites it to `1.0`: values a 0.5.x update already overwrote stay overwritten. Back up, quiesce shared-store workers, migrate once, and review the [0.5 to 0.6 notes](#05---06) |
-| 0.6.x | 0.7.0 | Yes | **Schema-changing** minor upgrade (`user_version` 20 -> 21): every `thought` / `edge` / `action` row gains a `revision INTEGER NOT NULL DEFAULT 0` column, and stored timestamps are rewritten into one canonical UTC form with no instant changed; `EngravaMetrics.schema_version` separately moves `1 -> 2`; and `engrava --format json info` loses its `schema_version` key in favor of `metrics_schema_version` + `database_schema_version` (see below). `update_thought`, `restore_thought`, `update_edge` and `update_action` now check and increment `revision` atomically on every guarded write, so a write that lands after another guarded write touched the same row (including from a second connection or process) raises `StaleDataError` instead of silently overwriting; `update_edge` and `update_action` could never raise it before. No public method signature changed. **Behaviour change:** when the resolved recency weight is `0.0` **and** a cognitive-cycle reference (`current_cycle`, explicit or via `cycle_provider`) is present, the query-less fallback path now treats recency as fully off instead of still decaying by cycle, which can change result order for stores with heterogeneous thought priorities. `recency_now` (transaction-time) callers are unaffected; that axis was already correct. Also in this release: three new `EngravaError` subclasses (`WriteContentionError`, `WriteLockTimeoutError`, `DedupLockReentryError`) can now come out of the dedup and guarded-write paths; a new public override seam, `prepare_thought_for_insert()`, restores pre-insert customization that `get_or_create()` / `upsert_by_hash()` had silently stopped routing through an overridden `create_thought()`; `gc --dry-run` now names everything the real run deletes (edges, embeddings, and actions, not only orphaned edges); reconciliation, the vector-index purge and search now resolve a vector through its `thought` row, and `delete_thought` issues its own deletes for a thought's `edge`, `embedding` and `action` rows; a corrupt or truncated database file now makes the CLI exit with an error instead of hanging; and `restore` now refuses an `embedding` row with an empty `owner_type`/`owner_id`, a non-ISO-8601 `created_at`, or a non-positive `dimension`: every such row was already invalid on every prior release, so this only ever rejects a snapshot that already carried a broken record; and a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty now refuses any record that collides with an existing row and rolls the whole restore back instead of replacing it, unless `--orphan-journal-entries` is also given: journaling is opt-in and the CLI never enables it, so this only reaches a target that already has journaling on. Also in this release, the dreaming clustering cohesion gate (`cluster_quality_cohesion_threshold`) now divides by both vectors' norms instead of using a raw dot product, moving the score for most non-unit-vector providers. Review the [0.6 to 0.7 notes](#06---07) |
+| 0.6.x | 0.7.0 | Yes | **Schema-changing** minor upgrade (`user_version` 20 -> 21): every `thought` / `edge` / `action` row gains a `revision INTEGER NOT NULL DEFAULT 0` column, and stored timestamps are rewritten into one canonical UTC form with no instant changed; `EngravaMetrics.schema_version` separately moves `1 -> 2`; and `engrava --format json info` loses its `schema_version` key in favor of `metrics_schema_version` + `database_schema_version` (see below). `update_thought`, `restore_thought`, `update_edge` and `update_action` now check and increment `revision` atomically on every guarded write (within the signed 64-bit range), so a write that lands after another guarded write touched the same row (including from a second connection or process) raises `StaleDataError` instead of silently overwriting; `update_edge` and `update_action` could never raise it before. No public method signature changed. **Behaviour change:** when the resolved recency weight is `0.0` **and** a cognitive-cycle reference (`current_cycle`, explicit or via `cycle_provider`) is present, the query-less fallback path now treats recency as fully off instead of still decaying by cycle, which can change result order for stores with heterogeneous thought priorities. `recency_now` (transaction-time) callers are unaffected; that axis was already correct. Also in this release: three new `EngravaError` subclasses (`WriteContentionError`, `WriteLockTimeoutError`, `DedupLockReentryError`) can now come out of the dedup and guarded-write paths; a new public override seam, `prepare_thought_for_insert()`, restores pre-insert customization that `get_or_create()` / `upsert_by_hash()` had silently stopped routing through an overridden `create_thought()`; `gc --dry-run` now names everything the real run deletes (edges, embeddings, and actions, not only orphaned edges); reconciliation, the vector-index purge and search now resolve a vector through its `thought` row, and `delete_thought` issues its own deletes for a thought's `edge`, `embedding` and `action` rows; a corrupt or truncated database file now makes the CLI exit with an error instead of hanging; and `restore` now refuses an `embedding` row with an empty `owner_type`/`owner_id`, a non-ISO-8601 `created_at`, or a non-positive `dimension`: every such row was already invalid on every prior release, so this only ever rejects a snapshot that already carried a broken record; and a merge restore (no `--clear`) into a target whose `journal_entry` table is non-empty now refuses any record that collides with an existing row and rolls the whole restore back instead of replacing it, unless `--orphan-journal-entries` is also given: journaling is opt-in and the CLI never enables it, so this only reaches a target that already has journaling on. Also in this release, the dreaming clustering cohesion gate (`cluster_quality_cohesion_threshold`) now divides by both vectors' norms instead of using a raw dot product, moving the score for most non-unit-vector providers. Review the [0.6 to 0.7 notes](#06---07) |
 | 0.7.0 | 0.7.1 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged): safe to roll across workers. Every change is a defect fix, and each one changes what some caller sees: a MindQL extension handler receives a `SELECT`-only accessor instead of the live connection; a MindQL `WHERE` with a dangling `AND`, or nested more than 256 levels deep, raises; `engrava gc` keeps pinned and protected-priority rows unless `--include-pinned` is given, and TTL never expires a pinned row; `top_k` above the per-arm pool returns a full page; a directly constructed store, or one `EngravaManager` builds with neither `base_config` nor `default_search`, applies recency weight `0.1` when given a recency reference; and `EngravaManager` gains `base_config` to build fully configured stores. Review the [0.7.0 to 0.7.1 notes](#070---071) |
-| 0.7.1 | 0.7.2 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged), safe to roll across workers. When a `suspend_auto_commit()` block fails and its rollback fails too, the store is now quarantined before its write lock is released, so a waiting or later operation that reaches the database through it raises `ConnectionQuarantinedError`. A derivation that finds its derived thought or provenance edge already stored no longer leaves the store holding the write lock. numpy is no longer capped below 2.3, and Python 3.14 is supported. Review the [0.7.1 to 0.7.2 notes](#071---072) |
-| 0.7.2 | 0.8.0 | Yes | **Schema-changing** minor upgrade (`user_version` 21 -> 22): no table or row changes, but the migration adds three thought indexes, which takes time and grows the file in proportion to the number of thoughts and adds a little to each write. It also adds six triggers (an `AFTER DELETE` and an `AFTER INSERT` trigger on each of `thought`, `edge` and `action`) and seeds `revision_floor` in `_metadata` with `-1`, so a row created again under the id of a deleted one starts above every revision a deleted row held. A 0.7.x build refuses a 22 database with `SchemaVersionError`, so do not run old and new workers side by side. Back up, quiesce writers and migrate once; to go back, restore a snapshot taken before the upgrade. **engrava now requires click 8.2.0 or later** (it declared 8.1.0 before). **Scopes are enforced and stay apart:** a thought write with an off-grammar `metadata["scope"]` raises `ValueError`, and deduplication, derived records, the bounds of a filtered search and dreaming each work inside one scope. **A thought or edge whose stored metadata or provenance cannot be decoded** raises `CorruptRecordError`, and `engrava snapshot` and `engrava export` refuse it. **With `manifests.discover` set, a broken installed extension now fails store creation** with `ConfigError`, where it was skipped with a warning. **A bare keyword query** with a hyphenated or underscored word now also matches the word's parts; quote the word for an exact match. **Rows that tie on a listing's order now come back in a fixed order**, so tied rows can move and the first dreaming run after the upgrade can promote and cluster differently. **Revision tokens** are new and opt-in: a write that passes the token from an earlier read raises `StaleDataError` if the row's `revision` moved since. **New:** `open_store()` and `open_read_only()` open a store from a path, and `supersede_thought()` replaces a fact in one call and adds the `SUPERSEDES` edge type. Also changed, by name: engine-owned fields and `confirm_thought()`, `remember()` defaults, zero-weight arms, negative paging values, string statuses, the strict vector threshold, wrong-width vectors, self-edges and TTL validation, an unknown `visibility` on a listing, unknown field names on an update, a refused write's transaction, the REFLECTIONs a hard delete retires, `ReadOnlyEngrava` errors, metrics schema 3, and two deprecated import paths. Review the [0.7.2 to 0.8.0 notes](#072---080) |
+| 0.7.1 | 0.7.2 | Yes | Patch-level upgrade; no schema change (`user_version` unchanged), safe to roll across workers. When a `suspend_auto_commit()` block fails and its rollback fails too, the store is now quarantined before its write lock is released, so a waiting or later operation that reaches the database through it raises `ConnectionQuarantinedError` (`close()` excepted). A derivation that finds its derived thought or provenance edge already stored no longer leaves the store holding the write lock. numpy is no longer capped below 2.3, and Python 3.14 is supported. Review the [0.7.1 to 0.7.2 notes](#071---072) |
+| 0.7.2 | 0.8.0 | Yes | **Schema-changing** minor upgrade (`user_version` 21 -> 22): no table or row changes, but the migration adds three thought indexes, which takes time and grows the file in proportion to the number of thoughts and adds a little to each write. It also adds six triggers (an `AFTER DELETE` and an `AFTER INSERT` trigger on each of `thought`, `edge` and `action`) and seeds `revision_floor` in `_metadata` with `-1` where it is missing, so a row with a non-`NULL` id created again under the id of a deleted one starts above the highest revision the delete triggers recorded, up to the signed 64-bit maximum. A 0.7.x build refuses a 22 database with `SchemaVersionError`, so do not run old and new workers side by side. Back up, quiesce writers and migrate once; to go back, restore a snapshot taken before the upgrade. **engrava now requires click 8.2.0 or later** (it declared 8.1.0 before). **Scopes are enforced and stay apart:** a thought write with an off-grammar `metadata["scope"]` raises `ValueError`, and deduplication, derived records, the bounds of a filtered search and dreaming each work inside one scope. **A thought or edge whose stored metadata or provenance cannot be decoded** raises `CorruptRecordError`, and `engrava snapshot` and `engrava export` refuse it. **With `manifests.discover` set, a broken installed extension now fails store creation** with `ConfigError`, where it was skipped with a warning. **A bare keyword query** with a hyphenated or underscored word now also matches the word's parts; quote the word for an exact match. **Rows that tie on a listing's order now come back in a fixed order** (given non-`NULL` ids), so tied rows can move and the first dreaming run after the upgrade can promote and cluster differently. **Revision tokens** are new and opt-in: a write that passes the token from an earlier read raises `StaleDataError` if the row's `revision` moved since. **New:** `open_store()` and `open_read_only()` open a store from a path, and `supersede_thought()` replaces a fact in one call and adds the `SUPERSEDES` edge type. Also changed, by name: engine-owned fields and `confirm_thought()`, `remember()` defaults, zero-weight arms, negative paging values, string statuses, the strict vector threshold, wrong-width vectors, self-edges and TTL validation, an unknown `visibility` on a listing, unknown field names on an update, a refused write's transaction, the REFLECTIONs a hard delete retires, `ReadOnlyEngrava` errors, metrics schema 3, and two deprecated import paths. Review the [0.7.2 to 0.8.0 notes](#072---080) |
 
 For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 `0.x.*` line do not change the schema and are low-risk; **minor** upgrades
@@ -220,6 +228,199 @@ For any upgrade not listed, the rule of thumb is: **patch** upgrades within a
 [rolling-upgrades](#rolling-upgrades-multiple-workers) note below.
 
 ## Version Notes
+
+### 0.8.0 -> 0.8.1
+
+A patch release: no schema change (`user_version` stays 22), safe to roll across workers. The fixes come first;
+the first-session changes after them make a first session say what it did.
+
+**Dreaming's label-propagation clusters no longer depend on the order the dream edges are read in.** The node
+list now starts from the sorted thought ids before the seeded shuffle, and the clusters come back ordered by
+their smallest member. With the same store contents and seed a run gives the same clusters; this holds while the
+store has at most 5,000 `ASSOCIATED` dream edges per scope partition, the most one run reads. The first dreaming
+run after the upgrade can compose clusters differently from the runs before it, once, for an existing store.
+Downstream review of reflections built from clusters should expect that change.
+
+**Under the `delete` strategy, the expiry pass skips loading `sqlite-vec` when every expired row is pinned.** It
+keeps those rows, reports `Cleaned up 0 expired thoughts (strategy: delete).` and the
+pinned-kept line, and does not itself refuse a store whose `embedding_vec` index it cannot load. The archived
+pass that follows is unchanged: if an archived thought is eligible for collection, it still needs the module, and
+the command exits `1` when the module cannot load. An expiry pass that finds an unpinned expired row is also
+unchanged and is still refused without the module.
+
+**`engrava restore` refuses a thought or edge metadata or provenance payload that `engrava snapshot` would refuse under the same Python integer digit limit,** with the table, column and line, and rolls back (see [Backup & Recovery](backup-and-recovery.md#logical-snapshot-and-restore)).
+
+**`engrava restore --re-embed` keeps the vector width the configuration declares.** With the sqlite-vec backend, the
+width is `extensions.vector.dimension` of the configuration you pass with `--config`. A provider that declares a
+different width is refused before anything is cleared or embedded, exit `1`, naming both widths; a provider that
+learns its width on its first call is refused at the first vector of another width, which names the thought, and the
+restore rolls back. In 0.8.0, a single-file restore could exit `0` with embeddings the configured server could not open. With
+`--service NAME --clear --re-embed` the sqlite-vec index is built from the replacement corpus inside the restore
+transaction, so a service that held embeddings of another width restores, and a failure while building the index
+rolls the whole restore back. With the NumPy backend the configured dimension is still ignored.
+
+**`restore --re-embed` sends each batch of up to 128 thoughts to the provider in one call** instead of one call per
+thought. A provider may split a batch into several requests. The text embedded for each thought is unchanged. A
+provider that returns a number of vectors different from the batch size now fails the restore, exit `1`.
+
+**`OpenAICompatibleProvider` checks every response against its own request.** A batch above the per-request cap is
+sent as several requests; each response must carry the indices `0..n-1` of the request it answers, once each, in any
+order, or the provider raises `RuntimeError`. Before, only the total count was compared, so a short response
+followed by a long one paired vectors with the wrong inputs. This also applies to `bulk_store`.
+
+**`engrava migrate` now says whether it upgraded the schema.** It prints `Schema upgraded: <path> (<from> -> <to>)`
+when this invocation applied a migration, and `Schema up to date: <path>` when it did not, including on a fresh
+database and when another process upgraded it first. The range names the steps this invocation committed; steps
+another process committed in between are not in it, and steps that do not follow one another are listed one range
+each, for example `19 -> 20, 21 -> 22`. Scripts that matched `Schema up to date` after an upgrade should match
+either line, or read `engrava info`.
+
+**A thought insert that a `BEFORE INSERT` trigger vetoes now raises `EngravaError`.** A trigger on `thought` that
+ends with `RAISE(IGNORE)` skips the row without an error, and in 0.8.0 the insert paths still reported success: they
+returned the thought, wrote its journal entry, embedded it, ran `on_store` and derivation, and (for `restore`) advanced
+the restore epoch, for a row that does not exist. Now `create_thought()`, `remember()`, MindQL `CREATE THOUGHT`, the
+miss paths of `create_thought(deduplicate=True)`, `get_or_create()` and `upsert_by_hash()`, `bulk_store()` and
+`supersede_thought()` raise `EngravaError` (the exact class, with the thought id in the message) for a Python caller to
+catch. `engrava remember` and `engrava query 'CREATE THOUGHT ...'` print that message and exit `1`.
+
+What is undone is the unit that raised, defined by transaction ownership: the insert's own savepoint, which removes
+the row's journal entry and any write the vetoing trigger itself made (no embedding, hook call or derived child
+follows), and, for `bulk_store()`, the
+whole batch when the call owns the outermost `suspend_auto_commit()` window. It is not everything the call touched:
+a nested `bulk_store()` whose caller catches the error can commit its successful prefix, and a write that a
+`prepare_thought_for_insert` override made before the insert savepoint, or an effect of a hook outside the database,
+can survive. A vetoed derived child is not an error: derivation goes on, and the child is in none of the `created`,
+`reused` and `skipped` tallies. A snapshot thought that a trigger skips fails `engrava restore` (exit `1`, naming the
+snapshot line and the thought id) and rolls the whole restore back, `--clear` deletions included, with the restore
+epoch unchanged. A deduplication hit is unchanged.
+
+**Who is affected.** Extensions that use a `BEFORE INSERT` veto as a filter on stored thoughts: where they got a
+thought back that was never stored, they now get an error, and their callers need a `try`/`except EngravaError`.
+Downstream review: re-test the paths above against your triggers. The error and its limits are described under
+[Persistence boundaries](error-handling.md#persistence-boundaries).
+
+**`bulk_store()` called from inside another `bulk_store()` (an `on_store` hook, say) no longer re-enables per-row
+auto-embedding for the outer batch** when the inner batch ends or fails; the outer batch still embeds in its one
+batch call after its insert loop, when it has anything to embed.
+
+**A MindQL `WHERE` is limited to 256 conditions and 10,000 `IN` values, and one too large for the connection raises
+`MindQLParseError`.** This covers `FIND` and `COUNT`, and `EXPLAIN` of them. A clause with more than 256 conditions
+(comparisons, `IN` conditions and valid-time predicates, counted over the whole clause) or more than 10,000 `IN`
+values across its lists now raises `MindQLParseError` before anything runs, whether the text is parsed or a
+`MindQLQuery` is built by hand. A clause that is within those limits but too large for the connection's own SQLite
+limits (a lowered expression-depth or variable limit) raises `MindQLParseError`, `query is too large for this
+database connection (...)`, when the statement is executed, instead of a raw `sqlite3.OperationalError`. A `SELECT`
+passthrough still raises the raw error. Only those two size failures change: any other error from a `FIND` or
+`COUNT` keeps its existing handling.
+
+Before, SQLite refused a large query with a raw `sqlite3.OperationalError`, at thresholds that depended on the
+query's shape and the SQLite build: about 1,000 simple comparisons, about 250 `valid_between` predicates, or 32,767
+bound values on a default build. Some queries above 256 conditions or 10,000 `IN` values ran; they are refused now,
+a deliberate narrowing to one stated limit in place of the build's. A clause of up to 256 temporal predicates now
+runs, where it could fail before. A `FIND` or `COUNT` whose `WHERE` is within the limits either runs or raises
+`MindQLParseError`, for the number of conditions, the number of `IN` values, expression depth and bind count. Other
+SQLite or driver limits are outside that guarantee and propagate as before: for example `too many terms in ORDER BY
+clause` for thousands of repeated sort keys, or the driver's `OverflowError` for an integer above 2^63 - 1 in an `IN`
+list. Downstream review: a caller that catches `sqlite3.OperationalError` around a large `FIND` or `COUNT` should
+catch `MindQLParseError` too.
+
+**A CLI extension scan that fails no longer hides the extension commands for the rest of the process.** In 0.8.0, once
+an entry point of the `engrava.cli` group raised a `CorruptRecordError` while loading, the CLI reported it
+(`corrupt_record`) as before, but the same process then listed and resolved no extension command again, even after the
+cause was repaired: the next lookup answered `No such command`. The group now publishes the discovered commands
+together once the whole scan has succeeded, so a failed scan leaves nothing registered. With extensions enabled, the
+next listing or lookup of an unregistered command retries the scan. This assumes the group's `commands` is a `dict` or
+a mapping with dict semantics: keys compared by ordinary string equality, values stored as given, and an `update()`
+that calls nothing on the stored values. An entry point that lists the group while it loads is still loaded once.
+Retrying a failed scan matters to callers that reuse the CLI group, including `click.testing.CliRunner`.
+
+**A MindQL extension handler's own `sqlite3.OperationalError` is no longer replaced when its text cannot be read.**
+`execute` inspects every `OperationalError` to translate the driver's UTF-8 decode failure into `CorruptRecordError`.
+If the error an extension command's handler raised had a `__str__` that itself raised, the caller received that
+exception instead of the handler's error. The handler's error now propagates unchanged. A `CorruptRecordError`, a
+cancellation and any other non-`Exception` raised while reading the text are not converted either. A handler error
+whose text looks like the decode failure is still reported as `CorruptRecordError` with the source unknown.
+
+**`engrava --config <file> recall` refuses a database with pending extension migrations instead of applying them.**
+In 0.8.0 a configured `recall` on a database at the current core schema opened the store the way a write does, so it
+applied the pending migrations of every extension the configuration lists and recorded them in the database it was
+only asked to read. Now it checks the core schema version and the extension migration status on the connection it
+then searches with, reading one snapshot inside one read transaction that it rolls back before the search, and when any migration is still to apply it exits `1` with one ASCII line
+on stderr naming the pending migration files, and nothing on stdout. `engrava --config engrava.yaml recall QUERY --json`
+refuses with the same plain line, as the schema-version refusals do. The database is not changed by the refusal. A manifest whose recorded history disagrees with its files (an edited applied file, a summary that does not
+match, files removed) fails as an unexpected error, exit `1`, the same way it failed when `recall` tried to apply it.
+
+**Who is affected.** Anyone who ran `recall --config` on a database whose extensions had never been migrated, and
+relied on that run to migrate them. Apply the migrations with `ensure_schema()` on a store opened with the manifests
+(`SqliteEngravaCore.from_config()` does it), or run a configured write command such as
+`engrava --config engrava.yaml remember TEXT` once, then run `recall` again. Once the migrations are applied, `recall`
+behaves as before. See [Schema-version checks](cli.md#schema-version-checks).
+
+**A migration-history filename or checksum stored as a BLOB is reported as corrupt bookkeeping, not as drift.**
+When the extension migration runner loads an extension's migration history, which it does for a manifest that
+declares at least one migration file, it now checks the SQLite storage class of each row's `migration_file` and
+`checksum` in `extension_schema_migrations`. A value stored as a BLOB, even one holding the right bytes, raises
+`ExtensionMigrationError` with `Corrupt migration bookkeeping: <field> is stored as <class>, not TEXT.` (here
+`<class>` is `blob`, as SQLite's `typeof()` names it). 0.8.0 reported the same row as historical drift: a checksum
+mismatch, or a filename shown as `b'...'`. The new message tells a damaged stored value apart from an edited or
+renamed migration file. A manifest that declares no migration files does not load the history: as in 0.8.0, it
+counts the recorded migrations and reports any as a downgrade. The other text columns, such as the history's
+`extension_version` and the summary's `migration_file`, are not checked for their storage class, with one exception:
+the same error, for `extension_version`, now refuses a legacy summary row (a database from before the migration
+history) whose `extension_version` is stored as a BLOB, when the runner would otherwise adopt the legacy prefix: the
+row records at least one applied migration and no more than the manifest declares. 0.8.0 adopted that prefix and
+recorded the text `b'...'` in the new history. In each case where this error is raised, a configured write and a
+configured `recall` both fail, exit `1`, as an unexpected `ExtensionMigrationError`. A legacy row the runner would not
+adopt is handled as in 0.8.0: with a recorded count of zero the declared files are pending, and a count above the
+declared files is reported as a downgrade.
+
+**Behaviour change: the stderr text of two `engrava query` failures.** A MindQL mutation that fails with
+`ThoughtNotFoundError` (for example `DELETE THOUGHT 'absent'`) or with `InvalidRevisionTokenError` (for example an
+`EXPECT REVISION` token that cannot be decoded) used to print
+`query: <database>: unexpected ThoughtNotFoundError: ...` (or `unexpected InvalidRevisionTokenError: ...`). It now
+prints `Query error: Thought not found: <id>` (or `Query error: Invalid revision token: ...`) on stderr. The exit code
+stays `1` and stdout stays empty. The change covers only these two error types. A script that matched the old text
+needs the new one. See [`query`](cli.md#query).
+
+**First-session changes.** None of the changes from here to the end of this section changes a search result, a
+stored value or a JSON payload, and none changes an exit code except that spellings refused before (see **Case**
+below) now succeed.
+
+**A search that did not use vector similarity now says so.** A hybrid search (`search_hybrid()`, `recall()`, and both
+methods of `ReadOnlyEngrava`) raises a `UserWarning`, once per process for each of two notices:
+
+- No embedding provider, a non-blank text query, no `query_vector`, and a vector weight above `0` (the default is
+  `0.55`): the vector arm is skipped. The warning names `search.default_vector_weight: 0` (for calls that pass no
+  `vector_weight`) and `vector_weight=0` as the two ways to silence it.
+- A provider or your own `query_vector` was used, the vector arm found nothing, and the store holds no `embedding`
+  row at all. A store that holds any vector never gets this warning, and neither does a degenerate query vector.
+
+**Who is affected.** Anyone who searches with a text query on a store with no provider (a plain install, a `lexical`
+profile), and anyone whose provider has not embedded anything yet. A test run with `-W error` fails on the warning;
+filter it with `warnings.filterwarnings("ignore", message="Vector search ")`, or set the vector weight to `0`. The
+warning points at your own call, not at engrava. A worker process forked after the parent warned warns once itself;
+the default warning filter can hide that second warning at a call site the parent already reported.
+
+**`engrava recall` prints a note instead.** After a successful `recall`, one line on stderr per cause (the same two
+conditions), after the results. stdout, `--json` and the exit code are unchanged, a failed `recall` prints neither
+line, and the other commands never print one. A script that reads stderr of `recall` as empty now sees the line. The
+wording is in the [CLI reference](cli.md#notes-on-stderr).
+
+**Help pages.** `engrava <command> --help` for `remember`, `recall`, `link`, `verify`, `query`, `snapshot`, `restore`
+and `gc` no longer shows implementation notes, double backticks or `:class:` markup, and says what each command does
+in plain words (`remember` reads stdin with `-`; `recall` exits `3` for a missing database; `snapshot` and `restore`
+use the default service when `--service` is not given).
+
+**Case.** `remember --type`, `remember --priority` and `link --type` accept any letter case (`supersedes`, `p1`,
+`observation`); the stored value is the upper-case one. An unknown edge type is still refused, now quoted as typed. A spelling that was
+refused with exit `2` before (`--type observation`, `--priority p1`, `link --type
+supersedes`) now succeeds with exit `0`: a script that relied on the refusal sees the
+different exit code.
+The global `--format` option stays lower-case.
+
+**`verify` on an empty journal.** The text output of a valid chain with no entries adds one sentence: journal
+recording is opt-in, and `journal.enabled: true` in `engrava.yaml` turns it on. The JSON output and the exit code do
+not change.
 
 ### 0.7.2 -> 0.8.0
 
@@ -294,8 +495,8 @@ search.**
 the `None` / default path is byte-identical to today's.
 
 **What is new.** `list_thoughts(filters=...)` and `count_thoughts(filters=...)` take the same typed
-`MetadataFilter` `search_hybrid()` already accepts, applied before `LIMIT`/`OFFSET`, so on an unchanged, decodable result a
-filtered count agrees with the total number of matching rows across every page, under the same filter. `list_edges(endpoint_filters=...)`
+`MetadataFilter` `search_hybrid()` already accepts, applied before `LIMIT`/`OFFSET`, so a
+filtered count covers the matching rows across every page, under the same filter. `list_edges(endpoint_filters=...)`
 keeps an edge only when *both* endpoints' own `metadata` match; `list_edges(offset=...)` skips the first `offset`
 matching rows before applying `limit`. `search_hybrid()`
 and `recall()` gain `thought_type=`, `lifecycle_status=` and `priority=` (the same exact-equality semantics
@@ -329,17 +530,17 @@ different case, bytes or a number. Nobody else: the new `count_thoughts()` keywo
 that passes neither keyword is unchanged.
 
 **What changed.** `count_thoughts()` and `ReadOnlyEngrava.count_thoughts()` take `visibility=` and
-`exclude_visibility=`, filters on the thought's own `visibility` column with the semantics `list_thoughts()` has, so on
-an unchanged result `count_thoughts(visibility=v, ...)` equals the rows over every page of `list_thoughts(visibility=v, ...)`, for the
-rows a listing can decode (a row it cannot decode is counted, and the listing raises on it). Both calls now check the two values first, before any query: a value that is not a `ThoughtVisibility` or one of its three
+`exclude_visibility=`, filters on the thought's own `visibility` column with the semantics `list_thoughts()` has, so
+`count_thoughts(visibility=v, ...)` counts the rows `list_thoughts(visibility=v, ...)` pages over
+(a row the listing cannot decode is counted, and the listing raises on it). Both calls now check the two values first, before any query: a value that is not a `ThoughtVisibility` or one of its three
 strings raises `ValueError`, and the message starts with the argument's name. `list_thoughts(visibility="nonsense")`
 used to return an empty list, and `exclude_visibility="nonsense"` returned every thought. `search_hybrid()` and
 `recall()` already refuse such a value for `thought_visibility=` and `exclude_thought_visibility=`.
 
 **What you see.** A `ValueError` where a call used to return an empty list or the unfiltered rows. A stored
 `visibility` outside the three values, which only hand-written SQL or a malformed snapshot can leave in a file, can no
-longer be selected with these keywords, because the value that would name it is refused. The unfiltered
-`count_thoughts()` still counts such a row, and MindQL still reaches it: `FIND thoughts WHERE visibility = 'x'` and
+longer be named with `visibility=`, because the value that would name it is refused. `count_thoughts()` still counts
+such a row, with or without `exclude_visibility=`, and MindQL reaches it by name: `FIND thoughts WHERE visibility = 'x'` and
 `COUNT thoughts WHERE visibility = 'x'`.
 
 **What to do.** Pass a `ThoughtVisibility` member or one of its strings. To reach a stored value outside the enum,
@@ -372,10 +573,10 @@ order `list_thoughts` always had.
 `'created_at'` and lists newest first by that key, so a caller whose rows all carry cycle `0` can list "most
 recent first" by wall time. Any other value raises `ValueError`. `ReadOnlyEngrava` and the read protocol gain the
 same keyword. MindQL's `thought` table gains `updated_at` and `created_at`, which `FIND` can sort on and
-compare as text (they are stored in one canonical UTC form, so text order is time order). See
+compare as text (values in the canonical UTC form sort as text in time order). See
 [Order and paging](api-reference.md#order-and-paging) and [MindQL](mindql.md#order-by).
 
-**Behaviour change: rows that tie on a listing's order now come back in a fixed order.**
+**Behaviour change: rows that tie on a listing's order now come back in a fixed order (given non-`NULL` ids).**
 
 **Who is affected.** Any caller that reads more than one row of `list_thoughts()`, of `get_edges(..., limit=n)`
 or of a MindQL `FIND`, where two or more rows share the order key (the same `updated_cycle` for
@@ -388,8 +589,8 @@ orders by `weight DESC, edge_id DESC`, and every `FIND` ends its order with the 
 key `updated_cycle`, the id takes that key's direction, so `ORDER BY updated_cycle ASC` ends with `thought_id ASC`).
 Rows that do not tie keep their order.
 
-**What you see.** Tied rows can come back in a different relative order than before, and `limit`/`offset`
-pages now partition the result while it does not change between them. A `FIND` with no `ORDER BY` returns its
+**What you see.** Tied rows can come back in a different relative order than before, and, given non-`NULL` ids,
+`limit`/`offset` pages now partition the selected rows while those rows and their order do not change between calls. A `FIND` with no `ORDER BY` returns its
 first rows by id descending. The bounded candidate reads of dreaming (`candidates_limit`) take the highest
 ids among rows that tie on `updated_cycle`, so on a store with more eligible candidates than the bound, the
 first run after this upgrade can promote different thoughts and form different clusters (and so store
@@ -432,8 +633,8 @@ with these fields set is unchanged. `ReadOnlyEngrava` blocks the new `confirm_th
 and `EngravaCoreProtocol` declares it, so a custom store written against that protocol needs the method to keep
 passing `isinstance(store, EngravaCoreProtocol)`.
 
-**What to do.** Replace `update_thought(id, confirmation_count=n + 1)` with `confirm_thought(id)`, which adds
-exactly one to the stored count and returns the stored record. There is no caller replacement for the access
+**What to do.** Replace `update_thought(id, confirmation_count=n + 1)` with `confirm_thought(id)`, which records
+one confirmation against the stored count and returns the stored record. There is no caller replacement for the access
 fields (they are engine telemetry) or for `action_outcome_score` (it is derived): drop them from the call.
 
 **Behaviour change: `update_thought()` and `update_edge()` refuse a field name the record does not have.**
@@ -492,15 +693,15 @@ snapshot holds.**
 compares a restored row's `revision` with the value in the snapshot file.
 
 **What changed.** A snapshot's metadata header gains a `restore_epoch` field: a counter kept in the database's
-`_metadata` table, `0` until a restore has written into the database. Every `engrava restore` raises the target's
-epoch to one above both its own value and the snapshot's. A 0.7.x restore ignores the new field, and a 0.7.x
+`_metadata` table, `0` until a restore has written into the database. Every `engrava restore` that commits raises the
+target's epoch to one above both its own value and the snapshot's. A 0.7.x restore ignores the new field, and a 0.7.x
 snapshot, which lacks it, restores as before and advances the epoch like any other. The schema version does not
-change. A restore also writes revisions above the target's: a thought, edge or action the
-target held when the restore began, and a repeated copy of an id within one snapshot, come
-back above the earlier revision. Every restored thought, edge or action comes back at or
+change. A restore also writes revisions above the target's, while those stay below `2^63 - 1`: an incoming thought,
+edge or action whose id the target held when the restore began, and a repeated copy of an id within one
+snapshot, come back above the earlier revision. Every restored thought, edge or action comes back at or
 above the snapshot's revision, and one written at or below the target's revision floor (the
-highest revision any deleted row held, which the deletes of `--clear` raise too) starts
-above the floor.
+highest revision recorded when a `DELETE` removed a row, including the deletes made by `--clear`)
+starts above the floor when its id is not `NULL`, for revisions up to the signed 64-bit maximum.
 
 **What you see.** A restored row's `revision` can be higher than the one in the snapshot file. Nothing else in a
 restore's output changes. A restore takes longer, because keeping revisions moving forward costs two extra
@@ -698,7 +899,7 @@ only `text`, `metadata` and `deduplicate`. It now also takes `thought_type`, `pr
 `source`, keyword-only, and the defaults are `OBSERVATION`, `P2`, `ACTIVE` and `"agent"`. A value the record
 refuses (an unknown type or priority name, an empty `source`) raises `ValidationError` before anything is written.
 `EngravaCoreProtocol` and `ReadOnlyEngrava` declare the same parameters. A deduplication hit still returns the
-stored row with its confirmation count raised; the keywords of the repeated call do not change it. The
+stored row with a confirmation recorded; the keywords of the repeated call do not change it. The
 `engrava remember` command changes the same way: `--type` now defaults to `OBSERVATION` (was `NOTE`) and
 `--priority` to `P2` (was `P3`); its source label stays `engrava-cli-remember`.
 
@@ -767,10 +968,10 @@ no change.
 **Who is affected.** Nobody who does not call it. It is a new method on the store; the read-only view refuses it
 with `ReadOnlyViolationError`, and it is not on `EngravaCoreProtocol`.
 
-**What is new.** `await store.backfill_embeddings(batch_size=64, limit=None)` embeds the thoughts that own no
+**What is new.** `await store.backfill_embeddings(batch_size=64, limit=None)` embeds the eligible thoughts that own no
 vector, oldest first, and returns an `EmbeddingBackfillResult` with the IDs `embedded`, the IDs that `failed` with
-their error type, and the count `remaining`. It closes the gap a failed auto-embed leaves: the thought is committed
-without a vector and semantic search misses it. A second run finds nothing to do. See [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)
+their error type, and the count `remaining`. It closes the gap a failed auto-embed can leave: an eligible thought
+without a vector, which semantic search misses. A second run does not repeat what the first embedded. See [Embeddings](guides/embeddings.md#finding-and-closing-the-gap)
 and [Embedding Operations](api-reference.md#embedding-operations).
 
 **Behaviour change: `OpenAICompatibleProvider.embed_batch` splits a batch that exceeds the API's request limits.**
@@ -852,7 +1053,8 @@ of the wrong width.
 centroid, got its lineage edges, was counted, and its source hash made every later pass skip the cluster. It is now
 undone as a failed `create_thought` is: the reflection thought is deleted (the enclosing transaction is not rolled
 back, so earlier clusters and the caller's own writes stay), no edge is written, the cluster is not counted in
-`reflections_created`, and the next pass tries it again. A delete that itself fails logs a `WARNING`.
+`reflections_created`, and the next pass tries it again. A delete that itself fails logs a `WARNING`. A
+`CorruptRecordError` propagates instead of being undone.
 
 **Behaviour change: a backfill recognises a derived child stored without its provenance edge by its id.**
 
@@ -904,18 +1106,20 @@ refused call raises `SupersessionError` before writing anything. `EngravaCorePro
 See [Supersede a fact](bitemporal.md#supersede-a-fact).
 
 **The schema step.** `user_version` 21 -> 22 changes no table or row. `edge.edge_type` is free text, so a 21 database
-already stores the new type, and the version is what keeps older builds out: a 0.7.x build that opens a 22 database
+already stores the new type, and the version is what keeps 0.7.x builds out (a 0.6.x build does not check it): a 0.7.x build that opens a 22 database
 raises `SchemaVersionError` (`newer_than_head`) instead of failing on the first `SUPERSEDES` edge it reads. The step
 refuses, and leaves the version at 21, a database whose `edge` table carries a `CHECK` constraint on `edge_type`,
 which no release has shipped. The step also creates six triggers, `thought_revision_floor_delete`,
 `thought_revision_floor_insert`, `edge_revision_floor_delete`, `edge_revision_floor_insert`,
 `action_revision_floor_delete` and `action_revision_floor_insert`, and seeds the `revision_floor` value in `_metadata`
-with `-1`. Each delete trigger raises that value to the revision of the row it removes, when that is higher, and each
-insert trigger moves a new row whose revision is at or below it above the floor, so a row created again under the id of
-a deleted one starts above every revision a deleted row held and a [revision token](concurrency.md#the-caller-held-token)
-read before the delete is refused. Until the first delete the triggers change nothing. Deletes made before the step are
-not recorded, which loses nothing a caller holds, since tokens exist only from this release. A database without an `edge`
-or `action` table gets the triggers of the tables it has.
+with `-1` where it is missing (an existing value is kept, and a database without `_metadata` gets neither the value nor a
+trigger). Each delete trigger raises that value to the revision of the row it removes, when that is higher, and each
+insert trigger moves a new row with a non-null id whose revision is at or below it above the floor, so a row created
+again under the id of a deleted one (with a non-null id) starts above the highest revision the delete triggers recorded,
+up to the signed 64-bit maximum, and a [revision token](concurrency.md#the-caller-held-token) read before the delete is refused. While
+the value is `-1`, an insert at revision `0` or above is left as it is. Deletes made before the step are not recorded, which loses nothing
+a caller holds, since tokens exist only from this release. A database without an `edge` or `action` table gets the
+triggers of the tables it has.
 
 **The thought indexes.** The same step adds `idx_thought_cycle_id` on
 `thought(updated_cycle DESC, thought_id DESC, lifecycle_status, expires_at)`, `idx_thought_type_cycle_id` on
@@ -1089,7 +1293,7 @@ one row serving both, through `get_or_create()`, `create_thought(deduplicate=Tru
 candidate's own scope; the absent key and `null` are one default scope.
 
 **What you see.** Identical content in two scopes is two rows. `get_or_create()` from one scope no longer returns
-another scope's row or raises its `confirmation_count`, `create_thought(deduplicate=True)` inserts instead of
+another scope's row or records a confirmation on it, `create_thought(deduplicate=True)` inserts instead of
 confirming it, and `upsert_by_hash()` from one scope no longer overwrites, or re-tags, another scope's row. A row that
 holds an off-grammar scope is never matched. A row whose stored metadata or
 provenance cannot be read back as a thought (hand-written SQL or a restored snapshot can leave one) is skipped too,
@@ -1225,7 +1429,7 @@ summarises: through `delete_thought()`, the TTL `delete` strategy, Memory Hygien
 **What changed.** The REFLECTION used to stay `ACTIVE` while any other member of its cluster was live, so it kept
 ranking for the deleted text. The delete now archives every unprotected `ACTIVE` REFLECTION with a
 `CONSOLIDATED_FROM` edge to the thought, in any scope and whoever created it, in the same atomic step as the
-delete. The REFLECTION's `revision` rises by one, and with the journal on an `UPDATE_THOUGHT` entry is appended. A pinned REFLECTION, or
+delete. The REFLECTION's `revision` rises by one (within the signed 64-bit range), and with the journal on an `UPDATE_THOUGHT` entry is appended. A pinned REFLECTION, or
 one at a priority in `protected_priorities`, is not retired, so it keeps the deleted member's text. A trigger that
 refuses the retirement refuses that thought's delete: `delete_thought()` returns `False`, the TTL `delete`
 strategy keeps the thought and still counts it in `expired_count`, Memory Hygiene's GC does not count it in
@@ -1266,7 +1470,7 @@ no row and could quote the stored text, and a write could change it. It now rais
 id, columns and cause types and never the stored text, and every write that reads the row to change it, other than a repair
 and the exceptions the error-handling page lists, raises it too; that page also says what a call writes before it refuses. `update_thought()` and `update_edge()` with a replacement for every damaged
 column, `delete_thought()` and `delete_edge()` stay usable as the repair. The by-hash duplicate scan skips a damaged
-candidate and logs one WARNING per row and call. MindQL and a search with a `collapse_key` raise it for a value the driver cannot
+candidate and, unless its `metadata_json` is not valid JSON, logs one WARNING per row and call. MindQL and a search with a `collapse_key` raise it for a value the driver cannot
 decode. `engrava snapshot` and `engrava export` raise it at the first damaged record and leave no output file, where
 they used to fail with a driver error that quoted the value or, for a payload stored as a BLOB, write it as base64 (a
 snapshot taken before 0.8.0 that holds such a payload restores it as base64 text, which reads then name as damaged).
@@ -1317,7 +1521,8 @@ supported, and the values make no promise under them; plain SQL writes to `embed
 The same migration adds six triggers on `thought`, `edge` and `action` (`thought_revision_floor_delete`,
 `thought_revision_floor_insert`, `edge_revision_floor_delete`, `edge_revision_floor_insert`,
 `action_revision_floor_delete` and `action_revision_floor_insert`) and seeds a third `_metadata` value, `revision_floor`,
-with `-1`. They keep a row created again under the id of a deleted one above every revision a deleted row held (see
+with `-1` where it is missing. They keep a row with a non-`NULL` id created again under the id of a deleted one above
+the highest revision a delete trigger recorded, up to the signed 64-bit maximum (see
 [the caller-held token](concurrency.md#the-caller-held-token)); the sqlite-vec index does not read them. As with the
 counters, user-defined triggers on engrava's internal tables and direct writes to `_metadata` or to `revision` are not
 supported, and the floor makes no promise under them; a plain SQL `DELETE` of a row is covered, a raw `REPLACE` is not.
@@ -1576,8 +1781,7 @@ that catches the exception an Ollama call raises.
 **What changed.**
 
 - `OllamaProvider`, `OpenAICompatibleProvider` and `HuggingFaceProvider` have an idempotent `await provider.aclose()`
-  that releases the client the provider built (the Hugging Face hub shares one HTTP session per process, so
-  `HuggingFaceProvider` has no connection of its own to close). The provider can be used again afterwards: it
+  that releases the client the provider built (`HuggingFaceProvider` has no connection of its own to close). The provider can be used again afterwards: it
   builds a new client when it next needs one. A store closes the provider it resolved from configuration when it closes, when an open fails after the
   provider was resolved, and in `engrava restore --re-embed`; the wait is bounded by `close_timeout_seconds` and
   shielded from your cancellation, so a `close()` of a store that owns a provider can take up to four times
@@ -1590,11 +1794,10 @@ that catches the exception an Ollama call raises.
   propagate: code that caught `httpx.TimeoutException` or `httpx.ConnectError` around an Ollama call should catch
   `RuntimeError` and read `__cause__`, and `backfill_embeddings()` records `RuntimeError` for such a failure.
 - The three remote providers take a keyword-only `timeout`: `60.0` seconds for `OpenAICompatibleProvider` and `120.0`
-  for `OllamaProvider`, the values they used, and `120.0` for `HuggingFaceProvider`, which had none, so a request that
-  stalled in one phase without a bound now raises `huggingface_hub`'s `InferenceTimeoutError` once that phase has run
-  for the default. It is a phase timeout (connect, read, write and pool each), not a deadline for a whole call;
-  `timeout=None` keeps the unbounded wait. For a model named by id, `huggingface_hub` looks the model up through its own session, which this does not
-  bound; pass an endpoint URL as `model_name` to skip it.
+  for `OllamaProvider`, the values they used, and `120.0` for `HuggingFaceProvider`, which had none. `timeout` is passed to `InferenceClient`. If the inference
+  request times out, `HuggingFaceProvider` propagates the exception raised by `huggingface_hub`. `timeout=None` keeps
+  the unbounded wait. For a model named by id, `huggingface_hub` may look the model up first; `timeout` is not passed
+  to that lookup. Pass an endpoint URL as `model_name` to skip it.
 - `HuggingFaceProvider.embed_batch` makes its requests one await at a time, so cancelling the awaiting task stops the
   batch after the request in flight, where it used to send every remaining request.
 
@@ -1785,7 +1988,8 @@ A patch release: no schema change (`user_version` unchanged), safe to roll acros
 rolls back the outermost transaction. If that rollback failed too, 0.7.1 released the write lock with the
 transaction state unknown, and a write already waiting on the lock, or any later write, could commit the abandoned
 writes together with its own. 0.7.2 quarantines the store before it releases the lock: the waiting write, and every
-later operation that reaches the database through that store, raises `ConnectionQuarantinedError`; a call that
+later operation that reaches the database through that store, raises `ConnectionQuarantinedError` (`close()` catches it
+from its flush); a call that
 returns without touching the database, such as `search_fts()` with an empty query, returns as before. The body's
 exception still reaches the caller, with the rollback error as its `__cause__`. If the rollback was cancelled, the
 cancellation propagates instead. A rollback that succeeds behaves as before.
@@ -1903,7 +2107,7 @@ it deletes or archives, where it previously journaled nothing regardless of
 that setting: see [Audit Trail](audit-trail.md#what-gets-recorded). The
 orphan-REFLECTION sweep that runs during dreaming consolidation and before
 Memory Hygiene's own GC stage now also respects pinning and protected
-priorities, and retires a REFLECTION whose entire source cluster was
+priorities, and retires a dreaming-sourced REFLECTION whose entire source cluster was
 hard-deleted (previously it stayed `ACTIVE` indefinitely in that case): see
 [Dreaming: Orphan sweep](dreaming.md#orphan-sweep). No public method
 signature changed.
@@ -2516,8 +2720,8 @@ alone.
 **What to do.** Nothing beyond the `WriteContentionError` handler described
 above; it applies to a no-op match as to any other `upsert_by_hash()` call.
 
-**A dedup hit's journal entry can no longer be lost while its confirmation
-bump survives: no concurrency required.** No schema change.
+**A journal insert rejected with `RAISE(ABORT)` undoes the dedup confirmation
+bump.** No schema change.
 
 **Who is affected.** Anyone journaling writes (`journal_enabled=True`) who
 relies on the journal for a complete audit trail, and who deduplicates via
@@ -2535,41 +2739,21 @@ directly: a dedup hit followed immediately by closing the connection left
 and its `UPDATE_THOUGHT` entry.
 
 **Who is not affected.** Anyone not journaling (`journal_enabled=False`,
-the default): there is no journal entry to lose either way. A dedup hit
-followed by any other guarded write on the same store before the connection
-closes was also fine on 0.6.x: that later write's own commit flushed the
-still-pending journal insert along with it.
+the default): there is no journal entry to lose either way. A later commit on the same
+connection made the pending journal entry durable. Closing the connection first lost it.
 
-**What changed.** `_increment_confirmation()` now performs the `UPDATE`, the
-read-back, and the journal append, then commits once at the end: the same
-single-commit-per-write-path rule this release applies elsewhere (see
-`update_thought`, `upsert_by_hash`, and the other guarded write paths). The
-row and its audit entry are durable together whenever `_increment_confirmation()`
-itself decides when to commit. **It does not decide that inside a caller-owned
-`suspend_auto_commit()` window, and the pair can still come apart there.** If
-the journal append raises (a trigger rejecting the insert is the concrete
-case) and the caller's own code catches that failure before the window's
-body returns, the bump is never rolled back: `_increment_confirmation()`'s own
-`_maybe_commit()` is a no-op inside the window, but the window's own clean
-exit commits the transaction anyway, bump included, with no journal entry for
-it. Executed directly, on both 0.6.x-shaped code and 0.7.0: a
-dedup hit inside `suspend_auto_commit()`, with a trigger rejecting the
-journal insert and the surrounding code catching that error before the block
-exits, left `confirmation_count` bumped and committed with no `UPDATE_THOUGHT`
-entry for it, on both versions. That change closes the single-connection,
-no-`suspend_auto_commit` gap described above; it does not make the pair
-atomic against a failure the caller catches inside its own deferred-commit
-window.
+**What changed.** `_increment_confirmation()` now performs the `UPDATE`, read-back, and
+journal append inside one savepoint before calling `_maybe_commit()`. If the journal insert
+fails with `RAISE(ABORT)`, the savepoint undoes the confirmation bump. The caller can catch
+that error inside `suspend_auto_commit()` and commit the window's other writes on
+normal exit.
 
 **What to do.** If you journal and deduplicate, nothing to change: this is
 a fix, not a new obligation. If you have tooling that reconciled a
 0.6.x journal against `confirmation_count` values and treated a missing
 `UPDATE_THOUGHT` entry after a dedup hit as evidence of corruption or
 tampering, it was more likely this gap; that reconciliation logic no longer
-needs to special-case it going forward. If you deduplicate inside your own
-`suspend_auto_commit()` window, do not catch a failure from that call inside
-the window if the bump and its journal entry must stay paired: let it
-propagate so the window's own rollback undoes the bump too.
+needs to special-case it going forward.
 
 **`suspend_auto_commit()` now rolls back on cancellation, and a nested
 window commits and rolls back only at the outermost exit.** No schema
@@ -3215,10 +3399,9 @@ that record's own constraints: a non-empty `owner_type`, a non-empty
 `owner_id`, an ISO-8601 `created_at`, and a `dimension` greater than zero.
 Every one of those constraints already existed in the domain model before
 this change: `store_embedding()` was never able to write a row violating
-them. The only way a snapshot can carry a row that fails one of them is if it
-already came from a database holding one, and the only way a database can
-hold one is if some earlier restore inserted it without validation, which
-is exactly the gap this release closes. Checked directly against every
+them. A database can hold a row that fails one of them when SQL or an earlier
+restore inserted it without validation, which is the gap this release closes for
+restore, and a snapshot can carry one from such a database or one edited by hand. Checked directly against every
 tagged release `v0.2.0` through `v0.6.0`: none of them validates an
 `embedding` row's content on restore, only its column types, so any of them
 could have written such a row from a sufficiently adversarial or corrupted
@@ -3346,8 +3529,8 @@ is needed, since the default already gives every pre-existing row `revision =
 version guard, but it compared `updated_cycle`: a cognitive-recency signal
 nothing in the store ever advanced on its own, so an ordinary concurrent edit
 passed it silently. That guard now compares and increments `revision`
-instead, and the engine bumps it on every guarded write automatically, with
-no caller action required to arm it. `update_edge` and `update_action` gain
+instead, and the engine bumps it on every guarded write automatically (within
+the signed 64-bit range), with no caller action required to arm it. `update_edge` and `update_action` gain
 the same guard for the first time: before this release, neither could ever
 raise `StaleDataError` under any circumstance.
 

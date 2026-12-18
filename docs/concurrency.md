@@ -185,8 +185,8 @@ direct `append()` call as unmediated use of the connection.
   has fully committed, so the second call's guard is captured against the
   post-first-call row and never finds it stale.** Every update also carries a
   `revision` guard ([below](#optimistic-concurrency-and-staledataerror)),
-  and the engine bumps `revision` on *every* guarded write, automatically: not
-  only when a caller stamps something. What that guard actually catches is
+  and the engine bumps `revision` on *every* guarded write, automatically (while
+  it stays within the signed 64-bit range): not only when a caller stamps something. What that guard actually catches is
   exactly the interleavings the write lock does **not** serialise: a same-task
   nested write reached through a caller-owned hook (the lock is
   task-reentrant, so it does not block this), and a second *store* on the same
@@ -195,9 +195,9 @@ direct `append()` call as unmediated use of the connection.
   in full, even when the two edits share no column (see [Multiple stores,
   one database file](#multiple-stores-one-database-file)).
 - **A deduplication sighting counts.** `create_thought(deduplicate=True)`,
-  `get_or_create()` and `confirm_thought()` bump `confirmation_count`
+  `get_or_create()` and `confirm_thought()` write `confirmation_count`
   **relative to what is stored** (`confirmation_count + 1`, evaluated by
-  SQLite), so a bump made by another writer since the row was read is added to,
+  SQLite), so a confirmation by another writer since the row was read is added to,
   never overwritten. None of these paths refreshes `updated_at` or bumps `revision`.
 - **Deduplication is serialised against itself, and against every other
   guarded write too.** `create_thought(deduplicate=True)`, `get_or_create()`
@@ -238,9 +238,9 @@ direct `append()` call as unmediated use of the connection.
 - **`StaleDataError` does not detect "someone else wrote it," in general.** See
   [Optimistic concurrency](#optimistic-concurrency-and-staledataerror) below for
   what the `revision` guard actually rejects: it is a per-row write counter (a
-  row deleted and created again under the same id starts above every revision a
-  deleted row held, so an old token is refused), not a semantic-conflict
-  detector, and it says nothing about two sessions
+  row deleted and created again under the same id (not `NULL`) starts above the highest
+  revision the delete triggers recorded, up to the signed 64-bit maximum, so an old token is refused),
+  not a semantic-conflict detector, and it says nothing about two sessions
   writing contradictory content to two *different* rows. For a thought, an edge
   or an action, the opt-in [caller-held token](#the-caller-held-token) extends
   the check across two calls.
@@ -450,7 +450,8 @@ from the exception alone. Lower it only for a deployment that never drives
 `edge`, `action`) has a `revision` column, and every one of these guarded
 writes both checks and increments it in the same atomic `UPDATE`: `revision
 = revision + 1 WHERE id = ? AND revision = ?`. **No caller action arms this:**
-`revision` moves on *every* guarded write to a row, automatically.
+`revision` moves on *every* guarded write to a row, automatically, while it stays
+within the signed 64-bit range.
 
 **Without a token, `StaleDataError` means the guarded `UPDATE` matched no
 row.** Two different situations produce that, and the error does not tell them
@@ -640,20 +641,20 @@ A refused delete ends a transaction the call opened and leaves a
 `delete` strategy and memory-hygiene collection delete without a token.
 
 **What invalidates a token.** Any guarded write to the thought bumps its
-`revision` and makes the held token stale, and so do the archive paths:
+`revision` (within the signed 64-bit range) and makes the held token stale, and so do the archive paths:
 hygiene archival, TTL archival (`cleanup_expired`) and
 `retire_orphan_reflections`. Engine bookkeeping does not: a confirmation
 (`confirm_thought`, or a deduplication hit), `record_access`,
 `flush_access_buffer`, an action's outcome score landing on its thought, and
 the rebind of a reflection's centroid when `update_thought()` re-embeds one of
-its members all leave a held token valid. `engrava restore` into the same
-database makes every held token stale, because it raises the restore epoch,
-including for a row the snapshot restores at the very revision the token names.
+its members all leave a held token valid. A committed `engrava restore` into the same
+database makes every held token stale, because it raises the restore epoch, including
+for a row the restore does not rewrite, such as a surviving row that a merge omits.
 The guarded `UPDATE` also requires the stored restore epoch to be what the check
 saw, in the same statement, so a restore that commits between the check and the
 write cannot slip through.
 
-For an edge or an action, any guarded write bumps its `revision` and makes the
+For an edge or an action, any guarded write bumps its `revision` (within the same range) and makes the
 held token stale: an `update_edge` that changes a column, an `invalidate_edge`
 that changes `valid_until`, and an `update_action` that changes the status or the
 verification status. A call that changes nothing does not, as above. Deleting an
@@ -662,8 +663,8 @@ and the actions linked to it, leaves the token naming nothing: the next write
 raises the not-found error for an absent row (`EdgeNotFoundError`,
 a `ValueError`, for an edge, `ActionNotFoundError` for an action), or `StaleDataError` if the delete
 lands after the write's own read of the row. A conditional delete given that
-token raises `StaleDataError` instead, as above. `engrava restore` into the same database
-makes these tokens stale through the epoch exactly as it does for a thought, and
+token raises `StaleDataError` instead, as above. A committed `engrava restore` into the same
+database makes these tokens stale through the epoch exactly as it does for a thought, and
 the guarded `UPDATE` of `update_edge` and `update_action` holds the epoch in the
 same statement too.
 
@@ -671,19 +672,19 @@ same statement too.
 one row, and a row created again under the id of a deleted one is another row. The
 database keeps one revision floor in `_metadata`, the `revision_floor` value: every
 delete of a thought, an edge or an action raises it to the revision the deleted row
-held, when that is higher, and a row created at or below it starts above it. So a
-new row starts above every revision a deleted row held, and a token read before the
-delete is refused with `StaleDataError`, however many writes follow the create. It
-holds for a thought, an edge and an action, and for each way a row can be deleted:
-`delete_thought` and `delete_edge`, the edges and actions that go with a thought,
-`engrava gc` and a plain SQL `DELETE`. The revision a new row starts at is not part of
-the contract: the token stays opaque, and after the first delete in a database a new
-row starts above every revision a deleted row held.
+held, when that is higher, and a row created with a non-null id at or below it starts
+above it. So a new row with a non-null id starts above the highest revision the delete
+triggers recorded, and a token read before the delete is refused with `StaleDataError`,
+however many writes follow the create. It holds for a thought, an edge and an action,
+for revisions up to `9223372036854775807` (the signed 64-bit maximum), and for each of
+these deletes: `delete_thought` and `delete_edge`, the edges and actions that go with a
+thought, `engrava gc` and a plain SQL `DELETE`. The revision a new row starts at is
+not part of the contract: the token stays opaque.
 
-**What that protects, and what it does not.** A token read inside a batch window
-(`suspend_auto_commit()`) or another transaction is valid only if that transaction
-commits. If it rolls back, the row the token names never existed, and a row created
-afterwards can take the same revision. The protection covers deletes made through
+**What that protects, and what it does not.** A token that names a row version
+written inside a batch window (`suspend_auto_commit()`) or another transaction is valid
+only if that transaction commits. If it rolls back, that version never existed, and a
+write made afterwards can reach the same revision. The protection covers deletes made through
 engrava or a plain SQL `DELETE`. It does not cover a raw edit of `revision` or of
 `_metadata`, or a raw `REPLACE`: `revision` and `_metadata` belong to the engine, and
 such edits are not supported. A restore is covered by the epoch, as above.
@@ -816,7 +817,7 @@ exactly [Multiple stores, one
 database file](#multiple-stores-one-database-file)'s subject.
 **`bulk_store(deduplicate=True)` does not share this property, by design.**
 Its insert loop, and (when auto-embed is on)
-the one batch embedding call it makes afterwards, run inside a single
+the batch embedding call it makes afterwards, if any record qualifies, run inside a single
 `suspend_auto_commit` transaction (see
 [Many async tasks, one store](#many-async-tasks-one-store)), so the write lock
 taken for the first row's probe is held until the whole batch commits at the
@@ -895,7 +896,7 @@ single store object and stops at its boundary:
    persists past that it raises:
 
    ```
-   RuntimeError: Failed to append journal entry after 5 retries due to sequence contention
+   RuntimeError: Failed to append journal entry after 5 attempts due to sequence contention
    ```
 
    That error is the loud symptom of this topology. The first of the three
@@ -1048,7 +1049,7 @@ For MCP, run one server per role, each with its own database path (see
 | Many readers (WAL) | yes | Readers never block the writer. |
 | One writer at a time | yes | SQLite serialises writes. |
 | Two tasks editing **different** fields of one row | yes | An update writes only the columns it owns, and the write lock serialises the two calls end to end, so the second one's `revision` guard always matches. |
-| A competing guarded write landing between one call's own read and write | yes (rejected) | `revision` bumps on every guarded write automatically; a write that lands in that window (a same-task nested call, or a second store on the file) makes the guard match no row, and the call raises `StaleDataError` rather than landing partially or silently. |
+| A competing guarded write landing between one call's own read and write | yes (rejected) | `revision` bumps on every guarded write automatically (within the signed 64-bit range); a write that lands in that window (a same-task nested call, or a second store on the file) makes the guard match no row, and the call raises `StaleDataError` rather than landing partially or silently. |
 | Two tasks editing the **same** field of one row | yes | Last write wins (that is the correct outcome for two genuine edits), but each call's own read and write cannot be corrupted by the other landing mid-operation. |
 | Two tasks moving one row through its state machine | yes | Each transition is validated against the row the *previous, now-completed* call actually left: a forbidden composite move is rejected instead of silently landing. |
 | Two auto-embed provider calls for the same thought complete out of order | yes (rejected) | Each completion re-checks the thought's current `essence`/`content` against what it embedded before installing the vector; a completion for now-superseded content is dropped instead of overwriting a newer vector. |

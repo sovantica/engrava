@@ -9,11 +9,16 @@ the inner's failure, the error the caller was handling, the context the inner's 
 had, or some other object. The inner's result is named the same way: a value that equals its
 copies, so that only its identity tells the original from a copy.
 
-On 3.11 to 3.13 the record is compared with the one the stdlib ``shield`` gives for the same
-scenario. On every version it is also compared with the values written out in :func:`_expected`,
-which are what the stdlib ``shield`` gives on 3.11 to 3.13 (3.14's differs only by a log record,
-and by leaving an exception unmarked in one race). Every scenario also checks that nothing was
-logged by ``asyncio``.
+On 3.11 to 3.13 and from 3.14.9 the record is compared with the one the stdlib ``shield``
+gives for the same scenario; 3.14.0 to 3.14.8 are left out, as their ``shield`` logs. From 3.14
+the stdlib leaves the inner's exception unmarked when the waiter's cancellation comes in the same
+turn as the failure, and the helper does not: those eight scenarios are listed by name, and the
+record differs in that one field. On every version the record is also compared with the values
+written out in :func:`_expected`, which are what the stdlib ``shield`` gives on 3.11 to 3.13
+(3.14.0 to 3.14.8 differ in the stdlib logging an inner's later failure, after the waiter was
+cancelled, and also marking it retrieved, where the helper logs nothing and leaves it unretrieved
+for its owner; all of 3.14 also differs by leaving an exception unmarked in that race). Every
+scenario also checks that nothing was logged by ``asyncio``.
 """
 
 from __future__ import annotations
@@ -49,6 +54,23 @@ _SCENARIOS = [
     if outcome != "already-done" or timing in {"none", "cancelled-after-wakeup"}
 ]
 _KINDS = ["future", "task"]
+#: The scenarios in which the stdlib ``shield`` of Python 3.14 leaves the inner's exception
+#: unmarked, and the helper marks it: the failure and the waiter's cancellation in one turn.
+#: Each is ``(outcome, timing, kind, in_handler)``. A ninth difference is not among them, and
+#: fails the comparison.
+_UNMARKED_BY_THE_STDLIB = {
+    ("exception", "cancelled-in-the-same-turn", "future", False),
+    ("exception", "cancelled-in-the-same-turn", "future", True),
+    ("exception", "cancelled-in-the-same-turn", "task", False),
+    ("exception", "cancelled-in-the-same-turn", "task", True),
+    ("private-base", "cancelled-in-the-same-turn", "future", False),
+    ("private-base", "cancelled-in-the-same-turn", "future", True),
+    ("private-base", "cancelled-in-the-same-turn", "task", False),
+    ("private-base", "cancelled-in-the-same-turn", "task", True),
+}
+#: From 3.14 the awaited-by set exists; a missing export fails the tests that expect it.
+_FROM_3_14 = sys.version_info >= (3, 14)
+_PYTHON = sys.version_info[:3]
 
 
 class _PrivateStop(BaseException):
@@ -111,6 +133,11 @@ def _inner_with(
         raise stop
 
     return asyncio.ensure_future(body()), gate.set
+
+
+def _awaited_by(future: asyncio.Future[Any]) -> set[Any]:
+    """The futures and tasks listed as awaiting *future*, as a set (empty before 3.14)."""
+    return set(getattr(future, "_asyncio_awaited_by", None) or ())
 
 
 async def _turns(count: int) -> None:
@@ -343,8 +370,8 @@ class TestTheHelperGivesTheWaiterWhatTheShieldGives:
         assert _asyncio_records(caplog) == []
 
     @pytest.mark.skipif(
-        sys.version_info >= (3, 14),
-        reason="3.14's shield logs, and leaves one exception unmarked, on purpose",
+        (3, 14, 0) <= _PYTHON < (3, 14, 9),
+        reason="the shield of 3.14.0 to 3.14.8 logs a later failure, on purpose",
     )
     @pytest.mark.parametrize("in_handler", [False, True], ids=["plain", "in-handler"])
     @pytest.mark.parametrize("kind", _KINDS)
@@ -360,7 +387,16 @@ class TestTheHelperGivesTheWaiterWhatTheShieldGives:
         ours = await _record(_quiet_shield, kind, outcome, timing, in_handler=in_handler)
         stdlib = await _record(asyncio.shield, kind, outcome, timing, in_handler=in_handler)
 
-        assert ours == stdlib
+        if _PYTHON >= (3, 14) and (outcome, timing, kind, in_handler) in _UNMARKED_BY_THE_STDLIB:
+            # The stdlib's copying callback sees a cancelled waiter and returns without reading
+            # the failure; the helper marks it retrieved, as 3.11 to 3.13 do.
+            assert ours["unretrieved"] is False
+            assert stdlib["unretrieved"] is True
+            assert {k: v for k, v in ours.items() if k != "unretrieved"} == {
+                k: v for k, v in stdlib.items() if k != "unretrieved"
+            }
+        else:
+            assert ours == stdlib
         assert _asyncio_records(caplog) == []
 
 
@@ -382,42 +418,113 @@ class TestTheShieldsParts:
         await asyncio.sleep(0)  # the outer's done callbacks run on the next turn
         after = len(inner._callbacks or [])  # type: ignore[attr-defined]
 
-        # From 3.14 the waiting task is also registered, with a callback that discards it.
-        registered = 1 if hasattr(asyncio, "future_add_to_awaited_by") else 0
-        assert during == before + 1 + registered
-        assert after == before + registered
+        assert during == before + 1
+        assert after == before
 
-    async def test_the_inners_exception_is_marked_retrieved_when_the_outer_was_cancelled_first(
-        self,
+    @pytest.mark.parametrize("order", ["inner-first", "outer-first"])
+    async def test_the_inners_exception_is_marked_retrieved_when_the_outer_is_cancelled_in_one_turn(
+        self, order: str
     ) -> None:
-        """The inner finishes, then the outer is cancelled before the copying callback runs.
+        """The inner fails and the outer is cancelled in one turn, in either order.
 
-        The callback sees a cancelled outer and only marks the inner's exception retrieved, so
-        asyncio never reports it as unretrieved when the inner is collected.
+        With the outer cancelled first, its callback finds the inner already done and leaves its
+        callback alone; the copying callback sees a cancelled outer. With the inner failing
+        first, the copying callback is still queued when the outer's cancellation lands. Either
+        way the callback only marks the inner's exception retrieved, so asyncio never reports
+        it as unretrieved when the inner is collected, and on 3.14 the entry in the inner's
+        awaited-by set is gone once the callbacks have run.
         """
         inner: asyncio.Future[int] = asyncio.get_running_loop().create_future()
         outer = _quiet_shield(inner)
+        if _FROM_3_14:
+            (listed,) = _awaited_by(inner)
+            assert listed is outer
 
-        inner.set_exception(OSError("inner failed"))
-        outer.cancel()  # before the callback that copies the outcome has run
-        for _ in range(3):
-            await asyncio.sleep(0)
+        if order == "inner-first":
+            inner.set_exception(OSError("inner failed"))
+            outer.cancel()  # before the callback that copies the outcome has run
+        else:
+            outer.cancel()
+            inner.set_exception(OSError("inner failed"))
+        await _turns(3)
 
         assert not inner._log_traceback  # type: ignore[attr-defined]
+        assert _awaited_by(inner) == set()
 
-    @pytest.mark.skipif(
-        not hasattr(asyncio, "future_add_to_awaited_by"),
-        reason="the awaited-by set exists from Python 3.14",
-    )
+    @pytest.mark.skipif(not _FROM_3_14, reason="the awaited-by set exists from Python 3.14")
+    async def test_the_outer_is_listed_as_awaiting_the_inner_and_the_task_as_awaiting_the_outer(
+        self,
+    ) -> None:
+        """The call graph reads inner <- outer <- the waiting task, while the wait lasts."""
+        inner: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        made: list[asyncio.Future[int]] = []
+
+        async def waiter() -> int:
+            outer = _quiet_shield(inner)
+            made.append(outer)
+            return await outer
+
+        task = asyncio.ensure_future(waiter())
+        await _turns(3)
+        (outer,) = made
+
+        graph = asyncio.capture_call_graph(inner)
+
+        assert graph is not None
+        assert graph.future is inner
+        (through_outer,) = graph.awaited_by
+        assert through_outer.future is outer
+        (through_task,) = through_outer.awaited_by
+        assert through_task.future is task
+        inner.set_result(1)
+        assert await task == 1
+
+    @pytest.mark.skipif(not _FROM_3_14, reason="the awaited-by set exists from Python 3.14")
+    async def test_a_shield_made_outside_a_task_lists_the_outer_and_the_task_that_awaits_it(
+        self,
+    ) -> None:
+        """From a plain loop callback there is no current task, and the outer is still listed."""
+        loop = asyncio.get_running_loop()
+        inner: asyncio.Future[int] = loop.create_future()
+        made: asyncio.Future[tuple[asyncio.Future[int], set[object]]] = loop.create_future()
+
+        def start() -> None:
+            try:
+                outer = _quiet_shield(inner)
+            except BaseException as error:  # noqa: BLE001 -- handed to the test, not lost
+                made.set_exception(error)
+                return
+            made.set_result((outer, _awaited_by(inner)))
+
+        loop.call_soon(start)
+        outer, listed_at_once = await made
+
+        assert asyncio.current_task() is not None
+        assert len(listed_at_once) == 1
+        assert next(iter(listed_at_once)) is outer
+
+        async def waiter() -> int:
+            return await outer
+
+        task = asyncio.ensure_future(waiter())
+        await _turns(3)
+        graph = asyncio.capture_call_graph(inner)
+
+        assert graph is not None
+        assert graph.future is inner
+        (through_outer,) = graph.awaited_by
+        assert through_outer.future is outer
+        (through_task,) = through_outer.awaited_by
+        assert through_task.future is task
+        inner.set_result(1)
+        assert await task == 1
+
+    @pytest.mark.skipif(not _FROM_3_14, reason="the awaited-by set exists from Python 3.14")
     @pytest.mark.parametrize("shield", ["helper", "stdlib"])
-    async def test_the_waiter_stays_listed_as_awaiting_the_inner_until_the_inner_ends(
+    async def test_the_awaited_by_entry_never_outlives_the_wait_when_the_inner_ends_first(
         self, shield: str
     ) -> None:
-        """Listed while it waits, still listed after it was cancelled and left, gone at the end.
-
-        ``asyncio.shield`` did the same up to Python 3.14.7. From 3.14.8 it drops the waiter as
-        soon as the waiter leaves, so the stdlib case expects that there.
-        """
+        """The inner ends, the outer gets its result, and nothing is listed any more."""
         which = _quiet_shield if shield == "helper" else asyncio.shield
         inner: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
@@ -426,23 +533,66 @@ class TestTheShieldsParts:
 
         task = asyncio.ensure_future(waiter())
         await _turns(3)
-        listed_while_waiting = set(inner._asyncio_awaited_by or ())  # type: ignore[attr-defined]
+        assert _awaited_by(inner) != set()
 
-        task.cancel()
-        await asyncio.wait({task})
+        inner.set_result(1)
+
+        assert await task == 1
+        assert _awaited_by(inner) == set()
+
+    @pytest.mark.skipif(not _FROM_3_14, reason="the awaited-by set exists from Python 3.14")
+    @pytest.mark.parametrize("shield", ["helper", "stdlib"])
+    async def test_the_awaited_by_entry_goes_when_the_outer_ends_first_as_each_version_does_it(
+        self, shield: str
+    ) -> None:
+        """What the inner's awaited-by set holds while the wait lasts, and when it lets go.
+
+        The helper lists the outer future and drops it once the outer's done callback has run,
+        on every 3.14. ``asyncio.shield`` is a version table: 3.14.0 to 3.14.7 list the task that
+        called it and keep it until the inner ends; 3.14.8 to 3.14.10 list the task and drop it
+        once the outer's done callback has run; 3.14.11 and later list the outer and drop it the
+        same way. An edge is still visible right after ``outer.cancel()`` returns, and gone a turn
+        later. A future CPython change shows up here as a failure that names the version.
+        """
+        which = _quiet_shield if shield == "helper" else asyncio.shield
+        inner: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        made: list[asyncio.Future[int]] = []
+
+        async def waiter() -> int:
+            outer = which(inner)
+            made.append(outer)
+            return await outer
+
+        task = asyncio.ensure_future(waiter())
         await _turns(3)
-        listed_after_the_waiter_left = set(inner._asyncio_awaited_by or ())  # type: ignore[attr-defined]
+        (outer,) = made
+        while_waiting = _awaited_by(inner)
+
+        outer.cancel()
+        right_after_cancel = _awaited_by(inner)
+        await asyncio.sleep(0)
+        one_turn_after_cancel = _awaited_by(inner)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _turns(3)
+        after_the_waiter_left = _awaited_by(inner)
+        assert not inner.done()
 
         inner.set_result(1)
         await _turns(3)
-        listed_after_the_inner_ended = set(inner._asyncio_awaited_by or ())  # type: ignore[attr-defined]
+        after_the_inner_ended = _awaited_by(inner)
 
-        assert listed_while_waiting == {task}
-        if shield == "stdlib" and sys.version_info >= (3, 14, 8):
-            assert listed_after_the_waiter_left == set()
-        else:
-            assert listed_after_the_waiter_left == {task}
-        assert listed_after_the_inner_ended == set()
+        names_the_outer = shield == "helper" or _PYTHON >= (3, 14, 11)
+        entry: object = outer if names_the_outer else task
+        keeps_the_task_after_leaving = shield == "stdlib" and _PYTHON < (3, 14, 8)
+        label = f"{shield} on {sys.version.split()[0]}"
+        assert while_waiting == {entry}, label
+        assert right_after_cancel == {entry}, label
+        # The outer's done callback has run after one turn: only the stdlib up to 3.14.7 still
+        # lists its entry, the helper and later versions have dropped it.
+        assert one_turn_after_cancel == ({entry} if keeps_the_task_after_leaving else set()), label
+        assert after_the_waiter_left == ({entry} if keeps_the_task_after_leaving else set()), label
+        assert after_the_inner_ended == set(), label
 
 
 class _FutureLikeWithoutGetLoop(asyncio.Future):  # type: ignore[type-arg]
@@ -565,17 +715,38 @@ class _UnhashableLoop(asyncio.SelectorEventLoop):
 
 
 class TestTheCurrentTaskIsLookedUpOnlyWhereItIsRegistered:
-    @pytest.mark.skipif(
-        hasattr(asyncio, "future_add_to_awaited_by"),
-        reason="from Python 3.14 the waiting task is registered, and the lookup is made",
+    @pytest.mark.parametrize(
+        "shield",
+        [
+            "helper",
+            pytest.param(
+                "stdlib",
+                marks=pytest.mark.skipif(
+                    _FROM_3_14 and _PYTHON < (3, 14, 11),
+                    reason=(
+                        "3.14.0 to 3.14.10 look the current task up for the awaited-by set;"
+                        " 3.14.11's shield registers the outer future instead"
+                    ),
+                ),
+            ),
+        ],
     )
-    @pytest.mark.parametrize("shield", ["helper", "stdlib"])
-    def test_a_loop_that_cannot_be_hashed_is_not_hashed(self, shield: str) -> None:
-        """Before 3.14, ``current_task(loop)`` hashes the loop, which ``shield`` never does.
+    def test_a_loop_that_cannot_be_hashed_is_not_hashed(
+        self, shield: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The shield never looks the current task up, and never hashes the loop.
 
-        The loop is driven by callbacks only, with no task, so nothing else hashes it, and the
-        shield is called from a callback with a native future on the loop.
+        Before 3.14.11 a lookup is ``current_task(loop)``, which on 3.11 and 3.12 hashes the
+        loop; on 3.14 it returns ``None`` here, so the lookup itself is made to raise. The loop
+        is driven by callbacks only, with no task, so nothing else hashes it, and the shield is
+        called from a callback with a native future on the loop.
         """
+
+        def no_lookup(loop: object = None) -> None:
+            message = "the current task must not be looked up"
+            raise AssertionError(message)
+
+        monkeypatch.setattr(asyncio, "current_task", no_lookup)
         which = _quiet_shield if shield == "helper" else asyncio.shield
         loop = _UnhashableLoop()
         try:

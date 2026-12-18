@@ -427,9 +427,9 @@ feed dreaming as separate signals:
 - **`confidence`**: a `0.0-1.0` belief-strength **you assign**, at creation
   or a later update (nullable; treated as `0.5` when unset). "How sure am I of
   this?"
-- **`confirmation_count`**: a counter that grows on a deduplication hash hit
-  via `deduplicate=True` on `create_thought` (identical content bumps the
-  count), or via `confirm_thought()`. Engrava counts the hits; it does not
+- **`confirmation_count`**: a counter of deduplication hash hits
+  via `deduplicate=True` on `create_thought` (identical content records a
+  confirmation), or of `confirm_thought()` calls. Engrava counts the hits; it does not
   establish that they are independent re-encounters. "How many times has a
   matching write recurred?"
 

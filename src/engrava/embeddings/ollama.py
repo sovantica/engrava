@@ -209,7 +209,8 @@ class OllamaProvider:
         """Encode a search query, applying the query-role prefix.
 
         With an empty ``query_prefix`` (the default) this delegates to the
-        plain :meth:`embed` path — byte-identical output, no concatenation.
+        plain :meth:`embed` path, so the text is passed on unchanged, with no
+        concatenation.
 
         Args:
             text: The query text to embed.
@@ -226,7 +227,8 @@ class OllamaProvider:
         """Encode a stored document, applying the document-role prefix.
 
         With an empty ``document_prefix`` (the default) this delegates to the
-        plain :meth:`embed` path — byte-identical output, no concatenation.
+        plain :meth:`embed` path, so the text is passed on unchanged, with no
+        concatenation.
 
         Args:
             text: The document text to embed.

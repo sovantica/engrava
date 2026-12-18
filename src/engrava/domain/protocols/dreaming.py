@@ -103,7 +103,7 @@ class DreamingStoreProtocol(Protocol):
         ...
 
     async def retire_orphan_reflections(self) -> int:
-        """Retire reflections whose source set is no longer active."""
+        """Retire orphan reflections (the orphan sweep; the Dreaming docs give its two branches)."""
         ...
 
     async def scope_partitions(

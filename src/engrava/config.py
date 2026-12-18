@@ -1076,7 +1076,8 @@ class EmbeddingConfig:
             ``"openai-compatible"``, ``"ollama"``, ``"huggingface"``),
             or ``None`` for no built-in provider.
         model: Model name passed to the provider constructor.
-        auto_embed: Automatically embed on ``create_thought``/``update_thought``.
+        auto_embed: Automatically embed on ``create_thought``, and on
+            ``update_thought`` when ``essence`` or ``content`` changes.
             Governs writes only: with a provider configured and ``auto_embed``
             off, a non-blank search query is still sent to the provider whenever
             the vector weight is above 0 and no query vector is supplied.
@@ -1106,7 +1107,8 @@ class EmbeddingConfig:
             before, it still has none, and remains unfindable by vector
             search. Only takes effect when ``auto_embed`` is enabled.
         device: Compute device for local providers (``"cpu"``, ``"cuda"``).
-        batch_size: Batch encoding size for local providers.
+        batch_size: Batch encoding size for the ``sentence-transformer`` provider; the
+            other providers ignore it.
         base_url: Base URL for remote providers.
         api_key: API key for remote providers (supports ``${ENV_VAR}`` syntax).
         query_prefix: Optional instruction prefix prepended to a search query
@@ -1655,7 +1657,7 @@ class IngestConfig:
             pass ``deduplicate=True`` to
             ``SqliteEngravaCore.create_thought`` so that thoughts with
             identical SHA-256 ``content_hash`` collapse into a single
-            record with bumped ``confirmation_count`` instead of
+            record with a confirmation recorded instead of
             producing duplicates.  Defaults to ``True``; the
             persistence-layer flag stays ``False`` by default, but the
             recommended config posture is on.

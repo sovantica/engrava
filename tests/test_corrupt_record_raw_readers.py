@@ -9,12 +9,14 @@ stored text, the driver's label or the original error.
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 import pytest
 
-from engrava import CorruptRecordError, SqliteEngravaCore
+from engrava import CorruptRecordError, MindQLExtension, SqliteEngravaCore
 from engrava.mindql.parser import MindQLQuery, parse
 from tests._corrupt_record_support import (
     COLLAPSE_DAMAGE,
@@ -245,3 +247,124 @@ class TestMindQL:
             await store.execute_mindql(query)
 
         assert caught.value.columns == ("metadata_json",)
+
+
+_DECODE_TEXT = f"Could not decode to UTF-8 column 'metadata_json' with text '{SENTINEL}'"
+
+
+class _HostileText(str):
+    """A ``str`` subclass whose methods fail, as a hostile ``__str__`` might return."""
+
+    __slots__ = ()
+
+    def startswith(self, *_args: object, **_kwargs: object) -> NoReturn:
+        msg = "hostile startswith"
+        raise RuntimeError(msg)
+
+
+class _TextRaises(sqlite3.OperationalError):
+    """A driver error whose text raises ``raises``."""
+
+    def __init__(self, raises: BaseException) -> None:
+        super().__init__("unused")
+        self._raises = raises
+
+    def __str__(self) -> str:
+        raise self._raises
+
+
+class _TextIsHostileStr(sqlite3.OperationalError):
+    """A driver error whose text is a hostile ``str`` subclass."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__("unused")
+        self._text = text
+
+    def __str__(self) -> str:
+        return _HostileText(self._text)
+
+
+async def _run_extension(store: SqliteEngravaCore, error: BaseException) -> object:
+    """Execute an extension command whose handler raises ``error``."""
+
+    async def handler(*_args: object) -> NoReturn:
+        raise error
+
+    extension = MindQLExtension(command_name="BOOM", handler=handler, description="raises")
+    query = parse("BOOM", known_extensions={"BOOM"})
+    return await store.execute_mindql(query, extensions={"BOOM": extension})
+
+
+class TestMindQLExtensionErrors:
+    async def test_a_handler_error_whose_text_raises_is_re_raised_unchanged(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        raised = _TextRaises(RuntimeError("hostile text"))
+
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            await _run_extension(store, raised)
+
+        assert caught.value is raised
+        assert raised.__context__ is None
+        assert raised.__cause__ is None
+
+    async def test_a_plain_handler_error_propagates_unchanged(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        raised = sqlite3.OperationalError("no such table: x")
+
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            await _run_extension(store, raised)
+
+        assert caught.value is raised
+
+    async def test_a_decode_looking_handler_error_is_a_corrupt_record_with_unknown_source(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        with pytest.raises(CorruptRecordError) as caught:
+            await _run_extension(store, sqlite3.OperationalError(_DECODE_TEXT))
+
+        error = caught.value
+        assert (error.record_kind, error.record_id, error.columns) == (None, None, ())
+        _assert_clean(error)
+
+    async def test_a_corrupt_record_raised_by_the_text_is_the_error_the_caller_gets(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        inner = CorruptRecordError("thought", "t-9")
+
+        with pytest.raises(CorruptRecordError) as caught:
+            await _run_extension(store, _TextRaises(inner))
+
+        assert caught.value is inner
+
+    @pytest.mark.parametrize(
+        "control", [asyncio.CancelledError(), GeneratorExit()], ids=["cancelled", "generator-exit"]
+    )
+    async def test_a_control_flow_exception_raised_by_the_text_escapes_as_itself(
+        self, store: SqliteEngravaCore, control: BaseException
+    ) -> None:
+        with pytest.raises(type(control)) as caught:
+            await _run_extension(store, _TextRaises(control))
+
+        assert caught.value is control
+
+    async def test_a_hostile_str_subclass_with_ordinary_text_leaves_the_handler_error(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        raised = _TextIsHostileStr("no such table: x")
+
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            await _run_extension(store, raised)
+
+        assert caught.value is raised
+
+    async def test_a_hostile_str_subclass_with_decode_looking_text_is_a_corrupt_record(
+        self, store: SqliteEngravaCore
+    ) -> None:
+        with pytest.raises(CorruptRecordError) as caught:
+            await _run_extension(store, _TextIsHostileStr(_DECODE_TEXT))
+
+        error = caught.value
+        assert (error.record_kind, error.columns) == (None, ())
+        _assert_clean(error)

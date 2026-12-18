@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 import random
 import sqlite3
-from typing import TYPE_CHECKING, Literal, SupportsIndex, cast
+from typing import TYPE_CHECKING, Literal, Self, SupportsIndex, cast
 
 import aiosqlite
 import pytest
@@ -43,7 +43,7 @@ from engrava.mindql.parser import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Iterator, Sequence
 
 
 # ---------------------------------------------------------------------------
@@ -1996,8 +1996,8 @@ class TestPureAndWhereTakesTheFlatPath:
         # construction — the value binds are ``?`` placeholders.
         expected_sql = (
             "SELECT * FROM thought WHERE priority = ? "  # noqa: S608
-            "AND (valid_from IS NULL OR valid_from <= ?) "
-            "AND (valid_until IS NULL OR valid_until > ?) "
+            "AND ((valid_from IS NULL OR valid_from <= ?) "
+            "AND (valid_until IS NULL OR valid_until > ?)) "
             "ORDER BY thought_id DESC "
             f"LIMIT {executor_module.DEFAULT_FIND_LIMIT}"
         )
@@ -4514,6 +4514,485 @@ class TestWhereNestingDepthLimit:
     def test_257_levels_rejected(self) -> None:
         with pytest.raises(MindQLParseError, match=r"nested too deeply \(limit 256\)"):
             parse(_nested_where(257))
+
+
+# ---------------------------------------------------------------------------
+# WHERE size caps, and typed errors for statements SQLite refuses as too large
+# ---------------------------------------------------------------------------
+
+_TOO_MANY_CONDITIONS = "WHERE clause has too many conditions (limit 256)"
+_TOO_MANY_IN_VALUES = "IN lists have too many values (limit 10000 in total)"
+_NESTED_TOO_DEEPLY = "WHERE clause nested too deeply (limit 256)"
+_NEEDS_TWO_OPERANDS = "AND/OR needs at least two operands"
+_TOO_MANY_VARIABLES = "query is too large for this database connection (too many SQL variables)"
+
+
+def _where_or(count: int) -> str:
+    """``count`` OR-joined comparisons; only the last matches ``t-hit``."""
+    leaves = [f"created_cycle = {1000 + i}" for i in range(count - 1)]
+    return "WHERE " + " OR ".join([*leaves, "created_cycle = 7"])
+
+
+def _where_and(count: int) -> str:
+    """``count`` AND-joined comparisons that every row satisfies but one."""
+    leaves = ["created_cycle >= 0" for _ in range(count - 1)]
+    return "WHERE " + " AND ".join([*leaves, "priority = 'P1'"])
+
+
+def _where_or_groups(leaf_count: int) -> str:
+    """OR of two-leaf AND groups (plus one bare leaf when ``leaf_count`` is odd)."""
+    groups = [
+        f"(created_cycle = {1000 + i} AND priority = 'P1')" for i in range((leaf_count - 2) // 2)
+    ]
+    groups.append("(created_cycle = 7 AND priority = 'P1')")
+    if leaf_count % 2:
+        groups.append("created_cycle = 9999")
+    return "WHERE " + " OR ".join(groups)
+
+
+def _where_between(count: int) -> str:
+    """``count`` AND-joined ``valid_between`` predicates that ``t-hit`` satisfies."""
+    return "WHERE " + " AND ".join(f"valid_between '{_T_JAN}' '{_T_JUN}'" for _ in range(count))
+
+
+def _where_mixed(count: int) -> str:
+    """A flat AND of comparisons and ``valid_now`` predicates, ``count`` in all."""
+    leaves = ["created_cycle >= 0"] * (count - 57) + ["valid_now"] * 57
+    return "WHERE " + " AND ".join(leaves)
+
+
+def _in_list(values: int) -> str:
+    """An IN list of ``values`` integers; 7 (``t-hit``'s cycle) is the last."""
+    return ", ".join([*(str(1000 + i) for i in range(values - 1)), "7"])
+
+
+def _where_in(*sizes: int) -> str:
+    """OR-joined ``created_cycle IN (...)`` leaves of the given sizes."""
+    return "WHERE " + " OR ".join(f"created_cycle IN ({_in_list(size)})" for size in sizes)
+
+
+def _cycle_comparisons(count: int) -> list[Comparison]:
+    return [Comparison("created_cycle", MindQLOperator.EQ, i) for i in range(count)]
+
+
+def _left_nested(levels: int) -> BoolExpr:
+    """A binary ``BoolExpr`` nested to the left ``levels`` deep, built without recursion."""
+    node: WhereNode = Comparison("created_cycle", MindQLOperator.EQ, 7)
+    for i in range(levels):
+        node = BoolExpr("AND", (node, Comparison("created_cycle", MindQLOperator.GE, i)))
+    assert isinstance(node, BoolExpr)
+    return node
+
+
+#: Operand lists the validator may start walking before the shared-subtree test fails.
+_WALK_BUDGET = 1_000
+
+
+class _CountingOperands(tuple[WhereNode, ...]):  # noqa: SLOT001 -- needs a per-object counter
+    """An operand tuple that counts how many times a validator starts walking one."""
+
+    walks: list[int]
+
+    def __new__(cls, items: Sequence[WhereNode], walks: list[int]) -> Self:
+        self = super().__new__(cls, items)
+        self.walks = walks
+        return self
+
+    def __iter__(self) -> Iterator[WhereNode]:
+        self.walks[0] += 1
+        # Fail inside the walk, so a validator that expands shared subtrees stops here
+        # instead of running for as long as the expansion takes.
+        assert self.walks[0] <= _WALK_BUDGET, "the validator walked more operand lists than allowed"
+        return super().__iter__()
+
+
+def _plan(command: MindQLCommand, **fields: object) -> MindQLQuery:
+    return MindQLQuery(command=command, table="thought", **fields)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+async def caps_store(db: aiosqlite.Connection) -> SqliteEngravaCore:
+    """A store holding ``t-hit`` (P1, cycle 7, valid in [JAN, JUN]) and ``t-miss``."""
+    store = SqliteEngravaCore(db)
+    for thought_id, priority, cycle, bounds in (
+        ("t-hit", Priority.P1, 7, (_T_JAN, _T_JUN)),
+        ("t-miss", Priority.P2, 8, (None, None)),
+    ):
+        await store.create_thought(
+            ThoughtRecord(
+                thought_id=thought_id,
+                thought_type=ThoughtType.OBSERVATION,
+                essence=f"essence {thought_id}",
+                content=f"content {thought_id}",
+                priority=priority,
+                lifecycle_status=LifecycleStatus.ACTIVE,
+                created_cycle=cycle,
+                updated_cycle=cycle,
+                source="test",
+                valid_from=bounds[0],
+                valid_until=bounds[1],
+            )
+        )
+    await db.commit()
+    return store
+
+
+def _spy_on_execute(
+    conn: aiosqlite.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[str]:
+    """Record every statement handed to ``conn.execute`` (a failed prepare included)."""
+    statements: list[str] = []
+    original = conn.execute
+
+    def spy(sql: str, parameters: Sequence[object] = ()) -> object:
+        statements.append(sql)
+        return original(sql, parameters)
+
+    monkeypatch.setattr(conn, "execute", spy)
+    return statements
+
+
+async def _lower_limit(conn: aiosqlite.Connection, category: int, value: int) -> None:
+    # aiosqlite's private ``_execute`` is untyped; the repository's other limit tests call it too.
+    await conn._execute(conn._conn.setlimit, category, value)  # type: ignore[no-untyped-call]
+
+
+class TestWhereCapsInTheParser:
+    """``parse`` alone enforces the caps, so a caller that never executes still gets them."""
+
+    @pytest.mark.parametrize(
+        ("where", "message"),
+        [
+            pytest.param(_where_and(257), _TOO_MANY_CONDITIONS, id="257-flat-and"),
+            pytest.param(_where_or(257), _TOO_MANY_CONDITIONS, id="257-or"),
+            pytest.param(_where_or_groups(257), _TOO_MANY_CONDITIONS, id="257-or-of-and-groups"),
+            pytest.param(_where_mixed(257), _TOO_MANY_CONDITIONS, id="257-comparison-temporal"),
+            pytest.param(
+                _where_or(256) + " OR created_cycle IN (1)", _TOO_MANY_CONDITIONS, id="257-in-leaf"
+            ),
+            pytest.param(
+                "WHERE " + " OR ".join(["valid_now"] * 257),
+                _TOO_MANY_CONDITIONS,
+                id="257-or-joined-temporal",
+            ),
+            pytest.param(_where_in(10_001), _TOO_MANY_IN_VALUES, id="in-10001"),
+            pytest.param(_where_in(5_000, 5_001), _TOO_MANY_IN_VALUES, id="two-in-lists-10001"),
+        ],
+    )
+    @pytest.mark.parametrize("verb", ["FIND", "COUNT"])
+    def test_one_past_the_cap_is_refused(self, verb: str, where: str, message: str) -> None:
+        with pytest.raises(MindQLParseError) as caught:
+            parse(f"{verb} thoughts {where}")
+        assert str(caught.value) == message
+
+    @pytest.mark.parametrize(
+        "where",
+        [
+            pytest.param(_where_and(256), id="256-flat-and"),
+            pytest.param(_where_or(256), id="256-or"),
+            pytest.param(_where_or_groups(256), id="256-or-of-and-groups"),
+            pytest.param(_where_mixed(256), id="256-comparison-temporal"),
+            pytest.param(_where_between(256), id="256-valid-between"),
+            pytest.param(_where_in(10_000), id="in-10000"),
+            pytest.param(_where_in(5_000, 5_000), id="two-in-lists-10000"),
+        ],
+    )
+    def test_the_cap_itself_parses(self, where: str) -> None:
+        assert parse(f"FIND thoughts {where}").command == MindQLCommand.FIND
+
+    def test_257_in_leaves_of_one_value_are_refused_on_the_condition_cap_alone(self) -> None:
+        where = " OR ".join("created_cycle IN (1)" for _ in range(257))
+        with pytest.raises(MindQLParseError) as caught:
+            parse(f"FIND thoughts WHERE {where}")
+        assert str(caught.value) == _TOO_MANY_CONDITIONS
+
+
+class TestWhereCapsThroughTheStore:
+    """A clause at the cap runs and returns the matching row."""
+
+    @pytest.mark.parametrize(
+        "where",
+        [
+            pytest.param(_where_or(256), id="256-or"),
+            pytest.param(_where_and(256), id="256-flat-and"),
+            pytest.param(_where_or_groups(256), id="256-or-of-and-groups"),
+            pytest.param(_where_between(256), id="256-valid-between"),
+            pytest.param(_where_in(10_000), id="in-10000"),
+        ],
+    )
+    async def test_find_and_count_at_the_cap_run(
+        self, caps_store: SqliteEngravaCore, where: str
+    ) -> None:
+        found = await caps_store.execute_mindql(parse(f"FIND thoughts {where}"))
+        assert [row["thought_id"] for row in found.rows] == ["t-hit"]
+        counted = await caps_store.execute_mindql(parse(f"COUNT thoughts {where}"))
+        assert counted.count == 1
+
+    async def test_256_mixed_comparison_and_temporal_predicates_run(
+        self, caps_store: SqliteEngravaCore, pinned_now: None
+    ) -> None:
+        found = await caps_store.execute_mindql(parse("FIND thoughts " + _where_mixed(256)))
+        assert sorted(str(row["thought_id"]) for row in found.rows) == ["t-hit", "t-miss"]
+
+    async def test_parenthesising_temporal_fragments_keeps_the_rows(
+        self, temporal_db: aiosqlite.Connection, pinned_now: None
+    ) -> None:
+        store = SqliteEngravaCore(temporal_db)
+        flat = (
+            f"FIND thoughts WHERE priority = 'P1' AND valid_at '{_T_MID}' "
+            f"AND valid_within '{_T_FEB}' '{_T_JUN}' AND valid_between '{_T_JAN}' '{_T_DEC}'"
+        )
+        tree = (
+            f"FIND thoughts WHERE (valid_between '{_T_JAN}' '{_T_DEC}' OR valid_now) "
+            "AND priority = 'P1' AND thought_id < 't-wire'"
+        )
+        flat_rows = await store.execute_mindql(parse(flat))
+        tree_rows = await store.execute_mindql(parse(tree))
+        assert [row["thought_id"] for row in flat_rows.rows] == ["t-bounded"]
+        assert [row["thought_id"] for row in tree_rows.rows] == [
+            "t-open-until",
+            "t-open-from",
+            "t-legacy",
+            "t-bounded",
+        ]
+
+
+class TestWhereCapsOnDirectPlans:
+    """A hand-built plan is refused before any SQL, as the parser would refuse its text."""
+
+    @pytest.mark.parametrize("command", [MindQLCommand.FIND, MindQLCommand.COUNT])
+    @pytest.mark.parametrize(
+        ("fields", "message"),
+        [
+            pytest.param(
+                {
+                    "conditions": [Condition("created_cycle", MindQLOperator.GE, 0)] * 200,
+                    "temporal_predicates": [TemporalPredicate(TemporalPredicateKind.VALID_NOW)]
+                    * 57,
+                },
+                _TOO_MANY_CONDITIONS,
+                id="flat-257",
+            ),
+            pytest.param(
+                {
+                    "where": BoolExpr(
+                        "OR",
+                        (
+                            InCondition("created_cycle", tuple(range(5_000))),
+                            InCondition("created_cycle", tuple(range(5_001))),
+                        ),
+                    )
+                },
+                _TOO_MANY_IN_VALUES,
+                id="two-in-leaves-10001",
+            ),
+            pytest.param(
+                {"where": BoolExpr("OR", tuple(_cycle_comparisons(3_000)))},
+                _TOO_MANY_CONDITIONS,
+                id="3000-operands",
+            ),
+            pytest.param({"where": _left_nested(1_500)}, _NESTED_TOO_DEEPLY, id="1500-levels"),
+            pytest.param({"where": _left_nested(257)}, _NESTED_TOO_DEEPLY, id="257-groups"),
+            pytest.param(
+                {
+                    "where": BoolExpr(
+                        "OR",
+                        tuple(
+                            TemporalPredicate(TemporalPredicateKind.VALID_NOW) for _ in range(257)
+                        ),
+                    )
+                },
+                _TOO_MANY_CONDITIONS,
+                id="257-or-joined-temporal",
+            ),
+            pytest.param({"where": BoolExpr("AND", ())}, _NEEDS_TWO_OPERANDS, id="zero-operands"),
+            pytest.param(
+                {"where": BoolExpr("OR", (Comparison("created_cycle", MindQLOperator.EQ, 7),))},
+                _NEEDS_TWO_OPERANDS,
+                id="one-operand",
+            ),
+            pytest.param(
+                {
+                    "where": BoolExpr(
+                        "OR", tuple(InCondition("created_cycle", (1,)) for _ in range(257))
+                    )
+                },
+                _TOO_MANY_CONDITIONS,
+                id="257-in-leaves-of-one-value",
+            ),
+        ],
+    )
+    async def test_refused_before_any_sql(
+        self,
+        caps_store: SqliteEngravaCore,
+        db: aiosqlite.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        command: MindQLCommand,
+        fields: dict[str, object],
+        message: str,
+    ) -> None:
+        # A store that has not read the database encoding yet, so an early PRAGMA would show.
+        fresh = SqliteEngravaCore(db)
+        statements = _spy_on_execute(db, monkeypatch)
+        with pytest.raises(MindQLParseError) as caught:
+            await fresh.execute_mindql(_plan(command, **fields))
+        assert str(caught.value) == message
+        assert statements == []
+
+    @pytest.mark.parametrize("command", [MindQLCommand.FIND, MindQLCommand.COUNT])
+    async def test_explain_refuses_at_the_first_rejected_value_and_plans_the_cap(
+        self,
+        db: aiosqlite.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        command: MindQLCommand,
+    ) -> None:
+        fresh = SqliteEngravaCore(db)
+        statements = _spy_on_execute(db, monkeypatch)
+        at_cap = _plan(command, explain=True, where=BoolExpr("OR", tuple(_cycle_comparisons(256))))
+        planned = await fresh.execute_mindql(at_cap)
+        assert len(cast("list[object]", planned.rows[0]["params"])) == 256
+
+        past_cap = _plan(
+            command, explain=True, where=BoolExpr("OR", tuple(_cycle_comparisons(257)))
+        )
+        with pytest.raises(MindQLParseError) as caught:
+            await fresh.execute_mindql(past_cap)
+        assert str(caught.value) == _TOO_MANY_CONDITIONS
+
+        too_many_values = _plan(
+            command, explain=True, where=InCondition("created_cycle", tuple(range(10_001)))
+        )
+        with pytest.raises(MindQLParseError) as caught:
+            await fresh.execute_mindql(too_many_values)
+        assert str(caught.value) == _TOO_MANY_IN_VALUES
+        assert statements == []
+
+    @pytest.mark.parametrize("command", [MindQLCommand.FIND, MindQLCommand.COUNT])
+    async def test_a_tree_sharing_one_subtree_is_refused_after_a_bounded_walk(
+        self,
+        db: aiosqlite.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        command: MindQLCommand,
+    ) -> None:
+        # Each level holds the level below in both operands: 64 levels are 2**65 leaves
+        # when expanded, but the walk must stop once it has counted 257 of them.
+        walks = [0]
+        node = BoolExpr("OR", _CountingOperands(_cycle_comparisons(2), walks))
+        for _ in range(64):
+            node = BoolExpr("AND", _CountingOperands((node, node), walks))
+        statements = _spy_on_execute(db, monkeypatch)
+        with pytest.raises(MindQLParseError) as caught:
+            await SqliteEngravaCore(db).execute_mindql(_plan(command, where=node))
+        assert str(caught.value) == _TOO_MANY_CONDITIONS
+        assert walks[0] <= _WALK_BUDGET
+        assert statements == []
+
+    @pytest.mark.parametrize("command", [MindQLCommand.FIND, MindQLCommand.COUNT])
+    async def test_257_in_leaves_of_one_value_are_refused_on_the_condition_cap_alone(
+        self, caps_store: SqliteEngravaCore, command: MindQLCommand
+    ) -> None:
+        # 257 bound values, so only the condition cap refuses it (it ran at the base).
+        where = " OR ".join("created_cycle IN (7)" for _ in range(257))
+        plan = _plan(
+            command,
+            where=BoolExpr("OR", tuple(InCondition("created_cycle", (7,)) for _ in range(257))),
+        )
+        with pytest.raises(MindQLParseError) as caught:
+            await caps_store.execute_mindql(plan)
+        assert str(caught.value) == _TOO_MANY_CONDITIONS
+        with pytest.raises(MindQLParseError) as parsed:
+            parse(f"{command.value} thoughts WHERE {where}")
+        assert str(parsed.value) == _TOO_MANY_CONDITIONS
+
+
+class TestConnectionLimitsRaiseTypedErrors:
+    """A connection whose SQLite limits sit below the caps refuses with ``MindQLParseError``."""
+
+    async def test_variable_limit_999_translates_a_bind_count_overflow(
+        self, caps_store: SqliteEngravaCore, db: aiosqlite.Connection, pinned_now: None
+    ) -> None:
+        await _lower_limit(db, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        # valid_now binds two values, so an IN of 998 makes 1,000 binds.
+        for verb in ("FIND", "COUNT"):
+            with pytest.raises(MindQLParseError) as caught:
+                await caps_store.execute_mindql(
+                    parse(f"{verb} thoughts WHERE valid_now AND created_cycle IN ({_in_list(998)})")
+                )
+            assert str(caught.value) == _TOO_MANY_VARIABLES
+            assert caught.value.__cause__ is None
+            assert caught.value.__context__ is None
+
+        under = await caps_store.execute_mindql(
+            parse(f"FIND thoughts WHERE valid_now AND created_cycle IN ({_in_list(997)})")
+        )
+        assert [row["thought_id"] for row in under.rows] == ["t-hit"]
+
+    @pytest.mark.parametrize("verb", ["FIND", "COUNT"])
+    async def test_expression_depth_limit_64_translates_a_deep_chain(
+        self, caps_store: SqliteEngravaCore, db: aiosqlite.Connection, verb: str
+    ) -> None:
+        await _lower_limit(db, sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 64)
+        with pytest.raises(MindQLParseError) as caught:
+            await caps_store.execute_mindql(parse(f"{verb} thoughts {_where_and(64)}"))
+        assert str(caught.value) == (
+            "query is too large for this database connection "
+            "(Expression tree is too large (maximum depth 64))"
+        )
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+
+        under = await caps_store.execute_mindql(parse(f"{verb} thoughts {_where_and(63)}"))
+        assert (under.count if verb == "COUNT" else len(under.rows)) == 1
+
+    async def test_a_translated_error_never_carries_the_drivers_error(
+        self, caps_store: SqliteEngravaCore, db: aiosqlite.Connection, pinned_now: None
+    ) -> None:
+        await _lower_limit(db, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        query = parse(f"COUNT thoughts WHERE valid_now AND created_cycle IN ({_in_list(998)})")
+        failure = LookupError("a fallback is running")
+        try:
+            raise failure
+        except LookupError:
+            with pytest.raises(MindQLParseError) as caught:
+                await caps_store.execute_mindql(query)
+        assert str(caught.value) == _TOO_MANY_VARIABLES
+        assert caught.value.__cause__ is None
+        # Python itself chains an exception the caller is handling when an error leaves a
+        # coroutine; what must never be attached is the driver's error.
+        assert caught.value.__context__ in (None, failure)
+
+    async def test_another_operational_error_propagates_unchanged(
+        self, caps_store: SqliteEngravaCore, db: aiosqlite.Connection
+    ) -> None:
+        await db.execute("DROP TABLE edge")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: edge"):
+            await caps_store.execute_mindql(parse("FIND edges"))
+        with pytest.raises(sqlite3.OperationalError, match="no such table: edge"):
+            await caps_store.execute_mindql(parse("COUNT edges"))
+
+    async def test_select_passthrough_and_explain_are_not_translated(
+        self, caps_store: SqliteEngravaCore, db: aiosqlite.Connection
+    ) -> None:
+        await _lower_limit(db, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        placeholders = ", ".join("?" for _ in range(1_000))
+        select = MindQLQuery(
+            command=MindQLCommand.SELECT,
+            raw_sql=f"SELECT thought_id FROM thought WHERE created_cycle IN ({placeholders})",  # noqa: S608
+            select_params=tuple(range(1_000)),
+        )
+        with pytest.raises(sqlite3.OperationalError, match="too many SQL variables"):
+            await caps_store.execute_mindql(select)
+
+        for command in (MindQLCommand.FIND, MindQLCommand.COUNT):
+            plan = _plan(
+                command,
+                explain=True,
+                where=InCondition("created_cycle", tuple(range(1_000))),
+            )
+            planned = await caps_store.execute_mindql(plan)
+            assert len(cast("list[object]", planned.rows[0]["params"])) == 1_000
 
 
 # ---------------------------------------------------------------------------

@@ -97,6 +97,26 @@ def read_only_uri(path: Path) -> str:
     return absolute_read_only_uri(path.resolve())
 
 
+def read_write_existing_uri(path: Path) -> str:
+    """Return the SQLite URI that opens the existing *path* read-write, for ``uri=True``.
+
+    The path is made absolute and percent-encoded exactly as :func:`read_only_uri`
+    does, so a space, ``%``, ``?``, ``#`` or a non-ASCII character in a file name
+    is part of the name and never URI syntax. The URI carries ``mode=rw`` and
+    nothing else: unlike a plain read-write open, ``mode=rw`` never creates the
+    file, so a database that is gone by the time it is opened is an error and
+    not a new empty database.
+
+    Args:
+        path: The database file.
+
+    Returns:
+        A ``file:`` URI ending in ``?mode=rw``.
+
+    """
+    return _absolute_uri(path.resolve(), "rw")
+
+
 def absolute_read_only_uri(path: PurePath) -> str:
     r"""Return the SQLite URI that opens the absolute *path* read-only.
 
@@ -121,12 +141,17 @@ def absolute_read_only_uri(path: PurePath) -> str:
         A ``file:`` URI ending in ``?mode=ro``.
 
     """
+    return _absolute_uri(path, "ro")
+
+
+def _absolute_uri(path: PurePath, mode: str) -> str:
+    """Spell the absolute *path* as a ``file:`` URI that opens it with ``mode=<mode>``."""
     posix = path.as_posix()
     if _DRIVE_PREFIX.match(posix):
-        return f"file:///{posix[:2]}{quote(posix[2:])}?mode=ro"
+        return f"file:///{posix[:2]}{quote(posix[2:])}?mode={mode}"
     if not posix.startswith("/"):
         posix = f"/{posix}"
-    return f"file://{quote(posix)}?mode=ro"
+    return f"file://{quote(posix)}?mode={mode}"
 
 
 def _stopping_worker_thread(conn: object) -> threading.Thread | None:

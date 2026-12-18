@@ -21,8 +21,9 @@ that could flush an indeterminate transaction.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 import pytest
@@ -32,6 +33,7 @@ from tests._aiosqlite_worker import settle_quarantined_connection
 from tests.test_partial_field_updates import _thought
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Coroutine
     from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -50,12 +52,11 @@ async def db_path(tmp_path: Path) -> str:
     reproduced through it.
     """
     path = str(tmp_path / "failed-commit.db")
-    conn = await aiosqlite.connect(path)
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA foreign_keys=ON")
-    bootstrap = SqliteEngravaCore(conn)
-    await bootstrap.ensure_schema()
-    await conn.close()
+    async with aiosqlite.connect(path) as conn:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys=ON")
+        bootstrap = SqliteEngravaCore(conn)
+        await bootstrap.ensure_schema()
     return path
 
 
@@ -358,3 +359,135 @@ class TestCancellationDuringCommit:
             assert store._connection_quarantined is True
         finally:
             await settle_quarantined_connection(store, conn)
+
+
+# ---------------------------------------------------------------------------
+# 5. A cancellation on TTL cleanup's final commit
+# ---------------------------------------------------------------------------
+
+_EXPIRED = "2000-01-01T00:00:00+00:00"
+_WAIT_SECONDS = 10.0
+
+
+class TestCancellationOnTheFinalCommitOfTtlCleanup:
+    """The two outcomes of a cancellation that lands on the outermost window's commit.
+
+    ``docs/error-handling.md`` (``suspend_auto_commit``) and ``docs/upgrade.md`` (the 0.7
+    notes on ``suspend_auto_commit``) call a cancellation that lands while the outermost
+    window's own ``commit()`` is in flight *indeterminate*: the commit runs after the body
+    has returned, outside the rollback branch, and may or may not have completed by the time
+    the cancellation propagates. These are controlled injections of the two ends of that
+    window, not a claim that the real race is reproducible: the commit is replaced by a gate
+    the test cancels at, and the gate either never calls the real commit (the transaction is
+    rolled back) or awaits it first (the transaction has ended and the cancellation
+    propagates unchanged).
+
+    The task runs ``cleanup_expired()`` inside ``suspend_auto_commit()``: a bare call
+    commits at window depth 0 through ``_maybe_commit``, not through the window's final
+    commit.
+    """
+
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _delete_store(db_path: str) -> AsyncIterator[SqliteEngravaCore]:
+        """A store with the delete strategy and one committed expired thought, closed on exit.
+
+        The connection is closed on any failure of the setup too.
+        """
+        conn = await aiosqlite.connect(db_path)
+        try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA foreign_keys=ON")
+            store = SqliteEngravaCore(conn, ttl_strategy="delete")
+            await store.create_thought(
+                _thought("t-expired").model_copy(update={"expires_at": _EXPIRED})
+            )
+            await conn.commit()
+            assert await _stored_thought_ids(db_path) == {"t-expired"}
+            yield store
+        finally:
+            await conn.close()
+
+    async def _run_cancelled_at_the_gate(
+        self, store: SqliteEngravaCore, *, commit_first: bool
+    ) -> tuple[list[int], Callable[[], Coroutine[Any, Any, None]]]:
+        """Cancel the cleanup at a gate that stands in for the window's commit.
+
+        Returns the window depths the gate saw and the real commit, to be put back.
+        """
+        real_commit = store._db.commit
+        depths: list[int] = []
+        reached = asyncio.Event()
+        hold = asyncio.Event()
+
+        async def gate() -> None:
+            depths.append(store._skip_auto_commit_depth)
+            if commit_first:
+                await real_commit()
+            reached.set()
+            await hold.wait()
+
+        store._db.commit = gate  # type: ignore[method-assign]
+
+        async def cleanup_in_a_window() -> None:
+            async with store.suspend_auto_commit():
+                await store.cleanup_expired()
+
+        task = asyncio.ensure_future(cleanup_in_a_window())
+        gate_waiter = asyncio.ensure_future(reached.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {task, gate_waiter}, timeout=_WAIT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+            )
+            if task in done:
+                task.result()  # a failure before the gate surfaces as itself
+                pytest.fail("the cleanup finished without reaching the commit gate")
+            assert gate_waiter in done, "the commit gate was never reached"
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=_WAIT_SECONDS)
+            assert done, "the cancelled cleanup never settled"
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            hold.set()  # the gate is never left closed on the way out
+            gate_waiter.cancel()
+            await asyncio.wait({gate_waiter}, timeout=_WAIT_SECONDS)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=_WAIT_SECONDS)
+            assert task.done(), "the cleanup task is still running; its connection stays in use"
+            if not task.cancelled():
+                task.exception()  # retrieve the outcome, so the loop does not report it
+        return depths, real_commit
+
+    async def test_a_cancellation_before_the_real_commit_rolls_the_cleanup_back(
+        self, db_path: str
+    ) -> None:
+        async with self._delete_store(db_path) as store:
+            depths, real_commit = await self._run_cancelled_at_the_gate(store, commit_first=False)
+
+            assert depths == [1]
+            assert await _stored_thought_ids(db_path) == {"t-expired"}
+            assert store._db.in_transaction is False
+            assert store._connection_quarantined is False
+            assert store._skip_auto_commit_depth == 0
+
+            store._db.commit = real_commit  # type: ignore[method-assign]
+            await store.create_thought(_thought("t-follow-up"))
+            assert await _stored_thought_ids(db_path) == {"t-expired", "t-follow-up"}
+
+    async def test_a_cancellation_after_the_real_commit_keeps_the_cleanup_committed(
+        self, db_path: str
+    ) -> None:
+        async with self._delete_store(db_path) as store:
+            depths, real_commit = await self._run_cancelled_at_the_gate(store, commit_first=True)
+
+            assert depths == [1]
+            assert await _stored_thought_ids(db_path) == set()
+            assert store._db.in_transaction is False
+            assert store._connection_quarantined is False
+            assert store._skip_auto_commit_depth == 0
+
+            store._db.commit = real_commit  # type: ignore[method-assign]
+            await store.create_thought(_thought("t-follow-up"))
+            assert await _stored_thought_ids(db_path) == {"t-follow-up"}

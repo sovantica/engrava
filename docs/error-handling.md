@@ -141,7 +141,7 @@ These failures require a changed request, not backoff:
   read-modify-write cycle: re-read the record, recompute the change, and do not
   replay stale `changes` without checking the newer record. Do not assume the
   record still exists, because a row deleted mid-call raises this too. The
-  engine bumps `revision` on every guarded write, so a guarded update whose
+  engine bumps `revision` on every guarded write (within the signed 64-bit range), so a guarded update whose
   read-to-write window another writer's guarded write lands in raises this
   error, whatever field that other write touched, instead of silently
   overwriting that write. Between ordinary tasks sharing one store the write
@@ -228,8 +228,8 @@ The complete exception surface is listed in the
 
 ## A damaged stored record
 
-A row whose `metadata_json` or `provenance` cannot become its record can come from a hand-edited or damaged database
-file, or from a restored snapshot (`engrava restore` checks the type of these columns, not their content).
+A row whose `metadata_json` or `provenance` cannot become its record can come, for example, from a hand-edited or damaged
+database file, a restored snapshot, or an ordinary write read back under a lower integer digit limit.
 A payload is **damaged** when it is not valid text in the database encoding, is not a JSON object (an array, a number,
 `null`), holds a value a record cannot (a nested array, an integer past Python's digit limit, nesting past the recursion
 limit, an embedded NUL), or, for `provenance`, is not a provenance object. Any other failure on a row (an unknown enum
@@ -318,8 +318,9 @@ override.
 
 The one place that **skips** a damaged record is the by-hash duplicate scan (`create_thought(deduplicate=True)`,
 `get_or_create()`, `upsert_by_hash()`, `bulk_store(deduplicate=True)`): a damaged candidate cannot be the match, so it
-is passed over with one WARNING per row and call (kind, id, columns, cause types), however many times the call looks, and a
-usable row behind it still matches.
+is passed over, and a usable row behind it still matches. A candidate that is valid JSON but cannot become a record is
+named in one WARNING per row and call (kind, id, columns, cause types), however many times the call looks; a candidate
+whose `metadata_json` is not valid JSON is passed over without one.
 
 **Raw readers.** A MindQL read returns what SQLite holds. When the driver cannot decode a value (invalid UTF-8 text),
 `execute_mindql()` and `engrava query` raise `CorruptRecordError` with `record_id=None` and
@@ -327,8 +328,8 @@ usable row behind it still matches.
 payload column sets `record_kind` and `columns`; any other query (a passthrough `SELECT`, an alias, a join, a union,
 an expression) leaves the source unknown (`record_kind=None`, `columns=()`). A MindQL mutation is the domain call, so
 it raises that call's error, naming the record, when the call does, or when the outcome row's revision read after a
-successful call meets a damaged record. SQL your own extension runs on the
-connection it holds is its own, and meets the driver's error. `engrava snapshot` and `engrava export` check each
+successful call meets a damaged record. SQL your own code runs on a connection it holds, outside a MindQL command's
+handler, is its own and meets the driver's error. `engrava snapshot` and `engrava export` check each
 payload as above and raise on the first damaged record, leaving no output file; repair first, or copy the database
 file.
 
@@ -357,8 +358,8 @@ async def damaged_records(store):
 
 **A provenance SQLite itself cannot parse.** Two expression indexes evaluate `json_extract(provenance, ...)`. SQLite
 evaluates them on a row's old value when an update sets `provenance`, or when the row is deleted or replaced, so a
-`provenance` its JSON functions cannot parse makes those statements fail inside SQLite. Only damage to the file can
-leave one. Each such call checks first and raises `CorruptRecordError` with `repair_blocked=True`, naming the row and
+`provenance` its JSON functions cannot parse makes those statements fail inside SQLite. Damage to the file, or a write
+made while the indexes were dropped, can leave one. Each such call checks first and raises `CorruptRecordError` with `repair_blocked=True`, naming the row and
 `provenance`, and writes nothing. The test is the indexes' own: the indexed expressions are evaluated on the stored
 value, so JSON5 text and a JSONB blob, which SQLite 3.45 and later evaluates, are ordinary damaged payloads that a
 repair replaces, while an older SQLite that cannot evaluate them blocks them. To recover, either `restore` the latest
@@ -390,10 +391,10 @@ Provider behavior is deliberately provider-specific:
 - `OllamaProvider` retries in exactly the same way, with the same `max_attempts` and
   `base_retry_delay_s` knobs. A transport failure that persists across every attempt
   is raised as a `RuntimeError` chained to the `httpx` exception, for both providers.
-- `HuggingFaceProvider` does not add an Engrava retry loop. Its inference request has a
-  `120.0` second phase timeout by default (`timeout=`); a request that times out
-  raises `huggingface_hub`'s `InferenceTimeoutError`, and its dependency/provider
-  exceptions propagate.
+- `HuggingFaceProvider` does not add an Engrava retry loop.
+  `timeout` is passed to `InferenceClient` and defaults to 120 seconds (`timeout=`).
+  If the inference request times out, `HuggingFaceProvider` propagates the exception
+  raised by `huggingface_hub`.
 - Local, callback, and third-party providers define their own failure behavior.
 
 Once provider attempts are exhausted, auto-embedding on the thought a caller
@@ -446,7 +447,7 @@ Consequences:
 - Retrying `create_thought()` with the same ID raises `ValueError`. Retrying
   `remember()` with the default `deduplicate=False` creates another random
   ID; with `deduplicate=True`, a byte-identical existing row is reused and
-  its `confirmation_count` is incremented instead. Neither the default call
+  a confirmation is recorded on it instead. Neither the default call
   nor the deduplicated one is a repair for a failed embedding.
 
 Use strict embedding mode when callers need the typed thought ID for repair:
@@ -467,6 +468,25 @@ async def create_with_partial_state(store, thought):
 
 The `False` result means "the thought exists but embedding repair is required,"
 not "creation failed atomically."
+
+A `BEFORE INSERT` trigger on `thought` that skips the row with `RAISE(IGNORE)` makes
+`create_thought()` (and `remember()` and MindQL `CREATE THOUGHT`) raise
+`EngravaError`, whose message names the thought id; `engrava remember` and
+`engrava query` print that message and exit `1`. The check reads the insert's own
+row count inside the insert's savepoint, so the unwind removes whatever the trigger
+wrote, and no journal entry, embedding, `on_store` call or derived child follows. The
+miss paths of `create_thought(deduplicate=True)`, `get_or_create()` and
+`upsert_by_hash()` raise the same error and leave no write reservation open, inside an
+empty `suspend_auto_commit()` window too; a transaction the caller held keeps its
+earlier work. A deduplication hit is not affected. The undone unit
+is the insert's own savepoint: a write a `prepare_thought_for_insert` override made
+before that savepoint opened is not part of it and can survive.
+
+`engrava restore` fails the same way on a snapshot thought that a `BEFORE INSERT` trigger
+skips, whether the restore merges, is gated by the journal, or runs with `--clear`: it
+exits `1`, names the snapshot line and the thought id, and rolls the whole restore back.
+The target keeps its rows (a vetoed replacement of an existing id keeps the old row),
+the `--clear` deletions are undone, and the restore epoch does not advance.
 
 If the application retains the provider, it can rebuild the same payload and
 role-aware dispatch used by auto-embedding, then upsert the missing vector:
@@ -546,6 +566,9 @@ automatic derivation) is `create_thought()`'s, in the same context:
   exits leaves the supersession committed, together with the follow-up effects
   that completed before the error.
 
+A successor that a `BEFORE INSERT` trigger vetoes raises `EngravaError` before the
+lineage edge is attempted, and the call rolls back as above.
+
 A `SupersessionError` is raised before any write, so a refused call leaves the
 store as it was. With `expected_revision` (the predecessor's token) the token is
 checked once, under the write lock, when the predecessor is read; a stale token
@@ -572,6 +595,14 @@ catches the propagated exception and the outer window then exits cleanly, the
 batch's successful prefix commits along with the rest of the outer block's
 work instead of being rolled back.
 
+A row that a `BEFORE INSERT` trigger vetoes raises `EngravaError`, like any other
+failing row. The rollback covers the writes owned by the unit that raised: the row's
+own insert savepoint, and the whole batch when the call owns the outermost
+`suspend_auto_commit()` window (which also owns a raw transaction opened before
+entry). It does not cover writes a `prepare_thought_for_insert` override made before
+that unit, or effects of hooks outside the database, and a nested batch whose caller
+catches the error can commit its successful prefix.
+
 Automatic derivation runs only after the batch window has exited. A derivation failure can
 therefore leave the complete source batch durable and zero or more derived
 children durable. Reconcile sources by ID/content and use `derive_existing()` to
@@ -579,13 +610,19 @@ complete deterministic derivation rather than blindly replaying `bulk_store()`.
 
 ### Derived records
 
+A derived child whose insert a `BEFORE INSERT` trigger on `thought` vetoes is not
+created and is not an error: its savepoint is unwound (the trigger's own writes with
+it), no journal entry, embedding or provenance edge is written, derivation goes on with
+the next child under either `on_error` policy, and the child is in none of the
+`created`, `reused` and `skipped` tallies, also when its content-addressed identity
+already exists. When that unwind itself fails, the connection is quarantined and no
+further child is attempted.
+
 Automatic derivation runs after a single-record create (`create_thought()`, `get_or_create()`,
 `upsert_by_hash()`, `supersede_thought()`) has run its own write and its `on_store` hook, or, for
-`bulk_store()`, once the batch window has exited. Outside a caller's open transaction, each
+`bulk_store()`, once the batch window has exited. Outside a `suspend_auto_commit()` window, each
 derived child's row is then committed as its own unit before any embedding and, if requested, its
-`DERIVED_FROM` edge are completed. Re-running `derive_existing(source_id)` reuses deterministic children
-and edges and fills missing enrichment, provided the producer obeys the
-deterministic content contract. Core attempts to roll a failed child step (the row and its
+`DERIVED_FROM` edge are completed. `derive_existing(source_id)` can retry eligible sources. Core attempts to roll a failed child step (the row and its
 journal entry, the edge and its journal entry, or an embedding attempt) back to its own
 savepoint while that savepoint exists, also when `derive_existing` runs inside the caller's own
 `suspend_auto_commit()` window or a raw `BEGIN`. SQLite can still end the whole
@@ -635,8 +672,8 @@ Operational rules:
   through a long-running window serialises them for no benefit. See
   [Concurrency](concurrency.md#suspend_auto_commit-is-a-real-exclusive-window)
   for the full contract.
-- Automatic on-store derivation is skipped inside a caller-held transaction.
-  After commit, invoke `derive_existing()` explicitly for sources that need it.
+- Automatic on-store derivation is skipped inside a `suspend_auto_commit()` window.
+  After the window commits, invoke `derive_existing()` explicitly for sources that need it.
 - The rollback branch catches `BaseException`, so `asyncio.CancelledError`
   (and `SystemExit` or `KeyboardInterrupt`) escaping the block body rolls the
   outermost transaction back like any other error. The exception to that rule is
@@ -816,7 +853,8 @@ The call that triggered the quarantine can surface its original error (or a
 cancellation, or a second `KeyboardInterrupt` or `SystemExit`, that outranks
 it); a `close()` whose bound expired raises `ConnectionQuarantinedError` itself. Once quarantine is installed, the next
 newly-admitted public operation that reaches the database raises
-`ConnectionQuarantinedError`. This includes a writer already queued on the failed
+`ConnectionQuarantinedError` (`close()` catches it from its flush).
+This includes a writer already queued on the failed
 window's lock: it cannot commit that window's abandoned writes. Retirement does
 not wait for physical close, which may fail or remain pending; a concurrent
 `close()`, on an owned store or on one built with the manual constructor, shares
@@ -870,12 +908,12 @@ Use these contracts narrowly:
 |---|---|
 | `invalidate_thought(id, same_valid_until)` | Idempotent; converges to the same valid-time boundary |
 | `invalidate_edge(id, same_valid_until)` | Idempotent; converges to the same valid-time boundary |
-| `derive_existing(source_id)` | Idempotent only under the deterministic producer contract; reuses children/edges and completes missing enrichment |
+| `derive_existing(source_id)` | Can retry eligible sources |
 | `upsert_by_hash(same_desired_record)` | State-convergent on the mutable fields, but a first-call post-commit enrichment failure still needs explicit reconciliation/derivation |
 | `store_embedding(thought_id, same_vector, same_model)` with the default deterministic embedding ID | Upserts the same vector, but refreshes embedding metadata such as `created_at`; convergent, not byte-identical |
 | `create_thought()` | Not idempotent; the same ID raises and a new ID creates another row |
 | `remember()` | Not idempotent; each call creates a fresh ID unless content deduplication is requested |
-| `create_thought(deduplicate=True)` / `get_or_create()` | Prevent duplicate content rows, but each hit increments `confirmation_count`; not observationally idempotent |
+| `create_thought(deduplicate=True)` / `get_or_create()` | Prevent duplicate content rows, but each hit records a confirmation; not observationally idempotent |
 | `bulk_store()` | Atomic through source+embedding commit when it owns that transaction outright: nested inside a caller's own `suspend_auto_commit()`, a caught row error can still commit the batch's successful prefix, while a caught embedding failure (see [API reference](api-reference.md#exceptions)) commits every row the batch inserted instead, since that failure only fires after every row is already in; either way, not safe to replay blindly after a post-commit derivation failure |
 | Retrieval calls | Do not mutate graph content, but can buffer access-frequency events when access tracking is enabled |
 

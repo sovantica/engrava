@@ -1176,3 +1176,59 @@ async def _open_store_in_memory() -> SqliteEngravaCore:
     store = SqliteEngravaCore(db, embedding_provider=None, auto_embed=False, journal_enabled=True)
     await store.ensure_schema()
     return store
+
+
+# ---------------------------------------------------------------------------
+# A journal INSERT rejected by a SQL trigger, caught inside a caller-owned window.
+# ---------------------------------------------------------------------------
+
+_TRIGGER_MARKER = "journal insert rejected by the test trigger"
+
+
+async def _journal_rows(db_path: Path, target_id: str, mutation_type: str) -> list[aiosqlite.Row]:
+    """The journal entries of one type for one target, read on an independent connection."""
+    conn = await aiosqlite.connect(str(db_path))
+    conn.row_factory = aiosqlite.Row
+    try:
+        cursor = await conn.execute(
+            "SELECT * FROM journal_entry WHERE target_id = ? AND mutation_type = ?",
+            (target_id, mutation_type),
+        )
+        return list(await cursor.fetchall())
+    finally:
+        await conn.close()
+
+
+class TestDedupHitJournalInsertRejectedByTrigger:
+    async def test_the_savepoint_undoes_the_bump_and_the_window_keeps_its_other_writes(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "trigger-window.db"
+        store = await _open_store(db_path)
+        try:
+            await store.create_thought(_thought_with_content("row-t1", content=_SHARED_CONTENT))
+            await store._db.execute(
+                "CREATE TRIGGER reject_update_thought_entry BEFORE INSERT ON journal_entry "
+                "WHEN NEW.mutation_type = 'UPDATE_THOUGHT' "
+                f"BEGIN SELECT RAISE(ABORT, '{_TRIGGER_MARKER}'); END"
+            )
+
+            async with store.suspend_auto_commit():
+                await store.create_thought(_thought("x-before"))
+                with pytest.raises(Exception, match=_TRIGGER_MARKER):
+                    await store.create_thought(
+                        _thought_with_content("row-t2", content=_SHARED_CONTENT),
+                        deduplicate=True,
+                    )
+                await store.create_thought(_thought("x-after"))
+        finally:
+            await store._db.close()
+
+        seed = await _raw_row(db_path, "thought", "thought_id", "row-t1")
+        assert seed is not None
+        assert seed["confirmation_count"] == 0
+        assert await _journal_rows(db_path, "row-t1", "UPDATE_THOUGHT") == []
+        assert await _raw_row(db_path, "thought", "thought_id", "row-t2") is None
+        for marker in ("x-before", "x-after"):
+            assert await _raw_row(db_path, "thought", "thought_id", marker) is not None
+            assert len(await _journal_rows(db_path, marker, "INSERT_THOUGHT")) == 1

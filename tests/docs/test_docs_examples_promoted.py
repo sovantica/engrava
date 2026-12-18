@@ -735,7 +735,7 @@ def _row_ids() -> list[str]:
 def test_the_rows_keep_the_shape_they_were_reviewed_with() -> None:
     """The count of exercised and of construction-only rows is pinned, so a relabel is seen."""
     shapes = Counter(row.shape for row in PROMOTED_BLOCKS)
-    assert shapes == {Shape.EXERCISED: 34, Shape.CONSTRUCTION_ONLY: 7}
+    assert shapes == {Shape.EXERCISED: 31, Shape.CONSTRUCTION_ONLY: 7}
 
 
 @pytest.mark.parametrize("row", PROMOTED_BLOCKS, ids=_row_ids())
@@ -923,11 +923,11 @@ _RENAMES: tuple[tuple[str, str, str, str, str], ...] = (
         "select_param",
     ),
     (
-        "README.md",
-        'from_config("engrava.yaml") as store:',
-        'store.get_thought("some-id")',
-        'store.get_thoughts("some-id")',
-        "get_thoughts",
+        "docs/configuration.md",
+        'get_thought("abc")',
+        'store.get_thought("abc")',
+        'store.get_thoughts("abc")',
+        "thought_ids must be a sequence of str, not a single str",
     ),
     (
         "docs/memory-hygiene.md",
@@ -1074,13 +1074,6 @@ _RENAMES: tuple[tuple[str, str, str, str, str], ...] = (
         "AssertionError",
     ),
     (
-        "README.md",
-        "EngravaManager(data_dir=Path(",
-        'agent_b = await mgr.get_store("agent-b")',
-        'agent_b = await mgr.get_store("agent-a")',
-        "AssertionError",
-    ),
-    (
         "docs/concurrency.md",
         'get_store("tenant_a")',
         'store_b = await mgr.get_store("tenant_b")',
@@ -1111,6 +1104,15 @@ _RENAMES: tuple[tuple[str, str, str, str, str], ...] = (
 )
 
 
+#: A rename that removes the row's own anchor from the test copy: the copy is found by this
+#: anchor instead (a line the edit leaves alone), and the row is re-pinned to it.
+_COPY_ANCHORS: dict[tuple[str, str], str] = {
+    ("docs/configuration.md", 'get_thought("abc")'): (
+        "from engrava import load_config, SqliteEngravaCore"
+    ),
+}
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("path", "anchor", "old", "new", "expected"),
@@ -1133,6 +1135,8 @@ def test_a_rename_inside_the_exercised_part_fails_the_row_at_run_time(
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
     assert text.count(old) == 1, f"{old!r} must occur exactly once in {path}"
     _copy_page(tmp_path, monkeypatch, row, text.replace(old, new, 1).split("\n"))
+    if (path, anchor) in _COPY_ANCHORS:
+        row = replace(row, anchor=_COPY_ANCHORS[path, anchor])
     (block,) = matching_blocks(row)
     assert digest_problem(row, block) is not None
     row = replace(row, digest=block_digest(block.body))
